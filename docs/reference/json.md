@@ -28,7 +28,7 @@ not in the registry is read as it is, not added:
 | `cohorte specs [project] --json` | `cohorte.specs/1` |
 | `cohorte doctor [project] --json` | `cohorte.doctor/1` (exit 1 when a check is `bad`; the JSON is printed either way) |
 | `cohorte metrics [project] --json [--runs] [--days=N]` | `cohorte.metrics/1` |
-| `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`) | `cohorte.ticket-list/1` |
+| `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`), `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
 | `cohorte ticket show <id> --json` | `cohorte.ticket-show/1` |
 | `cohorte autopilot <id> --status --json` | `cohorte.autopilot-status/1` |
 | `<core>/pipeline/scripts/ship-check.sh <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
@@ -44,7 +44,7 @@ driver starting — but no read does.
 
 | Command | Schema |
 |---|---|
-| `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json` | `cohorte.ticket/1` |
+| `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json`, `cohorte ticket push <id> --json` | `cohorte.ticket/1` |
 | `cohorte take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` `--json` — and `autopilot <id> --follow --json` | `cohorte.flow-step/1` |
 | any of the driving verbs with `--detach --json` | `cohorte.detached/1` |
 | `cohorte take-over <id> --json` | `cohorte.take-over/1` |
@@ -77,11 +77,11 @@ and prints one JSON line per change, flushed as it goes:
 | `type` | When | Fields |
 |---|---|---|
 | `hello` | first line: the whole state | `projects[]`, `features[]`, `tickets[]`, `waiting[]`, `runs[]`, `interval` |
-| `feature` | a feature appears, changes phase or stage, gets a PR | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`), `previous` |
+| `feature` | a feature appears, changes phase or stage, gets a PR, loses its driver | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`, `lost`, `control`), `previous` |
 | `checkpoint` | a checkpoint opens or closes | `feature` (its id), `state`: `opened` \| `closed`, `checkpoint` (`kind`, `reason`, `openedAt`) |
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
 | `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
-| `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
+| `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR, a lost driver) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
 | `run` | a `cohorte run` starts, or one of its tickets changes state | `run` (`key`, `epic`, `state`, `running`, `order`, `tickets[]`: `id`, `state`, `phase`) |
 | `error` | a project could not be read this tick (the watch goes on) | `message` |
 
@@ -122,12 +122,13 @@ the flow. These are not a person's decisions: stopping is always safe, and going
 
 The schema files are the reference; in short:
 
-- **`cohorte.ticket-list/1`** — `project`, `tracker` (`kind`: `obsidian` | `local`, `dir`, `board`), `tickets[]` (each a
+- **`cohorte.ticket-list/1`** — `project`, `tracker` (`kind`: `obsidian` | `local`, `dir`, `board`), `provider` (`markdown` | `jira`), `tickets[]` (each a
   ticket plus its `feature` or null), `adoptable[]` (specs written outside the flow: `id`, `title`, `status`,
   `worktree`, `branch`, `ticket`).
-- **A ticket** — `id`, `title`, `type` (`feature` | `bug` | `tech`), `status` (`discussion`, `validate`, `backlog`,
-  `framing`, `building`, `checkpoint`, `pr`, `acceptance`, `done`, `rejected`), `requester`, `priority`, `size`,
-  `created`, `updated`, `need`, `value`, `criteria[]`, `outOfScope[]`, `pr`, `parent`, `acceptance`.
+- **A ticket** — `id`, `title`, `type` (`epic` | `feature` | `bug` | `tech`), `status` (`discussion`, `validate`,
+  `backlog`, `framing`, `building`, `checkpoint`, `pr`, `done`, `rejected`), `requester`, `priority`, `size`, `created`,
+  `updated`, `need`, `value`, `criteria[]`, `outOfScope[]`, `pr`, `parent` (its epic), `dependsOn[]`, `key` (its key on
+  the team's tracker, e.g. `COH-12`).
 - **A feature** — `id`, `ticketId`, `title`, `phase` (`provisioning` … `done`, `abandoned`, `failed`), `checkpoint`
   (`kind`, `reason`, `openedAt`) or null, `stages[]` (`stage`, `model`, `status`, `costUsd`, `startedAt`, `endedAt`),
   `decisions[]`, `corrections[]`, `pr`, `worktree`, `branch`, `driver` (the process driving it, or absent), `costUsd`.
