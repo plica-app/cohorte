@@ -7,7 +7,7 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
-## 1.0.0 — unreleased
+## 1.0.0 — 2026-12-13
 
 A new start under a new package name, `@plica/cohorte` (the command stays `cohorte`): Cohorte is narrowed to two uses — a product owner writes tickets in plain
 language, a developer hands them to an orchestrator or drives one step by step — and the agents improve as the
