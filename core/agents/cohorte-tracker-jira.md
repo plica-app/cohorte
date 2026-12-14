@@ -27,6 +27,9 @@ a missing block or a made-up key is worse than an error.
 
 ## pull — Jira into Cohorte
 
+The sections below may be titled in the team's language ("Besoin", "Valeur", "Critères d'acceptation", "Hors périmètre"):
+match them by meaning.
+
 Read the epic named in the task and its child issues (JQL `parent = KEY`, plus the epic itself), or, without an epic,
 the project's issues not in a Done category. For each, one object in the canonical format:
 

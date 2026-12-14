@@ -110,4 +110,8 @@ tickets:
     model: sonnet                # optional
 ```
 
+Each call is a `claude -p` session on your quota. When the Atlassian server is declared in your Claude Code config
+(`claude mcp add`), the session loads that server only: a pull of a few tickets costs about $0.06. Through the claude.ai
+connector, your other MCP servers are loaded too, and it costs about three times more.
+
 `COHORTE_TRACKER_TIMEOUT_MS` bounds one session (default 5 minutes).

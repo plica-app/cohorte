@@ -50,7 +50,10 @@ try {
     check("criteria and status mapped", by("COH-4")?.criteria[0] === "an invoice is emailed" && by("COH-5")?.status === "building" && by("COH-3")?.type === "epic");
     const t = tasks()[0] || {};
     check("the session asked for the epic, with the project, the MCP server allowed and the user's MCP config loaded", /pull/.test(t.task) && /COH-3/.test(t.task) && /project: COH/.test(t.task) && /mcp__atlassian/.test(t.allowed || "") && t.strict === false, JSON.stringify(t));
+    check("no server declared in the config (a claude.ai connector) → no MCP allowlist, which would block it", !t.settings && t.tools === "ToolSearch", JSON.stringify(t));
+    writeFileSync(join(globalDir, ".claude.json"), JSON.stringify({ mcpServers: { atlassian: { type: "http", url: "https://example.invalid" }, other: { command: "x" } } }));
     const again = cli(["ticket", "pull", "--epic", "COH-3", "--json"]);
+    check("the Atlassian server declared → the session loads that server only", tasks().at(-1)?.settings === '{"allowedMcpServers":[{"serverName":"atlassian"}]}', JSON.stringify(tasks().at(-1)));
     const ls = cli(["ticket", "list", "--json"]);
     check("pulling again updates by key — no duplicate", again.code === 0 && ls.json?.tickets.length === 3, JSON.stringify(ls.json?.tickets.map((x) => x.id)));
   }
