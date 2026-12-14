@@ -7,9 +7,8 @@
 //      the lead frames it → CP1, which waits for the developer), then — once the developer approves — the autopilot in
 //      a background process of its own. Nothing here re-implements a run: the orchestrator starts drives and answers.
 //   3. Parallelism: at most --parallel N tickets in flight (default 2) — started and not shipped yet. A ticket starts
-//      once every ticket it depends on is SHIPPED (its PR is open, or it is merged): a dependent is built on what its
-//      dependency's branch will bring, without waiting for review. Merging follows the dependencies: a PR is offered
-//      to merge only once everything it depends on is merged (done).
+//      once every ticket it depends on is MERGED (done): its branch starts from the default branch, so before the merge
+//      it would be built without the code it depends on.
 //   4. The developer is asked only what waits on them, grouped across the tickets: CP1 plans, CP2, CP3 (shipping),
 //      the questions a run handed over (the decider settles the rest and traces it), a reply to the lead, a merge.
 //      A question that only a terminal may answer (security, irreversible, cost, a permission) is driven here, in the
@@ -19,13 +18,18 @@
 //      rewritten at every change — what `cohorte run --status [--json]` and `cohorte watch` show.
 //   6. Tracker statuses: the flow already moves each ticket (framing, building, pr, done) in the local store; the run
 //      adds `checkpoint` while a ticket rests at CP2/CP3, and hands every change to the remote provider when the
-//      project has one (pushTrackerStatus — the hook a Jira/Linear provider plugs into).
+//      project has one (bin/tracker-mirror.js — each drive does the same for its own ticket).
+//
+//   7. --detach runs the orchestrator itself in the background: it stays until every ticket has ended, starting what
+//      becomes ready as the developer answers elsewhere (`cohorte checkpoint`, a host app), and closes a ticket whose
+//      PR was merged on the forge. It answers nothing itself. --cancel, or a run nothing can move any more, ends it.
 //
 //   --pause | --cancel | --resume apply to every ticket of the run (autopilot --pause|--cancel|--resume on each).
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const trackerMirror = require('./tracker-mirror.js');
 
 const SHIPPED = ['pr', 'merging', 'closing', 'done'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,6 +51,7 @@ function keyOf(ids, epic) {
  */
 const pauseOf = (file) => `${file}.paused`;
 const isPaused = (file) => fs.existsSync(pauseOf(file));
+const isCancelled = (file) => { try { return fs.readFileSync(pauseOf(file), 'utf8') === 'cancel'; } catch { return false; } };
 /** The run most recently written in this project (for `--status` with no ids). */
 function latest(eng, p) {
   const dir = dirOf(eng, p);
@@ -59,19 +64,6 @@ function latest(eng, p) {
     }
   } catch { /* none yet */ }
   return best ? best.file : null;
-}
-
-/**
- * COH-24 — the remote tracker hook. The local store is already moved by the flow; when the
- * project has a remote provider (`flow.provider(projectId)`, a Jira/Linear mirror), the new status is pushed to it.
- * Never throws: the remote is a mirror, a failure is recorded on the run and retried at the next change.
- */
-async function pushTrackerStatus(flow, p, ticket) {
-  let provider = null;
-  try { provider = typeof flow.provider === 'function' ? flow.provider(p.id) : null; } catch (e) { return { remote: false, error: String(e && e.message || e) }; }
-  // a provider mirrors the local store (engine/src/providers.ts): only a remote one has anything to push
-  if (!provider || !provider.capabilities || !provider.capabilities.remote) return { remote: false };
-  try { await provider.push(ticket); return { remote: true }; } catch (e) { return { remote: true, error: String(e && e.message || e) }; }
 }
 
 /** The tickets of the run: an epic's children, or the ids given; their order, or the loop that forbids one. */
@@ -107,14 +99,9 @@ function survey(h, plan) {
   const { eng, p, drives, history, restOf, parked, whatOf } = h;
   const { flow } = eng;
   const tr = flow.tracker(flow.project(p.id));
-  const shippedTicket = (id) => {
-    const t = tr.get(id); const f = flow.features.get(p.id, id);
-    if (!t && !f) return true; // nothing on record to wait for
-    return (t && ['pr', 'done'].includes(t.status)) || (f && SHIPPED.includes(f.phase));
-  };
   const mergedTicket = (id) => {
     const t = tr.get(id); const f = flow.features.get(p.id, id);
-    if (!t && !f) return true;
+    if (!t && !f) return true; // nothing on record to wait for
     return (t && t.status === 'done') || (f && f.phase === 'done');
   };
   const rows = []; const waits = [];
@@ -134,7 +121,7 @@ function survey(h, plan) {
     if ((t && t.status === 'done') || (f && f.phase === 'done')) row.state = 'done';
     else if ((t && t.status === 'rejected') || (f && f.phase === 'abandoned')) row.state = 'abandoned';
     else if (!f) {
-      row.waitingOn = deps.filter((d) => !shippedTicket(d));
+      row.waitingOn = deps.filter((d) => !mergedTicket(d));
       row.state = row.waitingOn.length ? 'waiting' : 'ready';
     } else if (driveLive || elsewhere || flow.active(p.id, id)) {
       row.state = 'running';
@@ -174,7 +161,7 @@ function summary(plan, rows, waits) {
 function human(s, drives) {
   const L = [`run ${s.key}${s.epic ? ` (epic ${s.epic.id} — ${s.epic.title})` : ''} · ${s.state}${s.running ? ` (pid ${s.pid})` : ''} · parallel ${s.parallel}`];
   for (const r of s.tickets) {
-    const where = r.state === 'waiting' ? `waits for ${r.waitingOn.join(', ')} to ship`
+    const where = r.state === 'waiting' ? `waits for ${r.waitingOn.join(', ')} to be merged`
       : r.state === 'shipped' && r.waitingOn.length ? `${r.phase} · merges after ${r.waitingOn.join(', ')}`
         : `${r.phase || '-'}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}` : ''}`;
     L.push(`  ${r.state.padEnd(9)} ${r.id.padEnd(32)} ${where}${r.pr ? ` · ${r.pr}` : ''}${r.error ? ` · ${r.error}` : ''}`);
@@ -212,7 +199,7 @@ async function runVerb(h) {
     const action = o.pause ? 'pause' : o.cancel ? 'cancel' : 'resume';
     if ([o.pause, o.cancel, o.resume].filter(Boolean).length > 1) throw new h.UsageError('one of --pause, --cancel, --resume');
     // first, so that nothing starts while the tickets are gone through
-    if (action === 'resume') fs.rmSync(pauseOf(file), { force: true }); else fs.writeFileSync(pauseOf(file), `${new Date().toISOString()}\n`);
+    if (action === 'resume') fs.rmSync(pauseOf(file), { force: true }); else fs.writeFileSync(pauseOf(file), action);
     plan.paused = action !== 'resume';
     const applied = [];
     for (const id of plan.order) {
@@ -246,11 +233,13 @@ async function runVerb(h) {
   if (prev && prev.pid && prev.pid !== process.pid && history.alive(prev.pid, prev.pidStart)) {
     throw new Error(`this run is already being driven (pid ${prev.pid}) — cohorte run ${pos.join(' ')} --status`);
   }
+  if (o.detach) return detachRun(h, { pos, parallel, key, file });
+  const stay = o.driven === true; // the background half of --detach
   const now = () => new Date().toISOString();
   const plan = {
     key, project: { id: p.id, root: p.root }, epic: epic ? { id: epic.id, title: epic.title } : null,
     order: tickets.map((t) => t.id), parallel, startedAt: prev?.startedAt || now(), updatedAt: now(),
-    pid: process.pid, pidStart: history.startOf(process.pid), state: 'running', paused: false, tick: prev?.tick || 0,
+    pid: process.pid, pidWas: process.pid, pidStart: history.startOf(process.pid), state: 'running', paused: false, tick: prev?.tick || 0,
     tickets: tickets.map((t) => ({ ...(prev?.tickets || []).find((x) => x.id === t.id), id: t.id, title: t.title, dependsOn: t.dependsOn || [] })),
     events: prev?.events || [], tracker: prev?.tracker || { remote: false, pushed: {} },
   };
@@ -282,17 +271,18 @@ async function runVerb(h) {
         void tr.move(t);
         r.status = 'checkpoint';
       }
-      if (plan.tracker.pushed[t.id] !== t.status) {
-        const res = await pushTrackerStatus(flow, p, t);
+      // a live drive mirrors its own ticket (tracker-mirror.js); a ticket nothing drives is the run's
+      if (plan.tracker.pushed[t.id] !== t.status && r.state !== 'running' && r.state !== 'waiting' && r.state !== 'ready') {
+        const res = await trackerMirror.sync(eng, p, t.id, history);
         plan.tracker.remote = res.remote;
-        if (res.error) plan.tracker.error = `${t.id}: ${res.error}`;
-        else { plan.tracker.pushed[t.id] = t.status; if (res.remote) delete plan.tracker.error; }
+        plan.tracker.pushed[t.id] = t.status;
+        if (res.error) plan.tracker.error = `${t.id}: ${res.error}`; else delete plan.tracker.error;
       }
     }
   };
 
   const seen = new Map(); // ticket → last state, for the event log
-  let stop = false; let code = 0;
+  let stop = false; let code = 0; let polled = Date.now();
   const onInt = () => { if (stop) process.exit(130); stop = true; out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); };
   process.on('SIGINT', onInt); process.on('SIGTERM', onInt);
   try {
@@ -326,6 +316,14 @@ async function runVerb(h) {
       save(rows);
       if (allEnded) { code = 0; break; }
       if (stop) { code = 130; break; }
+      if (stay) {
+        if (isCancelled(file)) { code = 2; break; }
+        // a failed ticket, and only what depends on it: no answer moves the run any more
+        if (!busy && !waits.length && !plan.paused && !rows.some((r) => r.state === 'you' || r.state === 'ready')) { code = rows.some((r) => r.state === 'failed') ? 1 : 2; break; }
+        if (Date.now() - polled > MERGE_POLL_MS) { polled = Date.now(); await closeMerged(h, rows, { quiet, event }); }
+        await sleep(busy ? 500 : 2000);
+        continue;
+      }
 
       if (waits.length && ask.interactive) {
         out.line(`\n${waits.length} thing(s) wait on you:`);
@@ -350,6 +348,52 @@ async function runVerb(h) {
     out.result('run', { run: s, exit: code }, `\n${human(s, drives)}`);
   }
   return code;
+}
+
+const MERGE_POLL_MS = Number(process.env.COHORTE_MERGE_POLL_MS) || 60000;
+
+/** A PR the developer merged on the forge: its drive closes the ticket (journal → done), as `cohorte autopilot` would. */
+async function closeMerged(h, rows, { quiet, event }) {
+  const { eng, p, drives, history, detach } = h;
+  const gitinfo = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'gitinfo.js'));
+  for (const r of rows) {
+    if (r.state !== 'shipped' || r.phase !== 'pr') continue;
+    const f = eng.flow.features.get(p.id, r.id);
+    if (!f || !f.branch || f.integrity) continue; // changed outside cohorte: a person looks at it first
+    try {
+      const pull = await gitinfo.pullFor(p.root, f.branch);
+      if (!pull || pull.state !== 'MERGED') continue;
+      event(r.id, 'its PR is merged — closing the ticket');
+      await detach({ args: ['autopilot', r.id], id: r.id, p, eng, out: quiet, drives, history });
+    } catch (e) { event(r.id, `not closed: ${e.message}`); }
+  }
+}
+
+/** `cohorte run … --detach`: the orchestrator in a background process of its own; returns once it has the run. */
+async function detachRun(h, { pos, parallel, key, file }) {
+  const { p, out, drives, history } = h;
+  fs.mkdirSync(drives, { recursive: true });
+  const log = path.join(path.dirname(file), `${key}.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, `# cohorte run ${pos.join(' ')} --parallel ${parallel} — ${new Date().toISOString()}\n`);
+  const fd = fs.openSync(log, 'a');
+  const child = require('child_process').spawn(process.execPath, [path.join(__dirname, 'cli.js'), 'run', ...pos, '--parallel', String(parallel), '--driven', '--project', p.root],
+    { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env }, cwd: p.root, windowsHide: true });
+  fs.closeSync(fd);
+  let exited = null;
+  child.on('exit', (c) => { exited = c == null ? 1 : c; });
+  child.on('error', () => { exited = 1; });
+  child.unref();
+  const end = Date.now() + 20000;
+  while (exited === null && Date.now() < end && readJson(file)?.pid !== child.pid) await sleep(100);
+  const plan = readJson(file);
+  if (exited !== null && exited !== 0 && plan?.pidWas !== child.pid) throw new Error(`the run did not start — see ${log}`);
+  plan.running = exited === null && plan.pid === child.pid;
+  plan.paused = isPaused(file);
+  const { rows, waits } = survey(h, plan);
+  out.result('run', { run: summary(plan, rows, waits), detached: plan.running ? { pid: child.pid, log } : null, ...(exited === null ? {} : { exit: exited }) },
+    plan.running ? `running in the background (pid ${child.pid}) — its log: ${log}\n  where it stands: cohorte run ${pos.join(' ')} --status` : human(summary(plan, rows, waits), drives));
+  return exited === null ? 0 : exited;
 }
 
 /** One thing that waits on the developer, asked here; applied through the same paths as the single-ticket verbs. */
@@ -426,4 +470,4 @@ function runsOf(eng, p, history) {
   return outv;
 }
 
-module.exports = { runVerb, runsOf, resolve, keyOf, pushTrackerStatus };
+module.exports = { runVerb, runsOf, resolve, keyOf };

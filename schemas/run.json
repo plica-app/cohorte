@@ -332,6 +332,24 @@
       "minimum": 0,
       "maximum": 130
     },
+    "detached": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "log": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "log"
+      ]
+    },
     "action": {
       "enum": [
         "pause",

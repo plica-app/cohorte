@@ -67,6 +67,10 @@ export function createWorktree(jobs: Jobs, project: Project, feature: unknown, {
   const vcs = profile.vcs || {};
   const prefix = typeof vcs.feature_branch_prefix === 'string' ? vcs.feature_branch_prefix : 'feature/';
   const def = typeof vcs.default_branch === 'string' && vcs.default_branch ? vcs.default_branch : 'main';
+  // the branch starts from what is merged now, not at the last fetch; offline, or with no remote, from what is here
+  if (git(root, 'remote', 'get-url', 'origin').status === 0) {
+    spawnSync('git', ['-C', root, 'fetch', '--quiet', 'origin', def], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  }
   const base = git(root, 'rev-parse', '--verify', '-q', `origin/${def}`).status === 0 ? `origin/${def}` : 'HEAD';
   const dir = path.join(path.dirname(root), `${path.basename(root)}-${feature}`);
   if (fs.existsSync(dir)) throw new OpError(`${dir} already exists`, 409);

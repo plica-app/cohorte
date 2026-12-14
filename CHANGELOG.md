@@ -7,6 +7,17 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.2.0 — 2026-12-14
+
+- **`cohorte run` starts a dependent ticket once what it depends on is merged**, no longer when its PR opens: its branch
+  starts from the default branch and missed that code. A new worktree now fetches that branch first.
+- **`cohorte run … --detach`**: the orchestrator runs in the background until every ticket has ended. It starts what
+  becomes ready as you answer, and closes a ticket whose PR you merged on GitHub.
+- `cohorte ticket list --json` gains `jira` (`project`, `site`) when the provider is Jira.
+- **Jira follows an autopilot on its own**, not only under `cohorte run`: in progress, in review, done. Fewer sessions:
+  framing, building and checkpoint are one Jira status, so one push. A failed push is no longer retried in a loop, and
+  a ticket with no key no longer risks a new issue at each change.
+
 ## 1.1.1 — 2026-12-14
 
 - **`cohorte run --pause` holds on a live run.** The orchestrator overwrote the pause and went on starting tickets.

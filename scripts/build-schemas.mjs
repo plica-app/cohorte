@@ -82,9 +82,9 @@ const SCHEMAS = {
   },
   "ticket-list": {
     title: "cohorte ticket list --json — the project's tickets, each with its feature, and the specs that can be adopted",
-    ...obj({ schema: tag("ticket-list"), project: str, tracker: ref("tracker"), provider: str,
+    ...obj({ schema: tag("ticket-list"), project: str, tracker: ref("tracker"), provider: str, jira: obj({ project: strOrNull, site: strOrNull }),
       tickets: arr({ ...DEFS.ticket, properties: { ...DEFS.ticket.properties, feature: nullable(ref("feature")) } }),
-      adoptable: arr(obj({ id: str, title: str, status: strOrNull, worktree: strOrNull, branch: strOrNull, ticket: bool })) }),
+      adoptable: arr(obj({ id: str, title: str, status: strOrNull, worktree: strOrNull, branch: strOrNull, ticket: bool })) }, ["schema", "project", "tracker", "provider", "tickets", "adoptable"]),
   },
   "ticket-show": {
     title: "cohorte ticket show <id> --json — a ticket and its feature",
@@ -153,7 +153,7 @@ const SCHEMAS = {
         events: arr(obj({ at: str, ticket: strOrNull, what: str })),
         tracker: obj({ remote: bool, pushed: { type: "object" }, error: str }, ["remote"]) },
       ["key", "project", "epic", "order", "parallel", "state", "tickets", "waiting", "events", "tracker"]),
-      exit: { type: "integer", minimum: 0, maximum: 130 },
+      exit: { type: "integer", minimum: 0, maximum: 130 }, detached: nullable(obj({ pid: int, log: str })),
       action: { enum: ["pause", "cancel", "resume"] }, applied: arr(obj({ ticket: str, state: str })) },
     ["schema", "run"]),
   },

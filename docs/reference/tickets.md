@@ -81,7 +81,9 @@ cohorte ticket pull --epic COH-3   # the epic and its tickets into the local sto
 cohorte ticket push export-as-csv  # one ticket to the tracker; its key (COH-17) is kept on the note
 ```
 
-A ticket created or moved with `cohorte ticket` is pushed at once when the provider is remote.
+A ticket created or moved with `cohorte ticket` is pushed at once when the provider is remote. While a feature runs, the
+process that drives it moves the issue too, with or without `cohorte run`: in progress, in review, done — one session
+per move. A move that fails is said in the log and not retried until the next one; `cohorte ticket push <id>` retries it.
 
 **The issue already exists?** `cohorte ticket create … --key ORB-412` links the new ticket to it: nothing is created or
 changed in the tracker, and later pushes (a move, `ticket push`) update that issue. One local ticket per key: a key

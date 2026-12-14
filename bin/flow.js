@@ -47,6 +47,8 @@ const EXIT = { ok: 0, error: 1, waiting: 2, parked: 3, elsewhere: 4, person: 5 }
 const VERBS = ['ticket', 'take', 'lead', 'checkpoint', 'autopilot', 'merge', 'adopt', 'take-over', 'watch', 'run'];
 /** The verbs that drive runs — the ones --detach can send to the background. */
 const DRIVING = ['take', 'lead', 'checkpoint', 'autopilot', 'merge', 'adopt'];
+const trackerMirror = require('./tracker-mirror.js');
+
 const BOOL = new Set(['help', 'json', 'no-lead', 'no-interactive', 'detach', 'driven', 'follow', 'resume', 'pause', 'cancel', 'once', 'all']);
 /** A value when one follows (`ticket list --status backlog`), else a switch (`autopilot <id> --status`). */
 const OPTIONAL = new Set(['status']);
@@ -98,7 +100,8 @@ function usage() {
   cohorte autopilot <ticket> --status         where it stands, what it waits for, the drive's last lines
   cohorte merge <ticket>                      merge the PR (gh) → journal → done
   cohorte adopt <spec-id>                     a spec from a plain session joins the flow (ticket linked or created)
-  cohorte run <epic|ticket…> [--parallel N]   every ticket, in dependency order, N at a time (default 2): take → CP1 →
+  cohorte run <epic|ticket…> [--parallel N] [--detach]
+                                              every ticket, in dependency order, N at a time (default 2): take → CP1 →
                                               autopilot → PR → merge; what waits on you is asked here, grouped
   cohorte run [<epic|ticket…>] --status       the run's plan and where each ticket stands
   cohorte run [<epic|ticket…>] --pause|--cancel|--resume   applied to every ticket of the run
@@ -107,7 +110,7 @@ function usage() {
   --json               the result as JSON on stdout, tagged "schema": "cohorte.<name>/<major>" (progress goes to
                        stderr; a failure is a cohorte.error/1 document) — docs/reference/json.md
   --no-interactive     never ask, even on a terminal
-  --detach             take|lead|checkpoint|autopilot|merge|adopt in the background: returns at once, prints where
+  --detach             take|lead|checkpoint|autopilot|merge|adopt|run in the background: returns at once, prints where
                        to follow it; its questions wait for an answer from --follow
   cohorte take-over <ticket>                  clear a stuck lease (a hung or vanished driver) — typed at a terminal
   cohorte autopilot <ticket> --pause          stop at CP2 when the stage in flight ends (nothing is lost)
@@ -189,6 +192,12 @@ function until(cond, ms = 250) {
 /** The project's ticket provider name, read straight from its profile (a read stays a read). */
 function providerKind(root) {
   try { const t = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets; return (t && typeof t.provider === 'string' && t.provider) || 'markdown'; } catch { return 'markdown'; }
+}
+
+/** The Jira project the tickets mirror to, when the provider is Jira: what a host checks a key against. */
+function jiraOf(root) {
+  if (providerKind(root) !== 'jira') return {};
+  try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
 }
 
 function restOf(f, flow) {
@@ -492,6 +501,7 @@ async function run(argv, globalDir) {
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onInt);
     let rest;
+    const mirror = trackerMirror.follow(eng, p, id, history, (s) => out.line(s));
     try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); }
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
@@ -499,6 +509,7 @@ async function run(argv, globalDir) {
     const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id) : null;
     out.result('flow-step', { ...extra, rest, next, ticket: t, feature: f },
       `\n${rest.waiting === 'nothing' ? 'done' : `→ ${rest.waiting}`}${rest.reason ? ` · ${rest.reason}` : ''}${next ? `\n  next: ${next}` : ''}`);
+    await mirror.stop();
     return finish(rest.code);
   };
 
@@ -510,7 +521,7 @@ async function run(argv, globalDir) {
       const adoptable = flow.adoptable(p.id);
       const human = [ts.length ? ts.map((t) => ticketLine(t, flow.features.get(p.id, t.id))).join('\n') : `no tickets (${tr.info.kind === 'local' ? tr.info.dir : tr.info.board})`];
       if (adoptable.length) human.push('', 'Started in a Claude Code session (no feature here yet — cohorte adopt <id>):', ...adoptable.map((a) => `  ${a.id.padEnd(30)} ${String(a.status).padEnd(8)} ${a.title}${a.worktree ? '' : '  (main checkout)'}`));
-      out.result('ticket-list', { project: p.root, tracker: tr.info, provider: providerKind(p.root), tickets: ts.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable }, human.join('\n'));
+      out.result('ticket-list', { project: p.root, tracker: tr.info, provider: providerKind(p.root), ...jiraOf(p.root), tickets: ts.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable }, human.join('\n'));
       return finish(EXIT.ok);
     }
     if (sub === 'show') {
@@ -533,7 +544,7 @@ async function run(argv, globalDir) {
         priority: o.priority, size: o.size, parent: o.parent, requester: o.requester, status: o.status });
       const pv = flow.provider(p.id);
       if (o.key !== undefined) t = tr.update(t.id, { key: o.key });
-      else if (pv.capabilities.remote) { const { key } = await pv.push(t); if (key) t = tr.update(t.id, { key }); }
+      else if (pv.capabilities.remote) { const { key } = await pv.push(t); if (key) t = tr.update(t.id, { key }); trackerMirror.pushed(eng, p, t); }
       out.result('ticket', { ticket: t }, `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (${t.status})\n  next: ${t.status === 'validate' ? `the requester validates it (cohorte ticket move ${t.id} backlog)` : `cohorte take ${t.id}`}`);
       return finish(EXIT.ok);
     }
@@ -553,7 +564,7 @@ async function run(argv, globalDir) {
         await tr.move(next);
       }
       const pv = flow.provider(p.id);
-      if (pv.capabilities.remote) await pv.push(next);
+      if (pv.capabilities.remote) { await pv.push(next); trackerMirror.pushed(eng, p, next); }
       out.result('ticket', { ticket: next }, `${next.id}: ${t.status} → ${next.status}`);
       return finish(EXIT.ok);
     }
@@ -570,6 +581,7 @@ async function run(argv, globalDir) {
       const pv = flow.provider(p.id);
       const { key } = await pv.push(t);
       const next = key && key !== t.key ? tr.update(t.id, { key }) : t;
+      trackerMirror.pushed(eng, p, next);
       out.result('ticket', { ticket: next }, `${next.id} → ${pv.kind}${key ? ` (${key})` : ''}`);
       return finish(EXIT.ok);
     }

@@ -122,7 +122,7 @@ the flow. These are not a person's decisions: stopping is always safe, and going
 
 The schema files are the reference; in short:
 
-- **`cohorte.ticket-list/1`** — `project`, `tracker` (`kind`: `obsidian` | `local`, `dir`, `board`), `provider` (`markdown` | `jira`), `tickets[]` (each a
+- **`cohorte.ticket-list/1`** — `project`, `tracker` (`kind`: `obsidian` | `local`, `dir`, `board`), `provider` (`markdown` | `jira`), `jira` (`project`, `site`; on `ticket list`, when the provider is Jira), `tickets[]` (each a
   ticket plus its `feature` or null), `adoptable[]` (specs written outside the flow: `id`, `title`, `status`,
   `worktree`, `branch`, `ticket`).
 - **A ticket** — `id`, `title`, `type` (`epic` | `feature` | `bug` | `tech`), `status` (`discussion`, `validate`,
@@ -138,11 +138,11 @@ The schema files are the reference; in short:
 - **`cohorte.run/1`** — `run`: `key` (the epic id, or the ticket ids), `project`, `epic` or null, `order[]` (the
   dependency order), `parallel`, `state` (`running` | `waiting` — only the developer can move it | `done` |
   `stopped`), `running` and `pid` (a live orchestrator), `paused` (no other ticket starts until `--resume`), `tickets[]` (`id`, `title`, `dependsOn`, `state`:
-  `waiting` for a dependency to ship · `ready` · `running` · `you` (rests on the developer) · `shipped` · `done` ·
+  `waiting` for a dependency to be merged · `ready` · `running` · `you` (rests on the developer) · `shipped` · `done` ·
   `abandoned` · `failed`; `status` (the tracker's), `phase`, `checkpoint`, `pr`, `worktree`, `drive`, `waitingOn[]`,
   `startedAt`, `startedTick`, `error`), `waiting[]` (`kind`: `cp1` `cp2` `cp3` `lead` `question` `merge` `lost`,
   `ticket`, `reason`), `events[]`, `tracker` (`remote`: a remote provider took the statuses, `pushed`, `error`);
-  plus `exit` on a run, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
+  plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.
 - **`cohorte.specs/1`** — `project`, `specs[]` (`id`, `title`, `status`, `branch`, `file`, `tone`).
 - **`cohorte.doctor/1`** — `project`, `versions`, `profile`, `specs`, `checks[]` (`id`, `label`, `status`: `ok` | `warn`
