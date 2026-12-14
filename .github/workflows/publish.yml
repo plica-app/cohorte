@@ -98,6 +98,20 @@ jobs:
             exit 1
           fi
 
+      # Before npm, which cannot be undone: a vX.Y.Z tag left on another commit would make the
+      # release step skip silently, and install.sh would fetch that other code.
+      - name: Refuse a version whose tag is on another commit
+        if: steps.version.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.local }}
+        run: |
+          git fetch --tags --quiet
+          if existing=$(git rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}") \
+            && [ "$existing" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::tag v$VERSION already exists on $existing, not on $(git rev-parse HEAD)"
+            exit 1
+          fi
+
   publish:
     name: Publish v${{ needs.check.outputs.version }}
     needs: check
@@ -134,8 +148,12 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           git fetch --tags --quiet
-          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-            echo "tag v$VERSION already exists"
+          if existing=$(git rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}"); then
+            if [ "$existing" != "$SHA" ]; then
+              echo "::error::tag v$VERSION already exists on $existing, not on $SHA"
+              exit 1
+            fi
+            echo "tag v$VERSION already exists on this commit"
           else
             git tag "v$VERSION" "$SHA"
             git push origin "v$VERSION"
