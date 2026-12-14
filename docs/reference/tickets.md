@@ -83,6 +83,10 @@ cohorte ticket push export-as-csv  # one ticket to the tracker; its key (COH-17)
 
 A ticket created or moved with `cohorte ticket` is pushed at once when the provider is remote.
 
+**The issue already exists?** `cohorte ticket create … --key ORB-412` links the new ticket to it: nothing is created or
+changed in the tracker, and later pushes (a move, `ticket push`) update that issue. One local ticket per key: a key
+already linked is refused.
+
 ### Jira
 
 Each `pull` or `push` is one `claude -p` session (the `claude` on your PATH, or `COHORTE_CLAUDE_BIN`) that loads

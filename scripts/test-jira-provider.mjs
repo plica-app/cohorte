@@ -71,6 +71,22 @@ try {
     check("ticket push of a keyed ticket UPDATES it, with its parent and blockers as keys", p.code === 0 && p.json?.ticket.key === "COH-4" && /UPDATE the issue COH-4/.test(pt.task) && /"parent": "COH-3"/.test(pt.task) && /"COH-5"/.test(pt.task), pt.task);
   }
 
+  console.log("create --key");
+  {
+    const sessions = tasks().length;
+    const create = (key, title) => cli(["ticket", "create", "--title", title, "--need", "The office exports by hand", "--criteria", "a CSV downloads", "--status", "validate", "--key", key, "--json"]);
+    const c = create("ORB-412", "Print the day sheet");
+    check("create --key → the key is stored", c.code === 0 && c.json?.ticket.key === "ORB-412" && cli(["ticket", "show", "print-the-day-sheet", "--json"]).json?.ticket.key === "ORB-412", c.err || c.out);
+    check("…and no session started: nothing is created in the tracker", tasks().length === sessions, JSON.stringify(tasks().at(-1)));
+    const count = notes().length;
+    const dup = create("ORB-412", "Another title");
+    check("a key already linked → exit 1, names the ticket, writes nothing", dup.code === 1 && /print-the-day-sheet/.test(dup.json?.error?.message || "") && notes().length === count, dup.out);
+    const bad = create("orb 412", "Bad key");
+    check("not an issue key → a usage error, writes nothing", bad.code === 1 && bad.json?.error?.kind === "usage" && notes().length === count, bad.out);
+    const p = cli(["ticket", "push", "print-the-day-sheet", "--json"]);
+    check("a later push UPDATES that issue", p.code === 0 && /UPDATE the issue ORB-412/.test(tasks().at(-1)?.task || ""), tasks().at(-1)?.task);
+  }
+
   console.log("not connected");
   {
     const before = JSON.stringify(notes());

@@ -78,9 +78,10 @@ function usage() {
   cohorte ticket show <id>                    a ticket and its feature (phase, checkpoint, stages)
   cohorte ticket create --title T [--body-file F | --need TEXT] [--type epic|feature|bug|tech] [--criteria C]…
         [--value V] [--out-of-scope X]… [--priority high|medium|low] [--size S|M|L|?] [--parent ID] [--depends-on ID]…
-        [--requester NAME] [--status validate]
+        [--requester NAME] [--key KEY] [--status validate]
                                               straight to the backlog;
-                                              --status validate files it for the requester's CP0 (the PO's way)
+                                              --status validate files it for the requester's CP0 (the PO's way);
+                                              --key ORB-412: already an issue in the team's tracker — linked, not created there
   cohorte ticket move <id> <status>           validate→backlog|rejected is CP0; anything else moves the card
   cohorte ticket pull [--epic KEY]            the team's tracker into the local store (an epic and its tickets)
   cohorte ticket push <id>                    one ticket to the team's tracker (its key is kept)
@@ -522,11 +523,17 @@ async function run(argv, globalDir) {
       let need = o.need || '';
       if (o['body-file']) need = fs.readFileSync(o['body-file'] === '-' ? 0 : path.resolve(o['body-file']), 'utf8');
       if (o.status && !['validate', 'backlog'].includes(o.status)) throw new UsageError('a new ticket goes to validate (CP0) or backlog');
+      if (o.key !== undefined) { // an issue that already exists in the team's tracker: one local ticket per key
+        if (!/^[A-Z][A-Z0-9_]{0,19}-\d+$/.test(o.key)) throw new UsageError(`--key must be an issue key, like COH-12 (got "${o.key}")`);
+        const same = tr.list().find((x) => x.key === o.key);
+        if (same) throw new Error(`${o.key} is already the ticket ${same.id}`);
+      }
       if (o.status !== 'validate') await confirm(`File "${o.title}" straight to the backlog, with no CP0`);
-      const t = flow.createTicket(p.id, { title: o.title, type: o.type, need, value: o.value, criteria: o.criteria, outOfScope: o['out-of-scope'], dependsOn: o['depends-on'],
+      let t = flow.createTicket(p.id, { title: o.title, type: o.type, need, value: o.value, criteria: o.criteria, outOfScope: o['out-of-scope'], dependsOn: o['depends-on'],
         priority: o.priority, size: o.size, parent: o.parent, requester: o.requester, status: o.status });
       const pv = flow.provider(p.id);
-      if (pv.capabilities.remote) { const { key } = await pv.push(t); if (key) Object.assign(t, tr.update(t.id, { key })); }
+      if (o.key !== undefined) t = tr.update(t.id, { key: o.key });
+      else if (pv.capabilities.remote) { const { key } = await pv.push(t); if (key) t = tr.update(t.id, { key }); }
       out.result('ticket', { ticket: t }, `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (${t.status})\n  next: ${t.status === 'validate' ? `the requester validates it (cohorte ticket move ${t.id} backlog)` : `cohorte take ${t.id}`}`);
       return finish(EXIT.ok);
     }

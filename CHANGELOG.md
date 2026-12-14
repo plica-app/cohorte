@@ -7,6 +7,11 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.1.0 — 2026-12-14
+
+- **`cohorte ticket create --key ORB-412`** links the new ticket to an issue that already exists in the team's tracker,
+  instead of creating a second one. A key already linked to a ticket is refused.
+
 ## 1.0.1 — 2026-12-14
 
 - **Jira pulls and pushes cost about four times less** (measured: $0.22 → $0.06 for a small pull). The session loads
