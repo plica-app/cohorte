@@ -107,7 +107,7 @@ cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]
 cohorte version
 
 cohorte ticket list|show <id>|create --title T …|move <id> <status>|pull [--epic KEY]|push <id>
-cohorte run <epic|ticket…> [--parallel N]          the orchestrator; --status | --pause | --cancel | --resume
+cohorte run <epic|ticket…> [--parallel N] [--detach]the orchestrator; --status | --pause | --cancel | --resume
 cohorte take <ticket> [--no-lead]                  worktree + feature record, the lead frames it → CP1
 cohorte lead <ticket> --note TEXT                  reply to the lead
 cohorte checkpoint <ticket> <action> [--note TEXT] CP1/CP2/CP3: approve | correct | continue | reframe | abandon

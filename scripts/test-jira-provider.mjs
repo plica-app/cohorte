@@ -55,6 +55,7 @@ try {
     const again = cli(["ticket", "pull", "--epic", "COH-3", "--json"]);
     check("the Atlassian server declared → the session loads that server only", tasks().at(-1)?.settings === '{"allowedMcpServers":[{"serverName":"atlassian"}]}', JSON.stringify(tasks().at(-1)));
     const ls = cli(["ticket", "list", "--json"]);
+    check("ticket list names the Jira project", ls.json?.jira?.project === "COH", JSON.stringify(ls.json?.jira));
     check("pulling again updates by key — no duplicate", again.code === 0 && ls.json?.tickets.length === 3, JSON.stringify(ls.json?.tickets.map((x) => x.id)));
   }
 
@@ -85,6 +86,16 @@ try {
     check("not an issue key → a usage error, writes nothing", bad.code === 1 && bad.json?.error?.kind === "usage" && notes().length === count, bad.out);
     const p = cli(["ticket", "push", "print-the-day-sheet", "--json"]);
     check("a later push UPDATES that issue", p.code === 0 && /UPDATE the issue ORB-412/.test(tasks().at(-1)?.task || ""), tasks().at(-1)?.task);
+  }
+
+  console.log("a drive mirrors its ticket");
+  {
+    const before = tasks().length;
+    const sent = () => tasks().slice(before).filter((t) => /: push/.test(t.task));
+    const k = cli(["take", "send-invoices-by-email", "--json"]);
+    check("take → CP1; the issue moves once, to building (in progress)", k.code === 2 && sent().length === 1 && /UPDATE the issue COH-4/.test(sent()[0].task) && /"status": "building"/.test(sent()[0].task), `${k.code} ${k.err} ${JSON.stringify(sent())}`);
+    const a = cli(["checkpoint", "send-invoices-by-email", "approve", "--note", "go", "--json"]);
+    check("the autopilot goes on (framing → building → a checkpoint): no other session", [2, 3].includes(a.code) && sent().length === 1, `${a.code} ${sent().length} ${a.err.slice(-300)}`);
   }
 
   console.log("not connected");

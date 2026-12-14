@@ -4,7 +4,7 @@
 //   an epic with two independent tickets and one that depends on the first → the dependency order, the two
 //   independent ones started together (each taken, framed by the lead, at CP1), the dependent one waiting; no
 //   terminal ⇒ nothing asked, exit 2 · `run --status --json` and `watch --once --json` show the run · --pause on
-//   tickets not in the autopilot applies nothing · a dependency loop is refused, named · the remote-tracker hook.
+//   tickets not in the autopilot applies nothing · a dependency loop is refused, named · --detach stays until the end · the tracker mirror.
 //
 //   node scripts/test-cli-run.mjs        (needs engine/dist: npm run build:engine)
 
@@ -20,7 +20,8 @@ const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const registry = require(join(root, "lib/registry.js"));
 const { createEngine } = require(join(root, "engine/dist/src/engine.js"));
-const { pushTrackerStatus } = require(join(root, "bin/flow-run.js"));
+const mirror = require(join(root, "bin/tracker-mirror.js"));
+const history = require(join(root, "engine/dist/src/proc.js"));
 
 if (process.platform === "win32") { console.log("cli run: skipped on Windows (shebang stand-ins)"); process.exit(0); }
 
@@ -30,7 +31,8 @@ const check = (name, cond, detail = "") => {
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
-const { globalDir, proj, home } = standIns("cohorte-clirun-");
+const { globalDir, proj, home, ghState } = standIns("cohorte-clirun-");
+process.env.CLAUDE_CONFIG_DIR = globalDir; // the host drives a ticket in this process
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
 const cli = (args) => {
@@ -65,7 +67,7 @@ try {
     check("the two independent tickets were started together (same tick)", row(a.id)?.startedTick != null && row(a.id).startedTick === row(b.id)?.startedTick, JSON.stringify([row(a.id)?.startedTick, row(b.id)?.startedTick]));
     check("each was taken and framed by the lead: CP1 waits for the developer", [a.id, b.id].every((id) => row(id)?.phase === "cp1" && row(id).state === "you"), JSON.stringify([row(a.id), row(b.id)].map((x) => x && [x.phase, x.state])));
     check("each in a worktree of its own", [a.id, b.id].every((id) => row(id)?.worktree && existsSync(row(id).worktree)) && row(a.id).worktree !== row(b.id).worktree);
-    check("the dependent was not started: it waits for its dependency to ship", row(c.id)?.state === "waiting" && row(c.id).waitingOn.includes(a.id) && !eng.flow.features.get(pid, c.id), JSON.stringify(row(c.id)));
+    check("the dependent was not started: it waits for its dependency to be merged", row(c.id)?.state === "waiting" && row(c.id).waitingOn.includes(a.id) && !eng.flow.features.get(pid, c.id), JSON.stringify(row(c.id)));
     check("what waits on the developer is grouped: both CP1 plans", run?.waiting.filter((w) => w.kind === "cp1").map((w) => w.ticket).sort().join() === [a.id, b.id].sort().join(), JSON.stringify(run?.waiting));
     check("the tracker moved each started ticket to framing", [a.id, b.id].every((id) => eng.flow.tracker(eng.flow.project(pid)).get(id).status === "framing"));
     check("the run has no remote tracker here (the hook is idle)", run?.tracker.remote === false);
@@ -85,14 +87,17 @@ try {
     check("--pause applies to the run's tickets: none is in the autopilot, nothing applied", p.code === 0 && p.json?.action === "pause" && p.json.applied.length === 0, `${p.code} ${p.err}`);
     const again = cli(["run", epic.id, "--json"]);
     check("run again (resumable): nothing restarted, the dependent still waits", again.code === 2 && again.json?.run.tickets.find((t) => t.id === c.id)?.state === "waiting", `${again.code} ${again.err.slice(-300)}`);
-    // the dependency ships (its PR is open): the dependent may start — within the parallelism
     const tr = eng.flow.tracker(eng.flow.project(pid));
+    const at = (r) => r.json?.run.tickets.find((t) => t.id === c.id);
     tr.update(a.id, { status: "pr" });
-    const capped = cli(["run", epic.id, "--json"]);
-    check("A shipped, but two tickets already in flight (--parallel 2): the dependent is ready, not started", capped.json?.run.tickets.find((t) => t.id === c.id)?.state === "ready" && !eng.flow.features.get(pid, c.id), JSON.stringify(capped.json?.run.tickets.find((t) => t.id === c.id)));
-    const wider = cli(["run", epic.id, "--parallel", "3", "--json"]);
-    const rc = wider.json?.run.tickets.find((t) => t.id === c.id);
-    check("--parallel 3: the dependent starts once what it depends on has shipped", wider.code === 2 && rc?.phase === "cp1" && rc.waitingOn.length === 0, `${wider.code} ${JSON.stringify(rc)}`);
+    const open = at(cli(["run", epic.id, "--parallel", "3", "--json"]));
+    check("A's PR is open, not merged: the dependent still waits (its branch would not have A's code)", open?.state === "waiting" && open.waitingOn.includes(a.id) && !eng.flow.features.get(pid, c.id), JSON.stringify(open));
+    tr.update(a.id, { status: "done" });
+    const capped = at(cli(["run", epic.id, "--parallel", "1", "--json"]));
+    check("A merged, but B is in flight (--parallel 1): the dependent is ready, not started", capped?.state === "ready" && !eng.flow.features.get(pid, c.id), JSON.stringify(capped));
+    const wider = cli(["run", epic.id, "--parallel", "2", "--json"]);
+    const rc = at(wider);
+    check("--parallel 2: the dependent starts once what it depends on is merged", wider.code === 2 && rc?.phase === "cp1" && rc.waitingOn.length === 0, `${wider.code} ${JSON.stringify(rc)}`);
     check("the run is unknown when it never ran", cli(["run", "nothing-here", "--status"]).code === 1);
   }
 
@@ -151,18 +156,67 @@ try {
     check("--parallel must be a whole number", cli(["run", epic.id, "--parallel", "0"]).code === 1);
   }
 
-  console.log("the remote tracker hook (COH-24)");
+  console.log("run --detach");
   {
-    const pushed = [];
-    const flow = { provider: () => ({ capabilities: { remote: true }, push: async (t) => { pushed.push([t.id, t.status]); return { key: "K-1" }; } }) };
-    const r = await pushTrackerStatus(flow, { id: "p" }, { id: "t1", status: "building" });
-    check("a remote provider is pushed the ticket with its new status", r.remote === true && !r.error && pushed[0]?.join() === "t1,building", JSON.stringify(r));
-    const local = { provider: () => ({ capabilities: { remote: false }, push: async () => { throw new Error("never"); } }) };
-    check("a markdown provider (not remote): nothing pushed", (await pushTrackerStatus(local, { id: "p" }, { id: "t1", status: "pr" })).remote === false);
-    const failing = { provider: () => ({ capabilities: { remote: true }, push: async () => { throw new Error("down"); } }) };
-    const f = await pushTrackerStatus(failing, { id: "p" }, { id: "t1", status: "pr" });
-    check("a failing remote never throws: recorded", f.remote === true && f.error === "down");
-    check("no provider: nothing pushed", (await pushTrackerStatus({}, { id: "p" }, { id: "t1", status: "pr" })).remote === false);
+    const wait = async (f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    env.COHORTE_MERGE_POLL_MS = "1000";
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const ep = make({ title: "Detached epic", type: "epic", need: "Runs on its own" });
+    const x = make({ title: "Detached one", type: "tech", parent: ep.id });
+    const y = make({ title: "Detached two", type: "tech", parent: ep.id, dependsOn: [x.id] });
+    const z = make({ title: "Detached three", type: "tech", parent: ep.id, dependsOn: [y.id] });
+    const status = () => cli(["run", ep.id, "--status", "--json"]).json?.run;
+    const d = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    check("returns at once, with the pid and the log", d.code === 0 && d.json?.detached?.pid > 0 && existsSync(d.json.detached.log) && d.json.run.running === true, `${d.code} ${d.err}`);
+    const [first, second] = [x, y];
+    await wait(() => eng.flow.features.get(pid, x.id)?.phase === "cp1");
+    await new Promise((r) => setTimeout(r, 3000));
+    check("a ticket waits at CP1: the run stays, where it would have exited", status()?.running === true && status().state === "waiting");
+    check("a second one is refused: the run is already driven", cli(["run", ep.id, "--detach"]).code === 1);
+    tr.update(first.id, { status: "done" });
+    check("it is done: the next ticket starts, with nobody running anything again", await wait(() => eng.flow.features.get(pid, second.id)?.phase === "cp1"));
+    // the second ticket, led to its PR by a host on the same files — then merged on the forge
+    const phase = () => eng.flow.features.get(pid, second.id);
+    const free = () => wait(() => !phase().driver && !eng.flow.drivenElsewhere(phase()) && !eng.flow.active(pid, second.id));
+    await free();
+    eng.flow.checkpoint(pid, second.id, { action: "approve" });
+    check("the host leads it to CP3", await wait(() => {
+      const f = phase();
+      for (const r of eng.runs.forProject(pid)) if (r.meta.featureId === second.id && r.status === "running") for (const q of [...r.pending.values()]) {
+        if (q.kind === "question" && !q.deciding) eng.runs.respond(r, q.requestId, "allow", Object.fromEntries(q.questions.map((v) => [v.question, v.options[0].label])));
+      }
+      if (f.phase === "cp2" && !eng.flow.active(pid, second.id)) eng.flow.checkpoint(pid, second.id, { action: "continue" });
+      return f.phase === "cp3";
+    }, 60000), JSON.stringify([phase().phase, phase().checkpoint]));
+    await free();
+    eng.flow.checkpoint(pid, second.id, { action: "approve" });
+    check("…and to its PR", await wait(() => phase().phase === "pr"), phase().phase);
+    await free();
+    check("PR open: what depends on it has not started", !eng.flow.features.get(pid, z.id));
+    writeFileSync(ghState, JSON.stringify({ state: "MERGED" }));
+    check("its PR merged on the forge: the ticket is closed, done", await wait(() => tr.get(second.id).status === "done"), JSON.stringify([tr.get(second.id)?.status, eng.flow.features.get(pid, second.id)?.phase]));
+    check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));
+    cli(["run", ep.id, "--cancel", "--json"]);
+    check("--cancel ends the detached run", await wait(() => status()?.running === false));
+    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
+  }
+
+  console.log("the tracker mirror");
+  {
+    const pushes = []; let fail = false; let t = { id: "t1", status: "framing", key: null };
+    const provider = { capabilities: { remote: true }, push: async (v) => { if (fail) throw new Error("down"); pushes.push([v.id, v.status, v.key]); return { key: "K-1" }; } };
+    const fake = (pv) => ({ dataDir: join(home, "mirror"), flow: { provider: () => pv, project: () => ({}), tracker: () => ({ get: () => ({ ...t }), update: (_i, patch) => Object.assign(t, patch) }) } });
+    const go = (pv = provider) => mirror.sync(fake(pv), { id: "p" }, "t1", history);
+    check("a change is pushed, as a status the tracker has; the key it gave is kept", (await go()).pushed === "building" && t.key === "K-1", JSON.stringify(pushes));
+    t.status = "building"; await go(); t.status = "checkpoint"; await go();
+    check("framing → building → checkpoint: in progress all along, one push", pushes.length === 1, JSON.stringify(pushes));
+    t.status = "pr"; const two = await Promise.all([go(), go()]);
+    check("two at once: one push", pushes.length === 2 && pushes[1].join() === "t1,pr,K-1" && two.filter((r) => r.pushed).length === 1, JSON.stringify(pushes));
+    fail = true; t.status = "done";
+    check("a failure never throws: it is reported", (await go()).error === "down");
+    fail = false;
+    check("…and not tried again at every tick", (await go()).error === "down" && pushes.length === 2);
+    check("a markdown provider: nothing pushed", (await go({ capabilities: { remote: false }, push: async () => { throw new Error("never"); } })).remote === false);
   }
 } finally {
   // the drives are background processes: give them nothing to outlive (they end at CP1 by themselves)

@@ -16,6 +16,27 @@
     "provider": {
       "type": "string"
     },
+    "jira": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "site": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "site"
+      ]
+    },
     "tickets": {
       "type": "array",
       "items": {
