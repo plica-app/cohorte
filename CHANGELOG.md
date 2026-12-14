@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.1.1 — 2026-12-14
+
+- **`cohorte run --pause` holds on a live run.** The orchestrator overwrote the pause and went on starting tickets.
+  `--cancel` now stops new tickets too, until `--resume`. `cohorte.run/1` gains `run.paused`.
+- **A lead killed mid-turn is seen as lost**, instead of "the lead waits for your reply". `cohorte autopilot <id>`
+  recovers it: reply to the lead to go on, or take the ticket again if the lead had not started.
+
 ## 1.1.0 — 2026-12-14
 
 - **`cohorte ticket create --key ORB-412`** links the new ticket to an issue that already exists in the team's tracker,

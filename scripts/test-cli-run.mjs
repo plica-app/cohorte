@@ -8,8 +8,8 @@
 //
 //   node scripts/test-cli-run.mjs        (needs engine/dist: npm run build:engine)
 
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,7 @@ const check = (name, cond, detail = "") => {
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
-const { globalDir, proj } = standIns("cohorte-clirun-");
+const { globalDir, proj, home } = standIns("cohorte-clirun-");
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
 const cli = (args) => {
@@ -94,6 +94,50 @@ try {
     const rc = wider.json?.run.tickets.find((t) => t.id === c.id);
     check("--parallel 3: the dependent starts once what it depends on has shipped", wider.code === 2 && rc?.phase === "cp1" && rc.waitingOn.length === 0, `${wider.code} ${JSON.stringify(rc)}`);
     check("the run is unknown when it never ran", cli(["run", "nothing-here", "--status"]).code === 1);
+  }
+
+  console.log("--pause and --resume on a live run; a lead killed mid-turn");
+  {
+    const wait = async (f, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    const hang = join(home, "hang-plan");
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const one = make({ title: "Live one", type: "tech" });
+    const two = make({ title: "Live two", type: "tech", dependsOn: [one.id] });
+    const ids = [one.id, two.id];
+    const status = () => cli(["run", ...ids, "--status", "--json"]).json?.run;
+    const row = (id) => status()?.tickets.find((t) => t.id === id);
+    const driver = (id) => eng.flow.features.get(pid, id)?.driver?.pid;
+    writeFileSync(hang, "");
+    const live = spawn(process.execPath, [cliPath, "run", ...ids, "--parallel", "1", "--project", proj], { env, stdio: "ignore" });
+    const ended = new Promise((r) => live.on("exit", r));
+    check("the run is live, its first lead at work", await wait(() => status()?.running && row(one.id)?.phase === "framing" && driver(one.id)));
+    const p = cli(["run", ...ids, "--pause", "--json"]);
+    check("--pause: the run is paused", p.json?.run.paused === true, p.err);
+    await new Promise((r) => setTimeout(r, 2000));
+    check("…and still is after the orchestrator's next ticks", status()?.running === true && status().paused === true);
+    tr.update(one.id, { status: "done" }); // its dependency and its place are free: only the pause holds the second one
+    await new Promise((r) => setTimeout(r, 2000));
+    check("paused: a ticket that became ready is not started", !eng.flow.features.get(pid, two.id) && row(two.id)?.state === "ready", JSON.stringify(row(two.id)));
+    // resumed while the orchestrator is alive or after it rested: either way the ticket starts
+    cli(["run", ...ids, "--resume", "--json"]);
+    check("--resume lifts the pause", status()?.paused === false);
+    if (!status()?.running) { await ended; spawn(process.execPath, [cliPath, "run", ...ids, "--parallel", "1", "--project", proj], { env, stdio: "ignore" }); }
+    check("…and the ready ticket starts", await wait(() => eng.flow.features.get(pid, two.id)?.phase === "framing" && driver(two.id)));
+
+    await wait(() => eng.flow.features.get(pid, two.id)?.leadRunId);
+    await new Promise((r) => setTimeout(r, 1500)); // the lead's session is on record
+    const before = cli(["autopilot", two.id, "--status", "--json"]).json?.rest;
+    check("a lead at work is not lost", before?.waiting !== "lost", JSON.stringify(before));
+    process.kill(driver(two.id), "SIGKILL");
+    const rest = await wait(() => { const r = cli(["autopilot", two.id, "--status", "--json"]).json?.rest; return r?.waiting === "lost" ? r : null; });
+    check("the process running the lead is killed: rest.waiting lost, not \"the lead waits for your reply\"", !!rest);
+    rmSync(hang);
+    const rec = cli(["autopilot", two.id, "--json"]);
+    check("cohorte autopilot recovers it: the lead can be answered, and the reason says it died", rec.json?.rest?.waiting === "lead" && /died/.test(rec.json.rest.reason), JSON.stringify(rec.json?.rest) + rec.err);
+    const re = cli(["lead", two.id, "--note", "go on", "--json"]);
+    check("a reply goes on in the same conversation", re.code === 2 && !/died/.test(re.json?.rest?.reason || ""), `${re.code} ${JSON.stringify(re.json?.rest)} ${re.err}`);
+    const d1 = driver(one.id); if (d1) try { process.kill(d1, "SIGKILL"); } catch { /* gone */ }
+    live.kill("SIGKILL");
   }
 
   console.log("a dependency loop is refused");

@@ -139,6 +139,7 @@ rl.on("line", (line) => {
     return done("proposed");
   }
   if (cmd === "cohorte-plan") {
+    if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) return; // a lead still at work (a suite kills it)
     spec(id, "draft");
     text("Here is the plan.\\n\`\`\`cohorte-plan\\n" + JSON.stringify({ summary: "An export endpoint and a button.", criteria: [{ id: "C1", text: "export works" }], contract: "GET /export.csv", surfaces: [{ key: "api", tasks: ["endpoint"] }], risks: [], assumptions: ["UTF-8"], questions: [], size: "M" }) + "\\n\`\`\`");
     return done("planned", 0.2);

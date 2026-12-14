@@ -142,7 +142,7 @@ const SCHEMAS = {
     title: "cohorte run <epic|ticket…> --json (and --status, --pause|--cancel|--resume) — the orchestrator's plan and progress",
     ...obj({ schema: tag("run"),
       run: obj({ key: str, project: obj({ id: str, root: str }), epic: nullable(obj({ id: str, title: str })), order: arr(str),
-        parallel: { type: "integer", minimum: 1 }, startedAt: str, updatedAt: str, pid: { type: ["integer", "null"] }, running: bool,
+        parallel: { type: "integer", minimum: 1 }, startedAt: str, updatedAt: str, pid: { type: ["integer", "null"] }, running: bool, paused: bool,
         state: { enum: RUN_STATE }, counts: { type: "object" },
         tickets: arr(obj({ id: str, title: str, dependsOn: arr(str), state: { enum: RUN_TICKET_STATE }, status: { enum: [...TICKET_STATUS, null] },
           phase: { enum: [...PHASES, null] }, checkpoint: nullable(obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, answerAt: { enum: ["terminal"] } }, ["kind", "reason"])),

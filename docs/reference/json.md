@@ -137,7 +137,7 @@ The schema files are the reference; in short:
   | `permission`, `what`, `questions`), `drive` (a detached drive: `pid`, `log`, `running`, `tail[]`) or null, `rest`.
 - **`cohorte.run/1`** — `run`: `key` (the epic id, or the ticket ids), `project`, `epic` or null, `order[]` (the
   dependency order), `parallel`, `state` (`running` | `waiting` — only the developer can move it | `done` |
-  `stopped`), `running` and `pid` (a live orchestrator), `tickets[]` (`id`, `title`, `dependsOn`, `state`:
+  `stopped`), `running` and `pid` (a live orchestrator), `paused` (no other ticket starts until `--resume`), `tickets[]` (`id`, `title`, `dependsOn`, `state`:
   `waiting` for a dependency to ship · `ready` · `running` · `you` (rests on the developer) · `shipped` · `done` ·
   `abandoned` · `failed`; `status` (the tracker's), `phase`, `checkpoint`, `pr`, `worktree`, `drive`, `waitingOn[]`,
   `startedAt`, `startedTick`, `error`), `waiting[]` (`kind`: `cp1` `cp2` `cp3` `lead` `question` `merge` `lost`,

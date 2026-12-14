@@ -256,7 +256,7 @@ export class Runs {
     let v: any;
     try { v = JSON.parse(line); } catch { this.#push(run, { kind: 'stderr', text: clip(line, 500) }); return; }
     if (run.closeTimer) clearTimeout(run.closeTimer);
-    if (v.session_id && !run.sessionId) { run.sessionId = v.session_id; try { this.hooks.onSession?.(run); } catch { /* optional */ } }
+    if (v.session_id && !run.sessionId) { run.sessionId = v.session_id; this.store?.schedule(run, true); /* at once: what resumes it if this process dies */ try { this.hooks.onSession?.(run); } catch { /* optional */ } }
     // Set on a subagent's messages (the lead's Agent call id); null on the lead's own.
     const sub = typeof v.parent_tool_use_id === 'string' && v.parent_tool_use_id ? { sub: true as const } : {};
 
