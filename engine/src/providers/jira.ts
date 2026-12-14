@@ -1,13 +1,15 @@
 // The Jira provider — the local store mirrored to Jira through the developer's own Atlassian MCP server.
 //
 // Cohorte holds no credential and calls no Jira API: each pull or push is ONE `claude -p` session (the binary is
-// COHORTE_CLAUDE_BIN, like the decider's) that loads the developer's MCP servers — no --strict-mcp-config here, the
-// Atlassian server IS the point — and reads or writes Jira with it. What it is to do is the installed agent sheet
+// COHORTE_CLAUDE_BIN, like the decider's) that loads the developer's Atlassian MCP server (only that one when
+// their config declares it; no --strict-mcp-config, which would need its definition) — and reads or writes Jira with
+// it. What it is to do is the installed agent sheet
 // `cohorte-tracker-jira` (core/agents/, appended to its system prompt); what it did comes back in a fenced block the
 // engine parses (shared/blocks.ts): ```cohorte-tickets```, ```cohorte-ticket-key``` or ```cohorte-tracker-error```.
 // No block, an error block, a timeout: a FlowError — a mirror never silently succeeds.
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import type { Ticket } from '../../shared/api';
@@ -25,12 +27,16 @@ const IN_FLIGHT = ['framing', 'building', 'checkpoint', 'pr'];
 export interface JiraConfig { project?: string; site?: string; mcp?: string[]; model?: string }
 export interface AgentReply { text: string }
 /** Runs one tracker session: the task in, its final text out. Injected by the tests; spawns `claude -p` by default. */
-export type TrackerRunner = (task: string, system: string, opts: { cwd: string; allowed: string[]; model: string; timeoutMs: number }) => Promise<AgentReply>;
+export type TrackerRunner = (task: string, system: string, opts: { cwd: string; allowed: string[]; only: string[]; model: string; timeoutMs: number }) => Promise<AgentReply>;
 
-export const claudeRunner: TrackerRunner = (task, system, { cwd, allowed, model, timeoutMs }) => new Promise((resolve, reject) => {
+export const claudeRunner: TrackerRunner = (task, system, { cwd, allowed, only, model, timeoutMs }) => new Promise((resolve, reject) => {
   const bin = process.env.COHORTE_CLAUDE_BIN || 'claude';
   const args = ['-p', '--output-format', 'json', '--model', model, '--no-session-persistence', '--append-system-prompt', system,
-    '--allowedTools', allowed.join(' ')];
+    '--allowedTools', allowed.join(' '),
+    // Only what this session needs: the developer's other MCP servers, the skills and the built-in tools are some 40k
+    // tokens on every call. ToolSearch stays — without it every tool of the server is loaded in full, which costs far more.
+    '--disable-slash-commands', '--tools', 'ToolSearch',
+    ...(only.length ? ['--settings', JSON.stringify({ allowedMcpServers: only.map((serverName) => ({ serverName })) })] : [])];
   let out = ''; let err = ''; let timedOut = false;
   let child;
   try { child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COHORTE_TRACKER: 'jira' } }); }
@@ -50,6 +56,18 @@ export const claudeRunner: TrackerRunner = (task, system, { cwd, allowed, model,
   child.stdin.on('error', () => { /* closed early */ });
   child.stdin.end(task);
 });
+
+/**
+ * Which of `names` the developer's Claude Code config declares, user-wide or for this folder — names only, nothing else
+ * of the file is kept. The session is limited to these. Empty (a claude.ai connector, a plugin's server) ⇒ no limit: an
+ * allowlist, whatever it names, blocks every claude.ai connector.
+ */
+export function declaredServers(globalDir: string, cwd: string, names: string[]): string[] {
+  const read = (f: string): any => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+  const cfg = read(process.env.CLAUDE_CONFIG_DIR ? path.join(globalDir, '.claude.json') : path.join(os.homedir(), '.claude.json'));
+  const known = new Set([cfg, cfg?.projects?.[cwd], read(path.join(cwd, '.mcp.json'))].flatMap((c) => Object.keys(c?.mcpServers || {})));
+  return names.filter((n) => known.has(n));
+}
 
 /** The agent sheet's body (frontmatter dropped), from the machine-wide install. */
 export function agentSheet(globalDir: string): string {
@@ -87,9 +105,11 @@ export class JiraProvider implements TicketProvider {
   }
 
   private async ask(task: string): Promise<string> {
-    const allowed = (this.cfg.mcp?.length ? this.cfg.mcp : MCP_SERVERS).map((s) => `mcp__${s}`);
+    const names = this.cfg.mcp?.length ? this.cfg.mcp : MCP_SERVERS;
+    const allowed = names.map((s) => `mcp__${s}`);
+    const only = declaredServers(this.o.globalDir, this.o.cwd, names);
     const timeoutMs = this.o.timeoutMs ?? (Number(process.env.COHORTE_TRACKER_TIMEOUT_MS) || 300000);
-    const { text } = await (this.o.run || claudeRunner)(task, agentSheet(this.o.globalDir), { cwd: this.o.cwd, allowed, model: this.cfg.model || 'sonnet', timeoutMs });
+    const { text } = await (this.o.run || claudeRunner)(task, agentSheet(this.o.globalDir), { cwd: this.o.cwd, allowed, only, model: this.cfg.model || 'sonnet', timeoutMs });
     const failure = trackerFailureOf(text);
     if (failure) {
       throw new FlowError(failure.error === 'not-connected'
