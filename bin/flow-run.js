@@ -41,6 +41,12 @@ function keyOf(ids, epic) {
   const k = [...ids].sort().join('+');
   return k.length <= 100 ? k : `tickets-${crypto.createHash('sha1').update(k).digest('hex').slice(0, 12)}`;
 }
+/**
+ * A pause is a marker beside the run file, written by `--pause` / `--cancel` and removed by `--resume` (or a new
+ * `cohorte run`): the live orchestrator rewrites the run file from memory, so a pause written there would be lost.
+ */
+const pauseOf = (file) => `${file}.paused`;
+const isPaused = (file) => fs.existsSync(pauseOf(file));
 /** The run most recently written in this project (for `--status` with no ids). */
 function latest(eng, p) {
   const dir = dirOf(eng, p);
@@ -161,7 +167,7 @@ function summary(plan, rows, waits) {
   const counts = {};
   for (const r of rows) counts[r.state] = (counts[r.state] || 0) + 1;
   return { key: plan.key, project: plan.project, epic: plan.epic, order: plan.order, parallel: plan.parallel, startedAt: plan.startedAt, updatedAt: plan.updatedAt,
-    pid: plan.pid ?? null, running: plan.running === true, state: plan.state, counts, tickets: rows, waiting: waits.map(publicWait), events: plan.events.slice(-30),
+    pid: plan.pid ?? null, running: plan.running === true, paused: plan.paused === true, state: plan.state, counts, tickets: rows, waiting: waits.map(publicWait), events: plan.events.slice(-30),
     tracker: plan.tracker };
 }
 
@@ -195,6 +201,7 @@ async function runVerb(h) {
     if (!plan) throw new Error(pos.length ? `no run of ${pos.join(' ')} in ${p.root} — start it with: cohorte run ${pos.join(' ')}` : `no run in ${p.root} yet — cohorte run <epic|ticket…>`);
     plan.running = !!plan.pid && history.alive(plan.pid, plan.pidStart);
     if (!plan.running && plan.state === 'running') plan.state = 'stopped';
+    plan.paused = isPaused(file);
     if (o.status === true) {
       const { rows, waits } = survey(h, plan);
       const s = summary(plan, rows, waits);
@@ -204,6 +211,9 @@ async function runVerb(h) {
     // --pause | --cancel | --resume: every ticket of the run
     const action = o.pause ? 'pause' : o.cancel ? 'cancel' : 'resume';
     if ([o.pause, o.cancel, o.resume].filter(Boolean).length > 1) throw new h.UsageError('one of --pause, --cancel, --resume');
+    // first, so that nothing starts while the tickets are gone through
+    if (action === 'resume') fs.rmSync(pauseOf(file), { force: true }); else fs.writeFileSync(pauseOf(file), `${new Date().toISOString()}\n`);
+    plan.paused = action !== 'resume';
     const applied = [];
     for (const id of plan.order) {
       const f = flow.features.get(p.id, id);
@@ -218,10 +228,8 @@ async function runVerb(h) {
         applied.push({ ticket: id, state: code === 0 ? 'resumed' : `exit ${code}` });
       }
     }
-    if (!plan.paused && action === 'pause') plan.paused = true;
-    if (action === 'resume') plan.paused = false;
     plan.events.push({ at: new Date().toISOString(), ticket: null, what: `${action}: ${applied.map((a) => `${a.ticket} ${a.state}`).join(', ') || 'nothing to apply'}` });
-    writeJson(file, plan);
+    if (!plan.running) writeJson(file, plan); // a live orchestrator owns the file, and logs the change itself
     const { rows, waits } = survey(h, plan);
     out.result('run', { action, applied, run: summary(plan, rows, waits) },
       `${action}: ${applied.length ? applied.map((a) => `${a.ticket} ${a.state}`).join(' · ') : 'no ticket of the run is in the autopilot'}`);
@@ -247,6 +255,12 @@ async function runVerb(h) {
     events: prev?.events || [], tracker: prev?.tracker || { remote: false, pushed: {} },
   };
   const event = (ticket, what) => { plan.events.push({ at: now(), ticket, what }); if (plan.events.length > 200) plan.events.splice(0, plan.events.length - 200); out.line(`${ticket ? `${ticket}: ` : ''}${what}`); };
+  fs.rmSync(pauseOf(file), { force: true }); // running it again is a resume
+  const readPause = () => {
+    const v = isPaused(file);
+    if (v !== plan.paused) { plan.paused = v; event(null, v ? 'paused — no other ticket starts' : 'resumed'); }
+    return v;
+  };
   event(null, `${prev ? 'resumed' : 'started'} — ${plan.order.length} ticket(s), in this order: ${plan.order.join(', ')} · parallel ${parallel}`);
   const save = (rows) => {
     plan.updatedAt = now();
@@ -287,9 +301,9 @@ async function runVerb(h) {
       let { rows, waits } = survey(h, plan);
       // start what may start, in the dependency order, within the parallelism
       const inFlight = rows.filter((r) => ['running', 'you'].includes(r.state)).length;
-      let room = plan.paused ? 0 : parallel - inFlight;
+      let room = readPause() ? 0 : parallel - inFlight;
       for (const r of rows) {
-        if (room <= 0 || stop) break;
+        if (room <= 0 || stop || readPause()) break;
         if (r.state !== 'ready') continue;
         room--;
         r.startedAt = now(); r.startedTick = plan.tick;

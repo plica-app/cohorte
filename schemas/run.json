@@ -71,6 +71,9 @@
         "running": {
           "type": "boolean"
         },
+        "paused": {
+          "type": "boolean"
+        },
         "state": {
           "enum": [
             "running",

@@ -197,7 +197,7 @@ export class Flow {
    */
   lostDriver(f: Feature): { pid: number; by: string } | null {
     const d = f.driver;
-    if (!d || isSelf(d) || !['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase)) return null;
+    if (!d || isSelf(d) || !['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning', 'framing'].includes(f.phase)) return null;
     return alive(d.pid, d.start) ? null : { pid: d.pid, by: d.by };
   }
   drivenElsewhere(f: Pick<Feature, 'projectId' | 'id'>): boolean { const h = this.leases.holder(f.projectId, f.id); return !!h && !isSelf(h); }
@@ -1125,6 +1125,7 @@ export class Flow {
   private recover(): void {
     for (const p of registry.load(this.globalDir)) {
       for (const f of this.features.list(p.id)) {
+        if (['provisioning', 'framing'].includes(f.phase)) { this.recoverLead(p.id, f); continue; }
         if (!['autopilot', 'shipping', 'closing', 'freezing', 'merging'].includes(f.phase)) continue;
         if (f.pending && Date.now() - new Date(f.pending.at).getTime() < 120000) continue; // its detached drive is starting
         if (f.phase === 'merging' && !f.pending) continue; // a merge job's end is the poll's business
@@ -1138,6 +1139,16 @@ export class Flow {
         this.leases.release(p.id, f.id);
       }
     }
+  }
+
+  /** The process died before CP1: the lead's conversation goes on if it has a session, else the ticket is taken again. */
+  private recoverLead(projectId: string, f: Feature): void {
+    if (!this.lostDriver(f) || this.leases.acquire(projectId, f.id, this.by)) return;
+    const r = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    f.driver = null;
+    if (r?.sessionId) this.features.phase(f, 'framing', null, 'the process running the lead died mid-turn — reply to the lead to go on');
+    else this.features.phase(f, 'failed', null, `the process died before the lead could start — cohorte take ${f.id} starts it again`);
+    this.leases.release(projectId, f.id);
   }
 
   // -------------------------------------------------------------------------------------------------------------
