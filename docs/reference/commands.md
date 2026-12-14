@@ -60,7 +60,7 @@ developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only 
 | --- | --- |
 | `cohorte ticket list [--status S]` | the tickets with their feature's phase, and the specs a plain session wrote that the flow does not follow yet |
 | `cohorte ticket show <id>` | a ticket and its feature (phase, checkpoint, stages, driver) |
-| `cohorte ticket create --title T [--body-file F \| --need …] [--type epic\|feature\|bug\|tech] [--criteria C]… [--value] [--out-of-scope X]… [--priority] [--size] [--parent ID] [--depends-on ID]… [--requester] [--status validate]` | to the backlog (a tech ticket), or `--status validate` for the requester's CP0 |
+| `cohorte ticket create --title T [--body-file F \| --need …] [--type epic\|feature\|bug\|tech] [--criteria C]… [--value] [--out-of-scope X]… [--priority] [--size] [--parent ID] [--depends-on ID]… [--requester] [--key KEY] [--status validate]` | to the backlog (a tech ticket), or `--status validate` for the requester's CP0; `--key` links an issue that already exists in the tracker |
 | `cohorte ticket move <id> <status>` | `validate` → `backlog`/`rejected` is CP0; any other move edits the note and the card |
 | `cohorte ticket pull [--epic KEY]` | the team's tracker into the local store (an epic and its tickets; keys kept) — see [Tickets](tickets.md) |
 | `cohorte ticket push <id>` | one ticket to the team's tracker (its key is kept) |
