@@ -473,12 +473,29 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
     ["Bash(git switch:*)", "Bash(date:*)", "Bash(git rev-parse:*)"].every((r) => allow.includes(r)), JSON.stringify(allow));
-  const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)"];
+  const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)",
+    "Bash(shasum:*)", "Bash(sha256sum:*)", "Bash(test:*)", "Bash(stat:*)", "Bash(diff:*)", "Bash(jq:*)", "Bash(command -v:*)"];
   check("sync allows the read-only shell commands (COH-34)", READ_ONLY.every((r) => allow.includes(r)), JSON.stringify(allow));
+  const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh").split("\\").join("/")}:*)`;
+  check("sync allows each core script by its absolute path too, bare and through bash (COH-35)",
+    allow.includes(absScript) && allow.includes(absScript.replace("Bash(", "Bash(bash ")) && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/phase-clock.sh:*)"), JSON.stringify(allow));
   const again = cli(sb, "sync", d);
   const allow2 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
   check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)
     && READ_ONLY.every((r) => allow2.filter((x) => x === r).length === 1), JSON.stringify(allow2));
+
+  // format commands (COH-35): each surface's format_cmd and commands.format, unless a gate pattern covers it
+  write(join(d, "PIPELINE.md"), "# Profile\n\n```yaml pipeline-profile\nname: demo\nvcs:\n  default_branch: main\n"
+    + "gate:\n  ask: [\"npx eslint --fix\"]\n"
+    + "surfaces:\n  - key: api\n    path: apps/api\n    agent: api\n    tools: [Read, Edit]\n    format_cmd: npx prettier --write apps/api\n"
+    + "  - key: web\n    path: apps/web\n    agent: web\n    tools: [Read, Edit]\n    format_cmd: npx eslint --fix apps/web\n"
+    + "commands:\n  format: pnpm format\n```\n");
+  cli(sb, "sync", d);
+  cli(sb, "sync", d);
+  const allow3 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+  check("sync allows format_cmd and commands.format once, never one a gate ask pattern covers (COH-35)",
+    allow3.filter((r) => r === "Bash(npx prettier --write apps/api:*)").length === 1 && allow3.includes("Bash(pnpm format:*)")
+    && !allow3.some((r) => r.includes("eslint")) && allow3.includes("Bash(git status:*)") && new Set(allow3).size === allow3.length, JSON.stringify(allow3));
 
   // ── I. uninstall --project ──
   const u = cli(sb, "uninstall", "--project", d);

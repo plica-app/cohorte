@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.3.1 — 2026-12-15
+
+- **No more permission prompts on format commands or absolute script paths (COH-35).** `cohorte sync` now allows
+  each surface's `format_cmd` and `commands.format` (unless a gate ask/deny pattern covers it), and every pipeline
+  script by its absolute path as well as its `~` form, and the read-only commands the prompts run (`shasum`,
+  `sha256sum`, `test`, `stat`, `diff`, `jq`, `command -v`). Run `cohorte sync` in each project to pick it up.
+
 ## 1.3.0 — 2026-12-15
 
 - **Surface agents write files with Write/Edit, never through Bash (COH-34).** The gate now denies a surface agent's
