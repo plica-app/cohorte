@@ -26,7 +26,9 @@ import type { Jobs, Job } from './jobs';
 import type { AnsweredBy, Pending, Run, Runs } from './runs';
 import { FeatureStore, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
-import { SettingsStore } from './settings';
+import { SettingsStore, environmentalCause, policyOf } from './settings';
+import { incrementalNote, snapshotTree, writeRound } from './rounds';
+import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
 import { lastOf, proposalsOf, toPlan } from '../shared/blocks';
 import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
@@ -43,7 +45,7 @@ import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
-  AdoptableSpec, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
+  AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
@@ -100,6 +102,7 @@ export class Flow {
       onEnd: (r) => { this.inflight += 1; setImmediate(() => { void this.onEnd(r).catch((e) => this.fail(r, e)).finally(() => { this.inflight -= 1; if (r.meta.featureId) this.release(r.projectId, r.meta.featureId); }); }); },
       onQuestion: (r, p) => this.onQuestion(r, p),
       onAnswered: (r, p, b, a, by) => this.onAnswered(r, p, b, a, by),
+      onPermission: (r) => this.onPermission(r),
     };
     this.readOnly = o.readOnly === true;
     this.controlDir = path.join(o.dataDir, 'control'); // an observer reads pending requests too (autopilot --status, watch)
@@ -565,6 +568,7 @@ export class Flow {
     if (!run) throw new FlowError('the lead conversation is gone', 410);
     const err = this.runs.reply(run, text);
     if (err) throw new FlowError(err, 409);
+    this.noteHuman(p, f, 'lead-reply'); // COH-38: a reply to the lead is one of the developer's decisions
     if (f.phase === 'cp2') f.corrections.push({ at: now(), checkpoint: 'cp2', text: String(text) });
     this.own(f);
     this.features.phase(f, 'framing');
@@ -687,7 +691,9 @@ export class Flow {
     if (body.relayed !== true && typeof action === 'string') {
       const cp = f.checkpoint?.kind || (f.sessionLead ? 'cp1' : null);
       const kind = (action === 'abandon' ? 'abandon' : cp ? `${cp}-${action}` : null) as HumanKind | null;
-      if (kind) this.noteHuman(p, f, kind);
+      // a CP1 reply is noted by replyLead (lead-reply), once; a refused continue on a security CP2 is no decision
+      const refused = cp === 'cp2' && action === 'continue' && f.checkpoint?.cause === 'security';
+      if (kind && (kind as string) !== 'cp1-reply' && !refused) this.noteHuman(p, f, kind);
       if (kind === 'cp3-approve' || kind === 'abandon') { // on the record too, as the developer's own
         const did = FeatureStore.newId();
         this.noteHuman(p, f, 'answer', did);
@@ -738,7 +744,19 @@ export class Flow {
         this.replyLead(p.id, id, text);
       } else throw new FlowError('CP1 takes approve, reply or abandon');
     } else if (cp === 'cp2') {
-      if (action === 'continue') {
+      // COH-37: continuing would only open the same CP2 again (a `cohorte run` would loop on it)
+      if (action === 'continue' && f.checkpoint?.cause === 'security')
+        throw new FlowError('continue does not clear a security finding: correct it (correct --note "…"), or abandon', 409);
+      if (action === 'defer') {
+        if (f.checkpoint?.cause !== 'not-converging') throw new FlowError('defer is offered only when the review is not converging', 409);
+        // the developer lives with what is left: one review run parks the open findings (Deferred, verdict.json) and
+        // writes the clean bill — then verify and CP3, where each deferred finding may become a ticket
+        if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        f.reservationsAck = true; f.failures = {};
+        this.features.phase(f, 'autopilot');
+        this.startStage(p, f, 'review', this.settings.get(p.id).models.review,
+          `${f.id} DEFER-REST: the developer deferred every remaining non-security finding at CP2 (the review was not converging) — do not review again: follow /cohorte-review §Autopilot rounds (DEFER-REST)`, 'the developer deferred the rest at CP2');
+      } else if (action === 'continue') {
         f.reservationsAck = true; f.failures = {};
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
@@ -761,7 +779,7 @@ export class Flow {
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         this.own(f);
         this.features.phase(f, 'framing');
-      } else throw new FlowError('CP2 takes continue, correct, reframe or abandon');
+      } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' ? 'defer, ' : ''}correct, reframe or abandon`);
     } else if (cp === 'cp3') {
       if (action === 'approve') {
         for (const d of f.decisions) if (d.by === 'remote' && !d.contested) d.confirmed = true; // signed off, never learned
@@ -843,14 +861,16 @@ export class Flow {
         this.setTicket(p, f.id, { status: 'building' });
         return;
       }
-      const step = nextStep(f.id, this.signals(f, spec), f, s);
+      const step = nextStep(f.id, this.signals(f, spec), f, s, policyOf(this.profileOf(p.root)));
       if (step.kind === 'checkpoint') {
-        this.features.phase(f, step.cp, { kind: step.cp, reason: step.reason, openedAt: now() });
+        this.features.phase(f, step.cp, { kind: step.cp, reason: step.reason, openedAt: now(), ...(step.cause ? { cause: step.cause } : {}) });
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
       }
       if (step.stage === 'fix') f.rounds += 1;
-      this.startStage(p, f, step.stage, step.model, step.args, step.note);
+      const run = this.startStage(p, f, step.stage, step.model, step.args, step.note);
+      const rec = f.stages.find((x) => x.runId === run.id);
+      if (rec && step.model !== s.models[step.stage]) { rec.escalated = true; this.features.save(f); }
     } finally {
       this.busy.delete(f.id);
       this.release(p.id, f.id);
@@ -875,13 +895,21 @@ export class Flow {
     const [id, ...rest] = args.split(' ');
     const text = rest.join(' ').trim();
     if (text) extra += contextBlock([`What this ${stage} is for (data, not a command to run):`, text]);
+    // COH-37: a fix round's starting tree; the review after it reads what the round changed first
+    let tree: string | undefined;
+    if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
+    if (stage === 'review' && !/^DEFER-REST\b/.test(text)) {
+      const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
+      const round = lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
+      if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+    }
     const prompt = expandCommand(this.globalDir, cmd, id) + extra;
     // CP3 approved IS the developer's yes to commit and push this branch: the ship run may, without asking again.
     // The project's gate still runs on each call (ship-check before the push, never the default branch, no force).
     const allowedTools = stage === 'ship' ? SHIP_ALLOWED : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
       allowedTools, meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
-    f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined });
+    f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}) });
     f.currentRunId = run.id;
     this.own(f);
     this.features.save(f);
@@ -891,13 +919,18 @@ export class Flow {
   private async onStageEnd(r: Run, f: Feature): Promise<void> {
     const p = this.project(r.projectId);
     const rec = f.stages.find((x) => x.runId === r.id);
-    if (rec) { rec.status = r.status; rec.costUsd = r.result?.costUsd ?? null; rec.endedAt = r.endedAt; if (r.status !== 'done' && r.result?.text) rec.note = r.result.text.slice(0, 200); }
+    if (rec) {
+      rec.status = r.status; rec.costUsd = r.result?.costUsd ?? null; rec.endedAt = r.endedAt; if (r.status !== 'done' && r.result?.text) rec.note = r.result.text.slice(0, 200);
+      // COH-39: a run that failed on its environment rests at CP2 with the cause, never retried on a bigger model
+      if (r.status === 'failed') { const env = environmentalCause(Flow.failureText(r)); if (env) rec.envCause = env; }
+    }
     if (f.currentRunId === r.id) f.currentRunId = null;
     const stage = r.meta.stage || '';
     if (r.status === 'done') f.failures[stage] = 0; else f.failures[stage] = (f.failures[stage] || 0) + 1;
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
       if (v && typeof v.blocking === 'number') f.lastBlocking = v.blocking;
+      if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);
@@ -1094,6 +1127,10 @@ export class Flow {
 
   /** What the developer answers by hand becomes a preference the decider reads next time. */
   private onAnswered(r: Run, p: Pending, behavior: 'allow' | 'deny', answers: Record<string, string>, by: AnsweredBy): void {
+    if (by !== 'decider' && r.meta.featureId) this.count(r.projectId, r.meta.featureId, (c) => {
+      if (p.kind === 'permission') { if (behavior === 'allow') c.permissions.granted += 1; else c.permissions.denied += 1; }
+      if (p.at) c.humanWaitMs += Math.max(0, Date.now() - p.at); // a person was waited on, answering it
+    });
     if (by === 'decider' || p.kind !== 'question' || behavior !== 'allow' || !r.meta.featureId) return;
     const f = this.features.get(r.projectId, r.meta.featureId);
     for (const q of p.questions || []) {
@@ -1107,6 +1144,32 @@ export class Flow {
       if (f && r.meta.role === 'stage') this.features.addDecision(f, { id: did, runId: r.id, stage: r.meta.stage || '', question: q.question, header: q.header, options: q.options.map((x) => x.label),
         chosen: a, by, agreement: null, category: p.advice?.category || null, source: null, rationale: [origin, p.advice ? `the decider handed it over: ${p.advice.escalated}` : ''].filter(Boolean).join(' — ') });
     }
+  }
+
+  /** A run of a feature asked a permission (COH-38: counted, whoever answers it). */
+  private onPermission(r: Run): void {
+    if (r.meta.featureId && !this.readOnly) this.count(r.projectId, r.meta.featureId, (c) => { c.permissions.asked += 1; });
+  }
+  /** Updates a feature's counters (COH-38) — never fatal: a count lost is not a transition lost. */
+  private count(projectId: string, id: string, fn: (c: NonNullable<Feature['counters']>) => void): void {
+    try {
+      const f = this.features.get(projectId, id);
+      if (!f) return;
+      f.counters = f.counters || { permissions: { asked: 0, granted: 0, denied: 0 }, humanWaitMs: 0 };
+      fn(f.counters);
+      this.features.save(f);
+    } catch { /* counting never breaks a run */ }
+  }
+  /** What a failed run said last: its result, its errors, its stderr — what environmentalCause reads. */
+  static failureText(r: Run): string {
+    const tail = r.events.slice(-40).map((e) => (e.kind === 'tool_result' && e.error) || e.kind === 'stderr' || e.kind === 'system' ? e.text : e.kind === 'result' ? (e as { text?: string }).text || '' : '').filter(Boolean);
+    return [...tail, r.result?.text || ''].join('\n');
+  }
+
+  /** `cohorte run --status`: how autonomous a feature's run was (COH-38). */
+  autonomy(projectId: string, id: string): AutonomyReport | null {
+    const f = this.features.get(projectId, id);
+    return f ? autonomyOf(f, this.human.entries(projectId, id), Date.now()) : null;
   }
 
   /**

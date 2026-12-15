@@ -103,6 +103,14 @@ export class FeatureStore {
   static newId(): string { return crypto.randomBytes(3).toString('hex'); }
 
   phase(f: Feature, phase: FeaturePhase, checkpoint: Checkpoint | null = null, error: string | null = null): void {
+    // COH-38: a checkpoint that closes adds the time it stood open to what the person was waited on
+    if (f.checkpoint && f.checkpoint !== checkpoint) {
+      const open = Date.now() - new Date(f.checkpoint.openedAt).getTime();
+      if (Number.isFinite(open) && open > 0) {
+        f.counters = f.counters || { permissions: { asked: 0, granted: 0, denied: 0 }, humanWaitMs: 0 };
+        f.counters.humanWaitMs += open;
+      }
+    }
     f.phase = phase; f.checkpoint = checkpoint; f.error = error;
     this.save(f);
     try { this.onPhase?.(f); } catch { /* a listener never breaks a transition */ }

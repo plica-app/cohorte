@@ -32,6 +32,27 @@ const crypto = require('crypto');
 const trackerMirror = require('./tracker-mirror.js');
 
 const SHIPPED = ['pr', 'merging', 'closing', 'done'];
+const { runAutonomy } = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'autonomy.js'));
+
+const usd = (n) => `$${(n || 0).toFixed(2)}`;
+const dur = (ms) => { const m = Math.round((ms || 0) / 60000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`; };
+/** One ticket's autonomy (COH-38), on two lines under its row. */
+function autonomyLines(a) {
+  const d = a.decisions;
+  const kinds = [['CP0', d.cp0], ['CP1', d.cp1], ['CP2', d.cp2], ['CP3', d.cp3], ['merge', d.merge], ['questions', d.questions], ['lead replies', d.leadReplies]].filter(([, n]) => n).map(([k, n]) => `${k} ${n}`);
+  const r = a.rounds;
+  return [
+    `            decisions ${d.total}${kinds.length ? ` (${kinds.join(', ')})` : ''} · permissions ${a.permissions.asked}${a.permissions.asked ? ` (${a.permissions.granted} granted, ${a.permissions.denied} denied)` : ''}`,
+    `            rounds: build ${r.build}${r.buildFailed ? ` (${r.buildFailed} failed)` : ''}, fix ${r.fix}, review ${r.review}${r.blocks ? ` (${r.blocks} BLOCK)` : ''}${r.escalations ? `, ${r.escalations} escalation${r.escalations === 1 ? '' : 's'}` : ''}`
+      + ` · ${usd(a.cost.totalUsd)}${a.cost.topModel ? ` (most on ${a.cost.topModel})` : ''} · ${dur(a.duration.totalMs)}, ${dur(a.duration.waitingOnHumanMs)} waiting on you`,
+  ];
+}
+/** The run's autonomy line (COH-38): totals, average per closed ticket, the target. */
+function autonomyLine(x) {
+  if (!x || !x.tickets) return null;
+  const avg = x.closed ? ` · per closed ticket: ${x.average.decisions} decisions, ${x.average.permissions} permissions, ${usd(x.average.costUsd)}, ${dur(x.average.durationMs)}` : '';
+  return `autonomy: ${x.totals.decisions} decisions, ${x.totals.permissions} permissions, ${usd(x.totals.costUsd)}, ${dur(x.totals.waitingOnHumanMs)} waiting on you${avg} · target ${x.target.decisions} decisions, ${x.target.permissions} permissions per ticket`;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
@@ -142,6 +163,7 @@ function survey(h, plan) {
         waits.push({ kind: rest.waiting, ticket: id, reason: rest.reason || '', ...(rest.answerAt ? { answerAt: rest.answerAt } : {}) });
       } else row.state = rest.waiting === 'framing' ? 'you' : 'running';
     }
+    if (f) { const a = flow.autonomy(p.id, id); if (a) row.autonomy = a; } // COH-38
     rows.push(row);
   }
   return { rows, waits };
@@ -155,7 +177,7 @@ function summary(plan, rows, waits) {
   for (const r of rows) counts[r.state] = (counts[r.state] || 0) + 1;
   return { key: plan.key, project: plan.project, epic: plan.epic, order: plan.order, parallel: plan.parallel, startedAt: plan.startedAt, updatedAt: plan.updatedAt,
     pid: plan.pid ?? null, running: plan.running === true, paused: plan.paused === true, state: plan.state, counts, tickets: rows, waiting: waits.map(publicWait), events: plan.events.slice(-30),
-    tracker: plan.tracker };
+    tracker: plan.tracker, autonomy: runAutonomy(rows) };
 }
 
 function human(s, drives) {
@@ -165,7 +187,10 @@ function human(s, drives) {
       : r.state === 'shipped' && r.waitingOn.length ? `${r.phase} · merges after ${r.waitingOn.join(', ')}`
         : `${r.phase || '-'}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}` : ''}`;
     L.push(`  ${r.state.padEnd(9)} ${r.id.padEnd(32)} ${where}${r.pr ? ` · ${r.pr}` : ''}${r.error ? ` · ${r.error}` : ''}`);
+    if (r.autonomy) L.push(...autonomyLines(r.autonomy));
   }
+  const al = autonomyLine(s.autonomy);
+  if (al) L.push('', al);
   if (s.waiting.length) L.push('', `Waiting on you (${s.waiting.length}):`, ...s.waiting.map((w) => `  ${w.kind.padEnd(8)} ${w.ticket}: ${w.reason}`));
   if (drives) L.push('', `logs: ${drives}/<ticket>.log · follow one: cohorte autopilot <ticket> --follow`);
   return L.join('\n');
@@ -210,6 +235,8 @@ async function runVerb(h) {
         continue;
       }
       if (f.phase === 'autopilot' && flow.clearControl(p.id, id)) { applied.push({ ticket: id, state: 'withdrawn' }); continue; }
+      // COH-37: a security BLOCK is not resumed — continue would only open it again; a person corrects or abandons it
+      if (f.checkpoint?.kind === 'cp2' && f.checkpoint.cause === 'security') { applied.push({ ticket: id, state: 'security finding — correct or abandon' }); continue; }
       if (f.checkpoint?.kind === 'cp2' && !f.checkpoint.answerAt) {
         const code = await detach({ args: ['checkpoint', id, 'continue', '--note', o.note || 'resumed with cohorte run --resume'], id, p, eng, out: quiet, drives, history });
         applied.push({ ticket: id, state: code === 0 ? 'resumed' : `exit ${code}` });

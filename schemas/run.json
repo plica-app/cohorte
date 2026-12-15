@@ -167,6 +167,13 @@
                     "enum": [
                       "terminal"
                     ]
+                  },
+                  "cause": {
+                    "enum": [
+                      "security",
+                      "not-converging",
+                      "environment"
+                    ]
                   }
                 },
                 "required": [
@@ -230,6 +237,9 @@
                   "string",
                   "null"
                 ]
+              },
+              "autonomy": {
+                "$ref": "#/$defs/autonomy"
               }
             },
             "required": [
@@ -312,6 +322,101 @@
           "required": [
             "remote"
           ]
+        },
+        "autonomy": {
+          "type": "object",
+          "properties": {
+            "tickets": {
+              "type": "integer"
+            },
+            "closed": {
+              "type": "integer"
+            },
+            "totals": {
+              "type": "object",
+              "properties": {
+                "decisions": {
+                  "type": "integer"
+                },
+                "permissions": {
+                  "type": "integer"
+                },
+                "costUsd": {
+                  "type": "number"
+                },
+                "durationMs": {
+                  "type": "number"
+                },
+                "waitingOnHumanMs": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "decisions",
+                "permissions",
+                "costUsd",
+                "durationMs",
+                "waitingOnHumanMs"
+              ]
+            },
+            "average": {
+              "type": "object",
+              "properties": {
+                "decisions": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "permissions": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "costUsd": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "durationMs": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "decisions",
+                "permissions",
+                "costUsd",
+                "durationMs"
+              ]
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "decisions": {
+                  "type": "integer"
+                },
+                "permissions": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "decisions",
+                "permissions"
+              ]
+            }
+          },
+          "required": [
+            "tickets",
+            "closed",
+            "totals",
+            "average",
+            "target"
+          ]
         }
       },
       "required": [
@@ -379,5 +484,145 @@
   "required": [
     "schema",
     "run"
-  ]
+  ],
+  "$defs": {
+    "autonomy": {
+      "type": "object",
+      "properties": {
+        "decisions": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "cp0": {
+              "type": "integer"
+            },
+            "cp1": {
+              "type": "integer"
+            },
+            "cp2": {
+              "type": "integer"
+            },
+            "cp3": {
+              "type": "integer"
+            },
+            "merge": {
+              "type": "integer"
+            },
+            "questions": {
+              "type": "integer"
+            },
+            "leadReplies": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total",
+            "cp0",
+            "cp1",
+            "cp2",
+            "cp3",
+            "merge",
+            "questions",
+            "leadReplies"
+          ]
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "asked": {
+              "type": "integer"
+            },
+            "granted": {
+              "type": "integer"
+            },
+            "denied": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "asked",
+            "granted",
+            "denied"
+          ]
+        },
+        "rounds": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": "integer"
+            },
+            "buildFailed": {
+              "type": "integer"
+            },
+            "escalations": {
+              "type": "integer"
+            },
+            "fix": {
+              "type": "integer"
+            },
+            "review": {
+              "type": "integer"
+            },
+            "blocks": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "build",
+            "buildFailed",
+            "escalations",
+            "fix",
+            "review",
+            "blocks"
+          ]
+        },
+        "cost": {
+          "type": "object",
+          "properties": {
+            "totalUsd": {
+              "type": "number"
+            },
+            "byStage": {
+              "type": "object"
+            },
+            "topModel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "totalUsd",
+            "byStage",
+            "topModel"
+          ]
+        },
+        "duration": {
+          "type": "object",
+          "properties": {
+            "totalMs": {
+              "type": "number"
+            },
+            "waitingOnHumanMs": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "totalMs",
+            "waitingOnHumanMs"
+          ]
+        }
+      },
+      "required": [
+        "decisions",
+        "permissions",
+        "rounds",
+        "cost",
+        "duration"
+      ]
+    }
+  }
 }

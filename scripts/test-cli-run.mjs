@@ -80,6 +80,13 @@ try {
     check("run --status --json: the plan and where each ticket stands", s.code === 0 && s.json?.run.key === epic.id && s.json.run.tickets.length === 3 && s.json.run.state === "waiting", `${s.code} ${s.err}`);
     const latest = cli(["run", "--status"]);
     check("run --status with no ids: the latest run, as text", latest.code === 0 && latest.out.includes(`run ${epic.id}`) && /Waiting on you \(2\)/.test(latest.out), latest.out + latest.err);
+    // COH-38: per ticket, how autonomous its run is; for the run, the totals and the target
+    const started = s.json?.run.tickets.find((t) => t.autonomy);
+    check("run --status --json: each started ticket carries its autonomy (decisions, permissions, rounds, cost, duration)",
+      !!started && typeof started.autonomy.decisions.total === "number" && started.autonomy.permissions.asked === 0 && typeof started.autonomy.cost.totalUsd === "number" && typeof started.autonomy.duration.waitingOnHumanMs === "number", JSON.stringify(started?.autonomy));
+    check("run --status --json: the run's autonomy line, with the target of 4 decisions and 0 permissions",
+      s.json?.run.autonomy?.tickets >= 1 && s.json.run.autonomy.target.decisions === 4 && s.json.run.autonomy.target.permissions === 0, JSON.stringify(s.json?.run.autonomy));
+    check("run --status: the autonomy line in text", /autonomy: \d+ decisions, \d+ permissions, .* target 4 decisions, 0 permissions per ticket/.test(latest.out) && /decisions \d+.*· permissions 0/.test(latest.out), latest.out);
     const w = cli(["watch", "--once", "--json"]);
     const hello = JSON.parse(w.out.split("\n")[0] || "null");
     check("cohorte watch shows the run", w.code === 0 && hello?.runs?.some((x) => x.key === epic.id && x.tickets.length === 3), w.out.slice(0, 300));

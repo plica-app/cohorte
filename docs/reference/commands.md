@@ -66,14 +66,14 @@ developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only 
 | `cohorte ticket push <id>` | one ticket to the team's tracker (its key is kept) |
 | `cohorte take <id> [--no-lead]` | worktree + feature record (id = ticket id), then the lead frames it → CP1. `--no-lead`: the calling session is the lead |
 | `cohorte lead <id> --note TEXT` | reply to the lead, print its next turn |
-| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` · CP3 `approve` `correct` `abandon`; then follows what it started |
+| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
 | `cohorte autopilot <id>` | build → review → fix → verify in the terminal: a line per stage, the decider's decisions, CP2/CP3 and handed-over questions asked here |
 | `cohorte autopilot <id> --follow` / `--status` | attach to a detached drive (its log, its questions asked here) / where it stands |
 | `cohorte merge <id>` | `gh pr merge`, then the journal; the feature is done |
 | `cohorte adopt <id>` | a frozen (or further) spec in a feature worktree, with no feature record, joins the flow at the phase its files say — CP2, CP3, PR — its ticket linked or created (one only in the main checkout is refused) |
 | `cohorte take-over <id>` | clear a stuck lease (a driver that hung, or a pid the OS reused); a feature left mid-run opens CP2 |
 | `cohorte run <epic\|id…> [--parallel N] [--detach]` | the orchestrator: an epic's tickets (those whose `parent` is it), or the ids given, in dependency order (a loop is refused, named); each taken in a detached drive (the lead frames it → CP1), at most N in flight (default 2); a dependent starts once what it depends on is **merged**: its branch starts from the default branch. What waits on you (CP1–CP3, a handed-over question, a reply to the lead, a merge) is asked here, grouped; with no terminal nothing is asked and it exits 2 once its drives rest. Re-running it resumes |
-| `cohorte run [<epic\|id…>] --status` / `--pause` \| `--cancel` \| `--resume` | the run's plan and where each ticket stands (the latest run with no ids) / applied to every ticket of the run; after `--pause` or `--cancel` no other ticket starts until `--resume` |
+| `cohorte run [<epic\|id…>] --status` / `--pause` \| `--cancel` \| `--resume` | the run's plan and where each ticket stands (the latest run with no ids), with each ticket's autonomy — decisions by type, permission asks, rounds, cost, time waiting on you — and a run line against the target of 4 decisions, 0 permissions / applied to every ticket of the run; after `--pause` or `--cancel` no other ticket starts until `--resume` (`--resume` leaves a security CP2 alone) |
 
 `cohorte run … --detach` runs the orchestrator itself in the background. It stays until every ticket has ended: it
 starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host app), and

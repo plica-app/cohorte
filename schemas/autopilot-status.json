@@ -301,6 +301,13 @@
               "enum": [
                 "terminal"
               ]
+            },
+            "cause": {
+              "enum": [
+                "security",
+                "not-converging",
+                "environment"
+              ]
             }
           },
           "required": [

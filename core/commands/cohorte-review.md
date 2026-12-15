@@ -28,6 +28,30 @@ whether the PR's code may run on this machine before anything executes. No `--pr
 
 Everything below this line is the normal pipeline-feature flow.
 
+## Autopilot rounds — when the context block says INCREMENTAL REVIEW or DEFER-REST
+
+The autopilot (`cohorte autopilot`, `cohorte run`) tells you in the run's context block when a review is not a
+first one. Absent ⇒ skip this section.
+
+- **INCREMENTAL REVIEW** (a review after a fix round) — the review converges instead of starting over:
+  1. §0 runs as usual. In §1, stage the fix round's diff the context names (`specs/reports/$ARGUMENTS.round.diff`,
+     written by cohorte) **first** in each reviewer's dispatch, beside the surface's full staged diff.
+  2. Each finding of the previous report (`specs/reports/$ARGUMENTS.previous.md`) is checked: resolved, or it
+     comes back as a finding with the same severity. Add to the dispatch's variable block:
+     `· fix-round diff: specs/reports/$ARGUMENTS.round.diff (review it first) · previous report: specs/reports/$ARGUMENTS.previous.md (check each finding is resolved) · rest of the feature diff: CRITICAL/HIGH/security only`.
+  3. The rest of the feature diff is re-reviewed **only** for CRITICAL, HIGH and security findings.
+  4. **Blocking threshold after the first round** — the context names it (the profile's
+     `autopilot.block_after_first_round`, default `high`). A finding below it (by default every MEDIUM and LOW)
+     goes to `## Deferred` with the reason "below the blocking threshold after the first round", is routed
+     through §3.5 like any deferred item, and counts in `verdict.json`'s `"parked"` — never in `severity`
+     (so `/cohorte-ship` does not send it back to a fix round). Security findings always block.
+- **DEFER-REST** (the developer chose `defer` at CP2 — "the review is not converging") — no new review:
+  move every open non-security finding of `specs/reports/$ARGUMENTS.md` to `## Deferred` ("deferred by the
+  developer at CP2"), route them through §3.5, rewrite `verdict.json` (`verdict: SHIP`, `blocking: 0`, `severity`
+  without them, `"parked": <n>`, `"deferred_by": "developer"`), then apply §3's clean bill. A security finding is
+  never deferred: if one is open, write `BLOCK` and say so. The developer may turn each deferred finding into a
+  ticket at CP3.
+
 ## 0. Deterministic pre-flight — no agents while red
 
 **One plain command per Bash call** in this step — never chain commands with `&&`, `;` or a
