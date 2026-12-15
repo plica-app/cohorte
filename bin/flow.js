@@ -544,7 +544,13 @@ async function run(argv, globalDir) {
         priority: o.priority, size: o.size, parent: o.parent, requester: o.requester, status: o.status });
       const pv = flow.provider(p.id);
       if (o.key !== undefined) t = tr.update(t.id, { key: o.key });
-      else if (pv.capabilities.remote) { const { key } = await pv.push(t); if (key) t = tr.update(t.id, { key }); trackerMirror.pushed(eng, p, t); }
+      else if (pv.capabilities.remote) {
+        // the ticket is stored: a failed mirror is retried with `ticket push`, which finds an issue the attempt made (COH-32)
+        let key;
+        try { ({ key } = await pv.push(t)); } catch (e) { throw new Error(`${t.id} is filed locally but not in ${pv.kind}: ${String((e && e.message) || e)} — retry with \`cohorte ticket push ${t.id}\` (never create it again: that would make a second ticket)`); }
+        if (key) t = tr.update(t.id, { key });
+        trackerMirror.pushed(eng, p, t);
+      }
       out.result('ticket', { ticket: t }, `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (${t.status})\n  next: ${t.status === 'validate' ? `the requester validates it (cohorte ticket move ${t.id} backlog)` : `cohorte take ${t.id}`}`);
       return finish(EXIT.ok);
     }

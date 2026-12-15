@@ -81,7 +81,17 @@ if (!argv.includes("--input-format") && argv.includes("--append-system-prompt") 
       { key: "COH-4", title: "Send invoices by email", type: "feature", need: "The office mails each invoice.", criteria: ["an invoice is emailed"], status: "backlog", parent: "COH-3", dependsOn: ["COH-5"] },
       { key: "COH-5", title: "Invoice PDF", type: "tech", need: "A PDF per invoice.", status: "building", parent: "COH-3", dependsOn: ["COH-99"] },
       { key: "bad", title: "no key" }]);
-    else if (/: push/.test(buf)) { const k = (buf.match(/UPDATE the issue (\\S+) /) || [])[1]; t = "Done.\\n" + fence("cohorte-ticket-key", { key: k || "COH-42" }); }
+    else if (/: push/.test(buf)) {
+      // as the sheet says: a create first looks for the issue labelled cohorte-<id>; JIRA_FAKE=nokey creates and then
+      // replies with no key block (a session that died after its create call)
+      const store = ${JSON.stringify(join(home, "jira-issues.json"))};
+      let issues = []; try { issues = JSON.parse(fs.readFileSync(store, "utf8")); } catch {}
+      const label = (buf.match(/labels = "(cohorte-[^"]+)"/) || [])[1];
+      let k = (buf.match(/UPDATE the issue (\\S+) /) || [])[1];
+      if (!k && label) k = (issues.find((i) => i.labels.includes(label)) || {}).key;
+      if (!k) { k = "COH-" + (42 + issues.length); issues.push({ key: k, labels: label ? [label] : [] }); fs.writeFileSync(store, JSON.stringify(issues)); fs.appendFileSync(${JSON.stringify(join(home, "jira-creates.jsonl"))}, JSON.stringify({ key: k, label }) + "\\n"); }
+      t = process.env.JIRA_FAKE === "nokey" ? "Created " + k + ", then the session ended." : "Done.\\n" + fence("cohorte-ticket-key", { key: k });
+    }
     else t = "unknown tracker task";
     out({ type: "result", subtype: "success", is_error: false, result: t });
   });

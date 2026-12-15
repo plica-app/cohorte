@@ -7,6 +7,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.2.1 — 2026-12-15
+
+- **A Jira create is never doubled.** A `ticket create` whose session created the issue but returned no key could
+  leave two issues once retried. Each issue now carries the label `cohorte-<ticket id>`, and a create first looks for
+  it: a retry updates the issue already made and keeps its key. When the mirror fails, `ticket create` says to run
+  `cohorte ticket push <id>` (not to create the ticket again), and the product owner never creates Jira issues itself.
+- Pushed descriptions always use the English headings (Need, Value, Acceptance criteria, Out of scope), whatever the
+  ticket's language.
+
 ## 1.2.0 — 2026-12-14
 
 - **`cohorte run` starts a dependent ticket once what it depends on is merged**, no longer when its PR opens: its branch

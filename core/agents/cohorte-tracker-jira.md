@@ -58,9 +58,18 @@ Reply with ONE block holding the JSON array (nothing outside it matters):
 
 The task carries the ticket as JSON. `key` null ⇒ CREATE an issue in the project; a key ⇒ UPDATE that issue.
 
+A create must never make a second issue — an earlier attempt may have created it and failed to reply:
+
+- Before creating, search JQL `project = <KEY> AND labels = "<label>"` (`label` from the JSON, `cohorte-<id>`). An
+  issue found ⇒ do NOT create: UPDATE that issue as below and reply with its key.
+- Create the issue WITH that label, in ONE create call, and never call create a second time in this session —
+  if a later step (a link, the parent, a transition) fails, the issue exists: still reply with its key.
+- An update keeps the label (add it when missing).
+
 - summary = `title`; issue type from `type` (epic → Epic, bug → Bug, tech → Task, feature → Story — the closest the
   project has).
-- description, in this order, a section only when it has content: **Need** (`need`), **Value** (`value`),
+- description, in this order, a section only when it has content, with these headings in English whatever the
+  ticket's language (a pull matches them): **Need** (`need`), **Value** (`value`),
   **Acceptance criteria** (`criteria`, a numbered list), **Out of scope** (`outOfScope`, a list).
 - parent = `parent` (an epic key) when set; for each key in `blockedBy`, an issue link "is blocked by" that key (keep
   the existing ones, add the missing ones).
