@@ -740,6 +740,7 @@ export class Flow {
     } else if (cp === 'cp2') {
       if (action === 'continue') {
         f.reservationsAck = true; f.failures = {};
+        f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });

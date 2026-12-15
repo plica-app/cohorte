@@ -7,6 +7,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.2.2 — 2026-12-15
+
+- **`continue` at CP2 moves the feature again (COH-33).** After "3 fix rounds and the preflight is still red",
+  answering `continue` gives the fix loop a fresh budget instead of reopening the same CP2 at once; and when the build
+  never finished (stopped or failed), it builds again rather than starting another fix round.
+- **`cohorte run` no longer asks the same checkpoint forever.** If an answer leaves a ticket at the same checkpoint for
+  the same reason, the run says so once (`answering continue did not move <id>: … — try correct/reframe/abandon`) and
+  moves on to other work, or exits 2 as on anything that waits on you.
+
 ## 1.2.1 — 2026-12-15
 
 - **A Jira create is never doubled.** A `ticket create` whose session created the issue but returned no key could

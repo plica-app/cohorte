@@ -201,6 +201,31 @@ try {
     writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
   }
 
+  console.log("COH-33: an answer that leaves a ticket at the same checkpoint is not asked again");
+  {
+    const t = make({ title: "Stuck at CP2", type: "tech" });
+    const f = eng.flow.features.create(pid, t.id, t.title);
+    f.rounds = 3; f.stages = [{ stage: "build", runId: "b", model: "sonnet", status: "stopped", costUsd: 0, startedAt: "", endedAt: "" }];
+    eng.flow.features.phase(f, "cp2", { kind: "cp2", reason: "3 fix rounds and the preflight is still red", openedAt: new Date().toISOString() });
+    let asked = 0; const lines = [];
+    const out = { line: (x) => lines.push(String(x)), prompt: (x) => lines.push(String(x)), result: () => {} };
+    // past 5 asks it is the loop: the ticket is abandoned behind the run's back so that the run ends either way
+    const ask = { interactive: true, checkpoint: async () => {
+      asked++; await new Promise((r) => setTimeout(r, 10));
+      if (asked >= 5) { const g = eng.flow.features.get(pid, t.id); eng.flow.features.phase(g, "abandoned"); }
+      return { action: "continue" };
+    } };
+    // a relayed answer that does not move the ticket (what an unchanged CP2 did before the fix)
+    const detach = async () => 0;
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const p = eng.flow.project(pid);
+    const code = await (
+      runVerb({ pos: [t.id], o: {}, eng, p, out, ask, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-coh33"), history, confirm: async () => {}, UsageError: Error, detach, drive: async () => ({}), restOf, parked, whatOf }));
+    check("asked once, then the run exits 2 (waits on you)", asked === 1 && code === 2, JSON.stringify({ asked, code }));
+    check("…saying the answer did not move it", lines.some((l) => /answering continue did not move .*preflight is still red — try correct\/reframe\/abandon/.test(l)), lines.slice(-5).join(" | "));
+  }
+
   console.log("the tracker mirror");
   {
     const pushes = []; let fail = false; let t = { id: "t1", status: "framing", key: null };
