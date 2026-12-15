@@ -67,7 +67,10 @@ What it does, in order of authority:
    `surfaces[].path` (+ its `owns_also`, + `ownership.shared_writable`) and any write to the
    contract (`contract.path`/`contract.index`). Its Bash writes get the same check, best
    effort, through the self-protection target analysis (redirections, cp/mv/rm, tee, sed -i,
-   …). The lead, the fixed cohorte-* agents and unknown agent types are not restricted; no
+   …). Any literal Bash write inside a checkout — even in its own tree — and an inline
+   interpreter script that writes files (`python3 - <<EOF … open(p,'w')`, `node -e …
+   writeFileSync`) are denied too: it writes with Write/Edit (COH-34). The project's own
+   commands (`npm test`, `npm run generate`) are not literal writes. The lead, the fixed cohorte-* agents and unknown agent types are not restricted; no
    profile.json or `ownership.enforce: false` ⇒ inert. Only targets inside a project
    checkout are judged.
 

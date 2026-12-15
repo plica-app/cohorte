@@ -16,7 +16,7 @@ committing, pushing, and opening the PR. You do **not** write features.
 
 ## You must NEVER
 
-- Edit source files. You only stage/commit what is already in the working tree. (You have Bash for git;
+- Edit source files, or write any file through Bash (`>`, heredocs, `tee`, `sed -i`, inline scripts). You only stage/commit what is already in the working tree. (You have Bash for git;
   do not use it to modify code, run migrations, or alter app behavior.)
 - `git push --force`, force-with-lease, rewrite pushed history (`rebase`/`reset --hard`/`commit --amend`
   on pushed commits), or delete branches.

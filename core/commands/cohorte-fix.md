@@ -53,6 +53,8 @@ that change the *contract*; `/cohorte-fix` is for everything else.
   `surfaces[].path`. Items already checked `- [x]` (fixed in a prior round) are done — skip them, never
   re-dispatch them. Items outside every surface path (contract file, root config) are yours or go
   to the most relevant surface — say which.
+- The template carries the tool rule: files are written with Write/Edit only, never through Bash (`cat >`,
+  heredocs, `python3 - <<EOF … open(p,'w')`, `sed -i`) — the gate denies those for a surface agent.
 - Re-dispatch **ONLY the surfaces owning ≥1 item**, in parallel, in a **single message** — the exact
   dispatch template from `/cohorte-build` §3 (one byte-stable template for builds and fix loops; you do NOT
   paste a diff — the agent computes its own, scoped to its tree). Fill the template's **Remediation

@@ -34,6 +34,14 @@ ENV_TAMPER_RE = re.compile(r"(^|[\s;&|(])env\s+(?:\S+\s+)*?(-u\b|--unset\b|-i\b|
 PTY_CODE_RE = re.compile(r"\bpty\b|node-pty|openpty|forkpty|posix_openpt")
 RUNNERS = {"npx", "bunx", "pnpx"}
 DLX = {"pnpm", "yarn", "bun"}
+BASH_WRITE_MSG = ("write files with Write/Edit (the gate checks ownership on them), not Bash. Bash is for the "
+                  "project's commands (test, lint, typecheck, build, generate, install, migrations, git read-only)")
+INTERPRETERS = {"python", "python3", "node", "bun", "deno", "perl", "ruby"}
+INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][rbt+]*[wax]|\.write_(?:text|bytes)\s*\(|"
+                             r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|mkdirSync|rmSync|unlinkSync|"
+                             r"renameSync|copyFileSync|createWriteStream)\s*\(|\bshutil\.(?:copy\w*|move|rmtree)\s*\(|"
+                             r"\bos\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir)\s*\(|\bBun\.write\s*\(|"
+                             r"\bDeno\.write\w*\s*\(|\bFile\.(?:write|open\s*\([^)]*['\"][wa])")
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
                       "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
@@ -186,13 +194,27 @@ class SelfProtection(object):
             if existing and not os.path.exists(v):
                 return
             why = self.ctx.owner.judge(v)
+            inside = self.ctx.owner.base_of(os.path.realpath(os.path.normpath(v))) is not None
         except Exception as e:
             warn("surface ownership could not judge `%s`: %s: %s" % (w.raw, type(e).__name__, e))
             return
+        verb = {"write": "write", "delete": "delete or move", "recursive": "write into",
+                "chmod": "change the permissions of"}.get(mode, "write")
         if why:
-            verb = {"write": "write", "delete": "delete or move", "recursive": "write into",
-                    "chmod": "change the permissions of"}.get(mode, "write")
             self.deny("%s would %s `%s`: %s" % (via, verb, w.raw, why))
+        elif inside:
+            # COH-34: a surface agent writes files with Write/Edit only — a shell write in the
+            # checkout prompts the developer and skips the ownership check edit tools get.
+            self.deny("%s would %s `%s` from Bash — %s" % (via, verb, w.raw, BASH_WRITE_MSG))
+
+    def check_interpreter_write(self, inv, seg):
+        """COH-34: a surface agent's inline script (`python3 - <<EOF`, `python -c`, `node -e`, …)
+        that writes files — best effort, on the script text only (a script file is the project's)."""
+        if self.ctx.owner is None or inv.name not in INTERPRETERS:
+            return
+        code = [w.value for w in inv.args if not w.dynamic or w.value] + [h.body for h in seg.heredocs]
+        if any(INTERP_WRITE_RE.search(c or "") for c in code):
+            self.deny("`%s` runs an inline script that writes files — %s" % (inv.name, BASH_WRITE_MSG))
 
     def check_path(self, w, state, mode, via, relocated=False, existing=False):
         if self.ctx.owner is not None:

@@ -177,6 +177,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
         self.run_guard(inv, assigns, seg)
+        self.check_interpreter_write(inv, seg)
         self.guard_unwire(inv, seg)
 
         if name == "git":

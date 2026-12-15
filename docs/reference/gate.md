@@ -237,7 +237,7 @@ This holds even when the contract sits inside the agent's own tree or is listed 
 | Tool | Enforcement |
 | --- | --- |
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | **Enforced.** A target outside the allowed paths is **denied**. The reason names the surface that owns it, or says the lead owns it. Paths are resolved with symlinks and `..` normalized, so `apps/api/../web` and `apps/api-v2` are not inside `apps/api`. `file_path`, `notebook_path` and per-edit `file_path`s are all checked. An edit call with no path the gate can find is denied. |
-| `Bash` | **Best effort.** It reuses the self-protection target analysis: redirections, `tee`, `cp`/`mv`/`ln`/`install`/`rsync`, `rm`/`unlink`, `truncate`, `dd of=`, `curl -o`, `sed -i`/`perl -pi` on existing files, `git rm`/`git mv`, followed through `cd`, `sh -c`, `eval` and `$(…)`. A target it can't resolve statically is **allowed**, not asked about (`> "$OUT/x"`, a path after an unresolvable `cd`). So is everything a tool writes by itself: formatters, code generators, `npm install`, scripts. |
+| `Bash` | **Best effort.** It reuses the self-protection target analysis: redirections, `tee`, `cp`/`mv`/`ln`/`install`/`rsync`, `rm`/`unlink`, `truncate`, `dd of=`, `curl -o`, `sed -i`/`perl -pi` on existing files, `git rm`/`git mv`, followed through `cd`, `sh -c`, `eval` and `$(…)`. Since 1.3.0 (COH-34) any such write that lands inside a project checkout is **denied** for a surface agent, even in its own tree — it writes with Write/Edit, which get the ownership check — and so is an inline interpreter script that opens a file for writing (`python3 - <<EOF … open(p,'w')`, `python -c`, `node -e … writeFileSync`). Writes outside every checkout (`/dev/null`, `$TMPDIR`) are not. A target it can't resolve statically is **allowed**, not asked about (`> "$OUT/x"`, a path after an unresolvable `cd`). So is everything a tool writes by itself: formatters, code generators, `npm install`, scripts. |
 
 The surface path is resolved against the checkout the target lives in. A linked worktree (a
 sibling directory, or one nested under the main checkout) is judged against its own root, as long
@@ -577,7 +577,7 @@ Beyond the mechanical gate, the agent instructions carry hard rules the pipeline
 
 - Implementers never edit the frozen **contract** (a mismatch is reported, never fixed) and
   never touch another surface's tree. For edits the gate now enforces this (see
-  [Surface ownership](#surface-ownership)); for Bash it is best effort.
+  [Surface ownership](#surface-ownership)); for Bash, literal shell writes are denied outright (COH-34), the rest is best effort.
 - Migrations are **append-only** everywhere. `gate.deny` commands are never run, even if the
   hook were absent.
 - The `cohorte-release` agent never edits source, never force-pushes, and refuses staged

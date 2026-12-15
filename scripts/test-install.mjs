@@ -473,6 +473,12 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
     ["Bash(git switch:*)", "Bash(date:*)", "Bash(git rev-parse:*)"].every((r) => allow.includes(r)), JSON.stringify(allow));
+  const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)"];
+  check("sync allows the read-only shell commands (COH-34)", READ_ONLY.every((r) => allow.includes(r)), JSON.stringify(allow));
+  const again = cli(sb, "sync", d);
+  const allow2 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+  check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)
+    && READ_ONLY.every((r) => allow2.filter((x) => x === r).length === 1), JSON.stringify(allow2));
 
   // ── I. uninstall --project ──
   const u = cli(sb, "uninstall", "--project", d);

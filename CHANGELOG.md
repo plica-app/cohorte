@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.3.0 — 2026-12-15
+
+- **Surface agents write files with Write/Edit, never through Bash (COH-34).** The gate now denies a surface agent's
+  shell write inside the checkout — a redirection, heredoc, `tee`, `sed -i`/`perl -i`, `cp`/`mv`/`rm`/`mkdir`/`touch`,
+  or an inline `python`/`node` script that opens a file for writing — even in its own tree: those writes prompted the
+  developer and skipped the ownership check. The project's own commands (`npm test`, `npm run generate`) still run.
+  The implementer template and the build/fix dispatch say so up front.
+- **Fewer prompts on reads.** `cohorte sync` adds read-only shell commands to the project's allow list: `cat`, `ls`,
+  `head`, `tail`, `wc`, `grep`, `rg`, `pwd`.
+- Run `/cohorte-update` (or `cohorte sync`) in each project to pick up the new gate and allow rules, and re-render the
+  surface agents.
+
 ## 1.2.2 — 2026-12-15
 
 - **`continue` at CP2 moves the feature again (COH-33).** After "3 fix rounds and the preflight is still red",

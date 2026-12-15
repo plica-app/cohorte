@@ -186,7 +186,7 @@ tree. For each surface in `surfaces`:
 
 > `subagent_type: <surface.agent>` — "Implement the **<surface.key>** surface for feature `$ARGUMENTS`.
 > Read `.claude/profile.json` first (your surface's commands and flags). Spec: `specs/$ARGUMENTS.md`. Contract: `<contract.path>/$ARGUMENTS.<ext>`
-> (import read-only). Work test-first. Touch only `<surface.path>`. Need the current state of your
+> (import read-only). Work test-first. Touch only `<surface.path>`. Create/modify files ONLY with Write/Edit, read with Read/Grep/Glob — Bash only runs the project's commands (the gate denies a shell write). Need the current state of your
 > tree? Compute it yourself: `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch -- <surface.path>`. Return the handoff in the
 > format your agent instructions define. Design files: <the spec's `design_files` links — each
 > `https://claude.ai/design/p/<projectId>?file=<file>` carries its own project + page, fetch read-only
