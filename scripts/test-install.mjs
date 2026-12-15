@@ -473,9 +473,10 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
     ["Bash(git switch:*)", "Bash(date:*)", "Bash(git rev-parse:*)"].every((r) => allow.includes(r)), JSON.stringify(allow));
-  const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)"];
+  const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)",
+    "Bash(shasum:*)", "Bash(sha256sum:*)", "Bash(test:*)", "Bash(stat:*)", "Bash(diff:*)", "Bash(jq:*)", "Bash(command -v:*)"];
   check("sync allows the read-only shell commands (COH-34)", READ_ONLY.every((r) => allow.includes(r)), JSON.stringify(allow));
-  const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh")}:*)`;
+  const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh").split("\\").join("/")}:*)`;
   check("sync allows each core script by its absolute path too, bare and through bash (COH-35)",
     allow.includes(absScript) && allow.includes(absScript.replace("Bash(", "Bash(bash ")) && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/phase-clock.sh:*)"), JSON.stringify(allow));
   const again = cli(sb, "sync", d);
