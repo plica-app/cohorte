@@ -925,4 +925,4 @@ async function main(argv, globalDir) {
   }
 }
 
-module.exports = { main, VERBS, usage, EXIT };
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf }; // restOf, parked, whatOf: for the in-process run tests

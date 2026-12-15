@@ -282,6 +282,16 @@ async function runVerb(h) {
   };
 
   const seen = new Map(); // ticket → last state, for the event log
+  // COH-33: an answer that left the ticket at the same checkpoint, for the same reason, with no stage run since, is
+  // said once and not asked again in this run (else the prompt loops on it); the run goes on or exits 2 as on any wait
+  h.answered = new Map(); const said = new Set();
+  const unmoved = (w) => {
+    if (!['cp1', 'cp2', 'cp3'].includes(w.kind)) return false;
+    const a = h.answered.get(w.ticket); const f = flow.features.get(p.id, w.ticket);
+    if (!a || !f || !f.checkpoint || f.checkpoint.kind !== a.kind || f.checkpoint.reason !== a.reason || (f.stages || []).length !== a.stages) return false;
+    if (!said.has(w.ticket)) { said.add(w.ticket); event(w.ticket, `answering ${a.action} did not move ${w.ticket}: ${a.reason} — try correct/reframe/abandon`); }
+    return true;
+  };
   let stop = false; let code = 0; let polled = Date.now();
   const onInt = () => { if (stop) process.exit(130); stop = true; out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); };
   process.on('SIGINT', onInt); process.on('SIGTERM', onInt);
@@ -306,6 +316,7 @@ async function runVerb(h) {
         } catch (e) { t.error = r.error = e.message; event(r.id, `take refused: ${e.message}`); }
       }
       ({ rows, waits } = survey(h, plan));
+      waits = waits.filter((w) => !unmoved(w));
       for (const r of rows) { if (seen.get(r.id) !== `${r.state}|${r.phase}|${r.checkpoint?.kind || ''}`) { if (seen.has(r.id)) event(r.id, `${r.state}${r.phase ? ` · ${r.phase}` : ''}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}` : ''}`); seen.set(r.id, `${r.state}|${r.phase}|${r.checkpoint?.kind || ''}`); } }
       await syncStatuses(rows);
       const allEnded = rows.every((r) => ['done', 'abandoned'].includes(r.state));
@@ -436,6 +447,7 @@ async function answer(h, w, { quiet, event }) {
     const c = await ask.checkpoint(f);
     if (!c || c.cancelled) return;
     const kind = f.checkpoint.kind;
+    if (h.answered) h.answered.set(id, { kind, reason: f.checkpoint.reason, stages: (f.stages || []).length, action: c.action });
     const note = c.text || `${c.action} (cohorte run)`;
     if (kind === 'cp3' && c.action === 'approve') {
       await confirm(`CP3 — ship ${id} (opens the PR)`);

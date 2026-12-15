@@ -120,6 +120,13 @@ describe('autopilot routing', () => {
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab('preflight') }), mem({ stages: [done('review')] }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab('empty-diff') }), mem({ stages: [done('review')] }), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
   });
+  it('rebuilds when the build never finished and the preflight is red (COH-33)', () => {
+    const ab = { verdict: 'BLOCK', blocking: null, high: 0, medium: 0, aborted: 'preflight' };
+    const stages = [done('build', 'stopped'), done('fix'), done('review')];
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ rounds: 3, stages }), s)).toMatchObject({ kind: 'run', stage: 'build' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ rounds: 3, stages: [done('build'), done('review')] }), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ rounds: 0, stages: [done('build'), done('review')] }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
+  });
   it('fixes a SHIP that still carries HIGH/MEDIUM findings', () => {
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: { verdict: 'SHIP', blocking: 0, high: 1, medium: 0, aborted: null } }), mem({ stages: [done('review')] }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
   });

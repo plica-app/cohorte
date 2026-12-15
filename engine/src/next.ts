@@ -53,6 +53,9 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   // a review that aborted certifies nothing: a red preflight is a fix round, anything else a human's call
   if (sig.verdict?.aborted && lastDone?.stage === 'review') {
     if (sig.verdict.aborted !== 'preflight') return cp2(`the review aborted (${sig.verdict.aborted})`);
+    // COH-33: a build that never finished leaves nothing for a fix round to repair — build again
+    if (mem.stages.some((x) => x.stage === 'build') && !mem.stages.some((x) => x.stage === 'build' && x.status === 'done'))
+      return { kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note: 'the build never finished and the preflight is red — build again' };
     if (mem.rounds >= s.maxRounds) return cp2(`${mem.rounds} fix rounds and the preflight is still red`);
     return { kind: 'run', stage: 'fix', model: modelFor('fix', s), args: `${id} the review's preflight is red — read specs/reports/${id}.preflight.txt and make typecheck, lint and tests pass`, note: 'preflight red' };
   }
