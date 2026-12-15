@@ -479,6 +479,10 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh").split("\\").join("/")}:*)`;
   check("sync allows each core script by its absolute path too, bare and through bash (COH-35)",
     allow.includes(absScript) && allow.includes(absScript.replace("Bash(", "Bash(bash ")) && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/phase-clock.sh:*)"), JSON.stringify(allow));
+  const cfgAbs = sb.g.split("\\").join("/");
+  const spill = `Read(/${cfgAbs.startsWith("/") ? "" : "/"}${cfgAbs}/projects/**/tool-results/**)`;
+  check("sync allows Reads of Claude Code's tool-results spill files, absolute and ~ forms (COH-36)",
+    allow.includes(spill) && allow.includes("Read(~/.claude/projects/**/tool-results/**)"), JSON.stringify(allow));
   const again = cli(sb, "sync", d);
   const allow2 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
   check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)

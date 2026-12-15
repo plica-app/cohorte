@@ -18,6 +18,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   `eval`, network, `git push` — still goes through the gate's rules and Claude Code's
   permissions, and gate deny/ask rules keep priority. See docs/reference/gate.md §Allowed without
   asking. Run `cohorte sync` (or `/cohorte-update`) in each project to copy the new gate.
+- **No prompt on Claude Code's own spill files.** `cohorte sync` allows Read of
+  `<config dir>/projects/**/tool-results/**` (absolute and `~` forms), where Claude Code saves a large tool
+  output a stage then reads back.
 
 ## 1.3.1 — 2026-12-15
 
