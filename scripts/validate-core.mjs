@@ -75,6 +75,10 @@ for (const f of readdirSync(join(root, "core/agents"))) {
       "<SURFACE_TOOLS>", "<SURFACE_MODEL>", "<PROJECT_NAME>", "<SURFACE_CONVENTIONS>",
       "<SURFACE_EXTRA_NEVER>", "<SURFACE_DESIGN_INPUT>", "<SURFACE_TDD_STEP1>"])
       if (!text.includes(ph)) fail(path, `render placeholder ${ph} disappeared`);
+    // COH-34: the tool rule renders into every surface agent, near the top (before its first section).
+    const rule = text.indexOf("create and modify files ONLY with **Write/Edit**");
+    if (rule < 0 || rule > text.indexOf("\n## ") || !text.includes("Bash only runs the project's commands"))
+      fail(path, "the Write/Edit-only tool rule (COH-34) is missing or not above the first section");
     continue;
   }
   const name = f.replace(/\.md$/, "");
