@@ -24,9 +24,10 @@
    `allow` list of the project's read-only / verification commands** so agents don't stall on
    permission prompts — including mid-workflow, where nobody is watching a prompt: the detected
    per-surface `test_cmd`/`lint_cmd`/`typecheck_cmd`/`build_cmd` **and their `*_quiet_cmd`
-   variants** and repo-wide `commands.*` equivalents as `Bash(<cmd>:*)` rules, and the
+   variants** and repo-wide `commands.*` equivalents as `Bash(<cmd>:*)` rules (each `format_cmd`/`commands.format` is
+   written by `<sync>` itself), and the
    retrieval provider's MCP tools when wired (e.g. `mcp__serena`). The pipeline's own rules — its
-   scripts (one `Bash(<core>/pipeline/scripts/<name>.sh:*)` rule each), `<sync>`, read-only git, `git switch`, `date` — are written by
+   scripts (`Bash(<core>/pipeline/scripts/<name>.sh:*)` each, in both the `~` and the absolute form), `<sync>`, read-only git, `git switch`, `date` — are written by
    `<sync>` (step 8), never by hand: the gate asks before any edit of `settings.json`. Never allowlist anything matching
    a `gate.ask`/`gate.deny` pattern. Mention the human can widen it later with
    `/fewer-permission-prompts`) + the PostToolUse formatter hook (detected formatter). Do **not**
