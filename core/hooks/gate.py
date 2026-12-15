@@ -4984,7 +4984,8 @@ class SafeCommands(object):
         if v in ("/dev/null", "/dev/stdout", "/dev/stderr"):
             return True
         p = expand_home(v)
-        if not os.path.isabs(p):
+        # Python 3.13 on Windows: `/tmp/x` (no drive) is no longer isabs, but Git Bash reads it so.
+        if not (os.path.isabs(p) or p.startswith("/")):
             return False
         cands = [os.path.normpath(p)]
         if os.name != "nt":           # Windows: realpath adds a drive the roots may not have
