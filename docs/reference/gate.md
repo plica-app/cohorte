@@ -24,7 +24,9 @@ built from the modules in `core/hooks/gate/` by `scripts/build-gate.mjs` — see
 ```
 
 It reads the PreToolUse payload on stdin and answers with Claude Code's
-`hookSpecificOutput.permissionDecision` (`ask` or `deny`, exit 0), or stays silent (allow). It
+`hookSpecificOutput.permissionDecision` (`ask` or `deny`, exit 0), an explicit `allow` for a
+safe Bash command (see [Allowed without asking](#allowed-without-asking)), or stays silent and lets
+Claude Code's own permissions decide. It
 handles `Bash`, the subagent tool under either name (`Task` or `Agent`), and
 `Write`/`Edit`/`MultiEdit`/`NotebookEdit`. It uses only the standard library and needs Python ≥ 3.9.
 
@@ -409,6 +411,37 @@ The branch becomes unknown for the rest of the chain after any of these:
 - `pushd`/`popd`, `cd -`, `cd $OLDPWD`, a `cd` that can't be resolved, `cd … ||`
 - a subshell `( … )`
 - `git -C`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_WORK_TREE` (assigned or exported)
+
+### Allowed without asking
+
+Since 1.4.0 (COH-36), once no rule above denies or asks, the gate answers **`allow`** for a Bash
+command that is safe, so an autopilot stage isn't stopped by a permission prompt on a read-only
+pipeline. Every simple command (split on `|`, `&&`, `||`, `;`, newlines; heredoc bodies are data)
+must be one of:
+
+1. **Read-only**: `cat`, `ls`, `head`, `tail`, `wc`, `grep`/`egrep`/`fgrep`, `rg` (no `--pre`),
+   `sort` (no `-o`), `uniq` (one file), `cut`, `tr`, `printf`, `echo`, `shasum`, `sha256sum`,
+   `md5`, `stat`, `test`/`[`, `diff`, `cmp`, `jq`, `pwd`, `cd`, `basename`, `dirname`,
+   `realpath`, `date` (no `-s`), `printenv`, `env` (no arguments), `true`/`false`, `find` without
+   `-exec`/`-execdir`/`-ok`/`-delete`/`-fprint*`, and the read-only `git` subcommands (`status`,
+   `diff`, `log`, `show`, `rev-parse`, `ls-files`, `branch` listing, `blame`, `grep`,
+   `merge-base`, …; no `--output`/`--ext-diff`). Locale-style prefixes (`LC_ALL=C`, `LANG=…`,
+   `TZ=…`) are fine; any other `VAR=…` prefix is not.
+2. **A profile command** for test, lint, typecheck, build, format or generate (`commands.*` and
+   each surface's `*_cmd`, quiet variants included), or a longer command it prefixes — never
+   install, migrate, deploy or dev.
+3. **A pipeline script** of the core, `<core>/pipeline/scripts/*.sh`, by absolute or `~` path,
+   optionally behind `bash`.
+4. **A write under the temporary directory**: every redirection, `tee`, `cat > … <<'EOF'`,
+   `mkdir`/`touch`/`rm` target resolves under `/tmp`, `$TMPDIR` or is `/dev/null`.
+
+Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
+holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
+`source`, `sh -c`/`bash -c`, `xargs`, an unquoted expansion or glob where it could become an
+option (`find`, `git`, `sort`, `rg`, …), network tools, `git push`/`fetch`/`pull`, and any command
+a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
+Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
+(or `/cohorte-update`) copies the new gate into each project.
 
 ### Permission modes
 

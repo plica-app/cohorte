@@ -12,6 +12,7 @@ from .ownership import Ownership
 from .context import Ctx
 from .analyze import Analyzer, State
 from .preflight import Dispatch
+from .safe import SafeCommands
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -104,6 +105,12 @@ def evaluate(payload):
             decision = ("ask", "gate-config.json is invalid (%s), so every command needs "
                         "confirmation until it is fixed (the hard floor and self-protection "
                         "still apply)" % "; ".join(ctx.errors))
+        if decision is None and not ctx.errors:
+            # Nothing to deny or ask: allow outright what is safe (safe.py), so Claude Code
+            # doesn't prompt for a read-only pipeline or a write under the temp directory.
+            why = SafeCommands(ctx).judge(cmd)
+            if why:
+                return "allow", "Cohorte gate: allowed without asking (%s)" % why
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:

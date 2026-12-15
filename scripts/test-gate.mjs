@@ -972,6 +972,95 @@ console.log("gate.py — scripts the agent may have written");
   table("written scripts, pointer only", bare, [["sh x.sh", "deny"], ["sh y.sh", "allow"]], ISOLATED_USER);
 }
 
+// ── COH-36: safe commands are allowed outright (an explicit "allow", not silence) ────────────
+console.log("gate.py — safe commands are allowed without asking (COH-36)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  mkdirSync(join(d, "apps", "api", "src"), { recursive: true });
+  writeProfile(d, {
+    name: "p",
+    commands: { test: "npm test", format: "npx prettier --write .", install: "npm ci", migrate: "node ace migration:fresh" },
+    surfaces: [{ key: "backend", path: "apps/api", agent: "backend", lint_cmd: "npm run lint -w api" }],
+  });
+  const T = sh(realpathSync(tmpdir()));
+  const scripts = sh(join(emptyUserDir, "cohorte", "pipeline", "scripts"));
+  const env = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
+  // "allow!" = the gate's explicit allow; "pass" = silent, Claude Code's own permissions decide.
+  const rows = [
+    ["printf '%s\\n' a b | LC_ALL=C sort | shasum -a 256 | cut -c1-16", "allow!"],
+    ["grep -n foo f.txt | head; grep -c bar f.txt | head -3", "allow!"],
+    ["cat > /tmp/x <<'EOF'\nhello $(rm -rf x)\nEOF", "allow!"],
+    [`cat > ${T}/cohorte-x.md <<'EOF'\nbody\nEOF`, "allow!"],
+    ['echo hi > "$TMPDIR/x.txt" 2>/dev/null', "allow!"],
+    ["git status --short && git log --oneline -5 | cat", "allow!"],
+    ["git diff main...HEAD --stat; git rev-parse HEAD", "allow!"],
+    ["find . -name '*.ts' -type f | wc -l", "allow!"],
+    ["ls -la && pwd && wc -l f.txt", "allow!"],
+    ["echo $(git rev-parse --short HEAD)", "allow!"],
+    ["jq -r .name .claude/profile.json | tee /tmp/name.txt", "allow!"],
+    ["mkdir -p /tmp/coh36 && touch /tmp/coh36/a", "allow!"],
+    [`${scripts}/feature-diff.sh --default main --stat`, "allow!"],
+    [`bash ${scripts}/kanban-move.sh x doing`, "allow!"],
+    ["npx prettier --write .", "allow!"],
+    ["npx prettier --write . --log-level warn", "allow!"],
+    ["npm test 2>&1 | tail -40", "allow!"],
+    ["npm run lint -w api", "allow!"],
+    // hidden writes, runners, network: left to Claude Code's permissions (or the gate's rules)
+    ["grep foo f.txt | tee f2.txt", "pass"],
+    ["echo x > src/x.ts", "pass"],
+    ["echo $(rm -rf x)", "deny"],                 // the gate's own deny rule fires first
+    ["echo $(touch x)", "pass"],
+    ["find . -name x -delete", "deny"],           // self-protection fires first
+    ["find src -name '*.tmp' -delete", "pass"],
+    ["find . -exec cat {} \;", "pass"],
+    ["git push origin feat", "pass"],
+    ["git fetch origin", "pass"],
+    ["git branch new-branch", "pass"],
+    ["git diff --output=f.txt", "pass"],
+    ["sort -o f.txt f.txt", "pass"],
+    ["cat f.txt | xargs rm", "ask"],
+    ["cat f.txt | xargs wc -l", "pass"],
+    ["eval 'ls'", "pass"],
+    ["bash -c 'ls'", "pass"],
+    ["source x.sh", "pass"],
+    ["diff <(ls) <(ls -a)", "pass"],
+    ["(ls; pwd)", "pass"],
+    ["curl -s https://example.invalid", "pass"],
+    ["npm ci", "pass"],
+    ["node ace migration:fresh", "pass"],
+    ["PAGER=evil git log", "pass"],
+    ["echo x > /tmp/../etc/x", "pass"],
+    ["echo x > $OUT/x", "pass"],
+    ["rm -rf /tmp", "deny"],
+    ["psql -c 'select 1'", "ask"],
+    ["ls | psql", "ask"],
+  ];
+  for (const [cmd, want] of rows) {
+    const r = run(bash(cmd, d), { projectDir: d, env });
+    const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+    check(`safe: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  // A settings ask rule keeps its prompt.
+  const d2 = scratch(); gitRepo(d2, "feat");
+  writeFileSync(join(d2, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(git log:*)"] } }));
+  const r2 = run(bash("git log -1", d2), { projectDir: d2, env });
+  check("safe: a permissions.ask rule outranks the allow ⇒ pass", r2.raw === "", r2.raw);
+  // ask_on_default_branch patterns are never allowed, even off the default branch.
+  const d3 = scratch({ config: { default_branch: "main", ask_on_default_branch: ["git log"] } }); gitRepo(d3, "feat");
+  const r3 = run(bash("git log -1", d3), { projectDir: d3, env });
+  check("safe: a command an ask_on_default_branch pattern names ⇒ pass", r3.raw === "", r3.raw);
+  // Outside a cohorte project the gate stays silent.
+  const d4 = scratch({ pointer: false }); gitRepo(d4, "main");
+  check("safe: no pointer ⇒ silent", run(bash("ls", d4), { projectDir: d4, env }).raw === "");
+  // A surface agent: its shell write into the code stays denied (COH-34); /tmp is fine.
+  writeProfile(d, { name: "p", surfaces: [{ key: "backend", path: "apps/api", agent: "backend" }] });
+  const who = { agent_id: "a-1", agent_type: "backend" };
+  const sa = run({ ...bash("cat > apps/api/src/x.ts <<'EOF'\nx\nEOF", d), ...who }, { projectDir: d, env });
+  check("safe: surface agent `cat > apps/x <<'EOF'` ⇒ deny (unchanged)", sa.decision === "deny", `${sa.decision}: ${sa.reason}`);
+  const st = run({ ...bash("cat > /tmp/note.md <<'EOF'\nx\nEOF", d), ...who }, { projectDir: d, env });
+  check("safe: surface agent `cat > /tmp/x <<'EOF'` ⇒ allow!", st.raw !== "" && st.decision === "allow", st.raw);
+}
+
 // ── --check / CLI contract ───────────────────────────────────────────────────
 console.log("gate.py — --check mode and CLI arguments");
 {
@@ -985,7 +1074,7 @@ console.log("gate.py — --check mode and CLI arguments");
   writeProfile(d, { commands: { test: "ls -la" } });
   let r = cli(["--check", "ls -la"]);
   check("--check allow (a profile command) ⇒ `gate: allow`, exit 0", r.status === 0 && r.out === "gate: allow", `${r.status} ${r.out}`);
-  r = cli(["--check", "ls -l"], ISOLATED_USER.env);
+  r = cli(["--check", "make deploy"], ISOLATED_USER.env);
   check("--check with no rule matching and no approval ⇒ `gate: defer`, exit 3", r.status === 3 && /^gate: defer — /.test(r.out), `${r.status} ${r.out}`);
   r = cli(["--check", "psql -c x"]);
   check("--check ask ⇒ exit 1", r.status === 1 && /^gate: ask — /.test(r.out), `${r.status} ${r.out}`);

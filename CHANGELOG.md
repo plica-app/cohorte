@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.4.0 — 2026-12-15
+
+- **The gate allows safe commands outright (COH-36).** Autopilot stages no longer stop on a
+  permission prompt for a read-only pipeline (`printf … | LC_ALL=C sort | shasum -a 256 | cut -c1-16`,
+  `grep … | head`), a `cat > /tmp/x <<'EOF'` scratch file, a core pipeline script by its absolute
+  path, or a profile test/lint/typecheck/build/format/generate command: the gate answers `allow`
+  when every part of the command is read-only, a profile command, a pipeline script, or writes
+  only under `/tmp`/`$TMPDIR`. Anything else — a write in the code, `$(…)` that isn't safe, `xargs`,
+  `eval`, network, `git push` — still goes through the gate's rules and Claude Code's
+  permissions, and gate deny/ask rules keep priority. See docs/reference/gate.md §Allowed without
+  asking. Run `cohorte sync` (or `/cohorte-update`) in each project to copy the new gate.
+
 ## 1.3.1 — 2026-12-15
 
 - **No more permission prompts on format commands or absolute script paths (COH-35).** `cohorte sync` now allows
