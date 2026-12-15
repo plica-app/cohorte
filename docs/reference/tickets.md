@@ -85,6 +85,11 @@ A ticket created or moved with `cohorte ticket` is pushed at once when the provi
 process that drives it moves the issue too, with or without `cohorte run`: in progress, in review, done — one session
 per move. A move that fails is said in the log and not retried until the next one; `cohorte ticket push <id>` retries it.
 
+**A create is never doubled.** Each issue Cohorte creates carries the label `cohorte-<ticket id>`, and a create first
+searches the project for it: an issue an earlier attempt made (a session that timed out or replied without a key) is
+updated and its key kept, not created again. When `cohorte ticket create` filed the ticket but could not mirror it, it
+says so: run `cohorte ticket push <id>`, not `ticket create` again (that would be a second ticket).
+
 **The issue already exists?** `cohorte ticket create … --key ORB-412` links the new ticket to it: nothing is created or
 changed in the tracker, and later pushes (a move, `ticket push`) update that issue. One local ticket per key: a key
 already linked is refused.

@@ -92,6 +92,9 @@ Drop `--parent` / `--depends-on` when empty, repeat them for several. `--status 
 validation is the requester's, never yours — in their own terminal
 with `cohorte ticket move <id> backlog` (the CLI asks them to confirm; it refuses it from you). Tell them the id printed. Never file an unconfirmed ticket,
 never file one twice: a correction after filing goes on the ticket itself.
+Cohorte mirrors the ticket to the team's tracker (Jira) itself: never create or edit a tracker issue with your own
+tools. A `ticket create` that filed the ticket but failed to mirror it says so — run the
+`cohorte ticket push <id>` it names (a retry finds the issue an attempt made), never `ticket create` again.
 
 ## What you never do
 

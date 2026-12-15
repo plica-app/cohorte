@@ -35,6 +35,7 @@ const cli = (args, extra = {}) => {
   return { code: r.status, out: r.stdout, err: r.stderr, json };
 };
 const tasks = () => { try { return readFileSync(join(home, "jira-tasks.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const creates = () => { try { return readFileSync(join(home, "jira-creates.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const notes = () => (cli(["ticket", "list", "--json"]).json?.tickets || []).map((t) => [t.id, t.key, t.updated, t.status]);
 
 try {
@@ -67,9 +68,24 @@ try {
     check("…and kept in the local store", shown.json?.ticket.key === "COH-42", shown.out);
     const last = tasks().at(-1) || {};
     check("a ticket with no key is CREATED, with its canonical fields", /: push/.test(last.task) && /CREATE an issue in project COH/.test(last.task) && /a CSV downloads/.test(last.task), last.task);
+    check("…looking first for the issue labelled cohorte-<id>, and creating it with that label", /labels = "cohorte-export-appointments-as-csv"/.test(last.task) && /"label": "cohorte-export-appointments-as-csv"/.test(last.task), last.task);
     const p = cli(["ticket", "push", "send-invoices-by-email", "--json"]);
     const pt = tasks().at(-1) || {};
     check("ticket push of a keyed ticket UPDATES it, with its parent and blockers as keys", p.code === 0 && p.json?.ticket.key === "COH-4" && /UPDATE the issue COH-4/.test(pt.task) && /"parent": "COH-3"/.test(pt.task) && /"COH-5"/.test(pt.task), pt.task);
+  }
+
+  console.log("a retried create never duplicates (COH-32)");
+  {
+    const before = creates().length;
+    const c = cli(["ticket", "create", "--title", "Archive old invoices", "--need", "The list is too long", "--criteria", "old invoices are archived", "--status", "validate", "--json"], { JIRA_FAKE: "nokey" });
+    check("attempt 1 creates the issue but returns no key → exit 1, says to retry with ticket push", c.code === 1 && /ticket push archive-old-invoices/.test(c.json?.error?.message || c.err) && creates().length === before + 1, `${c.code} ${c.out} ${c.err}`);
+    const made = creates().at(-1)?.key;
+    check("…the ticket is filed locally, with no key yet", cli(["ticket", "show", "archive-old-invoices", "--json"]).json?.ticket.key == null);
+    const r = cli(["ticket", "push", "archive-old-invoices", "--json"]);
+    check("attempt 2 (ticket push) finds the issue by its label and keeps that key", r.code === 0 && r.json?.ticket.key === made && !!made, `${made} ${r.out} ${r.err}`);
+    check("only one issue was created", creates().length === before + 1, JSON.stringify(creates()));
+    const pushes = tasks().filter((t) => /archive-old-invoices/.test(t.task));
+    check("both attempts sent the same task", pushes.length === 2 && pushes[0].task === pushes[1].task, JSON.stringify(pushes.map((x) => x.task)));
   }
 
   console.log("create --key");

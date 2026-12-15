@@ -86,12 +86,17 @@ export function pullTask(cfg: JiraConfig, epic?: string): string {
   ].join('\n');
 }
 
+/** The stable marker a ticket's issue carries in Jira (a label): how a retried create finds the issue it already made. */
+export const markerOf = (id: string): string => `cohorte-${id}`;
+
 export function pushTask(cfg: JiraConfig, t: Ticket, keys: { parent: string | null; blockedBy: string[] }): string {
-  const ticket = { key: t.key || null, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
+  const label = markerOf(t.id);
+  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
   return [
     `${JIRA_AGENT}: push`,
     `Jira site: ${cfg.site || '(the one the Atlassian MCP server is connected to)'} · project: ${cfg.project}`,
-    t.key ? `UPDATE the issue ${t.key} with this ticket.` : `CREATE an issue in project ${cfg.project} for this ticket.`,
+    t.key ? `UPDATE the issue ${t.key} with this ticket (it carries the label ${label}).`
+      : `CREATE an issue in project ${cfg.project} for this ticket — unless one exists already: FIRST search JQL \`project = ${cfg.project} AND labels = "${label}"\`; found ⇒ UPDATE that issue instead and reply with its key; none ⇒ create it WITH the label ${label}.`,
     '```json', JSON.stringify(ticket, null, 2), '```',
     'Reply with ONE ```cohorte-ticket-key``` block, as your sheet says.',
   ].join('\n');
