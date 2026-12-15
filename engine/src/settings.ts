@@ -65,3 +65,50 @@ export class SettingsStore {
     return next;
   }
 }
+
+/**
+ * The autopilot's convergence policy, from the project's profile (`autopilot:` in PIPELINE.md's profile block):
+ *   block_after_first_round  critical | high | medium — from the second review on, the lowest severity that still
+ *                            sends the feature back to a fix round (security always does). Default: high — MEDIUM
+ *                            and LOW go to the report's Deferred block (COH-37).
+ *   review_budget_usd        what the fix → review loop may cost before CP2 says it is not converging (0: no cap).
+ *   max_escalation           how many models above a stage's own a retry or a stuck fix round may climb (COH-39).
+ */
+export interface AutopilotPolicy { blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number }
+export const POLICY: AutopilotPolicy = { blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1 };
+export function policyOf(profile: unknown): AutopilotPolicy {
+  const a = (profile && typeof profile === 'object' ? (profile as Record<string, any>).autopilot : null) || {};
+  const t = typeof a.block_after_first_round === 'string' ? a.block_after_first_round.trim().toLowerCase() : '';
+  const budget = Number(a.review_budget_usd);
+  const esc = Number(a.max_escalation);
+  return {
+    blockAfterFirstRound: ['critical', 'high', 'medium'].includes(t) ? t as AutopilotPolicy['blockAfterFirstRound'] : POLICY.blockAfterFirstRound,
+    reviewBudgetUsd: a.review_budget_usd !== undefined && Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
+    maxEscalation: a.max_escalation !== undefined && Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,
+  };
+}
+
+/** One step up from `from`, but never more than `max` steps above the stage's own model `base` (COH-39). */
+export const escalateWithin = (base: string, from: string, max: number): string => {
+  const up = escalate(from);
+  const b = LADDER.indexOf(base); const u = LADDER.indexOf(up);
+  if (b < 0 || u < 0) return max > 0 ? up : base; // a full id outside the ladder escalates to itself anyway
+  return u - b <= max ? up : LADDER[Math.min(b + max, LADDER.length - 1)];
+};
+
+/**
+ * A failed run's cause, when it is the environment and not the code (COH-39): a missing command, a broken install,
+ * a refused permission, a worktree that is not one. A stronger model fixes none of these — the run rests at CP2.
+ */
+const ENVIRONMENTAL: [RegExp, string][] = [
+  [/command not found|\bsh: \d+: [\w.-]+: not found/i, 'command not found'],
+  [/npm (?:ci|install)\b[^\n]{0,80}\b(?:failed|exited)|npm ERR! code (?:E\w+|ERESOLVE)/i, 'npm ci failed'],
+  [/\bEACCES\b|permission denied|operation not permitted/i, 'permission denied'],
+  [/cohorte: the user denied this tool call/i, 'a permission was denied'],
+  [/not a git repository|is not a working tree|invalid worktree|worktree[^\n]{0,40}(?:missing|does not exist|is gone)/i, 'invalid worktree'],
+  [/\bENOSPC\b|no space left on device/i, 'disk full'],
+];
+export function environmentalCause(text: string): string | null {
+  for (const [re, why] of ENVIRONMENTAL) { const m = re.exec(text); if (m) return `${why}: ${m[0].trim().slice(0, 120)}`; }
+  return null;
+}

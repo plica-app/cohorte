@@ -140,6 +140,11 @@ say it rather than inventing cuts).
 
 ## Deferred — real, but not this feature's problem
 
+**Incremental rounds.** When your dispatch names a fix-round diff and a previous report, read the round diff
+first, then check each previous finding is resolved (one that is not comes back, same severity); in the rest of
+the feature diff report only CRITICAL, HIGH and security findings. A finding below the blocking threshold the
+dispatch names goes here, in Deferred, with the reason "below the blocking threshold after the first round".
+
 A finding is **deferred** when it is genuinely true and genuinely **out of this feature's scope**:
 pre-existing code the staged diff did not touch, adjacent debt the spec never claims to fix, a
 convention violation that predates this work. Deferring is not softening — it is naming the right

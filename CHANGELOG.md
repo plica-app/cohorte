@@ -7,6 +7,24 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.0 — 2026-12-15
+
+- **The review converges (COH-37).** After a fix round the review reads that round's diff first and checks each
+  earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL/HIGH/security. From the
+  second review on only CRITICAL/HIGH/security block — MEDIUM/LOW go to the report's Deferred block, listed at
+  CP3 so you can file them as tickets (profile `autopilot.block_after_first_round`). Past `maxRounds` fix rounds or
+  `autopilot.review_budget_usd` (default $10), CP2 says "the review is not converging" and offers `defer` (park the
+  rest, then verify and CP3) or `abandon`. On a security BLOCK, CP2 no longer offers `continue` (it said nothing
+  new and `cohorte run` looped on it): correct or abandon.
+- **`cohorte run --status` measures autonomy (COH-38).** Per ticket: your decisions by type (CP0–CP3, merge,
+  questions the decider handed over, replies to the lead), permission asks (granted/denied), build/fix/review
+  rounds with failures, BLOCKs and model escalations, cost by stage and the most expensive model, total time and
+  time waiting on you. A run line gives the totals, the average per closed ticket and the target: 4 decisions,
+  0 permissions. In `--json` as optional `autonomy` fields of `cohorte.run/1`.
+- **Model escalation is capped (COH-39).** A retry climbs at most `autopilot.max_escalation` models above the
+  stage's own (default 1), and an environmental failure — command not found, `npm ci` failed, permission denied,
+  an invalid worktree — is never retried on a bigger model: CP2 opens with the cause.
+
 ## 1.4.0 — 2026-12-15
 
 - **The gate allows safe commands outright (COH-36).** Autopilot stages no longer stop on a

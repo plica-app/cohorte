@@ -35,13 +35,27 @@ spec, the reports, the feature's record. Context is shed by the system at every 
 | --- | --- | --- | --- |
 | **CP0 Ticket** | the requester | the ticket the PO drafted (need, value, business acceptance criteria, out of scope) | validate → backlog, or reject |
 | **CP1 Plan** | the developer | the lead's plan: criteria, contract, work per surface, risks, assumptions | approve → the spec freezes and the autopilot starts |
-| **CP2 Course check** | the developer | why the autopilot stopped | continue, correct the code, re-frame with the lead, abandon |
+| **CP2 Course check** | the developer | why the autopilot stopped | continue, correct the code, re-frame with the lead, abandon — plus `defer` when the review is not converging; no `continue` on a security finding |
 | **CP3 Ship** | the developer | the verdict, the Definition of Done, the implementers' assumptions, the diff, every decision taken on their behalf | ship (opens the PR), correct first, abandon |
 
 **CP2 opens only on a signal** — the point is that a feature with a good plan goes from CP1 to CP3
 without you: a stage failed twice, the spec is not ready, the review found a security issue (never
 auto-fixed), the spec had reservations (checked once after the first build), the fix loop is out of
 rounds or not making progress.
+
+**The review converges (1.5).** After a fix round, the review reads that round's diff first and checks each
+earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From
+the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to
+the report's **Deferred** block, which CP3 lists so you can turn any of them into a ticket (the threshold is the
+profile's `autopilot.block_after_first_round`). Past `maxRounds` fix rounds, or once the fix and review runs
+cost more than `autopilot.review_budget_usd` (default $10), CP2 says plainly *the review is not converging* and
+offers `defer` (park what is left, then verify and CP3) or `abandon`. On a security BLOCK, `continue` is not
+offered: it would only open the same CP2 again — correct the finding, or abandon.
+
+**Model escalation is capped (1.5).** A failed stage is retried once, at most `autopilot.max_escalation` models
+above the stage's own (default 1); a fix round that makes no progress climbs the same way. A failure of the
+environment — a command not found, `npm ci` failing, a permission denied, a worktree that is not one — is not
+retried at all: CP2 opens with the cause, you fix it, then `continue`.
 
 A ticket with nothing for the business to discuss — tech debt, an upgrade, a bug a developer found —
 skips the PO and CP0: `cohorte ticket create --title …` puts it straight in the backlog.
@@ -177,7 +191,10 @@ it — from take to merge:
   the decider settles and traces, as on a single ticket. A question only a terminal may answer (security,
   irreversible, cost, a permission) is driven in the foreground of `cohorte run`, so it is asked right there.
   With no terminal nothing is asked: the run starts what it can, waits for its drives to rest, and exits 2.
-- **Seeing it.** `cohorte run --status [--json]` (the plan, each ticket's state, what waits on you) and
+- **Seeing it.** `cohorte run --status [--json]` (the plan, each ticket's state, what waits on you, and how
+  autonomous each ticket's run was: your decisions by type, permission asks, build/fix/review rounds with BLOCKs and
+  model escalations, cost by stage, time spent waiting on you — and a run line with the totals, the average per
+  closed ticket and the target, 4 decisions and 0 permissions per ticket) and
   `cohorte watch` (a `run` event per change); each ticket's drive logs under `drives/`, and
   `cohorte autopilot <id> --follow` attaches to one. `--pause`, `--cancel`, `--resume` apply to every ticket;
   after `--pause` or `--cancel` no other ticket starts until `--resume`.

@@ -7,11 +7,15 @@
 //   - the spec is NOT-READY (the lead has to fix it), or a surface came back dead/failed from a build;
 //   - the review found a security issue (BLOCK) — never auto-fixed;
 //   - the spec had RESERVATIONS: after the first build, check the direction once before reviewing;
-//   - the fix loop is out of rounds, or treading water (blocking findings not going down).
+//   - the fix loop is out of rounds, over its budget, or treading water: "the review is not converging" (COH-37) —
+//     the developer defers the rest and goes to CP3, or abandons;
+//   - a stage failed on its environment (a missing command, a broken install): never retried on a bigger model (COH-39).
+// From the second review on, only CRITICAL/HIGH/security send the feature back to a fix round (the profile's
+// autopilot.block_after_first_round); MEDIUM/LOW go to the report's Deferred block.
 // CP3 opens when review and verification are clean: what ships is the human's call.
 
-import type { CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
-import { escalate } from './settings';
+import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
+import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
 export interface Signals {
@@ -24,22 +28,30 @@ export interface Signals {
 export interface Memory { rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[] }
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
-  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string };
+  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause };
 
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
-export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings): Step {
-  const cp2 = (reason: string): Step => ({ kind: 'checkpoint', cp: 'cp2', reason });
+/** What the fix → review loop has cost so far (every fix and review run of the feature). */
+export const loopCost = (stages: StageRecord[]): number => stages.filter((x) => x.stage === 'fix' || x.stage === 'review').reduce((n, x) => n + (x.costUsd || 0), 0);
+
+export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
+  const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
+  const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
   const last = mem.stages[mem.stages.length - 1];
 
   // 1. the stage that just ended did not finish
   if (last && last.status !== 'done' && last.stage !== 'ship') {
     if (last.status === 'stopped') return cp2(`you stopped the ${last.stage} run`);
     const n = mem.failures[last.stage] || 0;
+    // COH-39: a failure of the environment is not the model's — a bigger one would fail the same way, and cost more
+    if (last.envCause) return cp2(`the ${last.stage} run failed on its environment, not its code (${last.envCause}) — fix it, then continue`, 'environment');
     if (n >= 2) return cp2(`the ${last.stage} run failed twice${last.note ? `: ${last.note}` : ''}`);
     if (['build', 'review', 'fix', 'verify'].includes(last.stage)) {
       const st = last.stage as Stage;
-      return { kind: 'run', stage: st, model: escalate(last.model || modelFor(st, s)), args: last.stage === 'fix' ? `${id} the previous fix run died before finishing — redo its open Remediation items` : id, note: 'retry after a failed run, one model up' };
+      const model = escalateWithin(modelFor(st, s), last.model || modelFor(st, s), policy.maxEscalation);
+      const up = model !== (last.model || modelFor(st, s));
+      return { kind: 'run', stage: st, model, args: last.stage === 'fix' ? `${id} the previous fix run died before finishing — redo its open Remediation items` : id, note: up ? 'retry after a failed run, one model up' : 'retry after a failed run (model escalation capped)' };
     }
   }
 
@@ -59,7 +71,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     if (mem.rounds >= s.maxRounds) return cp2(`${mem.rounds} fix rounds and the preflight is still red`);
     return { kind: 'run', stage: 'fix', model: modelFor('fix', s), args: `${id} the review's preflight is red — read specs/reports/${id}.preflight.txt and make typecheck, lint and tests pass`, note: 'preflight red' };
   }
-  if (sig.verdict?.verdict === 'BLOCK' && !sig.verdict.aborted) return cp2('the review found a security issue (BLOCK) — not fixed without you');
+  if (sig.verdict?.verdict === 'BLOCK' && !sig.verdict.aborted) return cp2('the review found a security issue (BLOCK) — not fixed without you: correct it, or abandon (continue does not clear a security finding)', 'security');
 
   let next = sig.pipeline.next?.command || null;
   // a verify.json FAIL from before the last fix/review is stale: verify again instead of fixing again
@@ -67,7 +79,10 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   const built = mem.stages.some((x) => x.stage === 'build' && x.status === 'done');
 
   // a SHIP that still carries HIGH/MEDIUM findings is not a clean bill: /cohorte-ship would refuse it
-  const dirtyShip = sig.verdict?.verdict === 'SHIP' && (sig.verdict.high > 0 || sig.verdict.medium > 0);
+  // COH-37: from the second review on, only what reaches the profile's threshold still blocks (MEDIUM/LOW are deferred)
+  const firstRound = mem.stages.filter((x) => x.stage === 'review' && x.status === 'done').length <= 1;
+  const t = firstRound ? 'medium' : policy.blockAfterFirstRound;
+  const dirtyShip = sig.verdict?.verdict === 'SHIP' && ((t !== 'critical' && sig.verdict.high > 0) || (t === 'medium' && sig.verdict.medium > 0));
 
   if (next === 'cohorte-build') {
     if (built && (sig.buildDead || sig.pipeline.stages.find((x) => x.key === 'build')?.state === 'blocked')) return cp2('a surface failed or died during the build');
@@ -79,16 +94,18 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   }
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');
   if (wantsFix) {
-    if (mem.rounds >= s.maxRounds) return cp2(`${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'} and the review still says ${sig.verdict?.verdict || 'no'}`);
+    if (mem.rounds >= s.maxRounds) return notConverging(`${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'} and the review still says ${sig.verdict?.verdict || 'no'}`);
+    const cost = loopCost(mem.stages);
+    if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget`);
     const blocking = sig.verdict?.blocking ?? null;
     const stuck = mem.rounds >= 2 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
-    if (stuck) return cp2(`the fix loop is treading water (${blocking} blocking finding${blocking === 1 ? '' : 's'}, not going down)`);
+    if (stuck) return notConverging(`${blocking} blocking finding${blocking === 1 ? '' : 's'}, not going down`);
     const noProgress = mem.rounds >= 1 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
-    const model = noProgress ? escalate(modelFor('fix', s)) : modelFor('fix', s);
+    const model = noProgress ? escalateWithin(modelFor('fix', s), modelFor('fix', s), policy.maxEscalation) : modelFor('fix', s);
     let args = id;
     if (next === 'cohorte-verify' && sig.verify === 'FAIL') args = `${id} the runtime verification failed — read specs/reports/${id}.verify.json for the failing checks`;
     else if (next !== 'cohorte-fix' && dirtyShip) args = `${id} the review passed with HIGH/MEDIUM findings left — fix them (specs/reports/${id}.md)`;
-    return { kind: 'run', stage: 'fix', model, args, note: noProgress ? 'no progress last round — one model up' : '' };
+    return { kind: 'run', stage: 'fix', model, args, note: noProgress && model !== modelFor('fix', s) ? 'no progress last round — one model up' : '' };
   }
   if (next === 'cohorte-verify' || next === 'cohorte-verify-again') {
     // a verify that finished without its verify.json would be started again forever: stop the line instead

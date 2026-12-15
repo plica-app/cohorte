@@ -15,7 +15,8 @@ import { self } from './proc';
 import { StateWriteError } from './features';
 
 export type HumanKind = 'cp0-validate' | 'cp0-reject' | 'cp1-approve' | 'cp2-continue' | 'cp2-correct' | 'cp2-reframe' | 'cp3-approve' | 'cp3-correct'
-  | 'merge' | 'adopt' | 'abandon' | 'answer' | 'take-over' | 'ticket-move' | 'ticket-backlog';
+  | 'cp2-defer'
+  | 'merge' | 'adopt' | 'abandon' | 'answer' | 'take-over' | 'ticket-move' | 'ticket-backlog' | 'lead-reply';
 export interface HumanEntry { at: string; feature: string; kind: HumanKind; by: 'ui' | 'cli'; pid: number; ref?: string }
 const SAFE = /^[A-Za-z0-9._-]+$/;
 

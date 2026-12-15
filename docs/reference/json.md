@@ -140,8 +140,14 @@ The schema files are the reference; in short:
   `stopped`), `running` and `pid` (a live orchestrator), `paused` (no other ticket starts until `--resume`), `tickets[]` (`id`, `title`, `dependsOn`, `state`:
   `waiting` for a dependency to be merged · `ready` · `running` · `you` (rests on the developer) · `shipped` · `done` ·
   `abandoned` · `failed`; `status` (the tracker's), `phase`, `checkpoint`, `pr`, `worktree`, `drive`, `waitingOn[]`,
-  `startedAt`, `startedTick`, `error`), `waiting[]` (`kind`: `cp1` `cp2` `cp3` `lead` `question` `merge` `lost`,
-  `ticket`, `reason`), `events[]`, `tracker` (`remote`: a remote provider took the statuses, `pushed`, `error`);
+  `startedAt`, `startedTick`, `error`, and — once taken — `autonomy`: `decisions` (`total`, `cp0`, `cp1`, `cp2`, `cp3`,
+  `merge`, `questions` the decider handed to the developer, `leadReplies`), `permissions` (`asked`, `granted`, `denied`),
+  `rounds` (`build`, `buildFailed`, `escalations`, `fix`, `review`, `blocks`), `cost` (`totalUsd`, `byStage`, `topModel`),
+  `duration` (`totalMs`, `waitingOnHumanMs`)), `waiting[]` (`kind`: `cp1` `cp2` `cp3` `lead` `question` `merge` `lost`,
+  `ticket`, `reason`), `events[]`, `tracker` (`remote`: a remote provider took the statuses, `pushed`, `error`),
+  `autonomy` (1.5: `tickets`, `closed`, `totals` — `decisions`, `permissions`, `costUsd`, `durationMs`, `waitingOnHumanMs` —,
+  `average` per closed ticket or null, `target`: 4 decisions, 0 permissions); a `checkpoint` may carry `cause`
+  (`security` | `not-converging` | `environment`);
   plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.
 - **`cohorte.specs/1`** — `project`, `specs[]` (`id`, `title`, `status`, `branch`, `file`, `tone`).

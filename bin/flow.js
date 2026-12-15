@@ -93,7 +93,7 @@ function usage() {
   cohorte lead <ticket> --note TEXT           reply to the lead
   cohorte checkpoint <ticket> <action> [--note TEXT]
         CP1 approve | correct (= reply to the lead) | abandon   — approve freezes the spec, starts the autopilot
-        CP2 continue | correct | reframe | abandon
+        CP2 continue | correct | reframe | abandon  (+ defer when the review is not converging; no continue on a security BLOCK)
         CP3 approve (ships: opens the PR) | correct | abandon
   cohorte autopilot <ticket>                  run build → review → fix → verify here, ask CP2/CP3 and questions here
   cohorte autopilot <ticket> --follow         attach to a detached drive: its log, and its questions asked here
@@ -198,6 +198,13 @@ function providerKind(root) {
 function jiraOf(root) {
   if (providerKind(root) !== 'jira') return {};
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
+}
+
+/** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer. */
+function cp2Actions(cp) {
+  if (cp && cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
+  if (cp && cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
+  return ['continue', 'correct', 'reframe', 'abandon'];
 }
 
 function restOf(f, flow) {
@@ -349,12 +356,20 @@ function asker(reader, out, interactive, flow, p) {
     /** The open checkpoint, asked here; resolves {cancelled} when it is answered elsewhere meanwhile. */
     async checkpoint(f) {
       const cp = f.checkpoint;
-      const actions = cp.kind === 'cp1' ? ['approve', 'correct', 'abandon'] : cp.kind === 'cp2' ? ['continue', 'correct', 'reframe', 'abandon'] : ['approve', 'correct', 'abandon'];
+      const actions = cp.kind === 'cp1' ? ['approve', 'correct', 'abandon'] : cp.kind === 'cp2' ? cp2Actions(cp) : ['approve', 'correct', 'abandon'];
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
+      if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
+      if (cp.kind === 'cp2' && cp.cause === 'not-converging') lines.push('  defer: the open findings are parked (Deferred), then verify and CP3 — where each may become a ticket');
       if (cp.kind === 'cp1' && f.plan) lines.push(`  plan: ${f.plan.summary}`, ...f.plan.criteria.map((c) => `    ${c.id} ${c.text}`));
       if (cp.kind === 'cp3') {
         const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);
         if (by.length) lines.push('  decided on your behalf (shipping confirms them):', ...by.map((d) => `    ${d.question} → ${d.chosen}${d.by === 'remote' ? ' (answered from elsewhere)' : ''}`));
+        // COH-37: what the review deferred — each may become a ticket (cohorte ticket create --type tech) before it ships
+        try {
+          const { parseReviewReport } = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'findings.js'));
+          const rr = f.worktree ? parseReviewReport(fs.readFileSync(path.join(f.worktree, 'specs', 'reports', `${f.id}.md`), 'utf8')) : null;
+          if (rr && rr.deferred.length) lines.push(`  deferred by the review (${rr.deferred.length}) — turn one into a ticket with cohorte ticket create --type tech --title …:`, ...rr.deferred.slice(0, 10).map((d) => `    ${d.severity} ${d.file ? `${d.file}${d.line ? `:${d.line}` : ''} ` : ''}${d.problem}`));
+        } catch { /* no report: nothing deferred to show */ }
       }
       lines.push(`  ${actions.join(' | ')} [note]: `);
       prompt(lines.join('\n'));
@@ -409,7 +424,9 @@ function ticketText(t, f) {
 const NEXT = {
   cp1: (id) => `cohorte checkpoint ${id} approve   (or correct --note "…", abandon)`,
   lost: (id) => `cohorte autopilot ${id}   (its driver died: this opens CP2 — continue resumes it)`,
-  cp2: (id) => `cohorte autopilot ${id}   (or cohorte checkpoint ${id} continue|correct|reframe|abandon)`,
+  cp2: (id, cp) => cp && cp.cause === 'security' ? `cohorte checkpoint ${id} correct --note "…"   (or abandon — continue does not clear a security finding)`
+    : cp && cp.cause === 'not-converging' ? `cohorte checkpoint ${id} defer   (or abandon, correct, continue)`
+      : `cohorte autopilot ${id}   (or cohorte checkpoint ${id} continue|correct|reframe|abandon)`,
   cp3: (id) => `cohorte checkpoint ${id} approve   (ships: opens the PR — or correct --note "…", abandon)`,
   lead: (id) => `cohorte lead ${id} --note "…"`,
   question: (id) => `cohorte autopilot ${id}   (in a terminal, to answer it)`,
@@ -506,7 +523,7 @@ async function run(argv, globalDir) {
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
-    const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id) : null;
+    const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id, f && f.checkpoint) : null;
     out.result('flow-step', { ...extra, rest, next, ticket: t, feature: f },
       `\n${rest.waiting === 'nothing' ? 'done' : `→ ${rest.waiting}`}${rest.reason ? ` · ${rest.reason}` : ''}${next ? `\n  next: ${next}` : ''}`);
     await mirror.stop();
@@ -818,7 +835,7 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
   flush();
   const f = eng.flow.features.get(p.id, id);
   const rest = restOf(f, eng.flow);
-  const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id) : null;
+  const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id, f && f.checkpoint) : null;
   out.result('flow-step', { rest, next, feature: f }, `\n→ ${rest.waiting}${rest.reason ? ` · ${rest.reason}` : ''}${next ? `\n  next: ${next}` : ''}`);
   return rest.code;
 }
@@ -925,4 +942,4 @@ async function main(argv, globalDir) {
   }
 }
 
-module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf }; // restOf, parked, whatOf: for the in-process run tests
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions }; // restOf, parked, whatOf: for the in-process run tests

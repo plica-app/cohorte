@@ -112,6 +112,12 @@ ownership:
   enforce: true                               # false ⇒ back to convention + review only
   shared_writable: []                         # e.g. [pnpm-lock.yaml] — files every surface may touch
 
+# ── autopilot (optional — how the fix → review loop converges; docs/reference/profile.md §Autopilot) ──
+# autopilot:
+#   block_after_first_round: high             # critical | high | medium — what still blocks from the 2nd review on
+#   review_budget_usd: 10                     # fix + review cost before CP2 "not converging" (0: no cap)
+#   max_escalation: 1                         # models above a stage's own a retry may climb (0: never)
+
 # ── tickets (where the team's epics and tickets live — docs/reference/tickets.md) ──
 tickets:
   provider: <markdown | jira>                 # markdown = Obsidian or local notes (the default); jira = mirrored to Jira

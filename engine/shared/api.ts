@@ -99,8 +99,31 @@ export type FeaturePhase =
 export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
 /** `answerAt: 'terminal'`: the CP2 was opened for a question or permission only a terminal running the feature may answer
  *  (security / irreversible / cost / ship questions, permissions) — continue from a pipe or a host would ask it again. */
-export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal' }
-export interface StageRecord { stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string }
+/** `cause` (COH-37/39): why a CP2 opened, when it narrows what may answer it — a security BLOCK takes no `continue`,
+ *  a review that does not converge offers `defer`, an environmental failure is fixed by hand before `continue`. */
+export type CheckpointCause = 'security' | 'not-converging' | 'environment';
+export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
+export interface StageRecord {
+  stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;
+  /** Run on a model above the stage's own (a retry after a failure, a fix round that made no progress). */
+  escalated?: boolean;
+  /** A review's verdict, as it ended (SHIP | REVISE | BLOCK). */
+  verdict?: string | null;
+  /** A failed run whose cause is its environment, not its code (command not found, npm ci failed…): never retried. */
+  envCause?: string;
+  /** A fix round's starting tree (git write-tree of the worktree): what the next review diffs against (COH-37). */
+  tree?: string;
+}
+/** What the flow counts that no other record keeps (COH-38): the permission asks, the time a person was waited on. */
+export interface FeatureCounters { permissions: { asked: number; granted: number; denied: number }; humanWaitMs: number }
+/** `cohorte run --status`: how autonomous a ticket's run was (COH-38). */
+export interface AutonomyReport {
+  decisions: { total: number; cp0: number; cp1: number; cp2: number; cp3: number; merge: number; questions: number; leadReplies: number };
+  permissions: { asked: number; granted: number; denied: number };
+  rounds: { build: number; buildFailed: number; escalations: number; fix: number; review: number; blocks: number };
+  cost: { totalUsd: number; byStage: Record<string, number>; topModel: string | null };
+  duration: { totalMs: number; waitingOnHumanMs: number };
+}
 /** `recommendation`: a reversible choice nothing written settles — the asking agent's own recommended option was taken. */
 export interface DecisionSource { kind: 'spec' | 'decision' | 'convention' | 'preference' | 'code' | 'plan' | 'recommendation' | 'none'; ref: string; quote: string }
 export interface DecisionRecord {
@@ -125,6 +148,7 @@ export interface FeatureView {
   /** The record was changed outside cohorte (a step past a person's checkpoint with no decision of theirs on file):
    *  the flow does nothing automatic on it until a person acts (a checkpoint, or `cohorte take-over`). */
   integrity?: { at: string; reason: string } | null;
+  counters?: FeatureCounters;
 }
 export interface FeatureDriver { pid: number; start?: number | null; by: 'ui' | 'cli'; at: string }
 /** A spec written outside the flow (a plain Claude Code session) that no feature record follows yet. */

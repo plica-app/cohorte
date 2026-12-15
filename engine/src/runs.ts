@@ -61,6 +61,8 @@ type EventInput = RunEvent extends infer E ? (E extends { t: number } ? Omit<E, 
 export interface Pending {
   requestId: string; kind: 'permission' | 'question'; tool: string; input: Record<string, any>; questions?: PendingQuestion[]; summary?: string; reason?: string; via?: string;
   deciding?: boolean; advice?: DecisionAdvice;
+  /** When it was parked (ms) — how long a person was waited on (COH-38). */
+  at?: number;
 }
 export interface Run {
   id: string; projectId: string; cwd: string; command: string; permissionMode: string; status: RunStatus; startedAt: string; endedAt: string | null;
@@ -106,6 +108,8 @@ export interface RunHooks {
   /** A parked item was answered — by the human over HTTP or by the flow. */
   /** `remote`: answered from another process (a host answering a terminal's run, or the reverse) — a question only. */
   onAnswered?: (run: Run, p: Pending, behavior: 'allow' | 'deny', answers: Record<string, string>, by: AnsweredBy) => void;
+  /** A permission was parked, waiting on a person (COH-38 counts them). */
+  onPermission?: (run: Run, p: Pending) => void;
 }
 
 export type AnsweredBy = 'human' | 'decider' | 'remote';
@@ -329,7 +333,7 @@ export class Runs {
     if (req.tool_name === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.length) {
       const questions: PendingQuestion[] = input.questions.map((q: any) => ({ question: String(q.question || ''), header: String(q.header || ''), multiSelect: q.multiSelect === true,
         options: (Array.isArray(q.options) ? q.options : []).map((o: any) => ({ label: String(o.label || ''), description: String(o.description || '') })) }));
-      const p: Pending = { ...base, kind: 'question', input, questions };
+      const p: Pending = { ...base, kind: 'question', input, questions, at: Date.now() };
       run.pending.set(v.request_id, p);
       let held = false;
       try { held = this.hooks.onQuestion?.(run, p) === true; } catch { held = false; }
@@ -344,8 +348,9 @@ export class Runs {
     }
     const reason = typeof req.decision_reason === 'string' ? req.decision_reason.trim() : '';
     const via = typeof req.decision_reason_type === 'string' ? req.decision_reason_type : '';
-    const ask: Pending = { ...base, kind: 'permission', input, summary: summarize(req.tool_name, input), reason, via };
+    const ask: Pending = { ...base, kind: 'permission', input, summary: summarize(req.tool_name, input), reason, via, at: Date.now() };
     run.pending.set(v.request_id, ask);
+    try { this.hooks.onPermission?.(run, ask); } catch { /* counting never fails a run */ }
     this.#push(run, { kind: 'approval', requestId: v.request_id, tool: req.tool_name, summary: ask.summary || '', reason, via });
     this.store?.schedule(run, true);
   }

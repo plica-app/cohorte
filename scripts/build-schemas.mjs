@@ -34,6 +34,8 @@ const TICKET_STATUS = ["discussion", "validate", "backlog", "framing", "building
 const PHASES = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "cp3", "shipping", "pr", "merging", "closing", "done", "abandoned", "failed"];
 const RUN_STATUS = ["running", "done", "failed", "stopped"];
 /** cohorte run: the run as a whole, and each of its tickets. */
+const CP_CAUSE = ["security", "not-converging", "environment"];
+const numOrNull = { type: ["number", "null"] };
 const RUN_STATE = ["running", "waiting", "done", "stopped"];
 const RUN_TICKET_STATE = ["waiting", "ready", "running", "you", "shipped", "done", "abandoned", "failed"];
 
@@ -48,7 +50,7 @@ const DEFS = {
   feature: obj({
     id: str, projectId: str, ticketId: str, title: str, worktree: strOrNull, branch: strOrNull,
     phase: { enum: PHASES },
-    checkpoint: nullable(obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, openedAt: str, answerAt: { enum: ["terminal"] } }, ["kind", "reason", "openedAt"])),
+    checkpoint: nullable(obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, openedAt: str, answerAt: { enum: ["terminal"] }, cause: { enum: CP_CAUSE } }, ["kind", "reason", "openedAt"])),
     stages: arr(obj({ stage: str, runId: str, model: str, status: { enum: RUN_STATUS }, costUsd: { type: ["number", "null"] }, startedAt: str, endedAt: strOrNull },
       ["stage", "runId", "model", "status", "startedAt"])),
     rounds: int, decisions: arr({ type: "object" }), corrections: arr({ type: "object" }),
@@ -58,6 +60,14 @@ const DEFS = {
   }, ["id", "projectId", "ticketId", "title", "phase", "checkpoint", "stages", "decisions", "createdAt", "updatedAt"]),
   rest: obj({ code: { type: "integer", minimum: 0, maximum: 5 }, waiting: str, reason: str, answerAt: { enum: ["terminal"] } }, ["code", "waiting"]),
   tracker: obj({ kind: { enum: ["obsidian", "local"] }, dir: str, board: strOrNull, reason: str }, ["kind", "dir"]),
+  /** COH-38: how autonomous a ticket's run was — `cohorte run --status`. */
+  autonomy: obj({
+    decisions: obj({ total: int, cp0: int, cp1: int, cp2: int, cp3: int, merge: int, questions: int, leadReplies: int }),
+    permissions: obj({ asked: int, granted: int, denied: int }),
+    rounds: obj({ build: int, buildFailed: int, escalations: int, fix: int, review: int, blocks: int }),
+    cost: obj({ totalUsd: num, byStage: { type: "object" }, topModel: strOrNull }),
+    duration: obj({ totalMs: num, waitingOnHumanMs: num }),
+  }),
 };
 
 const tag = (name) => ({ const: id(name) });
@@ -145,13 +155,17 @@ const SCHEMAS = {
         parallel: { type: "integer", minimum: 1 }, startedAt: str, updatedAt: str, pid: { type: ["integer", "null"] }, running: bool, paused: bool,
         state: { enum: RUN_STATE }, counts: { type: "object" },
         tickets: arr(obj({ id: str, title: str, dependsOn: arr(str), state: { enum: RUN_TICKET_STATE }, status: { enum: [...TICKET_STATUS, null] },
-          phase: { enum: [...PHASES, null] }, checkpoint: nullable(obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, answerAt: { enum: ["terminal"] } }, ["kind", "reason"])),
+          phase: { enum: [...PHASES, null] }, checkpoint: nullable(obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, answerAt: { enum: ["terminal"] }, cause: { enum: CP_CAUSE } }, ["kind", "reason"])),
           pr: strOrNull, worktree: strOrNull, drive: nullable(obj({ pid: int, running: bool, log: str }, ["pid", "running"])),
-          startedAt: strOrNull, startedTick: { type: ["integer", "null"] }, waitingOn: arr(str), error: strOrNull },
+          startedAt: strOrNull, startedTick: { type: ["integer", "null"] }, waitingOn: arr(str), error: strOrNull, autonomy: ref("autonomy") },
         ["id", "title", "dependsOn", "state", "status", "phase", "checkpoint", "waitingOn"])),
         waiting: arr(obj({ kind: str, ticket: str, reason: str, answerAt: { enum: ["terminal"] } }, ["kind", "ticket", "reason"])),
         events: arr(obj({ at: str, ticket: strOrNull, what: str })),
-        tracker: obj({ remote: bool, pushed: { type: "object" }, error: str }, ["remote"]) },
+        tracker: obj({ remote: bool, pushed: { type: "object" }, error: str }, ["remote"]),
+        autonomy: obj({ tickets: int, closed: int,
+          totals: obj({ decisions: int, permissions: int, costUsd: num, durationMs: num, waitingOnHumanMs: num }),
+          average: obj({ decisions: numOrNull, permissions: numOrNull, costUsd: numOrNull, durationMs: numOrNull }),
+          target: obj({ decisions: int, permissions: int }) }) },
       ["key", "project", "epic", "order", "parallel", "state", "tickets", "waiting", "events", "tracker"]),
       exit: { type: "integer", minimum: 0, maximum: 130 }, detached: nullable(obj({ pid: int, log: str })),
       action: { enum: ["pause", "cancel", "resume"] }, applied: arr(obj({ ticket: str, state: str })) },
