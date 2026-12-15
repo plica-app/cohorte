@@ -98,6 +98,9 @@ def check_cli(argv):
         payload["tool_input"] = {"subagent_type": subject}
     try:
         decision = evaluate(payload)
+        if decision and decision[0] == "allow":       # safe.py: allowed outright
+            print("gate: allow")
+            return 0
         if not decision and mode == "--check":
             decision = approval(payload)
     except Exception as e:
