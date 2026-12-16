@@ -435,9 +435,11 @@ class SafeCommands(object):
         p = self._abs(v)
         if not p or ".." in v.replace("\\", "/").split("/"):
             return False
-        if any(self._under(p, r) or os.path.normcase(p) == os.path.normcase(r)
-               for r in self.ctx.roots):
-            return True
+        # the real path too: on Windows a cwd may carry an 8.3 short name (RUNNER~1) the roots don't
+        for c in (p, os.path.realpath(p)):
+            if any(self._under(c, r) or os.path.normcase(c) == os.path.normcase(r)
+                   for r in self.ctx.roots):
+                return True
         d = p if os.path.isdir(p) else os.path.dirname(p)
         if not os.path.isdir(d):
             return False
