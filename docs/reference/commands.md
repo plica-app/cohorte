@@ -214,14 +214,19 @@ stops the server**. It asks the project gate about each command first (`deny` �
 your confirmation). Writes `specs/reports/<id>.verify.json` (`PASS`/`FAIL`/`SKIPPED`, checks,
 evidence, the tree digest) and `.verify.md`; ticks a DoD line only when it carries
 `· runtime: <check>` and that check passed. No kanban move. Not configured (no
-`smoke`/`e2e`/`dev`+`dev_ready`) ⇒ says so and stops. See
+`smoke`/`e2e`/`dev`+`dev_ready`) ⇒ says so and stops. 1.5.6 (COH-52): `verify.dev_server` / `verify.e2e_env` give the
+ticket its own free `{port}` and the dev server's log as `{log}` (`--port-from`, `--env`); screenshots cover the
+routes the diff touched (`verify.surfaces.<key>.routes`) or the design brief names, at 360 px and desktop; a declared
+e2e always runs and a failing one is a FAIL; the e2e PASS plus every route captured is a `mobile` check, and the
+engine ticks the main-flow and mobile-first items itself under the autopilot. See
 [`profile/schema/verify.md`](https://github.com/plica-app/cohorte/blob/main/profile/schema/verify.md).
 
 ## `/cohorte-ship <id>`
 
 Pre-flight: one call to [`ship-check.sh <id> --json`](scripts.md#ship-checksh--the-ship-conditions-in-code)
 checks every condition below from the files (exit 1 refuses, exit 3 asks the human, who may confirm the
-runtime and DoD questions) and stamps `.claude/ship.ok` for the gate.
+runtime and DoD questions) and stamps `.claude/ship.ok` for the gate. 1.5.6: a merge in progress or a conflict marker
+in a changed file is refused (`conflicts`).
 `specs/reports/<id>.verdict.json` must say `SHIP` with no unreviewed surface and no
 HIGH/MEDIUM left, and readiness and the preflight stamp must match; **freshness gate** (recompute the digest — mismatch ⇒
 refuse, re-review); a `migrations: true` spec with an empty `## Rollback` is refused; the

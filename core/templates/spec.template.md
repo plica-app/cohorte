@@ -83,11 +83,12 @@ design_files: [] # design page links — full URLs of the form https://claude.ai
 - [ ] `PIPELINE.md` commands.lint · typecheck · test green
 - [ ] The app starts and the feature's main flow works · runtime: e2e
 - [ ] Migrations apply and roll back on the dev DB (if `migrations: true`) · runtime: rollback <!-- N/A with no commands.migrate_down (forward-only DB, e.g. D1): /cohorte-verify notes it, ship-check skips it -->
-- [ ] Mobile-first / responsive verified (if UI) · runtime
+- [ ] Mobile-first / responsive verified (if UI) · runtime: mobile
 - [ ] User-facing copy in `ui_language`
 
 > `· runtime: <check>` marks an item only a running app can prove: `/cohorte-verify` ticks it when its
-> check (`smoke`, `e2e`, `rollback`, `smoke:<surface>`…) passed. A bare `· runtime` needs a human eye.
+> check (`smoke`, `e2e`, `rollback`, `mobile`, `smoke:<surface>`…) passed — `mobile`: the e2e passed and every route the
+> diff touched rendered at 360 px. A bare `· runtime` needs a human eye.
 
 ## 10. Assumptions & open questions
 

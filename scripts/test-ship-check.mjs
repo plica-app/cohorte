@@ -97,7 +97,7 @@ console.log("ship-check.sh — every condition holds");
   check("exit 0", r.status === 0, `${r.status}: ${r.out}${r.err}`);
   check("--json carries schema cohorte.ship-check/1", r.json && r.json.schema === "cohorte.ship-check/1", r.out.slice(0, 200));
   check("ok: true, missing: []", r.json && r.json.ok === true && r.json.missing.length === 0, JSON.stringify(r.json && r.json.missing));
-  for (const name of ["spec", "branch", "verdict", "stamp", "freshness", "readiness", "preflight", "rollback", "dod"])
+  for (const name of ["spec", "branch", "conflicts", "verdict", "stamp", "freshness", "readiness", "preflight", "rollback", "dod"])
     check(`check ${name} ⇒ pass`, statusOf(r, name) === "pass", JSON.stringify(r.json && r.json.checks.find((c) => c.name === name)));
   check("verify ⇒ skip (runtime gate not configured)", statusOf(r, "verify") === "skip");
   const stamp = existsSync(join(d, ".claude", "ship.ok")) ? readFileSync(join(d, ".claude", "ship.ok"), "utf8").trim().split(/\s+/) : [];
@@ -149,6 +149,9 @@ console.log("ship-check.sh — a failing condition is named, exit 1");
     ["a patch spec on feature/<id>", "branch", (f) => spec(f.d, { kind: "patch", reviewed_base: f.base, reviewed_digest: f.digest })],
     ["the spec is merged", "spec", (f) => spec(f.d, { status: "merged", reviewed_base: f.base, reviewed_digest: f.digest })],
     ["no spec", "spec", (f) => rmSync(join(f.d, "specs", `${ID}.md`))],
+    // COH-53: a follow-main merge that left conflict markers (an autostash pop) or a merge still in progress never ships
+    ["conflict markers in a feature file", "conflicts", (f) => W(f.d, "src/orders.js", "<<<<<<< HEAD\nexport const list = () => [];\n=======\nexport const list = () => [1];\n>>>>>>> origin/main\n")],
+    ["a merge still in progress", "conflicts", (f) => W(f.d, ".git/MERGE_HEAD", `${f.base}\n`)],
     ["verify FAIL", "verify", (f) => { J(f.d, ".claude/profile.json", { ...PROFILE, commands: { smoke: "curl -sf http://x" } });
       J(f.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "FAIL", digest: f.digest, checks: [{ name: "smoke", status: "FAIL" }] }); }],
   ];

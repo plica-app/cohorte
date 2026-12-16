@@ -51,6 +51,26 @@ rollback check itself (`verify-run.sh rollback-check`, same rules) and sends the
 `## Rollback` if it fails; a spec that passes carries no rollback reservation. A missing error case (`contract`)
 goes to the implementers as a flagged assumption, never to you.
 
+**Not ready, conflicts (1.5.6, COH-53).** At a CP2 "the spec is not ready to build", `correct --note` sends your
+note to the **lead**, who completes the spec (a fix stage never rewrote the readiness verdict); `continue` runs the
+readiness check again instead of re-reading the old verdict, and a NOT-READY verdict older than the spec is set aside
+by itself. A build that stopped at its readiness check is not a done build, a CP1 approval starts the autopilot's
+memory afresh, and a review that finds an empty diff right after a build builds again. A CP2 `conflict` lists the
+files a merge of the default branch left conflicting: `correct` starts a fix stage that resolves the markers,
+`continue` goes on once you resolved them yourself.
+
+**Background stages ask nothing (1.5.6, COH-51).** A detached ship and closing run without a permission prompt:
+work files (the commit message, the PR body) go under the worktree's `specs/reports/`, never `/tmp`; the main
+checkout is added to the stage, writable only under `specs/` (the product updates queue, the reconciled spec); and
+the read-only commands the review and fix really run — `git grep --untracked`, `git check-ignore`, `sed -n` or `grep`
+on cohorte's own installed files, cohorte's pipeline scripts under any `CLAUDE_CONFIG_DIR` — are allowed by the gate.
+
+**Verify proves the flow (1.5.6, COH-52).** The profile's `local_env` writes the local dev env files a dev server
+needs (no `.dev.vars` to copy any more), `verify.dev_server` and `verify.e2e_env` give the e2e its port and the dev
+server's log, and the screenshots cover the routes the ticket touched at 360 px and desktop. When the e2e passes and
+every route rendered, the engine ticks the main-flow and mobile-first DoD items itself — CP3 no longer asks "ship
+anyway?" for them. A declared e2e always runs; a failing one is a verify FAIL.
+
 **The review converges (1.5).** After a fix round, the review reads that round's diff first and checks each
 earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From
 the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to

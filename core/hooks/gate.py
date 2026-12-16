@@ -1984,13 +1984,16 @@ QUIET_SUFFIX = " 2>&1 | tail -40"
 SECURITY_MARKER = ": cohorte-security-scans"
 # The slot's port replaces the profile's in a feature worktree (profile/schema/verify.md §Ports).
 PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
+# COH-52: the ticket's own port in a profile's `{port}` placeholder, `--port 5183`, `--port=5183`, `PORT=5183`
+PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
 def norm_cmd(s):
     """Whitespace collapsed, ports blanked: how a profile command and a handed one compare."""
-    return PORT_RE.sub("<port>", " ".join(s.split()))
+    s = " ".join(s.split()).replace("{port}", "<port>")
+    return PORT_ARG_RE.sub(lambda m: m.group(1) + "<port>", PORT_RE.sub("<port>", s))
 
 
 def profile_commands(prof):
@@ -2017,6 +2020,13 @@ def profile_commands(prof):
                 if isinstance(k, str) and k.endswith("_cmd"):
                     add(v)
     ver = prof.get("verify")
+    ds = ver.get("dev_server") if isinstance(ver, dict) else None
+    if isinstance(ds, dict):
+        # COH-52: the dev server verify-run.sh starts, and its ready probe when it is a command
+        add(ds.get("command"))
+        r = ds.get("ready")
+        if isinstance(r, str) and not re.match(r"^https?://", r.strip()):
+            add(r)
     vs = ver.get("surfaces") if isinstance(ver, dict) else None
     if isinstance(vs, dict):
         for v in vs.values():
@@ -2134,12 +2144,23 @@ CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workf
 
 
 def config_dirs():
-    """Claude Code's user configuration folders: `$CLAUDE_CONFIG_DIR` when set, and ~/.claude
-    (the default, and where a second account may still live)."""
+    """Claude Code's user configuration folders: `$CLAUDE_CONFIG_DIR` when set, ~/.claude (the
+    default, and where a second account may still live), and (COH-51) every other `~/.claude*`
+    folder holding a cohorte install — a `CLAUDE_CONFIG_DIR=~/.claude-perso` account whose hook
+    runs without the variable in its environment still has its core recognized (and protected)."""
     out = []
     env = os.environ.get("CLAUDE_CONFIG_DIR")
     home = os.path.join(home_dir(), ".claude")
-    for d in (env, home):
+    cands = [env, home]
+    try:
+        names = sorted(os.listdir(home_dir()))
+    except OSError:
+        names = []
+    for n in names:
+        if n.startswith(".claude") and n != ".claude" and \
+                os.path.isdir(os.path.join(home_dir(), n, "cohorte")):
+            cands.append(os.path.join(home_dir(), n))
+    for d in cands:
         if d and os.path.isabs(expand_home(d)):
             d = os.path.normpath(expand_home(d))
             if d not in out:
@@ -4313,8 +4334,34 @@ def spec_status(path):
     return ""
 
 
+def conflict_markers(cwd, all_tracked):
+    """COH-53: the files a commit would record with leftover conflict markers (`<<<<<<<`,
+    `>>>>>>>`) — what `git diff --check` reports for the index (and the work tree with -a)."""
+    found = []
+    for args in (["diff", "--cached", "--check"],) + ((["diff", "--check"],) if all_tracked else ()):
+        r = run_git(args, cwd)
+        if not r:
+            continue
+        for line in (r[1] or "").splitlines():
+            if "leftover conflict marker" in line:
+                f = line.split(":", 1)[0]
+                if f not in found:
+                    found.append(f)
+    return found
+
+
 class ShipGate(object):
     def ship_gate(self, inv, state, seg_unknown):
+        if inv.git is not None and inv.git.sub == "commit" and state.cwd_known and not seg_unknown \
+                and not inv.git.relocated:
+            flags = {w.value for w in inv.git.args if not w.dynamic}
+            bad = conflict_markers(state.cwd, bool(flags & {"-a", "--all"}) or any(
+                f.startswith("-") and not f.startswith("--") and "a" in f[1:] and len(f) <= 6 for f in flags))
+            if bad:
+                self.deny("`git commit` would record leftover conflict markers in %s — resolve them "
+                          "(keep both sides' intent; regenerate generated files) before committing"
+                          % ", ".join(bad[:8]))
+                return
         if self.ctx.cfg.get("ship_check") is False:
             return
         if inv.name == "gh":
@@ -4780,7 +4827,9 @@ def static_basename(w):
 READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
              "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
              "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
-             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git"}
+             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
+             # COH-51: read-only too, and what background stages were denied for
+             "nl", "which", "lsof", "sed"}
 # Options that make an otherwise read-only command run something or write a file.
 BAD_FLAGS = {
     "find": {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
@@ -4793,13 +4842,26 @@ BAD_FLAGS = {
 }
 GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "branch", "blame", "grep",
             "merge-base", "rev-list", "cat-file", "describe", "shortlog", "ls-tree",
-            "symbolic-ref"}
+            "symbolic-ref",
+            # COH-51
+            "check-ignore", "check-attr", "for-each-ref", "show-ref", "name-rev", "stash",
+            "worktree"}
+# COH-51: git subcommands that are read-only only in these forms
+GIT_READ_SUB = {"stash": {"list", "show"}, "worktree": {"list"}}
+# COH-51: a read-only command by its absolute path in a system folder (`/usr/bin/grep`)
+SYS_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin", "/sbin"}
+# COH-51: `sed` only prints — options that write (-i), and scripts made only of addresses and
+# p / = / q / l / d commands (never s, w, r, e, which write, read or run)
+SED_OK_FLAGS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-s",
+                "--separate", "-u", "--unbuffered", "-z", "--null-data"}
+SED_ADDR = r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/I?)"
+SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?)?\s*!?\s*[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
 GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
                  "--show-current", "--contains", "--merged", "--no-merged", "--no-color",
                  "--color", "--format", "--sort", "--points-at"}
 # Commands whose options matter: an expansion or glob there could turn into one.
 STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir", "touch", "rm",
-               "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest"}
+               "rmdir", "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest", "sed"}
 # ── COH-45: what agents really run ──
 GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "list", "watch"},
            "repo": {"view"}}
@@ -4823,7 +4885,8 @@ CHECK_TOOLS = {
                "--testNamePattern": 1, "--project": 1, "--dir": 1, "--bail": 1, "--no-color": 0,
                "--color": 0},
 }
-TMP_WRITERS = {"tee", "mkdir", "touch", "rm"}
+TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
+RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
 SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
 TMPDIR_RAW_RE = re.compile(r"""^["']?\$\{?TMPDIR\}?/[^$`'"\\]*["']?$""")
@@ -5055,10 +5118,21 @@ class SafeCommands(object):
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
-            raise NotSafe()
+            # COH-51: `/usr/bin/grep` is grep — a read-only command by its system path only
+            d, b = os.path.dirname(name), os.path.basename(name)
+            if os.name == "nt" or d not in SYS_BIN or b not in READ_ONLY:
+                raise NotSafe()
+            name = b
         args = words[1:]
-        if name in STRICT_ARGS and any(w.dynamic or w.glob for w in args):
-            raise NotSafe()
+        if name in STRICT_ARGS and name not in TMP_WRITERS:
+            after_dd = False
+            for w in args:
+                # COH-51: a glob after `--` is a git pathspec (`git grep x -- 'src/*.ts'`, or the
+                # shell's expansion of it), never an option
+                if w.dynamic or (w.glob and not (name == "git" and after_dd)):
+                    raise NotSafe()
+                if w.value == "--" and not w.dynamic:
+                    after_dd = True
         if name in TMP_WRITERS:
             return self.tmp_writer(name, args)
         if name == "cp":
@@ -5085,6 +5159,8 @@ class SafeCommands(object):
             raise NotSafe()
         if name == "uniq" and len([w for w in args if not w.value.startswith("-")]) > 1:
             raise NotSafe()
+        if name == "sed":
+            self.sed(args)
         if name == "git":
             self.git(args)
 
@@ -5099,6 +5175,37 @@ class SafeCommands(object):
                     raise NotSafe()
         if sub == "symbolic-ref" and len([w for w in args[1:] if not w.value.startswith("-")]) > 1:
             raise NotSafe()
+        if sub in GIT_READ_SUB and (len(args) < 2 or args[1].value not in GIT_READ_SUB[sub]):
+            raise NotSafe()
+
+    def sed(self, args):
+        """COH-51: `sed -n '1,40p' f`, `sed -n '/^## /p' f` — printing only."""
+        script = None
+        i = 0
+        files = []
+        while i < len(args):
+            v = args[i].value
+            if v in ("-e", "--expression") and i + 1 < len(args):
+                if script is not None:
+                    raise NotSafe()
+                script = args[i + 1].value
+                i += 2
+                continue
+            if v.startswith("--expression="):
+                script = v.split("=", 1)[1]
+            elif v.startswith("-") and v != "-":
+                if v not in SED_OK_FLAGS and not (re.match(r"^-[nErsuz]+$", v)):
+                    raise NotSafe()
+            elif script is None:
+                script = v
+            else:
+                files.append(v)
+            i += 1
+        if script is None:
+            raise NotSafe()
+        for part in re.split(r"[;\n]", script):
+            if part.strip() and not SED_CMD_RE.match(part):
+                raise NotSafe()
 
     def gate_patterns(self, words):
         vals = [w.value.lower() for w in words]
@@ -5119,7 +5226,9 @@ class SafeCommands(object):
             if r.op in (">&", "<&") and DUP_RE.match(r.target.value) and not r.target.dynamic:
                 continue
             if r.op in WRITE_OPS or r.op in (">&", "<&"):
-                if not self.is_tmp(r.target):
+                # COH-51: or into the project's report buffer (specs/reports/, gitignored): a
+                # pipeline script's diff kept as evidence (`feature-diff.sh … > specs/reports/x.diff`)
+                if not self.is_tmp(r.target) and not self.reports_target(r.target):
                     raise NotSafe()
                 continue
             raise NotSafe()
@@ -5147,14 +5256,28 @@ class SafeCommands(object):
                 return False
         return True
 
+    def reports_target(self, w, glob_ok=False):
+        """COH-51: a static path under a project checkout's specs/reports/ (never the folder itself)."""
+        if w.dynamic or (w.glob and not glob_ok):
+            return False
+        return self.in_reports(w.value)
+
     def tmp_writer(self, name, args):
         paths = [w for w in args if not (w.value.startswith("-") and not w.dynamic)]
         if name != "tee" and not paths:
             raise NotSafe()
+        recursive = name == "rm" and any(RM_RECURSIVE.match(w.value) for w in args
+                                         if not w.dynamic and w.value.startswith("-"))
         for w in paths:
-            if not self.is_tmp(w):
+            if w.glob and not w.dynamic and not recursive and self.reports_target(w, glob_ok=True):
+                continue                      # `rm -f specs/reports/<id>.verify/*`: the glob stays in the buffer
+            if w.dynamic or w.glob:
+                if not self.is_tmp(w):
+                    raise NotSafe()
+                continue
+            if not self.is_tmp(w) and not (not recursive and self.reports_target(w)):
                 raise NotSafe()
-            if name == "rm" and w.value.rstrip("/") in {t.rstrip("/") for t in self.tmps}:
+            if name in ("rm", "rmdir") and w.value.rstrip("/") in {t.rstrip("/") for t in self.tmps}:
                 raise NotSafe()
 
     def spill_copy(self, args):
@@ -5233,12 +5356,21 @@ class SafeCommands(object):
         if w.dynamic or w.glob or not w.value.endswith(".sh"):
             return False
         p = expand_home(w.value)
-        if not os.path.isabs(p):
+        if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
             return False
-        d = os.path.normcase(os.path.normpath(os.path.dirname(p)))
+        # COH-51: by its path or its real path — `~/.claude-perso/cohorte` is often a symlink to
+        # `~/.claude/cohorte`, and the hook may run without CLAUDE_CONFIG_DIR in its environment
+        ds = {os.path.normcase(os.path.normpath(os.path.dirname(p)))}
+        if os.name != "nt":
+            ds.add(os.path.normcase(os.path.realpath(os.path.dirname(p))))
         for core in self.ctx.core_dirs:
-            if d == os.path.normcase(os.path.join(core, "pipeline", "scripts")) \
-                    and core.endswith(os.sep + "cohorte"):
+            if not core.endswith(os.sep + "cohorte"):
+                continue
+            sd = os.path.join(core, "pipeline", "scripts")
+            want = {os.path.normcase(sd)}
+            if os.name != "nt":
+                want.add(os.path.normcase(os.path.realpath(sd)))
+            if ds & want:
                 return True
         return False
 
@@ -5341,7 +5473,16 @@ class SafeCommands(object):
 
     def npx(self, args):
         i = 0
-        while i < len(args) and args[i].value in ("--no-install", "--no", "--offline"):
+        while i < len(args) and (args[i].value in ("--no-install", "--no", "--offline", "--prefix")
+                                 or args[i].value.startswith("--prefix=")):
+            v = args[i].value
+            if v == "--prefix" or v.startswith("--prefix="):
+                # COH-51: `npx --prefix <worktree> eslint …` — the location inside the project
+                path = v.split("=", 1)[1] if "=" in v else (args[i + 1].value if i + 1 < len(args) else None)
+                if path is None or not self.inside(path):
+                    raise NotSafe()
+                i += 1 if "=" in v else 2
+                continue
             i += 1
         if i >= len(args) or args[i].value not in CHECK_TOOLS:
             raise NotSafe()
@@ -5655,6 +5796,63 @@ def detached_deny(ctx, cmd):
     return ("deny", DETACHED_REASON)
 
 
+def added_dirs():
+    """COH-51: the folders the engine added to a stage run (`--add-dir`), with the parts of each it
+    may write: COHORTE_ADD_DIRS = [{"dir": "<main checkout>", "write": ["specs"]}]. Claude Code
+    accepts every edit in an added folder under acceptEdits — the gate keeps them to `write`."""
+    try:
+        v = json.loads(os.environ.get("COHORTE_ADD_DIRS") or "[]")
+    except Exception:
+        return []
+    out = []
+    for e in v if isinstance(v, list) else []:
+        d = e.get("dir") if isinstance(e, dict) else None
+        w = e.get("write") if isinstance(e, dict) else None
+        if isinstance(d, str) and os.path.isabs(d):
+            out.append((os.path.realpath(d), [x for x in (w or []) if isinstance(x, str) and x
+                                               and ".." not in x.replace("\\", "/").split("/")]))
+    return out
+
+
+def _under(p, root):
+    pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
+    return os.path.normcase(p).replace("\\", "/").startswith(pre)
+
+
+def added_dir_write(ctx, tool, targets):
+    """A deny for an edit inside an added folder (and outside the run's own checkout) that is not
+    under one of its writable parts, else None."""
+    dirs = added_dirs()
+    if not dirs and os.environ.get("COHORTE_DETACHED") != "1":
+        return None
+    own = os.path.realpath(ctx.top0) if ctx.top0 else (ctx.cwd0 or None)
+    for fp in targets:
+        p = expand_home(fp)
+        if not os.path.isabs(p):
+            p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+        p = os.path.normpath(p)
+        real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+        if own and (_under(real, own) or _under(p, own)):
+            continue
+        for d, writable in dirs:
+            if not (_under(real, d) or _under(p, d)):
+                continue
+            if any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w)) for w in writable):
+                continue
+            return ("deny", "`%s` of `%s` refused: this stage may read the main checkout (%s) but "
+                    "write only under %s there — write in your own worktree instead"
+                    % (tool, fp, d, ", ".join(w + "/" for w in writable) or "nothing"))
+        if os.environ.get("COHORTE_DETACHED") == "1" and own and \
+                not any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w))
+                        for d, ws in dirs for w in ws) and \
+                not any(_under(real, c) or _under(p, c) for c in config_dirs()):
+            # outside every folder the run may write: Claude Code would ask, and nobody answers here
+            return ("deny", "`%s` of `%s` refused: a background run writes only inside its worktree "
+                    "(%s) — put work files such as a commit message or a PR body under specs/reports/ "
+                    "there, never in /tmp" % (tool, fp, own))
+    return None
+
+
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
     tool = payload.get("tool_name")
@@ -5703,6 +5901,8 @@ def evaluate(payload):
         targets = edit_targets(ti)
         if ctx.owner is not None:
             decision = edit_ownership(ctx, tool, targets)
+        if decision is None:
+            decision = added_dir_write(ctx, tool, targets)
         for fp in targets if decision is None else ():
             p = fp if os.path.isabs(fp) else os.path.join(ctx.cwd0 or ".", fp)
             p = expand_home(p)

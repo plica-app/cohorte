@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
-import { deniedOf, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
+import { deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
@@ -35,7 +35,8 @@ import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { nextStep, type Signals, type Stage } from './next';
+import { nextStep, type Memory, type Signals, type Stage } from './next';
+import { tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
@@ -44,7 +45,7 @@ import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
-import { conflictBrief, containsDefault, defaultRef, migrationNumbers, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
@@ -275,7 +276,7 @@ export class Flow {
   }
 
   /** features.ts calls it when another process rewrote `f`: what it claims a person did must be on file. */
-  private checkIntegrity(before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string> }, f: Feature): void {
+  private checkIntegrity(before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string>; shipOnClean?: string | null }, f: Feature): void {
     if (f.integrity || this.readOnly) return; // an observer flags nothing: the next driver to read the record will
     const why: string[] = [];
     const PAST_CP3 = ['shipping', 'pr', 'merging', 'closing', 'done'];
@@ -284,7 +285,11 @@ export class Flow {
     else if (!['cp3', ...PAST_CP3].includes(before.phase) && ['shipping', 'pr', 'merging'].includes(f.phase)) {
       // this process may simply have missed the CP3 in between (it last saw `autopilot`): an approval since then, or an
       // adoption of a shipped spec over a dead record, is on file when the move was legit
+      // COH-53: a CP3 approval that first merged the default branch and verified again (`shipOnClean`, the time of
+      // that approval) ships on it from the autopilot phase — the approval on file is the one it carries
+      const approvedAt = before.shipOnClean ? new Date(new Date(before.shipOnClean).getTime() - 120000).toISOString() : null;
       const ok = this.human.has(f.projectId, f.id, 'cp3-approve', { since: before.updatedAt })
+        || (!!approvedAt && this.human.has(f.projectId, f.id, 'cp3-approve', { since: approvedAt }))
         || (['abandoned', 'failed'].includes(before.phase) && f.phase === 'pr' && this.human.has(f.projectId, f.id, 'adopt', { since: before.updatedAt }));
       if (!ok) why.push(`it jumped from ${before.phase} to ${f.phase} without CP3`);
     }
@@ -636,6 +641,8 @@ export class Flow {
     const t = this.ticketOf(p, f.id);
     if (!t || !f.worktree) throw new FlowError('the ticket or its worktree is gone');
     this.trustOf(p, f);
+    this.syncBeforeLead(p, f);
+    this.localEnv(p, f);
     const s = this.settings.get(p.id);
     const prompt = expandCommand(this.globalDir, 'cohorte-plan', f.id) + contextBlock([
       `Worktree: ${f.worktree} (branch ${f.branch || '?'}) — every file you write goes here.`,
@@ -834,6 +841,7 @@ export class Flow {
       const spec = this.specOf(f);
       if (!spec || !spec.status || spec.status === 'draft') throw new FlowError(`specs/${f.id}.md is not frozen in ${f.worktree} — freeze it first (the lead's step 4)`, 409);
       if (text) f.corrections.push({ at: now(), checkpoint: 'cp1', text });
+      Flow.newPlan(f);
       this.features.phase(f, 'autopilot');
       this.setTicket(p, f.id, { status: 'building' });
       void this.track(this.advance(p, f), f);
@@ -850,6 +858,7 @@ export class Flow {
           'Freeze the spec now (status: frozen, decisions journal, design brief if any), exactly as your instructions say for the freeze, then end your turn with one line.',
         ].filter(Boolean).join('\n'));
         if (err) throw new FlowError(err, 409);
+        Flow.newPlan(f); // COH-53: a new plan — the autopilot's memory of the old one (a build stopped at readiness) is not this one's
         this.own(f);
         this.features.phase(f, 'freezing');
       } else if (action === 'reply') {
@@ -882,6 +891,8 @@ export class Flow {
         return f;
       } else if (action === 'continue') {
         f.reservationsAck = true; f.failures = {};
+        // COH-53: continue at "not ready" runs the readiness check again — never re-reads the verdict that stopped it
+        if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
         // COH-45: a stage the person answers with continue (stopped on a permission, a pause, a restart) is run again
@@ -904,9 +915,23 @@ export class Flow {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.reservationsAck = true; f.failures = {};
-        this.features.phase(f, 'autopilot');
-        if (later) pend('fix', 'cp2-correct', `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP2');
-        else this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP2');
+        const lead = f.checkpoint?.cause === 'not-ready' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
+        if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
+        if (lead && !this.runs.reply(lead, Flow.notReadyBrief(f.id, text))) {
+          // COH-53: the spec is the lead's — it completes it (a fix stage never rewrites the readiness verdict); the
+          // build's readiness check runs again once the lead ends
+          this.own(f);
+          this.features.phase(f, 'freezing');
+        } else {
+          let input = `${f.id} ${text.replace(/\s+/g, ' ')}`;
+          if (f.checkpoint?.cause === 'conflict' && f.worktree) {
+            const st = conflictState(f.worktree);
+            input += ` — and ${conflictBrief(this.defaultRef(p, f), [...new Set([...st.unmerged, ...st.markers])], this.generateCmd(p))}`;
+          }
+          this.features.phase(f, 'autopilot');
+          if (later) pend('fix', 'cp2-correct', input, 'correction from the developer at CP2');
+          else this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, input, 'correction from the developer at CP2');
+        }
       } else if (action === 'reframe') {
         if (!text) throw new FlowError('say what the lead should change');
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
@@ -966,13 +991,15 @@ export class Flow {
 
   private signals(f: Feature, spec: { id: string; status?: string; kind?: string }): Signals {
     const wt = f.worktree as string;
+    Flow.staleReadiness(f, false); // COH-53: a NOT-READY verdict older than the spec says nothing about this spec
     const rep = reportsOf(wt, f.id);
     const sev = (rep.verdict?.severity || {}) as Record<string, number>;
     return {
       pipeline: pipelineOf(wt, spec), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
-      verify: typeof rep.verify?.verdict === 'string' ? rep.verify.verdict : null,
+      // COH-52: a PASS that never ran the e2e the profile declares is INCOMPLETE — verify again, never CP3 on it
+      verify: verifySignal(this.profileOf(this.project(f.projectId).root), rep.verify),
       buildDead: Array.isArray(rep.build?.dead) && rep.build.dead.length > 0,
       // COH-49: only a reservation of substance stops the line; the engine checks the migration's way back itself
       reservations: substantiveReservations(rep.readiness, rollbackCheckFile(path.join(wt, 'specs', `${f.id}.md`))),
@@ -1005,7 +1032,19 @@ export class Flow {
         if (r.status === 'conflict') return;
         if (r.status === 'merged' && f.shipOnClean) Flow.staleVerify(f);
       }
-      const step = nextStep(f.id, this.signals(f, spec), f, s, policyOf(this.profileOf(p.root)));
+      // COH-53: never a step past a conflict — a merge left in progress is committed once no marker is left; markers
+      // or unmerged files left are a fix stage "resolve conflicts", then a CP2 that lists them (never CP3)
+      if (!this.settled(p, f)) return;
+      const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0) };
+      // COH-53: a ticket that waited for its dependency starts its build on today's default branch (fast-forward when it
+      // has nothing of its own; a conflict is a CP2 that lists the files, never a NOT-READY of the lead)
+      if (!mem.stages.some((x) => x.stage === 'build' && x.status === 'done' && !x.notReady)
+        && containsDefault(f.worktree as string, this.defaultBranch(p)) === false) {
+        const r = this.syncBase(p, f, 'before the build', 'cp2');
+        if (r.status === 'conflict') return;
+        if (r.status === 'merged') Flow.staleReadiness(f, true); // a "dependency missing" verdict was about the old base
+      }
+      const step = nextStep(f.id, this.signals(f, spec), mem, s, policyOf(this.profileOf(p.root)));
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
         f.shipOnClean = null;
@@ -1038,6 +1077,7 @@ export class Flow {
     if (stage !== 'learn') this.intact(f);
     if (!f.worktree) throw new FlowError('the feature has no worktree');
     const s = this.settings.get(p.id);
+    this.localEnv(p, f);
     const routing = stage === 'build' || stage === 'fix' ? s.models.implementer : null;
     let extra = AUTOPILOT_NOTE(routing);
     if (stage === 'ship') extra += '\n- The developer APPROVED shipping at CP3: that is the confirmation your §1 asks for — do not ask it again. Every OTHER question (ship anyway on open DoD items, not verified at runtime, the release level) still goes through AskUserQuestion.';
@@ -1053,6 +1093,14 @@ export class Flow {
       let mig: string | null = null;
       try { mig = this.migrationBrief(p, f); } catch { /* a hint, never a reason not to build */ }
       if (mig) extra += contextBlock([mig]);
+    }
+    // COH-52: the runtime plan of this ticket — its dev server, port and log, the e2e and its env, the touched routes
+    if (stage === 'verify') {
+      try {
+        const plan = this.verifyPlanOf(p, f);
+        if (plan.flags.length) extra += contextBlock(['The runtime plan of this ticket, computed by cohorte from the profile — pass these to verify-run.sh as they are (with the rest of §2):',
+          ...plan.lines, `Flags: ${plan.flags.join(' ')}`]);
+      } catch { /* a hint, never a reason not to verify */ }
     }
     // COH-37: a fix round's starting tree; the review after it reads what the round changed first
     let tree: string | undefined;
@@ -1078,7 +1126,7 @@ export class Flow {
     // The project's gate still runs on each call (ship-check before the push, never the default branch, no force).
     const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
-      allowedTools, meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
+      allowedTools, addDirs: Flow.mainDir(p, f), meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
     f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}) });
     f.currentRunId = run.id;
     this.own(f);
@@ -1098,6 +1146,22 @@ export class Flow {
     if (f.waiting?.runId === r.id) f.waiting = null;
     const stage = r.meta.stage || '';
     if (r.status === 'done') f.failures[stage] = 0; else f.failures[stage] = (f.failures[stage] || 0) + 1;
+    if (stage === 'build' && r.status === 'done' && rec && f.worktree) {
+      // COH-53: a build that only wrote a NOT-READY readiness verdict built nothing — not a done build
+      const rep = reportsOf(f.worktree, f.id);
+      const file = path.join(f.worktree, 'specs', 'reports', `${f.id}.build.json`);
+      const builtNow = (() => { try { return fs.statSync(file).mtimeMs >= new Date(rec.startedAt).getTime() - 1000; } catch { return false; } })();
+      if (rep.readiness?.verdict === 'NOT-READY' && !builtNow) rec.notReady = true;
+    }
+    if (stage === 'verify' && r.status === 'done' && f.worktree) {
+      // COH-52: the runtime DoD items verify.json proves are ticked by the engine — the main flow (e2e) and mobile-first
+      // (the e2e passed and every touched route rendered at 360 px) — so CP3 no longer asks "ship anyway?" for them
+      try {
+        const file = path.join(f.worktree, 'specs', `${f.id}.md`);
+        const t = tickRuntimeDoD(fs.readFileSync(file, 'utf8'), reportsOf(f.worktree, f.id).verify);
+        if (t.ticked.length) { fs.writeFileSync(file, t.text); if (rec) rec.note = `ticked: ${t.ticked.map((x) => x.slice(0, 40)).join(' · ')}`.slice(0, 200); }
+      } catch { /* the spec is the lead's: an unreadable one is left alone */ }
+    }
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
       if (v && typeof v.blocking === 'number') f.lastBlocking = v.blocking;
@@ -1285,7 +1349,7 @@ export class Flow {
    * feature at CP3 must verify again (`reverify`), an open PR gets the merge commit pushed. Conflicts: aborted, and a
    * targeted fix stage resolves them — instead of a CP2.
    */
-  private syncBase(p: Project, f: Feature, why: string): SyncResult {
+  private syncBase(p: Project, f: Feature, why: string, onConflict: 'fix' | 'cp2' = 'fix'): SyncResult {
     const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
       f.baseStale = null;
@@ -1294,20 +1358,34 @@ export class Flow {
         const at = now();
         f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: r.detail.slice(0, 200) });
         f.warning = `${why}: ${r.detail}${f.phase === 'pr' && !r.pushed ? ' (not pushed)' : ''}`;
-        if (['cp3', 'pr'].includes(f.phase) || f.shipOnClean) Flow.staleVerify(f);
+        // COH-53: the review and the verify certified the tree before the merge: both run again (an open PR is shipped)
+        // (a renumbering alone moves migration files: verify again, the review stands)
+        if (f.phase !== 'pr') { if (r.status === 'merged') Flow.staleReview(f); Flow.staleVerify(f); }
+        if (f.phase === 'cp3' && !f.shipOnClean) {
+          // "ready to ship" was said of the tree before the merge: back to the autopilot, which reviews and verifies again
+          this.features.phase(f, 'autopilot');
+          this.setTicket(p, f.id, { status: 'building' });
+          void this.track(Promise.resolve().then(() => this.advance(p, f)), f);
+        }
       }
       this.features.save(f);
     } else if (r.status === 'conflict') {
       f.baseStale = null;
       f.warning = `${why}: ${r.detail}`;
       const phase = f.phase;
+      if (phase !== 'pr') { Flow.staleReview(f); Flow.staleVerify(f); }
+      if (onConflict === 'cp2') {
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why), openedAt: now(), cause: 'conflict' });
+        this.setTicket(p, f.id, { status: 'building' });
+        return r;
+      }
       this.features.phase(f, 'autopilot');
       try {
-        this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${conflictBrief(r.base || this.defaultBranch(p), r.conflicts)}`, `merge ${r.base} (${why})`);
+        this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${conflictBrief(r.base || this.defaultBranch(p), r.conflicts, this.generateCmd(p))}`, `resolve conflicts — merge ${r.base} (${why})`);
         if (phase === 'cp3' || phase === 'pr') Flow.staleVerify(f);
         this.setTicket(p, f.id, { status: 'building' });
       } catch (e) {
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${r.detail}, and the fix stage could not start: ${String((e as Error).message || e)}`, openedAt: now() });
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${r.detail}, and the fix stage could not start: ${String((e as Error).message || e)}`, openedAt: now(), cause: 'conflict' });
       }
     } else {
       f.warning = `${why}: the default branch could not be merged in (${r.detail}) — it will be tried again before the next stage`;
@@ -1316,11 +1394,142 @@ export class Flow {
     return r;
   }
 
+  /**
+   * COH-53: the lead frames on today's default branch — a ticket whose worktree was made before its dependency merged
+   * takes it first (a fast-forward when it has nothing of its own). Only a worktree with no tracked change and no stage
+   * run yet; a conflict is aborted and said (the build's own check stops on it at CP2).
+   */
+  private syncBeforeLead(p: Project, f: Feature): void {
+    const wt = f.worktree;
+    if (!wt || f.stages.length || !fs.existsSync(wt)) return;
+    try {
+      if (containsDefault(wt, this.defaultBranch(p)) !== false) return;
+      const r = syncWithDefault(wt, this.defaultBranch(p), { fetch: false, abortOnConflict: true, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
+      if (r.status === 'merged') f.warning = `before the lead: ${r.detail}`;
+      else if (r.status !== 'current') f.warning = `before the lead: the default branch could not be taken (${r.detail}) — the build checks again`;
+      this.features.save(f);
+    } catch { /* framing never fails on this */ }
+  }
+
+  /** COH-53: a CP2 over conflicts — the files, and what each answer does. */
+  static conflictReason(base: string, files: string[], why: string): string {
+    return `${why}: merging ${base} left conflicts in ${files.length} file${files.length === 1 ? '' : 's'}${files.length ? ` (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''})` : ''}` +
+      ' — correct: a fix stage resolves the conflict markers · continue: once you resolved them yourself';
+  }
+
+  /**
+   * COH-53: the tree has no conflict left. A merge left in progress whose markers are all resolved is committed here
+   * (then cohorte's stash is put back); markers or unmerged files left start one fix stage "resolve conflicts", and a
+   * CP2 that lists them if that stage already ran. Returns false when the autopilot must not go on.
+   */
+  private settled(p: Project, f: Feature): boolean {
+    if (!f.worktree || !fs.existsSync(f.worktree)) return true;
+    const st = conflictState(f.worktree);
+    if (!st.merging && !st.unmerged.length && !st.markers.length) return true;
+    const fin = finishMerge(f.worktree);
+    if (fin.clean) {
+      const at = now();
+      f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `conflicts resolved — ${fin.detail}` });
+      f.warning = `the conflicts with ${this.defaultRef(p, f)} are resolved: ${fin.detail}`;
+      Flow.staleReview(f); Flow.staleVerify(f);
+      this.features.save(f);
+      return true;
+    }
+    const files = fin.files.length ? fin.files : [...new Set([...st.unmerged, ...st.markers])];
+    const last = f.stages[f.stages.length - 1];
+    if (last && last.stage === 'fix' && /^resolve conflicts/.test(last.note || '')) {
+      this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.conflictReason(this.defaultRef(p, f), files, 'the fix stage left conflicts'), openedAt: now(), cause: 'conflict' });
+      this.setTicket(p, f.id, { status: 'building' });
+      return false;
+    }
+    Flow.staleReview(f); Flow.staleVerify(f);
+    this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${conflictBrief(this.defaultRef(p, f), files, this.generateCmd(p))}`, 'resolve conflicts left in the tree');
+    return false;
+  }
+
   /** COH-49: the lead froze a spec whose migration has no way back — the one thing it is sent back for. */
   static rollbackBrief(id: string, detail: string): string {
     return [`The engine ran the migration rollback check on specs/${id}.md after your freeze: ${detail}.`,
       'Fill ## Rollback now (what to revert, what data is lost or irreversible, the exact down step on the dev DB — commands.migrate_down when it fits; a forward-only database says so),',
       'keep the spec frozen, then end your turn with one line. Ask the developer only if the way back is a decision (irreversible data).'].join('\n');
+  }
+
+  /**
+   * COH-51: a stage runs in the feature's worktree but ship and reconcile write the main checkout's specs/ (the product
+   * updates queue, the reconciled spec) and verify reads its slot registry: the main checkout is added to the run,
+   * writable only under specs/ (the gate holds it there). None when the feature works in the main checkout itself.
+   */
+  static mainDir(p: Project, f: Feature): AddDir[] {
+    if (!f.worktree) return [];
+    const real = (d: string): string => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };
+    return real(f.worktree) === real(p.root) ? [] : [{ dir: p.root, write: ['specs'] }];
+  }
+
+  /** COH-52: the profile's local env files, written into the main checkout and the worktree where they are missing. */
+  private localEnv(p: Project, f: Feature): void {
+    try {
+      const w = writeLocalEnv(p.root, f.worktree, this.profileOf(p.root));
+      if (w.length) { f.warning = `local dev env written (never committed): ${w.join(', ')}`; this.features.save(f); }
+    } catch { /* never a reason to stop */ }
+  }
+
+  /** COH-52: the verify-run.sh flags of this ticket (dev server, port, log, e2e env, touched routes). */
+  verifyPlanOf(p: Project, f: Feature) {
+    const wt = f.worktree as string;
+    const read = (rel: string): string => { try { return fs.readFileSync(path.join(wt, rel), 'utf8'); } catch { return ''; } };
+    const brief = read(path.join('specs', 'design', `${f.id}.md`)) || read(path.join('specs', `${f.id}.md`));
+    return verifyPlan(this.profileOf(p.root), f.id, touchedFiles(wt, this.defaultBranch(p)), brief);
+  }
+
+  /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
+  static newPlan(f: Feature): void {
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+    Flow.staleReadiness(f, true);
+  }
+
+  /**
+   * COH-53: a NOT-READY readiness verdict is set aside (`<id>.readiness.stale.json`) when it is older than the spec (the
+   * spec was completed since) or `force` (continue at CP2, a new plan): the next build runs its readiness check again.
+   * A READY/RESERVATIONS verdict is never touched (ship-check reads it, and the review stamps the spec after it).
+   */
+  static staleReadiness(f: Feature, force: boolean): boolean {
+    if (!f.worktree) return false;
+    const dir = path.join(f.worktree, 'specs', 'reports');
+    const file = path.join(dir, `${f.id}.readiness.json`);
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!v || v.verdict !== 'NOT-READY') return false;
+      if (!force) {
+        const spec = fs.statSync(path.join(f.worktree, 'specs', `${f.id}.md`)).mtimeMs;
+        if (spec <= fs.statSync(file).mtimeMs) return false;
+      }
+      fs.renameSync(file, path.join(dir, `${f.id}.readiness.stale.json`));
+      return true;
+    } catch { return false; }
+  }
+
+  /** COH-53: what the lead is told when the developer corrects a NOT-READY spec at CP2. */
+  static notReadyBrief(id: string, text: string): string {
+    return [`The autopilot stopped before the build: the readiness check found specs/${id}.md not ready to build (its gaps: specs/reports/${id}.readiness.stale.json).`,
+      `The developer's correction: ${text}`,
+      'Complete the spec now (it may be frozen: edit it in place and keep it frozen), then end your turn with one line. The build checks its readiness again.'].join('\n');
+  }
+
+  /** COH-53: the review certified a tree that changed (a merge of the default branch): it reviews again before CP3. */
+  static staleReview(f: Feature): void {
+    if (!f.worktree) return;
+    const v = path.join(f.worktree, 'specs', 'reports', `${f.id}.verdict.json`);
+    try { if (fs.existsSync(v)) fs.renameSync(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verdict.stale.json`)); } catch { /* best effort */ }
+  }
+
+  /** The ref of the default branch a conflict is against (origin/<default>, else <default>). */
+  private defaultRef(p: Project, f: Feature): string {
+    return (f.worktree ? defaultRef(f.worktree, this.defaultBranch(p), false) : null) || this.defaultBranch(p);
+  }
+  /** The profile's generate command (regenerates generated files instead of hand-merging them). */
+  private generateCmd(p: Project): string | null {
+    const g = this.profileOf(p.root).commands?.generate;
+    return typeof g === 'string' && g.trim() && !g.trim().startsWith('<') ? g.trim() : null;
   }
 
   /** The runtime verification certified a tree that changed: it runs again before anything ships. */
@@ -1409,7 +1618,7 @@ export class Flow {
     if (f.worktree && fs.existsSync(f.worktree)) {
       try {
         const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-ship ${f.id}`, prompt: expandCommand(this.globalDir, 'cohorte-ship', f.id) + AUTOPILOT_NOTE(null),
-          model: this.settings.get(p.id).models.ship, permissionMode: 'acceptEdits', meta: { role: 'stage', featureId: f.id, ticketId: f.id, stage: 'reconcile', title: f.title } });
+          model: this.settings.get(p.id).models.ship, permissionMode: 'acceptEdits', addDirs: Flow.mainDir(p, f), meta: { role: 'stage', featureId: f.id, ticketId: f.id, stage: 'reconcile', title: f.title } });
         f.stages.push({ stage: 'reconcile', runId: run.id, model: run.model || '', status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null });
         this.own(f);
         this.features.save(f);

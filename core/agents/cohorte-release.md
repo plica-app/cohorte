@@ -16,7 +16,7 @@ committing, pushing, and opening the PR. You do **not** write features.
 
 ## You must NEVER
 
-- Edit source files, or write any file through Bash (`>`, heredocs, `tee`, `sed -i`, inline scripts). You only stage/commit what is already in the working tree. The one file you write — with the Write tool — is the PR body, `specs/reports/<feature_id>.pr.md` (step 5).
+- Edit source files, or write any file through Bash (`>`, heredocs, `tee`, `sed -i`, inline scripts). You only stage/commit what is already in the working tree. The two files you write — with the Write tool, inside this worktree — are the commit message, `specs/reports/<feature_id>.commit.md` (step 3), and the PR body, `specs/reports/<feature_id>.pr.md` (step 5). Never `/tmp` or any path outside the worktree: a background run cannot get the permission, and the ship stops.
 - Pass a multi-line `--body "…"` to `gh pr create` (or `glab mr create --description`): a newline inside a quoted argument makes the call ask for a permission, refused unattended — the body always goes through `--body-file`. (You have Bash for git;
   do not use it to modify code, run migrations, or alter app behavior.)
 - `git push --force`, force-with-lease, rewrite pushed history (`rebase`/`reset --hard`/`commit --amend`
@@ -58,6 +58,9 @@ the ones the project allows; anything else waits on a permission, and under the 
    front-matter carries `kind: patch` is a bug fix — `fix(<scope>): …`, and the body states the
    symptom it stops, not the code it changed. End the commit body with:
    `Co-Authored-By: Claude <noreply@anthropic.com>`
+   A multi-line message goes through a file: write it with the Write tool to `specs/reports/<feature_id>.commit.md`
+   (gitignored), then `git commit -F specs/reports/<feature_id>.commit.md` — never a message file in `/tmp`, never a
+   multi-line `-m`.
 4. `git push -u origin <branch>` (plain push, no force).
 5. Open the PR against `vcs.default_branch`:
    - `vcs.host: github` and `gh` available → write the body, filled from `<core>/templates/pr-body.md`, to

@@ -7,6 +7,40 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.6 — 2026-12-16
+
+- **A background ship and closing ask nothing (COH-51).** Cohorte's own pipeline scripts are allowed under any
+  Claude config folder — `$CLAUDE_CONFIG_DIR`, `~/.claude`, any `~/.claude*` holding a cohorte install, by path or by
+  real path — even when the hook runs without `CLAUDE_CONFIG_DIR` (`~/.claude-perso/cohorte/…/preflight.sh` was
+  denied). Also allowed: `sed -n`, `nl`, `lsof`, `git check-ignore`/`stash list`/`worktree list`, pathspec globs after
+  `--`, `/usr/bin/grep`, `npx --prefix <project> eslint`, and writes or `rm -f` (never `-r`) inside
+  `specs/reports/` (`feature-diff.sh … > specs/reports/x.diff`). The commit message goes to
+  `specs/reports/<id>.commit.md`, never `/tmp`; a detached Write outside the worktree is denied with where to write.
+  Ship, verify and the closing get the main checkout as an added directory, writable only under `specs/` (product
+  updates queue, the reconciled spec).
+- **Verify proves the flow (COH-52).** New profile keys: `local_env` writes the local dev env files a dev server
+  needs (`apps/api/.dev.vars`, dev values, `{random}` secrets) into the main checkout and each worktree, never
+  committed; `verify.dev_server` (command, ready, first port) and `verify.e2e_env` give each ticket a free `{port}`
+  and the dev server's log as `{log}` (`verify-run.sh --port-from`, `--env`); `verify.surfaces.<key>.routes` turns
+  the routes the diff touched (and those the design brief names) into screenshots at 360 px and desktop. A declared
+  e2e always runs and a failing one is a FAIL; a PASS without it is run again. With the e2e PASS and every route
+  captured, a `mobile` check passes, and the engine ticks the main-flow and mobile-first DoD items itself — CP3 no
+  longer asks "ship anyway?" for them.
+- **A follow-main merge never hides a conflict (COH-53).** No more `--autostash`: uncommitted work is put aside by
+  cohorte and its conflicts stay as markers, with no stash left behind; a conflicting merge is left in progress for a
+  fix stage that resolves the markers with Edit (generated files regenerated, not merged) and cohorte commits it.
+  Before any step the tree is checked: markers or unmerged files are never CP3 — a fix "resolve conflicts", then a
+  CP2 `conflict` listing the files. A merge of main sets the review verdict and the verify aside (a CP3 goes back to
+  the autopilot). The gate denies a `git commit` with markers; `ship-check` refuses them (`conflicts`).
+- **A ticket unblocked by its dependency builds on today's main (COH-53).** Its worktree takes the default branch
+  before the lead and before the first build (a fast-forward when it has nothing of its own, its untracked spec kept);
+  a conflict is a CP2 `conflict`, not a NOT-READY.
+- **No more NOT-READY dead end (COH-53).** At that CP2, `correct` goes to the lead and `continue` runs the readiness
+  check again; a NOT-READY verdict older than the spec is stale. A build stopped at readiness is not a done build, CP1
+  approve resets the autopilot's memory, and an empty-diff review right after a build builds again.
+- **A CP3 approval that merges main first is no integrity breach (COH-53).** Its re-review, verify and ship no longer
+  flag the record "changed outside cohorte", which left a merged PR unclosed.
+
 ## 1.5.5 — 2026-12-16
 
 - **A skipped check no longer stops a ticket at CP2 (COH-49).** At the freeze the engine runs the migration

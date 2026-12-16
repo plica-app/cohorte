@@ -66,17 +66,28 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   }
 
   // 2. signals that stop the line
-  if (sig.readiness === 'NOT-READY') return cp2('the spec is not ready to build — the lead has to complete it');
+  // COH-53: correct sends the lead back to complete the spec; continue runs the readiness check again
+  if (sig.readiness === 'NOT-READY') return cp2('the spec is not ready to build — the lead has to complete it (correct: the lead completes it with your note · continue: check again)', 'not-ready');
 
   // The pipeline's reports cannot tell a fixed tree from a reviewed one (verdict.json is only rewritten by a review),
   // so the autopilot's own memory routes the loop: after a fix, always a review — before the last verdict is read.
   const lastDone = [...mem.stages].reverse().find((x) => x.status === 'done');
   if (lastDone?.stage === 'fix') return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
+  // COH-53: a build that stopped at its readiness check built nothing — it is not a done build
+  const builtDone = (x: StageRecord): boolean => x.stage === 'build' && x.status === 'done' && !x.notReady;
   // a review that aborted certifies nothing: a red preflight is a fix round, anything else a human's call
   if (sig.verdict?.aborted && lastDone?.stage === 'review') {
+    // COH-53: "empty-diff" right after a build (or with no real build at all): the build wrote nothing — build again, once
+    if (sig.verdict.aborted === 'empty-diff') {
+      const done = mem.stages.filter((x) => x.status === 'done');
+      const before = done[done.length - 2];
+      const builds = mem.stages.filter(builtDone).length;
+      if ((before?.stage === 'build' || !builds) && builds < 2)
+        return { kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note: 'the review found no change after the build — build again' };
+    }
     if (sig.verdict.aborted !== 'preflight') return cp2(`the review aborted (${sig.verdict.aborted})`);
     // COH-33: a build that never finished leaves nothing for a fix round to repair — build again
-    if (mem.stages.some((x) => x.stage === 'build') && !mem.stages.some((x) => x.stage === 'build' && x.status === 'done'))
+    if (mem.stages.some((x) => x.stage === 'build') && !mem.stages.some(builtDone))
       return { kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note: 'the build never finished and the preflight is red — build again' };
     if (mem.rounds >= s.maxRounds) return cp2(`${mem.rounds} fix rounds and the preflight is still red`);
     return { kind: 'run', stage: 'fix', model: modelFor('fix', s), args: `${id} the review's preflight is red — read specs/reports/${id}.preflight.txt and make typecheck, lint and tests pass`, note: 'preflight red' };
@@ -86,7 +97,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   let next = sig.pipeline.next?.command || null;
   // a verify.json FAIL from before the last fix/review is stale: verify again instead of fixing again
   if (next === 'cohorte-verify' && sig.verify === 'FAIL' && lastDone?.stage !== 'verify') next = 'cohorte-verify-again';
-  const built = mem.stages.some((x) => x.stage === 'build' && x.status === 'done');
+  const built = mem.stages.some(builtDone);
 
   // a SHIP that still carries HIGH/MEDIUM findings is not a clean bill: /cohorte-ship would refuse it
   // COH-37: from the second review on, only what reaches the profile's threshold still blocks (MEDIUM/LOW are deferred)
@@ -122,6 +133,12 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     // a verify that finished without its verify.json would be started again forever: stop the line instead
     if (lastDone?.stage === 'verify' && next === 'cohorte-verify' && !sig.verify) return cp2('the verify run ended without writing its verify.json');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: id, note: '' };
+  }
+  // COH-52: a verify PASS that never ran the e2e the profile declares proves no flow — verify again; twice, a person looks
+  if (next === 'cohorte-ship' && sig.verify === 'INCOMPLETE') {
+    const tail = mem.stages.filter((x) => x.status === 'done').slice(-2);
+    if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
+    return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
   if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: 'review and verification are clean — ready to ship' };
   if (next === 'cohorte-spec') return cp2('the spec is not frozen');

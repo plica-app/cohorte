@@ -34,7 +34,7 @@ const TICKET_STATUS = ["discussion", "validate", "backlog", "framing", "building
 const PHASES = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "cp3", "shipping", "pr", "merging", "closing", "done", "abandoned", "failed"];
 const RUN_STATUS = ["running", "done", "failed", "stopped"];
 /** cohorte run: the run as a whole, and each of its tickets. */
-const CP_CAUSE = ["security", "not-converging", "environment"];
+const CP_CAUSE = ["security", "not-converging", "environment", "not-ready", "conflict"];
 const numOrNull = { type: ["number", "null"] };
 const RUN_STATE = ["running", "waiting", "done", "stopped"];
 const RUN_TICKET_STATE = ["waiting", "ready", "running", "you", "shipped", "done", "abandoned", "failed"];

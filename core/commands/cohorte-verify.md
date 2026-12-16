@@ -23,8 +23,9 @@ your context already.
 Read `<state>/profile.json` (fall back to `PIPELINE.md`'s `yaml pipeline-profile` block). Verify
 applies only when both hold:
 - `verify.enabled` is not `false`;
-- the profile has `commands.smoke`, `commands.e2e`, or `commands.dev` **with** `commands.dev_ready`,
-  or the spec has `migrations: true` and the profile has a `commands.migrate`.
+- the profile has `commands.smoke`, `commands.e2e`, `commands.dev` **with** `commands.dev_ready` (or
+  `verify.dev_server.command` with its `ready`), or the spec has `migrations: true` and the profile has a
+  `commands.migrate`.
 
 Otherwise write `specs/reports/$ARGUMENTS.verify.json` with the Write tool —
 `{"id":"$ARGUMENTS","phase":"verify","ts":"<ISO>","verdict":"SKIPPED","reason":"no runtime commands in the profile","checks":[],"evidence":[]}`
@@ -56,14 +57,25 @@ in one Bash call with the **timeout at 600000 ms**:
   [--migrate "<commands.migrate>" [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
      --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false> \
      --slots <isolation.registry, default .worktrees/slots.tsv>] \
-  [--dev "<commands.dev>" --ready "<commands.dev_ready>"] \
+  [--dev "<verify.dev_server.command, else commands.dev>" --ready "<verify.dev_server.ready, else commands.dev_ready>"] \
+  [--port-from <verify.dev_server.port>] [--env "<KEY>=<verify.e2e_env.KEY>"]… \
   [--check "smoke=<commands.smoke>"] [--check "smoke:<key>=<verify.surfaces.<key>.smoke>"]… \
   [--check "e2e=<commands.e2e>"] \
-  [--screenshot "<key><path>=<base_url><path>"]… \
+  [--screenshot "<key><route>=<base_url><route>"]… \
   [--skip "rollback=no commands.migrate_down in the profile"] \
   --ready-timeout <verify.ready_timeout_seconds, 90> --check-timeout <verify.check_timeout_seconds, 600>
 ```
 
+- **Under the autopilot, its context block gives this ticket's runtime plan** (dev server, `--port-from`, `--env`,
+  the e2e, the screenshots of the routes the diff touched): pass those flags exactly as given, with the rest of the call.
+- `{port}` and `{log}` stay literal in the call: the script replaces `{port}` with the first free port from
+  `--port-from` (per ticket, so parallel verifies never share one) and `{log}` with the dev server's log, which an
+  e2e reads through `--env` (e.g. the e-mails a `MAIL_TRANSPORT=log` server writes).
+- **A declared `commands.e2e` always runs.** It is never left out, and a failing e2e is a FAIL — never "passed
+  with failures". A PASS without it proves no flow: the autopilot runs verify again.
+- Screenshots: the routes the diff touched (`verify.surfaces.<key>.routes`, a file pattern with `{route}`) and the
+  ones the design brief names, else `verify.surfaces.<key>.paths` — each at 360 px and desktop. With the e2e PASS and
+  every one captured, the script adds a `mobile` check PASS.
 - The `--migrate…` group goes in **only** when the spec says `migrations: true`. Add `--skip
   "rollback=…"` when it does but the profile has no down command.
 - `--screenshot` is left out when `verify.screenshots: off`. Use one per `verify.surfaces.<key>.paths`
@@ -85,7 +97,10 @@ Go through the spec's `## 9. Acceptance criteria / DoD`, handling only the `- [ 
 - A line with `· runtime: <check>` ⇒ tick it (`- [x]`) **only** if verify.json has at least one
   check named `<check>` or `<check>:…`, and all of them are `PASS`. Leave everything else alone. A
   `SKIPPED` check proves nothing.
-- A bare `· runtime` is never ticked. It needs a human eye.
+- `· runtime: mobile` (and a bare `· runtime` line about mobile-first / responsive) ⇒ tick it only if the `mobile`
+  check is `PASS` (the e2e passed and every touched route rendered at 360 px). Under the autopilot the engine ticks
+  what verify.json proves itself when this stage ends; ticking it here too changes nothing.
+- Any other bare `· runtime` is never ticked. It needs a human eye.
 - A `· runtime: rollback` line when the profile has **no** `commands.migrate_down` (nor
   `commands.rollback`) — a forward-only database such as D1 — is **N/A**, not an open item: append
   ` — N/A: forward-only database, no commands.migrate_down` to it and leave it unticked;

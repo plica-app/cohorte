@@ -126,7 +126,21 @@ describe('autopilot routing', () => {
   it('turns a red preflight into a fix round, other aborts into CP2', () => {
     const ab = (aborted: string) => ({ verdict: 'BLOCK', blocking: null, high: 0, medium: 0, aborted });
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab('preflight') }), mem({ stages: [done('review')] }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab('empty-diff') }), mem({ stages: [done('review')] }), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab('pipeline-misconfigured') }), mem({ stages: [done('build'), done('review')] }), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
+  });
+  it('COH-53: an empty-diff review right after a build builds again (once); a build stopped at readiness is not a build', () => {
+    const ab = { verdict: 'BLOCK', blocking: null, high: 0, medium: 0, aborted: 'empty-diff' };
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ stages: [done('build'), done('review')] }), s)).toMatchObject({ kind: 'run', stage: 'build' });
+    // TEP-11: the memory said "build done" — it had only stopped at the readiness check
+    const tep11 = [{ ...done('build'), notReady: true }, done('fix'), done('review')];
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ stages: tep11 }), s)).toMatchObject({ kind: 'run', stage: 'build' });
+    // built twice and still nothing to review: a person looks
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review'), verdict: ab }), mem({ stages: [done('build'), done('review'), done('build'), done('review')] }), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
+    // a build stopped at readiness never counts toward "a surface failed after a build"
+    expect(nextStep('f', sig({ pipeline: { ...pipe('cohorte-build'), stages: [{ key: 'build', label: 'Build', state: 'blocked' }] } }), mem({ stages: [{ ...done('build'), notReady: true }] }), s)).toMatchObject({ kind: 'run', stage: 'build' });
+  });
+  it('COH-53: NOT-READY is a CP2 the lead answers (cause not-ready)', () => {
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-build'), readiness: 'NOT-READY' }), mem({}), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2', cause: 'not-ready' });
   });
   it('rebuilds when the build never finished and the preflight is red (COH-33)', () => {
     const ab = { verdict: 'BLOCK', blocking: null, high: 0, medium: 0, aborted: 'preflight' };

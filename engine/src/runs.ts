@@ -80,6 +80,8 @@ export interface Run {
   strictMcp: boolean; mcpConfig: string | null;
   /** Appended to Claude Code's system prompt (`--append-system-prompt`), on every turn of the run. */
   systemNote: string | null;
+  /** COH-51: folders added to the run (`--add-dir`) and the parts of each it may write (the gate holds it to them). */
+  addDirs?: AddDir[];
   /** The `claude` process of the run's current turn, by pid and start — so the CLI can tell it is called from inside it. */
   childPid?: number | null; childStart?: number | null;
   /** The flow's bookkeeping, persisted with the run: how far its events were processed, the draft tickets it created. */
@@ -96,7 +98,11 @@ export interface RunStartOpts {
   prompt?: string; model?: string | null; disallowedTools?: string[]; allowedTools?: string[]; meta?: RunMeta; strictMcp?: boolean; mcpConfig?: string | null; systemNote?: string | null;
   /** Shown in the feed as what the person said (a conversation's first message), when the prompt itself is not. */
   echo?: string;
+  /** COH-51: the main checkout of a feature run in its own worktree — readable, writable only under `write`. */
+  addDirs?: AddDir[];
 }
+/** A folder added to a run, and the relative parts of it the gate lets the run write (e.g. `specs`). */
+export interface AddDir { dir: string; write: string[] }
 /** A permission rule: a tool name, optionally with a specifier — `Bash(npm:*)`, `Bash(docker compose:*)`. No comma (the list separator). */
 export const ALLOWED_RULE = /^[A-Za-z][\w]{0,40}(\([^(),\r\n]{1,400}\))?$/;
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,80}$/;
@@ -181,6 +187,8 @@ export class Runs {
       allowedTools: (opts.allowedTools || []).filter((t) => ALLOWED_RULE.test(t)),
       seen: 0, tickets: {}, tasks: new Map(), awaitingTurn: false, strictMcp: opts.strictMcp === true, mcpConfig: typeof opts.mcpConfig === 'string' ? opts.mcpConfig : null,
       systemNote: typeof opts.systemNote === 'string' && opts.systemNote ? opts.systemNote.slice(0, 4000) : null,
+      addDirs: (opts.addDirs || []).filter((a) => a && typeof a.dir === 'string' && path.isAbsolute(a.dir) && a.dir !== opts.cwd)
+        .map((a) => ({ dir: a.dir, write: (a.write || []).filter((w) => typeof w === 'string' && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(w) && !w.split('/').includes('..')) })),
     };
     this.#spawn(run, null);
     this.runs.set(run.id, run);
@@ -196,8 +204,10 @@ export class Runs {
     if (run.model) args.push('--model', run.model);
     if (run.disallowedTools.length) args.push('--disallowedTools', run.disallowedTools.join(','));
     if (run.allowedTools.length) args.push('--allowedTools', run.allowedTools.join(','));
-    // Never `--add-dir`: Claude Code auto-accepts edits in an added directory under acceptEdits, and the one folder a run
-    // needed outside its project was the machine-wide core, which every later run executes. Reads go through `Read(//…)` rules.
+    // `--add-dir` only for the feature's main checkout (COH-51: ship and reconcile write specs/ there, verify reads the
+    // slot registry): Claude Code auto-accepts edits in an added directory under acceptEdits, so the gate keeps them to
+    // the parts COHORTE_ADD_DIRS names. Never the machine-wide core, which every later run executes.
+    for (const a of run.addDirs || []) args.push('--add-dir', a.dir);
     if (run.strictMcp) args.push('--strict-mcp-config');
     if (run.systemNote) args.push('--append-system-prompt', run.systemNote);
     if (run.mcpConfig) args.push('--mcp-config', run.mcpConfig);
@@ -207,7 +217,8 @@ export class Runs {
     // COHORTE_RUN_ID tells the `cohorte` CLI it is called by an agent of a run: it then refuses every flow transition
     // HAMEAU_*: the optional declaration to Hameau (hameau.ts) — plain variables, inert when Hameau is not installed
     const env: NodeJS.ProcessEnv = { ...process.env, ...hameauEnv(run.meta), COHORTE_RUN_ID: run.id, COHORTE_RUN_PROJECT: run.projectId };
-    delete env.COHORTE_DETACHED; delete env.COHORTE_ALLOWED; delete env.COHORTE_DENY_LOG;
+    delete env.COHORTE_DETACHED; delete env.COHORTE_ALLOWED; delete env.COHORTE_DENY_LOG; delete env.COHORTE_ADD_DIRS;
+    if (run.addDirs?.length) env.COHORTE_ADD_DIRS = JSON.stringify(run.addDirs);
     if (this.detached) {
       env.COHORTE_DETACHED = '1';
       env.COHORTE_ALLOWED = JSON.stringify(run.allowedTools || []); // the run's own grants (a ship's push) stay granted

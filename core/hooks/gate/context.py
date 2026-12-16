@@ -25,12 +25,23 @@ CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workf
 
 
 def config_dirs():
-    """Claude Code's user configuration folders: `$CLAUDE_CONFIG_DIR` when set, and ~/.claude
-    (the default, and where a second account may still live)."""
+    """Claude Code's user configuration folders: `$CLAUDE_CONFIG_DIR` when set, ~/.claude (the
+    default, and where a second account may still live), and (COH-51) every other `~/.claude*`
+    folder holding a cohorte install — a `CLAUDE_CONFIG_DIR=~/.claude-perso` account whose hook
+    runs without the variable in its environment still has its core recognized (and protected)."""
     out = []
     env = os.environ.get("CLAUDE_CONFIG_DIR")
     home = os.path.join(home_dir(), ".claude")
-    for d in (env, home):
+    cands = [env, home]
+    try:
+        names = sorted(os.listdir(home_dir()))
+    except OSError:
+        names = []
+    for n in names:
+        if n.startswith(".claude") and n != ".claude" and \
+                os.path.isdir(os.path.join(home_dir(), n, "cohorte")):
+            cands.append(os.path.join(home_dir(), n))
+    for d in cands:
         if d and os.path.isabs(expand_home(d)):
             d = os.path.normpath(expand_home(d))
             if d not in out:

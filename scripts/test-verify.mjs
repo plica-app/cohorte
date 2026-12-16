@@ -423,6 +423,50 @@ async function assertStopped(d, port, label) {
   check("a CRLF spec with migrations: true + stub ⇒ exit 1 (never fails open)", run(d, ["rollback-check", "c.md"]).status === 1);
 }
 
+// ── COH-52: the ticket's own port, the dev server's log handed to the e2e, a failing e2e is a FAIL, mobile proven ──
+{
+  console.log("COH-52: {port}, {log}, --env, e2e, the mobile check");
+  const d = repo(); const from = await freePort();
+  // the dev server writes its "mail log" to stdout (MAIL_TRANSPORT=log); the e2e reads it through the env it is given
+  writeFileSync(join(d, "dev.sh"), 'echo "mail to anna@example.org: code 424242"; node server.js "$@"; true\n');
+  writeFileSync(join(d, "e2e.sh"), 'test "$E2E_PORT" = "$VERIFY_PORT" && grep -q "code 424242" "$E2E_MAIL_LOG" && curl -sf "http://127.0.0.1:$E2E_PORT/" > /dev/null\n');
+  git(d, "add", "-A"); git(d, "commit", "-q", "-m", "e2e");
+  const r = run(d, ["run", "x", "--dev", "sh dev.sh {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from),
+    "--env", "E2E_MAIL_LOG={log}", "--env", "E2E_PORT={port}", "--check", "e2e=sh e2e.sh", "--ready-timeout", "20"]);
+  const v = verdict(d);
+  check("COH-52: {port} is a free port from --port-from, {log} the dev server's log: the e2e reads the mail it logged ⇒ PASS",
+    r.status === 0 && status(v, "e2e") === "PASS", r.stdout + r.stderr + JSON.stringify(v.checks));
+  const port = Number((/port (\d+) for x/.exec(r.stdout) || [])[1]);
+  check("COH-52: the port is said, and >= --port-from", port >= from, r.stdout);
+  await assertStopped(d, port, "COH-52");
+  // a port already taken is skipped
+  const busy = createServer().listen(from, "127.0.0.1"); await new Promise((res) => busy.on("listening", res));
+  const r2 = run(d, ["run", "x", "--dev", "sh dev.sh {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from), "--check", "e2e=true", "--ready-timeout", "20"]);
+  check("COH-52: a port in use is skipped (another ticket's server)", r2.status === 0 && Number((/port (\d+) for x/.exec(r2.stdout) || [])[1]) > from, r2.stdout + r2.stderr);
+  busy.close();
+  // a failing e2e is a verify FAIL — never "passed with failures"
+  writeFileSync(join(d, "e2e.sh"), "exit 3\n");
+  const r3 = run(d, ["run", "x", "--dev", "sh dev.sh {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from), "--check", "e2e=sh e2e.sh", "--ready-timeout", "20"]);
+  check("COH-52: a failing e2e ⇒ exit 1, verdict FAIL", r3.status === 1 && verdict(d).verdict === "FAIL" && status(verdict(d), "e2e") === "FAIL", r3.stdout);
+  // with no local Playwright, the screenshots are SKIPPED and mobile is not claimed
+  writeFileSync(join(d, "e2e.sh"), "true\n");
+  const r4 = run(d, ["run", "x", "--dev", "sh dev.sh {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from), "--check", "e2e=sh e2e.sh",
+    "--screenshot", "web/settings=http://127.0.0.1:{port}/settings", "--ready-timeout", "20"]);
+  const v4 = verdict(d);
+  check("COH-52: no browser to capture 360 px ⇒ mobile SKIPPED, never PASS", r4.status === 0 && status(v4, "mobile") === "SKIPPED" && status(v4, "screenshot:web/settings") === "SKIPPED", JSON.stringify(v4.checks));
+  // a fake local Playwright CLI: both viewports captured ⇒ mobile PASS (the e2e passed)
+  mkdirSync(join(d, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(d, "node_modules", ".bin", "playwright"), '#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls.log"\nfor a in "$@"; do last="$a"; done\n: > "$last"\n', { mode: 0o755 });
+  const r5 = run(d, ["run", "x", "--dev", "sh dev.sh {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from), "--check", "e2e=sh e2e.sh",
+    "--screenshot", "web/settings=http://127.0.0.1:{port}/settings", "--ready-timeout", "20"]);
+  const v5 = verdict(d);
+  const calls = readFileSync(join(d, "node_modules", ".bin", "calls.log"), "utf8");
+  check("COH-52: the screenshots are taken at 360 px and desktop, on the ticket's port", /--viewport-size=360,800 http:\/\/127\.0\.0\.1:\d+\/settings/.test(calls) && /--viewport-size=1280,800/.test(calls) && !/\{port\}/.test(calls), calls);
+  check("COH-52: e2e PASS + every route at 360 px ⇒ mobile PASS", r5.status === 0 && status(v5, "mobile") === "PASS", JSON.stringify(v5.checks));
+  const bad = run(d, ["run", "x", "--env", "1BAD=x", "--check", "e2e=true"]);
+  check("COH-52: --env with a bad name ⇒ usage (exit 2)", bad.status === 2, bad.stderr);
+}
+
 for (const t of tmps) rmSync(t, { recursive: true, force: true });
 if (failures) { console.error(`\ntest-verify: ${failures} failure(s)`); process.exit(1); }
 console.log("\ntest-verify: OK");
