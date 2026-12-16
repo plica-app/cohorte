@@ -2,8 +2,13 @@
 // feature of the project gets the new default branch MERGED in (never a rebase, never a force-push) — so its review,
 // verify and ship run against what main is now, and its PR does not arrive CONFLICTING.
 //
+//   nothing of its own → a fast-forward (COH-53: a ticket unblocked by its dependency's merge starts on today's main)
 //   clean merge        → the merge commit stays (pushed normally when the PR is open); the preflight stamp is dropped
-//   conflicts          → `git merge --abort`: the tree is as before; the caller starts a targeted fix stage
+//   conflicts          → COH-53: the merge is LEFT IN PROGRESS with its conflict markers — a background agent can resolve
+//                          markers with Edit but may not run git — and `finishMerge` commits it once no marker is left.
+//                          Uncommitted work is stashed around the merge by the engine itself (never `--autostash`, whose
+//                          failed pop exited 0 and left UU files behind a "clean" merge); a pop that conflicts leaves its
+//                          markers in the tree and no stash behind.
 //   numbered migrations → two branches that each added e.g. 0004_*.sql: the feature's OWN new migrations are renamed
 //                          (git mv) to the next free numbers, and the references to their old names fixed — checked
 //                          too when the branch already contains the default branch (COH-50: CP3 before the push)
@@ -17,6 +22,12 @@ import { spawnSync } from 'child_process';
 export type SyncStatus = 'current' | 'merged' | 'conflict' | 'error';
 export interface SyncResult {
   status: SyncStatus;
+  /** COH-53: a conflict whose merge is still in progress (MERGE_HEAD): the markers are in the tree, `finishMerge` ends it. */
+  inProgress?: boolean;
+  /** COH-53: the branch had no commit of its own: fast-forwarded, no merge commit. */
+  fastForward?: boolean;
+  /** COH-53: untracked files of the worktree (its spec) that the merge would have overwritten: kept over main's copy. */
+  kept?: string[];
   /** origin/<default> (or <default> without a remote): what was merged. */
   base: string | null;
   detail: string;
@@ -33,6 +44,8 @@ export interface SyncOpts {
   migrationsPattern?: string | null;
   /** Fetch origin first (default true). */
   fetch?: boolean;
+  /** COH-53: abort a conflicting merge instead of leaving it in progress (before the lead: nobody would resolve it). */
+  abortOnConflict?: boolean;
 }
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', GIT_MERGE_AUTOEDIT: 'no' };
@@ -79,21 +92,49 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
     }
     return res;
   }
-  // --autostash: the autopilot's work stays uncommitted until ship — it is put aside and back around the merge
-  const m = git(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '--autostash', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], 120000);
+  // COH-53: nothing of its own (a ticket framed before its dependency merged): fast-forward onto the default branch
+  if (wasClean && git(wt, ['merge-base', '--is-ancestor', 'HEAD', base]).code === 0
+    && asideOf(wt, () => git(wt, ['merge', '--ff-only', '-q', base], 120000), res).code === 0) {
+    res.status = 'merged'; res.fastForward = true; res.detail = `fast-forwarded to ${base}${keptNote(res)}`;
+    if (o.migrationsDir) renumbered(wt, base, o, true, res);
+    dropPreflight(wt);
+    pushTo(wt, o, res);
+    return res;
+  }
+  if (o.abortOnConflict && !wasClean) { res.detail = 'the worktree has uncommitted changes — not merged now'; return res; }
+  // the autopilot's work stays uncommitted until ship: put aside by the engine (never --autostash) and put back after
+  const stashed = !wasClean && stash(wt, base);
+  if (!wasClean && !stashed) { res.detail = 'the uncommitted work could not be put aside before merging'; return res; }
+  const m = asideOf(wt, () => git(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], 120000), res);
   if (m.code !== 0) {
-    const conflicts = lines(git(wt, ['diff', '--name-only', '--diff-filter=U']).out);
+    const conflicts = unmergedFiles(wt);
     const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
-    if (merging) git(wt, ['merge', '--abort']);
     res.conflicts = conflicts;
     res.status = merging || conflicts.length ? 'conflict' : 'error';
+    if (merging && conflicts.length && !o.abortOnConflict) {
+      // left in progress: the markers are in the tree for the fix stage; the stash (if any) waits for finishMerge
+      res.inProgress = true;
+      res.detail = `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}: ${conflicts.slice(0, 12).join(', ')} — the merge is in progress, its conflict markers are in the tree`;
+      return res;
+    }
+    if (merging) git(wt, ['merge', '--abort']);
+    if (stashed) unstash(wt);
     res.detail = res.status === 'conflict'
       ? `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}${conflicts.length ? `: ${conflicts.slice(0, 12).join(', ')}` : ''} — the merge was aborted`
       : `git merge ${base} failed: ${(m.err || m.out).trim().split('\n').slice(-3).join(' ')}`;
     return res;
   }
+  if (stashed) {
+    const back = unstash(wt);
+    if (back.length) {
+      res.status = 'conflict'; res.conflicts = back;
+      res.detail = `merged ${base}, but the uncommitted work conflicts with it on ${back.length} file${back.length === 1 ? '' : 's'}: ${back.slice(0, 12).join(', ')} — the conflict markers are in the tree`;
+      dropPreflight(wt);
+      return res;
+    }
+  }
   res.status = 'merged';
-  res.detail = `merged ${base}`;
+  res.detail = `merged ${base}${keptNote(res)}`;
   if (o.migrationsDir) renumbered(wt, base, o, wasClean, res);
   dropPreflight(wt);
   pushTo(wt, o, res);
@@ -120,6 +161,120 @@ function pushTo(wt: string, o: SyncOpts, res: SyncResult): void {
 function branchOf(wt: string): string | null {
   const r = git(wt, ['branch', '--show-current']);
   return r.code === 0 && r.out.trim() ? r.out.trim() : null;
+}
+
+/**
+ * COH-53: git refuses a merge that would overwrite an untracked file — the ticket's own spec, written in the worktree
+ * while the default branch got a copy of it. Those files are set aside, the merge runs, and they are put back over
+ * what it brought: the worktree's copy stays the one that evolves (it shows as a change against the default branch).
+ */
+function asideOf(wt: string, run: () => { code: number; out: string; err: string }, res: SyncResult): { code: number; out: string; err: string } {
+  const first = run();
+  if (first.code === 0 || !/untracked working tree files would be (overwritten|removed)/.test(first.err + first.out)) return first;
+  const files = (first.err + first.out).split('\n').filter((l) => /^\t/.test(l)).map((l) => l.trim()).filter((f) => f && !f.split('/').includes('..'));
+  if (!files.length) return first;
+  const dir = path.join(git(wt, ['rev-parse', '--absolute-git-dir']).out.trim() || path.join(wt, '.git'), 'cohorte-aside');
+  const moved: string[] = [];
+  try {
+    for (const f of files) {
+      const to = path.join(dir, f);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.renameSync(path.join(wt, f), to);
+      moved.push(f);
+    }
+  } catch { /* what moved goes back below */ }
+  const again = moved.length === files.length ? run() : first;
+  for (const f of moved) {
+    try { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); fs.renameSync(path.join(dir, f), path.join(wt, f)); } catch { /* left in .git/cohorte-aside */ }
+  }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* empty or not */ }
+  if (moved.length) res.kept = moved;
+  return again;
+}
+
+const keptNote = (res: SyncResult): string => (res.kept?.length ? `; kept this worktree's ${res.kept.join(', ')} over the default branch's copy` : '');
+
+const STASH_MSG = 'cohorte: uncommitted work, put aside to follow the default branch';
+
+/** Puts the uncommitted (tracked) work aside under cohorte's own message. */
+function stash(wt: string, base: string): boolean {
+  return git(wt, ['stash', 'push', '-q', '-m', `${STASH_MSG} (${base})`]).code === 0;
+}
+
+/** The index of cohorte's own stash entry (`stash@{n}`), or null. */
+function ownStash(wt: string): string | null {
+  const list = lines(git(wt, ['stash', 'list', '--format=%gd%x09%gs']).out);
+  for (const l of list) { const [ref, msg] = l.split('\t'); if (msg && msg.includes(STASH_MSG)) return ref; }
+  return null;
+}
+
+/**
+ * Puts cohorte's stash back. A pop that conflicts leaves the stash listed and UU files: their markers stay in the tree
+ * (both sides kept), the index is reset to HEAD (no unmerged entry blocks the next command) and the stash is dropped
+ * — nothing is lost, nothing is left behind. Returns the files left with conflict markers.
+ */
+function unstash(wt: string): string[] {
+  const ref = ownStash(wt);
+  if (!ref) return [];
+  const pop = git(wt, ['stash', 'pop', '-q', ref]);
+  const conflicts = unmergedFiles(wt);
+  if (pop.code === 0 && !conflicts.length) return [];
+  if (!conflicts.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
+  git(wt, ['reset', '-q']);
+  const still = ownStash(wt);
+  if (still) git(wt, ['stash', 'drop', '-q', still]);
+  return conflicts;
+}
+
+const unmergedFiles = (wt: string): string[] => lines(git(wt, ['diff', '--name-only', '--diff-filter=U']).out);
+
+/** A line git writes around a conflict: `<<<<<<< ours` / `>>>>>>> theirs` (the `=======` alone is a heading too often). */
+const MARKER = /^(<{7}|>{7})( |$)/m;
+
+/**
+ * COH-53: where the tree stands on conflicts — the unmerged files, the files (changed or new, text) that still hold a
+ * conflict marker, and whether a merge is in progress. Clean means none of the three.
+ */
+export function conflictState(wt: string): { merging: boolean; unmerged: string[]; markers: string[] } {
+  const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
+  const unmerged = unmergedFiles(wt);
+  const files = new Set<string>([...lines(git(wt, ['diff', '--name-only', 'HEAD']).out), ...lines(git(wt, ['ls-files', '--others', '--exclude-standard']).out), ...unmerged]);
+  const markers: string[] = [];
+  for (const f of files) {
+    if (f.startsWith('specs/reports/')) continue;
+    try {
+      const p = path.join(wt, f); const st = fs.statSync(p);
+      if (!st.isFile() || st.size > 5_000_000) continue;
+      const text = fs.readFileSync(p, 'utf8');
+      if (!text.includes('\u0000') && MARKER.test(text)) markers.push(f);
+    } catch { /* gone */ }
+  }
+  return { merging, unmerged, markers };
+}
+
+/**
+ * COH-53: after the fix stage resolved a merge left in progress — no marker left: the merge is committed (the resolved
+ * files staged), then cohorte's stash is put back (its own conflicts leave markers, never a stash). Markers left: the
+ * merge stays in progress. `clean` = nothing conflicts any more.
+ */
+export function finishMerge(wt: string): { clean: boolean; committed: boolean; files: string[]; detail: string } {
+  let st = conflictState(wt);
+  let committed = false;
+  if (st.merging) {
+    if (st.markers.length) return { clean: false, committed, files: st.markers, detail: `conflict markers are left in ${st.markers.slice(0, 12).join(', ')}` };
+    const pending = st.unmerged;
+    if (pending.length) git(wt, ['add', '--', ...pending]);
+    git(wt, ['add', '-u']);
+    const c = git(wt, [...identity(wt), 'commit', '--no-edit', '-q']);
+    if (c.code !== 0) return { clean: false, committed, files: unmergedFiles(wt), detail: `the merge could not be committed: ${(c.err || c.out).trim().split('\n').pop()}` };
+    committed = true;
+    dropPreflight(wt);
+  }
+  const back = unstash(wt);
+  st = conflictState(wt);
+  const files = [...new Set([...back.filter((f) => !f.startsWith('(')), ...st.markers, ...st.unmerged])];
+  if (files.length || back.length) return { clean: false, committed, files, detail: files.length ? `conflict markers are left in ${files.slice(0, 12).join(', ')}` : back[0] };
+  return { clean: true, committed, files: [], detail: committed ? 'the merge is committed' : 'no conflict left' };
 }
 
 /** The preflight stamp certified the tree before the merge: the next review/ship runs its preflight again. */
@@ -246,9 +401,15 @@ function fixReferences(wt: string, mb: string, moves: { from: string; to: string
   }
 }
 
-/** The fix stage's brief when the merge conflicts (data for the agent, not a command line). */
-export function conflictBrief(base: string, conflicts: string[]): string {
-  return `the default branch moved (a sibling ticket merged) and merging it conflicts — run \`git merge --no-edit ${base}\` in this worktree and resolve the conflicts, keeping BOTH sides' intent; ` +
-    `regenerate generated files (lockfiles, generated clients, snapshots) instead of hand-merging them; renumber this branch's own new migrations past ${base}'s if two share a number; ` +
-    `then commit the merge (no rebase, no force-push)${conflicts.length ? `. Conflicting files: ${conflicts.slice(0, 30).join(', ')}` : ''}`;
+/**
+ * The fix stage's brief when the merge conflicts (data for the agent, not a command line). COH-53: cohorte already ran
+ * the merge and left its conflict markers in the tree; the agent resolves them with Edit and never runs git — cohorte
+ * commits the merge itself once no marker is left.
+ */
+export function conflictBrief(base: string, conflicts: string[], generate?: string | null): string {
+  return `resolve conflicts — the default branch moved (a sibling ticket merged) and cohorte merged ${base} into this worktree: the conflict markers (<<<<<<< / ======= / >>>>>>>) are in the files below. ` +
+    `Resolve every one with Edit, keeping BOTH sides' intent; ` +
+    `generated files (an OpenAPI document, a generated client, a lockfile, snapshots) are never hand-merged: take either side, then regenerate them${generate ? ` with \`${generate}\`` : ' with the project\'s generate command'}; ` +
+    `renumber this branch's own new migrations past ${base}'s if two share a number. Do not run git (no add, commit, merge, stash, rebase): cohorte commits the merge once no marker is left` +
+    `${conflicts.length ? `. Files with conflicts: ${conflicts.slice(0, 30).join(', ')}` : ''}`;
 }

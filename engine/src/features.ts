@@ -35,7 +35,7 @@ export class FeatureStore {
   /** The file's mtime:size when this process last read or wrote it. */
   private stamps = new Map<string, string | null>();
   /** Called when a record another process rewrote is read again — with what this process had before. */
-  onExternal: ((before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string> }, f: Feature) => void) | null = null;
+  onExternal: ((before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string>; shipOnClean?: string | null }, f: Feature) => void) | null = null;
   constructor(private dir: string) {}
 
   private file(projectId: string, id: string): string | null {
@@ -65,7 +65,7 @@ export class FeatureStore {
       if (v.v !== 1 || v.id !== id) return hit || null;
       this.stamps.set(key, st);
       if (!hit) { this.cache.set(key, v); return v; }
-      const before = { phase: hit.phase, openedAt: hit.checkpoint?.openedAt || null, updatedAt: hit.updatedAt, decisions: new Set(hit.decisions.map((d) => d.id)) };
+      const before = { phase: hit.phase, openedAt: hit.checkpoint?.openedAt || null, updatedAt: hit.updatedAt, decisions: new Set(hit.decisions.map((d) => d.id)), shipOnClean: hit.shipOnClean || null };
       for (const k of Object.keys(hit)) if (!(k in v)) delete (hit as unknown as Record<string, unknown>)[k];
       Object.assign(hit, v);
       try { this.onExternal?.(before, hit); } catch { /* a check never breaks a read */ }

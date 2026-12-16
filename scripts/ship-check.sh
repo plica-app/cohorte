@@ -12,6 +12,7 @@
 //   spec         specs/<id>.md exists, its status is not merged/abandoned
 //   branch       HEAD is on <prefix><id> (vcs.patch_branch_prefix for `kind: patch`, else
 //                vcs.feature_branch_prefix), never the default branch
+//   conflicts    no merge in progress, no unmerged file, no `<<<<<<<`/`>>>>>>>` line in a changed file (COH-53)
 //   verdict      specs/reports/<id>.verdict.json: verdict SHIP, no `aborted`, `unreviewed` = [],
 //                severity.HIGH = severity.MEDIUM = 0
 //   stamp        the spec front-matter carries reviewed_base and reviewed_digest
@@ -125,6 +126,33 @@ else if (prefix && branch !== `${prefix}${id}`) add('branch', 'fail', `on \`${br
 else if (!prefix && branch.split('/').pop() !== id) add('branch', 'fail', `on \`${branch}\`, which does not name \`${id}\``);
 else add('branch', 'pass', branch);
 
+// ── conflicts (COH-53) ───────────────────────────────────────────────────────
+// A merge of the default branch that left conflict markers (an autostash pop, a merge still in progress) never ships:
+// git would commit the markers as code. Unmerged index entries, MERGE_HEAD, and any `<<<<<<<`/`>>>>>>>` line in a file
+// the feature changed (committed since the default branch, or not yet) are refused.
+{
+  const merging = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
+  const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+  const unmerged = lines(git(['diff', '--name-only', '--diff-filter=U']).out);
+  let mb = '';
+  for (const ref of [`origin/${defaultBranch}`, defaultBranch]) { const r = git(['merge-base', ref, 'HEAD']); if (r.status === 0 && r.out) { mb = r.out; break; } }
+  const files = new Set([...(mb ? lines(git(['diff', '--name-only', '--diff-filter=AMR', mb]).out) : lines(git(['diff', '--name-only', 'HEAD']).out)),
+    ...lines(git(['ls-files', '--others', '--exclude-standard']).out), ...unmerged]);
+  const markers = [];
+  for (const f of files) {
+    if (f.startsWith('specs/reports/')) continue;
+    try {
+      const p = path.join(top, f); const st = fs.statSync(p);
+      if (!st.isFile() || st.size > 5e6) continue;
+      const text = fs.readFileSync(p, 'utf8');
+      if (!text.includes('\u0000') && /^(<{7}|>{7})( |$)/m.test(text)) markers.push(f);
+    } catch { /* gone */ }
+  }
+  const bad = [...new Set([...unmerged, ...markers])];
+  if (merging || bad.length) add('conflicts', 'fail', `${merging ? 'a merge is still in progress' : 'conflicts are left'}${bad.length ? ` — conflict markers or unmerged files in ${bad.slice(0, 8).join(', ')}${bad.length > 8 ? ' …' : ''}` : ''}: resolve them (/cohorte-fix ${id}), then review again`);
+  else add('conflicts', 'pass', 'no merge in progress, no conflict marker');
+}
+
 // ── the review verdict ───────────────────────────────────────────────────────
 const verdictRel = `specs/reports/${id}.verdict.json`;
 const verdict = readJson(path.join(top, verdictRel));
@@ -227,7 +255,8 @@ if (specText !== null) {
 // ── the runtime gate ─────────────────────────────────────────────────────────
 const cmd = (k) => usable(P(`commands.${k}`));
 const verifyOn = P('verify.enabled') !== false && profile !== null
-  && (cmd('smoke') || cmd('e2e') || (cmd('dev') && cmd('dev_ready')) || (fm.migrations === 'true' && cmd('migrate')));
+  && (cmd('smoke') || cmd('e2e') || (cmd('dev') && cmd('dev_ready')) || (usable(P('verify.dev_server.command')) && usable(P('verify.dev_server.ready')))
+    || (fm.migrations === 'true' && cmd('migrate')));
 if (!verifyOn) add('verify', 'skip', profile === null ? 'no .claude/profile.json — runtime gate not configured' : 'runtime gate not configured');
 else {
   const v = readJson(path.join(top, 'specs', 'reports', `${id}.verify.json`));

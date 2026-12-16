@@ -9,8 +9,8 @@ for it, and the card stays in Review.
 ### Configured
 
 Verify applies when `verify.enabled` is not `false` and the profile has
-`commands.smoke`, `commands.e2e`, or `commands.dev` **with** `commands.dev_ready` (a server nobody
-probes proves nothing). A spec with `migrations: true` and a `commands.migrate` counts too. Not
+`commands.smoke`, `commands.e2e`, or `commands.dev` **with** `commands.dev_ready` — or
+`verify.dev_server.command` with its `ready` (a server nobody probes proves nothing). A spec with `migrations: true` and a `commands.migrate` counts too. Not
 configured ⇒ `/cohorte-verify` says so and stops, and `/cohorte-ship` skips its runtime gate
 silently.
 
@@ -63,6 +63,34 @@ checkout's database and is refused. The refusal is decided in the script,
 and the run is then `SKIPPED`. No command ever targets a production database: the pipeline holds no
 credentials for one, and the lead never edits an `.env` to point elsewhere.
 
+### The ticket's dev server, port and log (COH-52)
+
+```yaml
+verify:
+  dev_server: { command: "pnpm dev --port {port}", ready: "http://localhost:{port}/", port: 5180 }
+  e2e_env: { MY_E2E_MAIL_LOG: "{log}", MY_E2E_PORT: "{port}" }
+  surfaces:
+    web: { base_url: "http://localhost:{port}", paths: [/login], routes: "apps/web/src/routes/{route}.tsx" }
+local_env:
+  - path: apps/api/.dev.vars
+    vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }
+```
+
+- `verify-run.sh --port-from <n>` takes the first free port from `n` as `{port}`, in every command, URL and
+  `--env` value (the engine gives each ticket its own starting point, so parallel verifies never meet).
+- `--env KEY=value` is exported to the dev server and the checks; `{log}` is the dev server's log
+  (`specs/reports/<id>.verify/dev.log`, absolute) — where a `MAIL_TRANSPORT=log` server writes the e-mails an e2e
+  reads.
+- `local_env`: the files a dev server needs and nobody commits. The engine writes each one where it is missing —
+  the main checkout from the template (`{random}` is a fresh 32-byte secret), each worktree a copy of the main
+  checkout's — and keeps it out of git (`.git/info/exclude`). A file that exists is never rewritten.
+- A declared `commands.e2e` always runs, and a failing e2e is a FAIL. A PASS without an e2e check, when the
+  profile declares one, is INCOMPLETE for the autopilot: verify runs again, twice is a CP2.
+- Screenshots: the routes the diff touched (`routes`, a file pattern whose `{route}` part becomes the URL:
+  `_layout` folders, `(groups)`, `index`/`route`/`page` dropped, dynamic `$id`/`[id]` left out), the routes the
+  design brief names in backticks, else `paths` — at 360 px and desktop. The e2e PASS and every route captured add
+  a `mobile` check PASS, which proves the `· runtime: mobile` DoD item (and the bare mobile-first one).
+
 ### Ports
 
 The profile's URLs name the main checkout's ports. In a feature worktree,
@@ -87,7 +115,9 @@ the start of every run:
 A DoD line that only a running app can prove
 carries a trailing `· runtime: <check>` tag. Verify ticks it only when every check named `<check>`
 or `<check>:…` exists with `PASS`, and it appends the line plus its evidence path under `## DoD` in
-`<id>.verify.md`. A bare `· runtime` (responsive layout, "looks right") is never auto-ticked. A
+`<id>.verify.md`. Under the autopilot the engine ticks them itself when the verify stage ends (COH-52), and the
+mobile-first line — `· runtime: mobile`, or bare — once the `mobile` check passed. Any other bare `· runtime`
+("looks right") is never auto-ticked. A
 screenshot shows that the page rendered, not that it is correct, so it is listed as evidence for a
 human. Verify never ticks an untagged item and never unticks one.
 

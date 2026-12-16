@@ -14,7 +14,11 @@
 #   --dev "<cmd>"              start the app in the background (its output: <evidence>/dev.log)
 #   --ready "<url|cmd>"        ready probe: an http(s) URL must answer 2xx/3xx, a command exit 0
 #   --check "<name>=<cmd>"     repeatable: smoke, e2e, smoke:<surface> … run in order, app up
-#   --screenshot "<name>=<url>"  repeatable: evidence only (a local Playwright CLI, never npx install)
+#   --screenshot "<name>=<url>"  repeatable: evidence at 360 px and desktop (a local Playwright CLI, never npx install);
+#                              with the e2e PASS and every route captured at 360 px, a `mobile` check PASS (COH-52)
+#   --port-from <n>            COH-52: the first free port from <n> becomes {port} in every command, URL and --env value
+#   --env "<KEY>=<value>"      COH-52, repeatable: exported to the dev server and the checks; {port} and {log} (the
+#                              dev server's log, <evidence>/dev.log, absolute) substituted — e.g. the e2e's mail log
 #   --migrate "<cmd>"          apply migrations before the app starts
 #   --migrate-down "<cmd>"     down, then --migrate again (check `rollback`)
 #   --db local|shared          required with any migration flag (profile verify.db)
@@ -228,9 +232,11 @@ md_rows=""
 any_pass=0
 any_fail=0
 
+e2e_state=""
 add_check() { # add_check <name> <PASS|FAIL|SKIPPED> <exit|""> <seconds> <cmd> <log> <note>
   [ "$2" = PASS ] && any_pass=1
   [ "$2" = FAIL ] && any_fail=1
+  case "$1" in e2e|e2e:*) [ "$e2e_state" = FAIL ] || e2e_state="$2" ;; esac
   e="${3:-null}"
   entry="{\"name\":\"$(json_str "$1")\",\"status\":\"$2\",\"exit\":$e,\"seconds\":${4:-0},\"cmd\":\"$(json_str "$5")\",\"log\":\"$(json_str "$6")\",\"note\":\"$(json_str "$7")\"}"
   checks_json="${checks_json:+$checks_json,}$entry"
@@ -273,9 +279,9 @@ write_report() { # write_report <verdict> <reason>
 run() {
   id="${1:?usage: verify-run.sh run <id> [options]}"; shift
   out=specs/reports; phase=verify; dev=""; ready=""; migrate=""; down=""; db=""; dbwt=false; registry=""
-  ready_to=90; check_to=600; deadline=540; confirmed=0; digest_base=""; slots=.worktrees/slots.tsv
+  ready_to=90; check_to=600; deadline=540; confirmed=0; digest_base=""; slots=.worktrees/slots.tsv; port_from=""
   nchecks=0; nshots=0; nskips=0
-  checks_file=$(mktemp) || die "mktemp failed"; shots_file=$(mktemp); skips_file=$(mktemp)
+  checks_file=$(mktemp) || die "mktemp failed"; shots_file=$(mktemp); skips_file=$(mktemp); env_file=$(mktemp)
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --dev) dev="${2-}"; shift 2 ;;
@@ -283,6 +289,10 @@ run() {
       --check) printf '%s\n' "${2-}" >> "$checks_file"; nchecks=$((nchecks + 1)); shift 2 ;;
       --screenshot) printf '%s\n' "${2-}" >> "$shots_file"; nshots=$((nshots + 1)); shift 2 ;;
       --skip) printf '%s\n' "${2-}" >> "$skips_file"; nskips=$((nskips + 1)); shift 2 ;;
+      --env) case "${2-}" in [A-Za-z_]*=*) ;; *) die "--env takes KEY=value (got: ${2-})" ;; esac
+             case "${2%%=*}" in *[!A-Za-z0-9_]*) die "--env: not a variable name: ${2%%=*}" ;; esac
+             printf '%s\n' "${2-}" >> "$env_file"; shift 2 ;;
+      --port-from) port_from="${2-}"; case "$port_from" in ''|*[!0-9]*) die "--port-from takes a port number" ;; esac; shift 2 ;;
       --migrate) migrate="${2-}"; shift 2 ;;
       --migrate-down) down="${2-}"; shift 2 ;;
       --db) db="${2-}"; shift 2 ;;
@@ -309,6 +319,37 @@ run() {
   mkdir -p "$out" || die "cannot create $out"
   json="$out/$id.$phase.json"; md="$out/$id.$phase.md"; evdir="$out/$id.$phase"
   mkdir -p "$evdir"
+
+  # ── COH-52: the ticket's own port and the dev server's log, substituted before the gate sees anything ──
+  port=""
+  if [ -n "$port_from" ]; then
+    p=$port_from
+    while [ "$p" -lt $((port_from + 200)) ] && [ "$p" -lt 65535 ]; do
+      if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then port=$p; break; fi
+      p=$((p + 1))
+    done
+    [ -n "$port" ] || die "no free port from $port_from"
+    VERIFY_PORT="$port"; export VERIFY_PORT
+    echo "verify-run: port $port for $id"
+  fi
+  dev_log_abs="$(cd "$evdir" && pwd)/dev.log"
+  subst() { # {port} and {log} in one value
+    sv="$1"
+    [ -n "$port" ] && sv=${sv//\{port\}/$port}
+    sv=${sv//\{log\}/$dev_log_abs}
+    printf '%s' "$sv"
+  }
+  subst_file() { # the same in every line of a list file
+    sf_tmp=$(mktemp)
+    while IFS= read -r sf_line || [ -n "$sf_line" ]; do printf '%s\n' "$(subst "$sf_line")"; done < "$1" > "$sf_tmp"
+    mv -f "$sf_tmp" "$1"
+  }
+  dev=$(subst "$dev"); ready=$(subst "$ready")
+  subst_file "$checks_file"; subst_file "$shots_file"; subst_file "$env_file"
+  while IFS= read -r ev || [ -n "$ev" ]; do
+    [ -n "$ev" ] || continue
+    export "${ev%%=*}=${ev#*=}"
+  done < "$env_file"
   digest=""; digest_after=""; final_written=0; server=""; started=$(now)
 
   # A run that was killed outright (SIGKILL skips traps) left its groups behind: reap them first.
@@ -350,7 +391,7 @@ run() {
   if [ -n "$asks" ] && [ "$confirmed" -ne 1 ]; then
     echo "verify-run: the project gate asks for confirmation before:$asks" >&2
     echo "verify-run: nothing was started. Ask the human; on yes re-run with --confirmed." >&2
-    rm -f "$checks_file" "$shots_file" "$skips_file" "$denied_file"
+    rm -f "$checks_file" "$shots_file" "$skips_file" "$denied_file" "$env_file"
     exit 4
   fi
   is_denied() { grep -qxF "$1" "$denied_file"; }
@@ -362,7 +403,7 @@ run() {
       add_check run FAIL "" 0 "" "" "interrupted before the run completed"
       write_report FAIL "interrupted"
     fi
-    rm -f "$checks_file" "$shots_file" "$skips_file" "$denied_file" 2>/dev/null
+    rm -f "$checks_file" "$shots_file" "$skips_file" "$denied_file" "$env_file" 2>/dev/null
   }
   trap cleanup EXIT
   trap 'exit 130' INT
@@ -509,6 +550,7 @@ run() {
     run_step "${c%%=*}" "${c#*=}" "$check_to" || true
   done < "$checks_file"
 
+  shots_ok=0; shots_bad=0
   if [ "$nshots" -gt 0 ]; then
     pw=""
     [ -x "$top/node_modules/.bin/playwright" ] && pw="$top/node_modules/.bin/playwright"
@@ -521,19 +563,31 @@ run() {
         http://*|https://*) ;;
         *) add_check "screenshot:$sname" SKIPPED "" 0 "$surl" "" "not an http(s) URL — not captured"; continue ;;
       esac
-      if [ -z "$pw" ]; then add_check "screenshot:$sname" SKIPPED "" 0 "" "" "no local Playwright CLI (node_modules/.bin/playwright) — evidence not captured"; continue; fi
+      if [ -z "$pw" ]; then shots_bad=$((shots_bad + 1)); add_check "screenshot:$sname" SKIPPED "" 0 "" "" "no local Playwright CLI (node_modules/.bin/playwright) — evidence not captured"; continue; fi
       f="$evdir/$(printf '%s' "$sname" | tr -c 'A-Za-z0-9._-' '_')"
       slog="$f.screenshot.log"
       VR_PW="$pw"; VR_URL="$surl"; VR_SHOT="$f"; export VR_PW VR_URL VR_SHOT
-      timed 60 "$slog" '"$VR_PW" screenshot --viewport-size=390,844 "$VR_URL" "$VR_SHOT.mobile.png" && "$VR_PW" screenshot --viewport-size=1280,800 "$VR_URL" "$VR_SHOT.desktop.png"'
+      # COH-52: 360 px (the narrowest phone a mobile-first layout must hold) and desktop
+      timed 60 "$slog" '"$VR_PW" screenshot --viewport-size=360,800 "$VR_URL" "$VR_SHOT.mobile.png" && "$VR_PW" screenshot --viewport-size=1280,800 "$VR_URL" "$VR_SHOT.desktop.png"'
       if [ "$timed_status" -eq 0 ]; then
-        add_check "screenshot:$sname" PASS 0 0 "$surl" "$f.mobile.png" "evidence for a human eye — it proves the page rendered, not that it is right"
+        shots_ok=$((shots_ok + 1))
+        add_check "screenshot:$sname" PASS 0 0 "$surl" "$f.mobile.png" "360 px and desktop — it proves the page rendered, not that it is right"
         add_evidence "$f.desktop.png"
       else
         # Evidence tooling failing (no browser installed) never fails the verdict.
+        shots_bad=$((shots_bad + 1))
         add_check "screenshot:$sname" SKIPPED "$timed_status" 0 "$surl" "$slog" "screenshot failed — see the log"
       fi
     done < "$shots_file"
+    # COH-52: the flow works (the e2e passed) and every route the ticket touched rendered at 360 px — the mobile-first
+    # DoD item is proven by the run, not left to "ship anyway?"
+    if [ "$e2e_state" = PASS ] && [ "$shots_ok" -gt 0 ] && [ "$shots_bad" -eq 0 ]; then
+      add_check mobile PASS 0 0 "" "" "the e2e passed and every route rendered at 360 px ($shots_ok)"
+    elif [ "$e2e_state" = FAIL ]; then
+      add_check mobile SKIPPED "" 0 "" "" "the e2e failed — mobile-first not proven"
+    else
+      add_check mobile SKIPPED "" 0 "" "" "needs the e2e PASS and every route captured at 360 px (e2e: ${e2e_state:-not run}, $shots_ok/$nshots captured)"
+    fi
   fi
 
   if [ -n "$server" ]; then stop_group "$server" 10; forget "$server"; server=""; fi

@@ -181,7 +181,22 @@ verify:
   check_timeout_seconds: 600
   screenshots: auto                           # auto = with a local Playwright CLI (node_modules/.bin/playwright) · off
   surfaces: {}                                # per-surface hints, keyed by surfaces[].key, e.g.
-                                              #   frontend: { base_url: "http://localhost:5173", paths: [/, /settings], smoke: "" }
+                                              #   frontend: { base_url: "http://localhost:{port}", paths: [/, /settings], smoke: "",
+                                              #               routes: "apps/web/src/routes/{route}.tsx" }  # the routes a diff touches
+  # dev_server:                               # the dev server verify starts (COH-52) — {port}: a free port per ticket
+  #   command: "pnpm dev --port {port}"
+  #   ready: "http://localhost:{port}/"
+  #   port: 5180                              # the first port tried
+  # e2e_env:                                  # passed to the dev server and the checks; {log} = the dev server's log
+  #   MY_E2E_MAIL_LOG: "{log}"
+  #   MY_E2E_PORT: "{port}"
+
+# ── local dev env (optional — COH-52) ───────────────────────────────────────
+# Files a dev server and the e2e need and nobody commits: cohorte writes each one where it is missing, in the
+# main checkout and every feature worktree (kept out of git). Dev values only; "{random}" is a fresh secret.
+# local_env:
+#   - path: apps/api/.dev.vars
+#     vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }
 
 # ── rbac (optional) ─────────────────────────────────────────────────────────
 rbac:

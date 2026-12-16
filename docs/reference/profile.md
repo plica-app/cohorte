@@ -151,6 +151,30 @@ surfaces:
 See `profile/schema/verify.md`, `profile/schema/preflight.md` §Security scans and
 [Gate & permissions](/reference/gate) §Surface ownership.
 
+### The ticket's dev server and local env (1.5.6)
+
+```yaml
+local_env:                             # files nobody commits: written where missing, main checkout and worktrees
+  - path: apps/api/.dev.vars
+    vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }   # {random}: a fresh secret
+verify:
+  dev_server:                          # what verify starts — {port} is a free port per ticket
+    command: "pnpm dev --port {port}"
+    ready: "http://localhost:{port}/"
+    port: 5180                         # the first port tried
+  e2e_env:                             # given to the dev server and the e2e; {log} = the dev server's log
+    MY_E2E_MAIL_LOG: "{log}"
+    MY_E2E_PORT: "{port}"
+  surfaces:
+    web: { base_url: "http://localhost:{port}", paths: [/login], routes: "apps/web/src/routes/{route}.tsx" }
+```
+
+COH-52: with these, the main checkout no longer needs a `.dev.vars` for a worktree to get one, the e2e gets the
+port and the mail log it needs, and verify captures the routes the diff touched (or that the design brief names)
+at 360 px and desktop. A declared `commands.e2e` always runs; a failing one is a verify FAIL. When the e2e passes and
+every route rendered at 360 px, the engine ticks the spec's main-flow and mobile-first DoD items itself, so CP3 no
+longer asks "ship anyway?" for them. See `profile/schema/verify.md`.
+
 ### Project kind
 
 ```yaml

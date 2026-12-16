@@ -61,9 +61,20 @@ them current (COH-48):
   default branch **merged** in — never a rebase, never a force-push. A feature with a run in flight takes it
   before its next stage. An open PR gets the merge commit pushed normally.
 - **A clean merge** drops the preflight stamp (the next review or ship runs it again) and is recorded as a `sync`
-  stage. A feature at CP3 verifies again.
-- **Conflicts**: the merge is aborted (`git merge --abort`, the tree is as it was) and a targeted **fix** stage
-  starts instead of a CP2: merge the default branch, resolve keeping both sides, regenerate generated files.
+  stage. 1.5.6 (COH-53): the review verdict and the verify are set aside — both certified the tree before the merge
+  — so a feature at CP3 goes back to the autopilot, which reviews and verifies the merged tree before CP3 again.
+- **Conflicts** (1.5.6, COH-53): cohorte runs the merge itself and leaves it **in progress**, its conflict markers
+  in the files, then a targeted **fix** stage resolves them with Edit — keeping both sides, regenerating generated
+  files (an OpenAPI document, a generated client) with the profile's `generate` command instead of hand-merging
+  them — without running git; cohorte commits the merge once no marker is left. Uncommitted work is put aside by
+  cohorte around the merge (never `--autostash`, whose failed pop exited 0 and left `UU` files behind a "clean"
+  merge); if it conflicts with the new main, its markers stay in the tree and no stash is left behind. Before any
+  step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker in a changed file
+  is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
+  `git commit` with markers, and `ship-check.sh` a ship with any.
+- **A ticket that waited on its dependency** (1.5.6, COH-53) takes the default branch before its lead and again
+  before its first build — a fast-forward when it has nothing of its own, its untracked spec kept over main's copy.
+  A conflict there is a CP2 `conflict` listing the files, never a NOT-READY of the lead.
 - **Numbered migrations** both sides added (two `0004_*`): the feature's own are renumbered past main's —
   see [`migrations`](/reference/profile#migrations-numbering-1-5-4). 1.5.5 (COH-50): each open ticket's build
   brief reserves its own number (`0009` for one, `0010` for the next), the profile may declare a `pattern`

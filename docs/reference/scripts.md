@@ -49,6 +49,7 @@ from the feature's checkout, it reads every condition from files and names each 
 | --- | --- |
 | `spec` | `specs/<id>.md` exists and is not `merged`/`abandoned` |
 | `branch` | HEAD is `<prefix><id>` (`vcs.patch_branch_prefix` for `kind: patch`, else `vcs.feature_branch_prefix`), not the default branch |
+| `conflicts` | (1.5.6, COH-53) no merge in progress, no unmerged file, no `<<<<<<<` / `>>>>>>>` line in a file the feature changed |
 | `verdict` | `specs/reports/<id>.verdict.json`: `SHIP`, no `aborted`, `unreviewed` = `[]`, `severity.HIGH` = `severity.MEDIUM` = 0 |
 | `stamp` | the spec carries `reviewed_base` and `reviewed_digest` |
 | `freshness` | `feature-diff.sh --base <reviewed_base> --digest` = `reviewed_digest` (the release note left out) |
@@ -86,6 +87,11 @@ profile's own (or covered by a `permissions.allow` rule) needs the human's yes. 
 reaps a server a killed run left behind (only process groups it started itself — a pid it did not
 start is refused); it never writes inside the cohorte install (`--out` there is refused); `rollback-check <spec>` exits 1 when `migrations: true` and
 `## Rollback` is empty.
+
+1.5.6 (COH-52): `--port-from <n>` takes the first free port from `n` as `{port}` in every command, URL and `--env`
+value; `--env KEY=value` (repeatable) is exported to the dev server and the checks, with `{port}` and `{log}` (the dev
+server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. Screenshots are taken at
+360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
 
 ## `kanban-move.sh` — board updates outside agent context
 

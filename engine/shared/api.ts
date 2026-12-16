@@ -101,7 +101,7 @@ export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
  *  (security / irreversible / cost / ship questions, permissions) — continue from a pipe or a host would ask it again. */
 /** `cause` (COH-37/39): why a CP2 opened, when it narrows what may answer it — a security BLOCK takes no `continue`,
  *  a review that does not converge offers `defer`, an environmental failure is fixed by hand before `continue`. */
-export type CheckpointCause = 'security' | 'not-converging' | 'environment';
+export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict';
 export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
 export interface StageRecord {
   stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;
@@ -115,6 +115,8 @@ export interface StageRecord {
   retrySame?: boolean;
   /** A fix round's starting tree (git write-tree of the worktree): what the next review diffs against (COH-37). */
   tree?: string;
+  /** COH-53: a build that stopped at its readiness check (NOT-READY): it built nothing — never counted as a done build. */
+  notReady?: boolean;
 }
 /** What the flow counts that no other record keeps (COH-38): the permission asks, the time a person was waited on. */
 export interface FeatureCounters { permissions: { asked: number; granted: number; denied: number }; humanWaitMs: number }
@@ -170,6 +172,9 @@ export interface FeatureView {
   /** COH-50: the migration number reserved for this feature while sibling tickets are open (the next free one past
    *  the default branch's and the siblings'), handed to its build/fix briefs. */
   migrationSlot?: number | null;
+  /** COH-53: where the autopilot's memory starts in `stages` — a CP1 approval (a new plan) starts it afresh, so a build
+   *  that only stopped at the readiness check of the old plan is not taken for a done build. */
+  epoch?: number;
 }
 export interface WaitingQuestion { runId: string; requestId: string; stage: string; what: string; at: string }
 export interface KeptQuestion {

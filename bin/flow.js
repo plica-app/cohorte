@@ -390,6 +390,8 @@ function asker(reader, out, interactive, flow, p) {
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
       if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
       if (cp.kind === 'cp2' && cp.cause === 'not-converging') lines.push('  defer: the open findings are parked (Deferred), then verify and CP3 — where each may become a ticket');
+      if (cp.kind === 'cp2' && cp.cause === 'not-ready') lines.push('  correct: the lead completes the spec with your note · continue: the readiness check runs again');
+      if (cp.kind === 'cp2' && cp.cause === 'conflict') lines.push('  correct: a fix stage resolves the conflict markers (your note joins its brief) · continue: once you resolved them yourself');
       if (cp.kind === 'cp1' && f.plan) lines.push(`  plan: ${f.plan.summary}`, ...f.plan.criteria.map((c) => `    ${c.id} ${c.text}`));
       if (cp.kind === 'cp3') {
         const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);

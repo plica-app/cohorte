@@ -467,6 +467,19 @@ must be one of:
    apps/api/src/index.ts …`) — never a `..` path, an absolute path outside, a glob, or an option
    outside the check-only list.
 
+9. **What background stages were denied for** (1.5.6, COH-51):
+   - a pipeline script of the core by its path **or its real path**, under any Claude config folder:
+     `$CLAUDE_CONFIG_DIR`, `~/.claude`, and every other `~/.claude*` folder holding a `cohorte/` install — so
+     `~/.claude-perso/cohorte/pipeline/scripts/preflight.sh …` (often a symlink to `~/.claude/cohorte`) is allowed even
+     when the hook runs without `CLAUDE_CONFIG_DIR` in its environment;
+   - a redirection, `rm` (never `-r`), `rmdir`, `touch` or `mkdir` whose targets lie under a checkout's
+     `specs/reports/` (the gitignored report buffer: `feature-diff.sh … > specs/reports/<id>.api.diff`, the closing's
+     `rm -f specs/reports/<id>.verify/*`), never through `..`;
+   - more read-only commands: `sed` that only prints (`sed -n '1,40p'`, `sed -n '/^## /p'` — never `-i`, `s`, `w`,
+     `r`, `e`), `nl`, `which`, `lsof`; `git check-ignore`, `check-attr`, `for-each-ref`, `show-ref`, `name-rev`,
+     `stash list|show`, `worktree list`; a glob after `--` in a `git` pathspec (`git grep -n x -- 'src/*.tsx'`);
+     a read-only command by its system path (`/usr/bin/grep`); `npx --prefix <path inside the project> eslint …`.
+
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
 `source`, a `sh -c`/`bash -c` whose script is built at run time or not itself safe, `xargs`, an unquoted expansion or glob where it could become an
@@ -484,6 +497,19 @@ Read/Grep/Glob, write with Write/Edit, and run only the project's declared comma
 stage continues. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
 (`COHORTE_ALLOWED`, e.g. the ship's push). Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
 --status` lists them and `cohorte run --status` counts them ("denied in background").
+
+1.5.6 (COH-51): a detached `Write`/`Edit` outside the run's own worktree (a commit message in `/tmp`) is denied the
+same way, with where to write instead (`specs/reports/` of the worktree) — Claude Code would ask "outside allowed
+working directories", and nobody answers. A stage of a feature that works in its own worktree gets the project's main
+checkout as an added directory (`--add-dir`, `COHORTE_ADD_DIRS`): readable (verify reads the slot registry), writable
+**only under `specs/`** (ship appends `specs/_product-updates.md`, the closing reconciles `specs/<id>.md`) — any other
+edit there is denied, whatever the permission mode.
+
+### Conflict markers never get committed (1.5.6, COH-53)
+
+In any Cohorte project, a `git commit` whose index (and work tree, with `-a`) holds a leftover conflict marker
+(`git diff --check` reports one) is **denied**, naming the files. `ship-check.sh` refuses a merge in progress, an
+unmerged file or a marker in a changed file (`conflicts`).
 
 ### Permission modes
 

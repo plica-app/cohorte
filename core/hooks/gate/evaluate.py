@@ -12,7 +12,7 @@ import time
 
 from .runtime import expand_home
 from .ownership import Ownership
-from .context import Ctx
+from .context import Ctx, config_dirs
 from .analyze import Analyzer, State
 from .preflight import Dispatch
 from .safe import SafeCommands
@@ -120,6 +120,63 @@ def detached_deny(ctx, cmd):
     return ("deny", DETACHED_REASON)
 
 
+def added_dirs():
+    """COH-51: the folders the engine added to a stage run (`--add-dir`), with the parts of each it
+    may write: COHORTE_ADD_DIRS = [{"dir": "<main checkout>", "write": ["specs"]}]. Claude Code
+    accepts every edit in an added folder under acceptEdits — the gate keeps them to `write`."""
+    try:
+        v = json.loads(os.environ.get("COHORTE_ADD_DIRS") or "[]")
+    except Exception:
+        return []
+    out = []
+    for e in v if isinstance(v, list) else []:
+        d = e.get("dir") if isinstance(e, dict) else None
+        w = e.get("write") if isinstance(e, dict) else None
+        if isinstance(d, str) and os.path.isabs(d):
+            out.append((os.path.realpath(d), [x for x in (w or []) if isinstance(x, str) and x
+                                               and ".." not in x.replace("\\", "/").split("/")]))
+    return out
+
+
+def _under(p, root):
+    pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
+    return os.path.normcase(p).replace("\\", "/").startswith(pre)
+
+
+def added_dir_write(ctx, tool, targets):
+    """A deny for an edit inside an added folder (and outside the run's own checkout) that is not
+    under one of its writable parts, else None."""
+    dirs = added_dirs()
+    if not dirs and os.environ.get("COHORTE_DETACHED") != "1":
+        return None
+    own = os.path.realpath(ctx.top0) if ctx.top0 else (ctx.cwd0 or None)
+    for fp in targets:
+        p = expand_home(fp)
+        if not os.path.isabs(p):
+            p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+        p = os.path.normpath(p)
+        real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+        if own and (_under(real, own) or _under(p, own)):
+            continue
+        for d, writable in dirs:
+            if not (_under(real, d) or _under(p, d)):
+                continue
+            if any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w)) for w in writable):
+                continue
+            return ("deny", "`%s` of `%s` refused: this stage may read the main checkout (%s) but "
+                    "write only under %s there — write in your own worktree instead"
+                    % (tool, fp, d, ", ".join(w + "/" for w in writable) or "nothing"))
+        if os.environ.get("COHORTE_DETACHED") == "1" and own and \
+                not any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w))
+                        for d, ws in dirs for w in ws) and \
+                not any(_under(real, c) or _under(p, c) for c in config_dirs()):
+            # outside every folder the run may write: Claude Code would ask, and nobody answers here
+            return ("deny", "`%s` of `%s` refused: a background run writes only inside its worktree "
+                    "(%s) — put work files such as a commit message or a PR body under specs/reports/ "
+                    "there, never in /tmp" % (tool, fp, own))
+    return None
+
+
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
     tool = payload.get("tool_name")
@@ -168,6 +225,8 @@ def evaluate(payload):
         targets = edit_targets(ti)
         if ctx.owner is not None:
             decision = edit_ownership(ctx, tool, targets)
+        if decision is None:
+            decision = added_dir_write(ctx, tool, targets)
         for fp in targets if decision is None else ():
             p = fp if os.path.isabs(fp) else os.path.join(ctx.cwd0 or ".", fp)
             p = expand_home(p)

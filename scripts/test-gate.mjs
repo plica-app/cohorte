@@ -13,7 +13,7 @@
 import { spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, symlinkSync, chmodSync, utimesSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1261,6 +1261,96 @@ console.log("gate.py — in a detached drive, an unclassified command is denied,
   check("foreground + the same command ⇒ left to the prompt, unchanged", got(run(bash(live, d), { projectDir: d, env: fg })) === "pass");
   writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(python3:*)"] } }));
   check("detached + a command the Claude Code settings allow ⇒ not denied", got(run(bash(live, d), { projectDir: d, env: bg })) !== "deny");
+}
+
+// ── COH-51: a background ship + closing asks nothing — whatever the Claude config folder is ─────────────────────
+console.log("gate.py — what background stages run is allowed with CLAUDE_CONFIG_DIR elsewhere than ~/.claude (COH-51)");
+if (process.platform === "win32") console.log("  (skipped on Windows: POSIX paths, ~ and symlinked config folders)");
+else {
+  // the account lives in ~/.claude-perso (CLAUDE_CONFIG_DIR), its core a symlink to ~/.claude/cohorte — or a folder
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
+  const core = join(home, ".claude", "cohorte");
+  mkdirSync(join(core, "pipeline", "scripts"), { recursive: true });
+  for (const n of ["preflight.sh", "feature-diff.sh", "verify-run.sh"]) writeFileSync(join(core, "pipeline", "scripts", n), "#!/bin/sh\nexit 0\n");
+  const perso = join(home, ".claude-perso");
+  mkdirSync(join(perso, "commands"), { recursive: true });
+  writeFileSync(join(perso, "commands", "cohorte-build.md"), "## x\n");
+  symlinkSync(core, join(perso, "cohorte"));
+  const other = join(home, ".claude-work"); // a third account with a real (not symlinked) core
+  mkdirSync(join(other, "cohorte", "pipeline", "scripts"), { recursive: true });
+  writeFileSync(join(other, "cohorte", "pipeline", "scripts", "preflight.sh"), "#!/bin/sh\nexit 0\n");
+  const main = scratch({ config: AUDIT_CFG }); gitRepo(main, "main");
+  writeProfile(main, { name: "p", commands: { test: "npm test", lint: "npm run lint", typecheck: "npm run typecheck" } });
+  writeFileSync(join(main, ".gitignore"), "specs/reports/\n");
+  const wt = join(main, "..", `${basename(main)}-ship`); tmps.push(wt);
+  git(main, "worktree", "add", "-q", "-b", "feature/ship", wt);
+  mkdirSync(join(wt, "specs", "reports"), { recursive: true });
+  const log = join(home, "denied.jsonl");
+  const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
+  const P = sh(perso);
+  const rows = [
+    // TEP-10: cohorte's own scripts, by absolute and ~ path, through the ~/.claude-perso symlink
+    [`${P}/cohorte/pipeline/scripts/preflight.sh specs/reports/ship.preflight.txt "npm run typecheck" "npm run lint" "npm test"`, "allow!"],
+    ["~/.claude-perso/cohorte/pipeline/scripts/feature-diff.sh --default main --patch -- apps/api", "allow!"],
+    [`${sh(other)}/cohorte/pipeline/scripts/preflight.sh specs/reports/ship.preflight.txt "npm test"`, "allow!"],
+    // the denied log of the live project: a script's diff kept in the report buffer
+    ["~/.claude-perso/cohorte/pipeline/scripts/feature-diff.sh --default main --patch -- apps/web e2e > specs/reports/ship.web.diff", "allow!"],
+    // read-only reads of cohorte's own files and of the repo (review/fix)
+    [`grep -n -E "^## |^x" ${P}/commands/cohorte-build.md`, "allow!"],
+    [`sed -n '1,40p' ${P}/commands/cohorte-build.md`, "allow!"],
+    [`head -20 ${P}/commands/cohorte-build.md`, "allow!"],
+    ['git grep --untracked -n -E "createHold|seatsLeft" -- apps/web/src', "allow!"],
+    ["git grep -n -w -i -l foo -- 'apps/web/src/*.tsx'", "allow!"],
+    ["git check-ignore -v apps/api/.dev.vars", "allow!"],
+    ["/usr/bin/grep -rnE \"Aucun espace actif\" apps/web/src", "allow!"],
+    ["lsof -nP -iTCP:5173 -sTCP:LISTEN", "allow!"],
+    ["git stash list", "allow!"],
+    // the closing's report buffer cleanup (plain rm -f + rmdir, never -r)
+    ["rm -f specs/reports/ship.verify/* 2>/dev/null; rmdir specs/reports/ship.verify 2>/dev/null; rm -f specs/reports/ship.* specs/reports/ship-brainstorm.md", "allow!"],
+    // …and what stays denied: a write, a recursive delete, a sed that writes, a stash pop, a binary outside system folders
+    ["sed -i 's/a/b/' README.md", "deny"],
+    ["sed -n 's/a/b/w out.txt' README.md", "deny"],
+    ["rm -rf specs/reports", "deny"],
+    ["rm -f specs/ship.md", "deny"],
+    ["echo x > specs/reports/../../x.txt", "deny"],
+    ["git stash pop", "deny"],
+    ["/tmp/evil/grep -rn x .", "deny"],
+  ];
+  for (const env of [{ CLAUDE_CONFIG_DIR: perso }, { CLAUDE_CONFIG_DIR: undefined }]) {
+    const e = { HOME: home, TMPDIR: tmpdir(), COHORTE_DETACHED: "1", COHORTE_DENY_LOG: log, ...env };
+    for (const [cmd, want] of rows) {
+      const r = run(bash(cmd, wt), { projectDir: wt, env: e });
+      check(`COH-51 (${env.CLAUDE_CONFIG_DIR ? "CLAUDE_CONFIG_DIR=~/.claude-perso" : "no CLAUDE_CONFIG_DIR in the hook"}): ${JSON.stringify(cmd).slice(0, 80)} ⇒ ${want}`, got(r) === want, `got ${got(r)}: ${r.reason || r.stderr}`);
+    }
+  }
+  // the work files: inside the worktree, never /tmp; the main checkout writable only under specs/
+  const write = (file, env) => run({ tool_name: "Write", tool_input: { file_path: file, content: "x" }, cwd: wt, permission_mode: "acceptEdits" }, { projectDir: wt, env: { HOME: home, ...env } });
+  const added = { COHORTE_ADD_DIRS: JSON.stringify([{ dir: main, write: ["specs"] }]) };
+  check("COH-51: Write of the commit message in specs/reports/ of the worktree ⇒ pass", got(write(join(wt, "specs", "reports", "ship.commit.md"), { COHORTE_DETACHED: "1", ...added })) === "pass");
+  const tmpW = write("/tmp/tepida-ship-commit.txt", { COHORTE_DETACHED: "1", ...added });
+  check("COH-51: detached Write of /tmp/…-commit.txt ⇒ deny, with where to write instead", tmpW.decision === "deny" && /specs\/reports\//.test(tmpW.reason || ""), tmpW.reason);
+  check("COH-51: …attended, the same Write ⇒ left to Claude Code, unchanged", got(write("/tmp/tepida-ship-commit.txt", {})) === "pass");
+  check("COH-51: ship appends <main>/specs/_product-updates.md (added dir, under specs/) ⇒ pass", got(write(join(main, "specs", "_product-updates.md"), { COHORTE_DETACHED: "1", ...added })) === "pass");
+  check("COH-51: reconcile edits <main>/specs/<id>.md ⇒ pass", got(write(join(main, "specs", "ship.md"), added)) === "pass");
+  const outside = write(join(main, "src", "app.ts"), added);
+  check("COH-51: the main checkout outside specs/ ⇒ deny (an added dir is not a second worktree)", outside.decision === "deny" && /write only under specs\//.test(outside.reason || ""), outside.reason);
+  check("COH-51: …nor its .claude/ (self-protection stays)", write(join(main, ".claude", "settings.json"), added).decision === "deny");
+}
+
+// ── COH-53: a commit never records conflict markers ──────────────────────────
+console.log("gate.py — `git commit` with leftover conflict markers is denied (COH-53)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeFileSync(join(d, "app.ts"), "a\n"); git(d, "add", "app.ts"); git(d, "commit", "-qm", "app");
+  writeFileSync(join(d, "app.ts"), "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n");
+  git(d, "add", "app.ts");
+  const r = run(bash('git commit -m "merge main"', d), { projectDir: d, ...ISOLATED_USER });
+  check("COH-53: staged conflict markers ⇒ deny, naming the file", r.decision === "deny" && /conflict markers in app\.ts/.test(r.reason || ""), `${r.decision}: ${r.reason}`);
+  git(d, "reset", "-q");
+  check("COH-53: …not staged (a plain `git commit` records nothing of it) ⇒ not denied", run(bash('git commit -m "x"', d), { projectDir: d, ...ISOLATED_USER }).decision !== "deny");
+  check("COH-53: …but `git commit -am` would record them ⇒ deny", run(bash('git commit -am "x"', d), { projectDir: d, ...ISOLATED_USER }).decision === "deny");
+  writeFileSync(join(d, "app.ts"), "a\nresolved\n"); git(d, "add", "app.ts");
+  check("COH-53: resolved ⇒ not denied", run(bash('git commit -m "merge main"', d), { projectDir: d, ...ISOLATED_USER }).decision !== "deny");
 }
 
 // ── --check / CLI contract ───────────────────────────────────────────────────

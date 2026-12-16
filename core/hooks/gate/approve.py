@@ -22,13 +22,16 @@ QUIET_SUFFIX = " 2>&1 | tail -40"
 SECURITY_MARKER = ": cohorte-security-scans"
 # The slot's port replaces the profile's in a feature worktree (profile/schema/verify.md §Ports).
 PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
+# COH-52: the ticket's own port in a profile's `{port}` placeholder, `--port 5183`, `--port=5183`, `PORT=5183`
+PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
 def norm_cmd(s):
     """Whitespace collapsed, ports blanked: how a profile command and a handed one compare."""
-    return PORT_RE.sub("<port>", " ".join(s.split()))
+    s = " ".join(s.split()).replace("{port}", "<port>")
+    return PORT_ARG_RE.sub(lambda m: m.group(1) + "<port>", PORT_RE.sub("<port>", s))
 
 
 def profile_commands(prof):
@@ -55,6 +58,13 @@ def profile_commands(prof):
                 if isinstance(k, str) and k.endswith("_cmd"):
                     add(v)
     ver = prof.get("verify")
+    ds = ver.get("dev_server") if isinstance(ver, dict) else None
+    if isinstance(ds, dict):
+        # COH-52: the dev server verify-run.sh starts, and its ready probe when it is a command
+        add(ds.get("command"))
+        r = ds.get("ready")
+        if isinstance(r, str) and not re.match(r"^https?://", r.strip()):
+            add(r)
     vs = ver.get("surfaces") if isinstance(ver, dict) else None
     if isinstance(vs, dict):
         for v in vs.values():

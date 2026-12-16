@@ -61,8 +61,34 @@ def spec_status(path):
     return ""
 
 
+def conflict_markers(cwd, all_tracked):
+    """COH-53: the files a commit would record with leftover conflict markers (`<<<<<<<`,
+    `>>>>>>>`) — what `git diff --check` reports for the index (and the work tree with -a)."""
+    found = []
+    for args in (["diff", "--cached", "--check"],) + ((["diff", "--check"],) if all_tracked else ()):
+        r = run_git(args, cwd)
+        if not r:
+            continue
+        for line in (r[1] or "").splitlines():
+            if "leftover conflict marker" in line:
+                f = line.split(":", 1)[0]
+                if f not in found:
+                    found.append(f)
+    return found
+
+
 class ShipGate(object):
     def ship_gate(self, inv, state, seg_unknown):
+        if inv.git is not None and inv.git.sub == "commit" and state.cwd_known and not seg_unknown \
+                and not inv.git.relocated:
+            flags = {w.value for w in inv.git.args if not w.dynamic}
+            bad = conflict_markers(state.cwd, bool(flags & {"-a", "--all"}) or any(
+                f.startswith("-") and not f.startswith("--") and "a" in f[1:] and len(f) <= 6 for f in flags))
+            if bad:
+                self.deny("`git commit` would record leftover conflict markers in %s — resolve them "
+                          "(keep both sides' intent; regenerate generated files) before committing"
+                          % ", ".join(bad[:8]))
+                return
         if self.ctx.cfg.get("ship_check") is False:
             return
         if inv.name == "gh":

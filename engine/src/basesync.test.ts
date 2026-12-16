@@ -10,7 +10,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { migrationParser, renumberMigrations, reserveMigration, syncWithDefault } from './basesync';
+import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -116,7 +116,7 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
-  it('conflicts: the merge is aborted and a targeted fix stage starts instead of a CP2', () => {
+  it('conflicts: the merge is left in progress with its markers and a targeted fix stage starts instead of a CP2', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
     try {
@@ -129,11 +129,12 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
       write(path.join(wt, 'specs', 'reports', 'd.verify.json'), '{"verdict":"PASS"}');
       r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' });
       flow.syncSiblings(project, a);
-      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
-      expect(git(wt, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before); // nothing committed yet: cohorte commits once the markers are gone
+      expect(git(wt, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')).not.toBe('');
+      expect(fs.readFileSync(path.join(wt, 'app.txt'), 'utf8')).toMatch(/^<<<<<<< /m);
       expect(started).toHaveLength(1);
       expect(started[0].stage).toBe('fix');
-      expect(started[0].args).toMatch(/^d .*git merge --no-edit origin\/main.*keeping BOTH.*regenerate generated files.*app\.txt/);
+      expect(started[0].args).toMatch(/^d resolve conflicts.*merged origin\/main.*keeping BOTH.*regenerate them.*Do not run git.*app\.txt/);
       const g = flow.features.get(project.id, 'd')!;
       expect(g.phase).toBe('autopilot');
       expect(fs.existsSync(path.join(wt, 'specs', 'reports', 'd.verify.json'))).toBe(false); // verify runs again
@@ -196,7 +197,14 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       flow.checkpoint(project.id, 's', { action: 'approve' });
       await new Promise((res) => setTimeout(res, 50));
       expect(git(wt, 'merge-base', '--is-ancestor', main, 'HEAD')).toBe('');
-      expect(started.map((x) => x.stage)).toEqual(['verify']); // never ship before verifying the merged tree
+      // COH-53: the review and the verify certified the tree before the merge — both run again before the ship
+      expect(started.map((x) => x.stage)).toEqual(['review']);
+      expect(fs.existsSync(path.join(wt, 'specs', 'reports', 's.verdict.json'))).toBe(false);
+      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
+      let h = flow.features.get(project.id, 's')!;
+      h.stages[h.stages.length - 1].status = 'done'; h.currentRunId = null; flow.features.save(h);
+      await flow.advance(project, h);
+      expect(started.map((x) => x.stage)).toEqual(['review', 'verify']); // never ship before verifying the merged tree
       let g = flow.features.get(project.id, 's')!;
       expect(g.shipOnClean).toBeTruthy();
       expect(g.phase).toBe('autopilot');
@@ -205,7 +213,7 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       rep('verify', { verdict: 'PASS' });
       g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
       await flow.advance(project, g);
-      expect(started.map((x) => x.stage)).toEqual(['verify', 'ship']);
+      expect(started.map((x) => x.stage)).toEqual(['review', 'verify', 'ship']);
       g = flow.features.get(project.id, 's')!;
       expect(g.phase).toBe('shipping');
       expect(g.shipOnClean).toBeNull();
@@ -328,6 +336,280 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
       expect(flow.migrationBrief(project, b)).toMatch(/number it 10 \(reserved for it — origin\/main ends at 8, siblings hold 9\)/);
       expect(flow.migrationBrief(project, a)).toMatch(/number it 9 /); // stable
       expect(flow.features.get(project.id, 'b')!.migrationSlot).toBe(10);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-53 — a follow-main merge never hides a conflict; a ticket waiting on its dependency builds on today\'s main', () => {
+  const frozen = (wt: string, id: string): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: frozen\n---\n# ${id}\n`);
+  const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+
+  it('TEP-12: uncommitted work that conflicts with main — markers in the tree, no UU entry, no stash left, never "merged"', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('w');
+      write(path.join(wt, 'w.txt'), 'w\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'w'); // work of its own
+      write(path.join(wt, 'app.txt'), 'one\nTWO from w (uncommitted)\nthree\n'); // the autopilot's uncommitted work
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' }, 'sibling merged');
+      const res = syncWithDefault(wt, 'main');
+      expect(res.status).toBe('conflict');
+      expect(res.conflicts).toEqual(['app.txt']);
+      expect(res.detail).toMatch(/uncommitted work conflicts/);
+      expect(git(wt, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD')).toBe(''); // the merge commit is there
+      const text = fs.readFileSync(path.join(wt, 'app.txt'), 'utf8');
+      expect(text).toMatch(/^<<<<<<< /m); expect(text).toMatch(/TWO from main/); expect(text).toMatch(/TWO from w/);
+      expect(git(wt, 'diff', '--name-only', '--diff-filter=U')).toBe(''); // the index is clean: the markers are plain text
+      expect(git(wt, 'stash', 'list')).toBe(''); // no autostash entry left behind
+      expect(conflictState(wt).markers).toEqual(['app.txt']);
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('TEP-12 in the flow: a feature at CP3 never stays "ready to ship" over conflicts — a fix resolves them, then a CP2 lists what is left', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('t12'); frozen(wt, 't12');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from t12\nthree\n');
+      const rep = reports(wt, 't12');
+      rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      const a = flow.features.create(project.id, 't11', 'T11');
+      const f = flow.features.create(project.id, 't12', 'T12'); f.worktree = wt; f.branch = 'feature/t12'; f.reservationsAck = true;
+      f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+      flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'review and verification are clean — ready to ship', openedAt: iso() });
+      r.landOnMain({ 'app.txt': 'one\nTWO from t11\nthree\n' }, 't11 merged');
+      flow.syncSiblings(project, a);
+      let g = flow.features.get(project.id, 't12')!;
+      expect(g.phase).toBe('autopilot');
+      expect(started.map((x) => x.stage)).toEqual(['fix']);
+      expect(started[0].args).toMatch(/resolve conflicts.*app\.txt/);
+      // what certified the old tree is gone: the review and the verify run again
+      expect(fs.existsSync(path.join(wt, 'specs', 'reports', 't12.verdict.json'))).toBe(false);
+      expect(fs.existsSync(path.join(wt, 'specs', 'reports', 't12.verify.json'))).toBe(false);
+      // the fix ended but left a marker: a CP2 that names the file — never CP3
+      g.stages[g.stages.length - 1].status = 'done'; g.stages[g.stages.length - 1].note = 'resolve conflicts — merge origin/main (t11 merged)'; g.currentRunId = null; flow.features.save(g);
+      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' }); // even with clean reports on disk
+      await flow.advance(project, g);
+      g = flow.features.get(project.id, 't12')!;
+      expect(g.phase).toBe('cp2');
+      expect(g.checkpoint).toMatchObject({ cause: 'conflict' });
+      expect(g.checkpoint!.reason).toMatch(/app\.txt/);
+      // the developer resolves it and continues: no marker left — the autopilot goes on, reviewing the new tree again
+      write(path.join(wt, 'app.txt'), 'one\nTWO from t11 and t12\nthree\n');
+      fs.rmSync(path.join(wt, 'specs', 'reports', 't12.verdict.json')); fs.rmSync(path.join(wt, 'specs', 'reports', 't12.verify.json'));
+      flow.checkpoint(project.id, 't12', { action: 'continue' });
+      await new Promise((res) => setTimeout(res, 50));
+      expect(started.map((x) => x.stage)).toEqual(['fix', 'review']);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a committed conflict with uncommitted work: the merge waits in progress, cohorte commits it once resolved, then puts the work back', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('c2');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from c2\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'c2');
+      write(path.join(wt, 'wip.txt'), 'wip\n'); git(wt, 'add', 'wip.txt'); // uncommitted
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' });
+      const res = syncWithDefault(wt, 'main');
+      expect(res).toMatchObject({ status: 'conflict', inProgress: true, conflicts: ['app.txt'] });
+      expect(fs.existsSync(path.join(wt, 'wip.txt'))).toBe(false); // put aside while the merge waits
+      expect(finishMerge(wt)).toMatchObject({ clean: false, committed: false, files: ['app.txt'] });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); // what the fix stage does, with Edit
+      const fin = finishMerge(wt);
+      expect(fin).toMatchObject({ clean: true, committed: true });
+      expect(git(wt, 'rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(3); // a merge commit
+      expect(fs.readFileSync(path.join(wt, 'wip.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('wip\n');
+      expect(git(wt, 'stash', 'list')).toBe('');
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('TEP-11: a ticket unblocked by its dependency\'s merge fast-forwards onto main before its build — its own spec kept', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('t11'); frozen(wt, 't11'); // framed before t10 merged: nothing committed of its own
+      // the stale verdict of the build that started on the old base
+      reports(wt, 't11')('readiness', { verdict: 'NOT-READY', gaps: ['dependency: the branch is at aec837e'] });
+      // t10 merged — and main got a copy of t11's spec too (the main checkout committed it)
+      r.landOnMain({ 'dep.txt': 't10\n', 'specs/t11.md': '---\nfeature_id: t11\nstatus: draft\n---\n# old\n' }, 't10 merged');
+      const main = git(r.proj, 'rev-parse', 'HEAD');
+      const f = flow.features.create(project.id, 't11', 'T11'); f.worktree = wt; f.branch = 'feature/t11';
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(main); // a fast-forward: no merge commit
+      expect(fs.readFileSync(path.join(wt, 'specs', 't11.md'), 'utf8')).toMatch(/status: frozen/); // the worktree's spec kept
+      expect(fs.existsSync(path.join(wt, 'specs', 'reports', 't11.readiness.json'))).toBe(false); // checked again by the build
+      expect(started.map((x) => x.stage)).toEqual(['build']);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a conflict before the first build is a CP2 "conflict" that lists the files — not a NOT-READY', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('k'); frozen(wt, 'k');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from k\nthree\n'); git(wt, 'add', 'app.txt'); git(wt, 'commit', '-q', '-m', 'k');
+      r.landOnMain({ 'app.txt': 'one\nTWO from dep\nthree\n' }, 'dependency merged');
+      const f = flow.features.create(project.id, 'k', 'K'); f.worktree = wt; f.branch = 'feature/k';
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      const g = flow.features.get(project.id, 'k')!;
+      expect(g.phase).toBe('cp2');
+      expect(g.checkpoint).toMatchObject({ cause: 'conflict' });
+      expect(g.checkpoint!.reason).toMatch(/before the build.*app\.txt/);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-53 — the NOT-READY dead end', () => {
+  it('a NOT-READY verdict older than the spec is stale; continue checks again; correct goes to the lead; CP1 approve resets the memory', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('n'); git(wt, 'commit', '-q', '--allow-empty', '-m', 'own'); // contains main: no sync
+      const spec = path.join(wt, 'specs', 'n.md');
+      write(spec, '---\nfeature_id: n\nstatus: frozen\n---\n# n\n');
+      const ready = path.join(wt, 'specs', 'reports', 'n.readiness.json');
+      write(ready, JSON.stringify({ verdict: 'NOT-READY' }));
+      const old = Date.now() / 1000 - 60; fs.utimesSync(spec, old, old); // the verdict is newer than the spec
+      const f = flow.features.create(project.id, 'n', 'N'); f.worktree = wt; f.branch = 'feature/n';
+      // the build that only wrote the verdict, then a fix and a review (the TEP-11 memory)
+      f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), notReady: true });
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      let g = flow.features.get(project.id, 'n')!;
+      expect(g.checkpoint).toMatchObject({ cause: 'not-ready' });
+
+      // correct: the lead completes the spec (a fix stage never rewrites the verdict)
+      const replies: string[] = [];
+      (flow.runs as unknown as { get: unknown }).get = (id: string) => (id === 'lead' ? { id: 'lead', status: 'done' } : undefined);
+      (flow.runs as unknown as { reply: unknown }).reply = (_r: unknown, text: string) => { replies.push(text); return null; };
+      g.leadRunId = 'lead'; flow.features.save(g);
+      g = flow.checkpoint(project.id, 'n', { action: 'correct', text: 'the cancellation window is 24h' });
+      expect(g.phase).toBe('freezing');
+      expect(replies[0]).toMatch(/not ready to build.*n\.readiness\.stale\.json[\s\S]*24h/);
+      expect(fs.existsSync(ready)).toBe(false);
+      expect(started).toEqual([]);
+
+      // a verdict older than the spec (the spec was completed since) is set aside by itself
+      write(ready, JSON.stringify({ verdict: 'NOT-READY' }));
+      const older = Date.now() / 1000 - 120; fs.utimesSync(ready, older, older); fs.utimesSync(spec, older + 60, older + 60);
+      flow.features.phase(g, 'autopilot');
+      await flow.advance(project, g);
+      expect(fs.existsSync(ready)).toBe(false);
+      expect(started.map((x) => x.stage)).toEqual(['build']); // the stopped build is no build: it runs (and re-checks)
+
+      // CP1 approve on a new plan: the autopilot's memory starts afresh
+      g = flow.features.get(project.id, 'n')!;
+      g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; g.rounds = 3; g.failures = { review: 1 };
+      flow.features.phase(g, 'cp1', { kind: 'cp1', reason: 'the plan is ready', openedAt: iso() });
+      g = flow.checkpoint(project.id, 'n', { action: 'approve' });
+      expect(g.phase).toBe('freezing');
+      expect(g.epoch).toBe(g.stages.length);
+      expect(g.rounds).toBe(0); expect(g.failures).toEqual({});
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('continue at a NOT-READY CP2 runs the readiness check again instead of re-reading the verdict', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('c'); git(wt, 'commit', '-q', '--allow-empty', '-m', 'own');
+      write(path.join(wt, 'specs', 'c.md'), '---\nfeature_id: c\nstatus: frozen\n---\n# c\n');
+      const old = Date.now() / 1000 - 60; fs.utimesSync(path.join(wt, 'specs', 'c.md'), old, old);
+      write(path.join(wt, 'specs', 'reports', 'c.readiness.json'), JSON.stringify({ verdict: 'NOT-READY' }));
+      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c';
+      flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the spec is not ready to build', openedAt: iso(), cause: 'not-ready' });
+      flow.checkpoint(project.id, 'c', { action: 'continue' });
+      await new Promise((res) => setTimeout(res, 50));
+      expect(started.map((x) => x.stage)).toEqual(['build']);
+      expect(fs.existsSync(path.join(wt, 'specs', 'reports', 'c.readiness.stale.json'))).toBe(true);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-53 — a CP3 approval that merges main first is no integrity breach', () => {
+  it('CP3 approve → sync merge → review → verify → ship → PR merged → the closing reaches done, seen from another process too', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    // another cohorte process on the same files (a `cohorte run` board, a host): it reads every step
+    const other = new Flow({ globalDir: path.join(r.base, 'claude'), runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(r.base, 'data'), by: 'ui' });
+    try {
+      const wt = r.worktree('cards');
+      write(path.join(wt, 'specs', 'cards.md'), '---\nfeature_id: cards\nstatus: frozen\n---\n# cards\n');
+      write(path.join(wt, 'cards.txt'), 'c\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'cards');
+      const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `cards.${k}.json`), JSON.stringify(v));
+      rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      const f = flow.features.create(project.id, 'cards', 'Cards'); f.worktree = wt; f.branch = 'feature/cards'; f.reservationsAck = true;
+      f.stages.push({ stage: 'build', runId: 'b1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+      flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      const seen = () => other.features.get(project.id, 'cards')!;
+      expect(seen().phase).toBe('cp3');
+      r.landOnMain({ 'other.txt': 'o\n' }, 'a sibling merged');
+
+      flow.checkpoint(project.id, 'cards', { action: 'approve' });
+      await new Promise((res) => setTimeout(res, 50));
+      // the review and verify after the merge take minutes: the approval is well before what the other process sees next
+      const back = (iso0: string): string => new Date(new Date(iso0).getTime() - 600000).toISOString();
+      const log = path.join(r.base, 'data', 'human', `${project.id}.jsonl`);
+      fs.writeFileSync(log, fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => { const e = JSON.parse(l); e.at = back(e.at); return JSON.stringify(e); }).join('\n') + '\n');
+      const h0 = flow.features.get(project.id, 'cards')!; h0.shipOnClean = back(h0.shipOnClean as string); flow.features.save(h0);
+      expect(seen().phase).toBe('autopilot'); expect(seen().integrity ?? null).toBeNull();
+      const finish = async (k: string, v: unknown): Promise<void> => {
+        rep(k, v);
+        const g = flow.features.get(project.id, 'cards')!;
+        g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
+        expect(seen().integrity ?? null).toBeNull();
+        await flow.advance(project, g);
+      };
+      await finish('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
+      await finish('verify', { verdict: 'PASS' });
+      expect(started.map((x) => x.stage)).toEqual(['review', 'verify', 'ship']);
+      expect(seen().phase).toBe('shipping');
+      expect(seen().integrity ?? null).toBeNull(); // the 1.5.5 regression: "jumped from autopilot to shipping without CP3"
+
+      // the ship opened the PR, which then merged on the host: the closing runs to done
+      let g = flow.features.get(project.id, 'cards')!;
+      g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null;
+      g.pr = { number: 9, url: 'u', state: 'OPEN', checks: null as never };
+      flow.features.phase(g, 'pr');
+      expect(seen()).toMatchObject({ phase: 'pr' });
+      expect(seen().integrity ?? null).toBeNull();
+      await (flow as unknown as { onMerged: (p: unknown, f: unknown) => Promise<void> }).onMerged(project, g);
+      expect(started.map((x) => x.stage)).toEqual(['review', 'verify', 'ship', 'learn']);
+      g = flow.features.get(project.id, 'cards')!;
+      g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
+      (flow as unknown as { close: (p: unknown, f: unknown) => void }).close(project, g);
+      expect(seen().phase).toBe('done');
+      expect(seen().integrity ?? null).toBeNull();
+    } finally { other.stop(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-52 — in the flow: the verify brief carries the ticket\'s plan, its end ticks what it proved', () => {
+  it('TEP-16: the touched route is captured and, once verify passed, the main flow and mobile-first are ticked', async () => {
+    const r = repos();
+    write(path.join(r.proj, '.claude', 'profile.json'), JSON.stringify({ commands: { e2e: 'pnpm exec playwright test' },
+      verify: { dev_server: { command: 'pnpm dev --port {port}', ready: 'http://localhost:{port}/', port: 5180 }, e2e_env: { MAIL_LOG: '{log}' },
+        surfaces: { web: { routes: 'apps/web/src/routes/{route}.tsx' } } } }));
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('tep-16');
+      write(path.join(wt, 'apps/web/src/routes/_app/classes.tsx'), 'export {}\n');
+      write(path.join(wt, 'specs', 'tep-16.md'), '---\nstatus: frozen\n---\n## 9. Acceptance criteria / DoD\n- [ ] main flow · runtime: e2e\n- [ ] Mobile-first / responsive verified (if UI) · runtime\n');
+      const f = flow.features.create(project.id, 'tep-16', 'Classes'); f.worktree = wt; f.branch = 'feature/tep-16';
+      const plan = flow.verifyPlanOf(project, f);
+      expect(plan.flags.join(' ')).toMatch(/--screenshot "web\/classes=http:\/\/localhost:\{port\}\/classes"/);
+      expect(plan.flags.join(' ')).toContain('--env "MAIL_LOG={log}"');
+      write(path.join(wt, 'specs', 'reports', 'tep-16.verify.json'), JSON.stringify({ verdict: 'PASS', checks: [{ name: 'e2e', status: 'PASS' }, { name: 'mobile', status: 'PASS' }] }));
+      f.stages.push({ stage: 'verify', runId: 'v', model: 'sonnet', status: 'running', costUsd: null, startedAt: iso(), endedAt: null });
+      flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'x', openedAt: iso() }); // not autopilot: nothing advances after
+      await (flow as unknown as { onStageEnd: (r: unknown, f: unknown) => Promise<void> }).onStageEnd({ id: 'v', projectId: project.id, status: 'done', result: null, endedAt: iso(), meta: { stage: 'verify' }, events: [] }, f);
+      const spec = fs.readFileSync(path.join(wt, 'specs', 'tep-16.md'), 'utf8');
+      expect(spec).toMatch(/- \[x\] main flow/);
+      expect(spec).toMatch(/- \[x\] Mobile-first/);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });

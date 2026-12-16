@@ -183,8 +183,9 @@ under the `shipped` heading — never re-read the whole board into context.
   - **Profile** — if the merged diff touched a manifest, a lockfile's dependency set, a workspace or CI
     config, a Dockerfile/compose file, or added a top-level source folder, say which and that the technical
     profile (stack, surfaces, commands) may be stale.
-  Append both to `<main>/specs/_product-updates.md` — never under `.claude/`, where Claude Code asks before
-  every write (`<main>` = the main checkout,
+  Append both to `<main>/specs/_product-updates.md` with the Read and Write/Edit tools (under the autopilot the main
+  checkout is added to this run, writable under `specs/` only) — never under `.claude/`, where Claude Code asks before
+  every write, and never through a temporary file (`<main>` = the main checkout,
   `$(dirname "$(git rev-parse --git-common-dir)")`; gitignored; create it with a `# Pending product and
   profile updates` heading): one `## $ARGUMENTS — <title> (<date>)` section with the drafted lines and, when
   relevant, a `- profile: <what changed> → /cohorte-update` line. It is a **proposal**: never edit

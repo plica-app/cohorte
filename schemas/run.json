@@ -172,7 +172,9 @@
                     "enum": [
                       "security",
                       "not-converging",
-                      "environment"
+                      "environment",
+                      "not-ready",
+                      "conflict"
                     ]
                   }
                 },
