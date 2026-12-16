@@ -101,14 +101,17 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
     mine.stop(run);
   });
 
-  it('a security, irreversible or cost question — or one of the ship stage — is answered only where its run runs', async () => {
+  it('a security, irreversible or cost question — or one of the reconcile stage — is answered only where its run runs', async () => {
     const q = (header: string, category?: string) => ({ kind: 'question' as const, questions: [{ question: 'x', header, multiSelect: false, options: [] }],
       advice: category ? { choice: null, rationale: '', agreement: 0, category, escalated: '' } : undefined });
     expect(remoteAnswerable({ meta: { role: 'stage', stage: 'build' } }, q('visible', 'visible'))).toBe(true);
     expect(remoteAnswerable({ meta: { role: 'stage', stage: 'build' } }, q('visible'))).toBe(false); // the agent's own label, not classified by the decider
     for (const h of ['security', 'Irreversible', 'cost']) expect(remoteAnswerable({ meta: { role: 'stage', stage: 'fix' } }, q(h))).toBe(false);
     expect(remoteAnswerable({ meta: { role: 'stage', stage: 'fix' } }, q('visible', 'security'))).toBe(false);
-    expect(remoteAnswerable({ meta: { role: 'stage', stage: 'ship' } }, q('visible', 'visible'))).toBe(false);
+    // COH-41: a ship question (asked after CP3, no decider) is answered from --follow — but never a security one
+    expect(remoteAnswerable({ meta: { role: 'stage', stage: 'ship' } }, q('DoD'))).toBe(true);
+    expect(remoteAnswerable({ meta: { role: 'stage', stage: 'ship' } }, q('security'))).toBe(false);
+    expect(remoteAnswerable({ meta: { role: 'stage', stage: 'reconcile' } }, q('visible', 'visible'))).toBe(false);
     // end to end: the store's answer file for a security question is not applied, and another process cannot write one
     const store = path.join(dir, 'runs-sec');
     const mine = runs(store);

@@ -742,7 +742,15 @@ console.log("feature-diff.sh");
       put("scripts/new-feature.sh", tpl);
       put("specs/fleet-a.md", "---\nstatus: frozen\n---\n"); put("specs/design/fleet-a.md", "brief\n");
       put("packages/shared/src/fleet-a.ts", "export {}\n"); put("apps/api/unrelated.ts", "x\n");
+      // COH-43: a committed .dev.vars.example next to the api ⇒ a local, untracked .dev.vars with safe values
+      put("apps/api/.dev.vars.example", "DEV_LOGIN=0\nSESSION_SECRET=change-me\nMAIL_TRANSPORT=smtp\nAPI_NAME=demo\n");
+      g("add", "apps/api/.dev.vars.example"); g("commit", "-qm", "dev vars example");
       const nf = spawnSync("bash", [join(dir, "scripts", "new-feature.sh"), "fleet-a"], { cwd: dir, env, encoding: "utf8" });
+      const devVars = (() => { try { return readFileSync(join(dir, "apps/api/.dev.vars"), "utf8"); } catch { return ""; } })();
+      check("new-feature.sh creates the local .dev.vars from the example: DEV_LOGIN=1, a fresh SESSION_SECRET, MAIL_TRANSPORT=log (COH-43)",
+        /^DEV_LOGIN=1$/m.test(devVars) && /^MAIL_TRANSPORT=log$/m.test(devVars) && /^SESSION_SECRET=[0-9a-f]{64}$/m.test(devVars) && /^API_NAME=demo$/m.test(devVars), devVars + nf.stderr);
+      check("…never committed: git ignores it", g("check-ignore", "-q", "apps/api/.dev.vars").status === 0);
+      check("…and the worktree gets a copy", (() => { try { return readFileSync(join(dir, "..", "demo-fleet-a", "apps/api/.dev.vars"), "utf8") === devVars; } catch { return false; } })());
       const wt = join(dir, "..", `demo-fleet-a`);
       const has = rel => { try { readFileSync(join(wt, rel)); return true; } catch { return false; } };
       check("new-feature.sh carries the uncommitted spec, design brief and contract into the worktree",

@@ -9,7 +9,7 @@
 //   node scripts/test-cli-run.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,6 +87,28 @@ try {
     check("run --status --json: the run's autonomy line, with the target of 4 decisions and 0 permissions",
       s.json?.run.autonomy?.tickets >= 1 && s.json.run.autonomy.target.decisions === 4 && s.json.run.autonomy.target.permissions === 0, JSON.stringify(s.json?.run.autonomy));
     check("run --status: the autonomy line in text", /autonomy: \d+ decisions, \d+ permissions, .* target 4 decisions, 0 permissions per ticket/.test(latest.out) && /decisions \d+.*· permissions 0/.test(latest.out), latest.out);
+    // COH-42: a rest reason the plan kept from long ago (a worktree that failed, pasted npm output) never shows over
+    // the feature's CURRENT checkpoint, and a long reason is one line
+    {
+      const planFile = join(eng.dataDir, "orchestrations", pid, `${epic.id}.json`);
+      const plan = JSON.parse(readFileSync(planFile, "utf8"));
+      const ta = plan.tickets.find((t) => t.id === a.id);
+      ta.error = "the worktree could not be created:\nnpm error EALLOWSCRIPTS\n" + "npm error line\n".repeat(30);
+      writeFileSync(planFile, JSON.stringify(plan));
+      const fa = eng.flow.features.get(pid, a.id);
+      const was = { phase: fa.phase, checkpoint: fa.checkpoint };
+      eng.flow.features.phase(fa, "cp3", { kind: "cp3", reason: "review and verification are clean — ready to ship", openedAt: new Date().toISOString() });
+      const st = cli(["run", epic.id, "--status"]);
+      const line = st.out.split("\n").find((l) => l.includes(a.id)) || "";
+      check("COH-42: run --status shows the current CP3 reason, not the stale error", /CP3 — review and verification are clean/.test(line) && !/EALLOWSCRIPTS/.test(st.out), st.out);
+      const sj = cli(["run", epic.id, "--status", "--json"]);
+      check("COH-42: …and in --json, no error on the ticket", sj.json?.run.tickets.find((t) => t.id === a.id)?.error === null, JSON.stringify(sj.json?.run.tickets.find((t) => t.id === a.id)));
+      const { oneLine } = require(join(root, "bin/flow-run.js"));
+      check("COH-42: a long reason is one line, the log path kept", oneLine(`the worktree could not be created: npm error EALLOWSCRIPTS — full output: /x/y.worktree.log\nmore\nmore`) === "the worktree could not be created: npm error EALLOWSCRIPTS — full output: /x/y.worktree.log"
+        && oneLine("first\nsecond\nsee /tmp/a.log") === "first (log: /tmp/a.log)");
+      const fresh = eng.flow.features.get(pid, a.id);
+      eng.flow.features.phase(fresh, was.phase, was.checkpoint);
+    }
     const w = cli(["watch", "--once", "--json"]);
     const hello = JSON.parse(w.out.split("\n")[0] || "null");
     check("cohorte watch shows the run", w.code === 0 && hello?.runs?.some((x) => x.key === epic.id && x.tickets.length === 3), w.out.slice(0, 300));

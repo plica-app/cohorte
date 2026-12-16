@@ -118,14 +118,17 @@ export type AnsweredBy = 'human' | 'decider' | 'remote';
 const HUMAN_ONLY_CLASSES = /^(security|irreversible|cost)$/i;
 /**
  * Whether a parked item may be answered by ANOTHER process (through the store): a question only, not one the decider
- * holds, not one of the ship stage — and only one the decider has classified (its advice) as neither security,
+ * holds, not one of the reconcile stage — and only one the decider has classified (its advice) as neither security,
  * irreversible nor cost, with a header (the asking agent's own label, so not trusted alone) that says none either.
+ * A ship question (COH-41: open DoD items, the release level — asked after the person's CP3 approval, never seen by
+ * the decider) is answerable from `cohorte autopilot <id> --follow` unless its header says security/irreversible/cost.
  * A permission ask never.
  */
 export function remoteAnswerable(run: Pick<Run, 'meta'>, p: Pick<Pending, 'kind' | 'deciding' | 'questions' | 'advice'>): boolean {
   if (p.kind !== 'question' || p.deciding) return false;
-  if (['ship', 'reconcile'].includes(run.meta.stage || '')) return false;
+  if (run.meta.stage === 'reconcile') return false;
   if ((p.questions || []).some((q) => HUMAN_ONLY_CLASSES.test((q.header || '').trim()))) return false;
+  if (run.meta.stage === 'ship') return true;
   return !!p.advice && !!p.advice.category && !HUMAN_ONLY_CLASSES.test(p.advice.category);
 }
 

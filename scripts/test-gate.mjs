@@ -1040,6 +1040,32 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
     const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
     check(`safe: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
   }
+  // COH-43: a cp of a Claude Code tool-results spill file into specs/reports/ — by its path or its real path
+  if (process.platform !== "win32") {
+    const realProjects = realpathSync(mkdtempSync(join(tmpdir(), "gate-projects-")));
+    tmps.push(realProjects);
+    rmSync(join(emptyUserDir, "projects"), { recursive: true, force: true });
+    symlinkSync(realProjects, join(emptyUserDir, "projects"));
+    mkdirSync(join(realProjects, "-repo", "sess", "tool-results"), { recursive: true });
+    writeFileSync(join(realProjects, "-repo", "sess", "tool-results", "b1.txt"), "big output\n");
+    mkdirSync(join(d, "specs", "reports"), { recursive: true });
+    const viaLink = sh(join(emptyUserDir, "projects", "-repo", "sess", "tool-results", "b1.txt"));
+    const viaReal = sh(join(realProjects, "-repo", "sess", "tool-results", "b1.txt"));
+    const spillRows = [
+      [`cp ${viaLink} specs/reports/f.e2e.txt`, "allow!"],
+      [`cp ${viaReal} ${sh(join(d, "specs", "reports", "f.e2e.txt"))}`, "allow!"],
+      [`cp ${viaLink} src/f.txt`, "pass"],
+      [`cp ${viaLink} specs/reports/../../src/f.txt`, "pass"],
+      [`cp f.txt specs/reports/f.txt`, "pass"],
+      [`cp -r ${viaLink} specs/reports/x`, "pass"],
+    ];
+    for (const [cmd, want] of spillRows) {
+      const r = run(bash(cmd, d), { projectDir: d, env });
+      const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+      check(`safe (COH-43): ${JSON.stringify(cmd).slice(-70)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+    }
+    rmSync(join(emptyUserDir, "projects"), { force: true });
+  }
   // A settings ask rule keeps its prompt.
   const d2 = scratch(); gitRepo(d2, "feat");
   writeFileSync(join(d2, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(git log:*)"] } }));

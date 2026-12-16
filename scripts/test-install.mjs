@@ -14,7 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -488,6 +488,18 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)
     && READ_ONLY.every((r) => allow2.filter((x) => x === r).length === 1), JSON.stringify(allow2));
 
+  // COH-43: <config>/projects a symlink ⇒ the Read rule for the spill files is written for its real path too
+  if (process.platform !== "win32") {
+    const realProjects = join(sb.home, "elsewhere-projects");
+    mkdirSync(realProjects, { recursive: true });
+    rmSync(join(sb.g, "projects"), { recursive: true, force: true });
+    symlinkSync(realProjects, join(sb.g, "projects"));
+    cli(sb, "sync", d);
+    const allow3 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+    const realRule = `Read(/${realpathSync(realProjects)}/**/tool-results/**)`;
+    check("sync allows Reads of the spill files at the real path of a symlinked <config>/projects (COH-43)", allow3.includes(realRule), JSON.stringify(allow3.filter((x) => x.includes("tool-results"))));
+    rmSync(join(sb.g, "projects"), { force: true });
+  }
   // format commands (COH-35): each surface's format_cmd and commands.format, unless a gate pattern covers it
   write(join(d, "PIPELINE.md"), "# Profile\n\n```yaml pipeline-profile\nname: demo\nvcs:\n  default_branch: main\n"
     + "gate:\n  ask: [\"npx eslint --fix\"]\n"

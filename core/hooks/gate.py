@@ -4921,6 +4921,8 @@ class SafeCommands(object):
             raise NotSafe()
         if name in TMP_WRITERS:
             return self.tmp_writer(name, args)
+        if name == "cp":
+            return self.spill_copy(args)
         if name not in READ_ONLY:
             raise NotSafe()
         bad = BAD_FLAGS.get(name, ())
@@ -5005,6 +5007,62 @@ class SafeCommands(object):
                 raise NotSafe()
             if name == "rm" and w.value.rstrip("/") in {t.rstrip("/") for t in self.tmps}:
                 raise NotSafe()
+
+    def spill_copy(self, args):
+        """`cp [-p] <spill file> <project>/specs/reports/…` — else NotSafe."""
+        paths = []
+        for w in args:
+            if w.dynamic or w.glob:
+                raise NotSafe()
+            if w.value.startswith("-"):
+                if w.value not in ("-p", "--preserve"):
+                    raise NotSafe()
+                continue
+            paths.append(w.value)
+        if len(paths) != 2:
+            raise NotSafe()
+        src, dst = paths
+        if not self.is_spill(src) or not self.in_reports(dst):
+            raise NotSafe()
+
+    def _abs(self, v):
+        p = expand_home(v)
+        if not (os.path.isabs(p) or p.startswith("/")):
+            if not self.ctx.cwd0:
+                return None
+            p = os.path.join(self.ctx.cwd0, p)
+        return os.path.normpath(p)
+
+    @staticmethod
+    def _under(p, root):
+        pre = os.path.normcase(root.replace("\\", "/").rstrip("/")) + "/"
+        return os.path.normcase(p.replace("\\", "/")).startswith(pre)
+
+    def is_spill(self, v):
+        p = self._abs(v)
+        if not p or ".." in v.replace("\\", "/").split("/"):
+            return False
+        parts = p.replace("\\", "/").split("/")
+        if "tool-results" not in parts[:-1]:
+            return False
+        roots = set()
+        for d in config_dirs():
+            pj = os.path.join(d, "projects")
+            roots.add(os.path.normpath(pj))
+            if os.name != "nt":
+                roots.add(os.path.realpath(pj))
+        cands = [p] + ([os.path.realpath(p)] if os.name != "nt" else [])
+        return all(any(self._under(c, r) for r in roots) for c in cands) and os.path.isfile(p)
+
+    def in_reports(self, v):
+        p = self._abs(v)
+        if not p or ".." in v.replace("\\", "/").split("/"):
+            return False
+        for r in self.ctx.roots:
+            rep_dir = os.path.join(r, "specs", "reports")
+            if self._under(p, rep_dir) and os.path.normpath(p) != os.path.normpath(rep_dir):
+                return True
+        return False
 
     def profile_seg(self, words):
         if not self.profile:

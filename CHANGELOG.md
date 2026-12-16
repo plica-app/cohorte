@@ -7,6 +7,25 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.1 — 2026-12-16
+
+- **Ship outlives the terminal that approved it (COH-41).** A ship whose CP3 approval is on file resumes ship
+  directly after its process died — no CP2 "cohorte restarted…", no second CP3. A question ship asks with nobody
+  to type it (open DoD items, the release level) is parked like the others: exit 3, the ship goes on in a
+  background drive, answer with `cohorte autopilot <id> --follow` (security/irreversible/cost stay terminal-only).
+- **`cohorte run --status` shows where a ticket is now (COH-42).** The ticket line carries the feature's current
+  checkpoint and its reason, never a rest reason kept from an earlier failure; a reason or error is one line, and a
+  failed command's full output goes to `<data>/logs/<project>/<id>.<what>.log`, named on the line.
+- **Local dev env and spill files (COH-43).** `scripts/new-feature.sh` creates the local `.dev.vars` / `.env` from a
+  committed `.dev.vars.example` / `.env.example` with safe local values only (`DEV_LOGIN=1`, a fresh
+  `SESSION_SECRET`, `MAIL_TRANSPORT=log`), keeps it out of git and copies it into each worktree; `/cohorte-setup`
+  says so. With no `commands.migrate_down` (a forward-only DB such as D1) the DoD's rollback item is N/A, not an
+  open item at ship. `cohorte sync` allows Reads of tool-results spill files at the real path of a symlinked
+  `<config>/projects`, and the gate allows `cp <spill file> specs/reports/…` outright.
+- **No PR, no `pr` phase (COH-44).** A ship that ends "done" with no PR on the branch (a refused `gh pr create`)
+  fails its stage and rests at CP3 with the cause; the tracker does not move. The release agent writes the PR body
+  to `specs/reports/<id>.pr.md` and uses `gh pr create --body-file` — never a multi-line `--body`.
+
 ## 1.5.0 — 2026-12-15
 
 - **The review converges (COH-37).** After a fix round the review reads that round's diff first and checks each

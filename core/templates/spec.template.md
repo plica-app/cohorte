@@ -82,7 +82,7 @@ design_files: [] # design page links — full URLs of the form https://claude.ai
 - [ ] Each surface's tests (TDD) green
 - [ ] `PIPELINE.md` commands.lint · typecheck · test green
 - [ ] The app starts and the feature's main flow works · runtime: e2e
-- [ ] Migrations apply and roll back on the dev DB (if `migrations: true`) · runtime: rollback
+- [ ] Migrations apply and roll back on the dev DB (if `migrations: true`) · runtime: rollback <!-- N/A with no commands.migrate_down (forward-only DB, e.g. D1): /cohorte-verify notes it, ship-check skips it -->
 - [ ] Mobile-first / responsive verified (if UI) · runtime
 - [ ] User-facing copy in `ui_language`
 

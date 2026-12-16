@@ -189,6 +189,13 @@ console.log("ship-check.sh — what only the human can waive");
   const dr = ship(dod.d, ID, "--json");
   check("an open DoD item ⇒ exit 3, dod: confirm, naming it", dr.status === 3 && statusOf(dr, "dod") === "confirm" && /mobile layout/.test(JSON.stringify(dr.json)), dr.out);
   check("--confirmed dod ⇒ exit 0", ship(dod.d, ID, "--confirmed", "dod").status === 0);
+  // COH-43: a forward-only database (no commands.migrate_down) — the rollback DoD item is N/A, not an open item
+  const fo = fixture(); spec(fo.d, { reviewed_base: fo.base, reviewed_digest: fo.digest }, "- [x] orders are listed\n- [ ] Migrations apply and roll back on the dev DB · runtime: rollback\n");
+  const fr = ship(fo.d, ID, "--json");
+  check("no commands.migrate_down ⇒ the rollback item is N/A (rollback-dod: skip), exit 0", fr.status === 0 && statusOf(fr, "rollback-dod") === "skip" && statusOf(fr, "dod") === "pass", fr.out);
+  const bk = fixture({ profile: { ...PROFILE, commands: { ...(PROFILE.commands || {}), migrate_down: "npm run db:down" } } });
+  spec(bk.d, { reviewed_base: bk.base, reviewed_digest: bk.digest }, "- [x] orders are listed\n- [ ] Migrations apply and roll back on the dev DB · runtime: rollback\n");
+  check("…with a commands.migrate_down it stays an open item (exit 3)", ship(bk.d, ID).status === 3);
   const both = fixture(); J(both.d, `specs/reports/${ID}.verdict.json`, { ...SHIP_VERDICT, verdict: "REVISE" });
   spec(both.d, { reviewed_base: both.base, reviewed_digest: both.digest }, "- [ ] x\n");
   check("a failure and a question ⇒ exit 1 (the failure wins)", ship(both.d, ID, "--confirmed", "dod").status === 1);

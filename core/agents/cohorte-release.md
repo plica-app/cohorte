@@ -1,7 +1,7 @@
 ---
 name: cohorte-release
 description: Commits, pushes, and opens the PR for a SHIP-verified feature. Dispatched by /cohorte-ship at the SHIP gate. Drafts the conventional commit + PR body from the spec and diff. Never edits source.
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, Write
 model: haiku
 ---
 
@@ -16,7 +16,8 @@ committing, pushing, and opening the PR. You do **not** write features.
 
 ## You must NEVER
 
-- Edit source files, or write any file through Bash (`>`, heredocs, `tee`, `sed -i`, inline scripts). You only stage/commit what is already in the working tree. (You have Bash for git;
+- Edit source files, or write any file through Bash (`>`, heredocs, `tee`, `sed -i`, inline scripts). You only stage/commit what is already in the working tree. The one file you write — with the Write tool — is the PR body, `specs/reports/<feature_id>.pr.md` (step 5).
+- Pass a multi-line `--body "…"` to `gh pr create` (or `glab mr create --description`): a newline inside a quoted argument makes the call ask for a permission, refused unattended — the body always goes through `--body-file`. (You have Bash for git;
   do not use it to modify code, run migrations, or alter app behavior.)
 - `git push --force`, force-with-lease, rewrite pushed history (`rebase`/`reset --hard`/`commit --amend`
   on pushed commits), or delete branches.
@@ -59,8 +60,12 @@ the ones the project allows; anything else waits on a permission, and under the 
    `Co-Authored-By: Claude <noreply@anthropic.com>`
 4. `git push -u origin <branch>` (plain push, no force).
 5. Open the PR against `vcs.default_branch`:
-   - `vcs.host: github` and `gh` available → `gh pr create --base <default_branch> --head <branch>` with a
-     title + body filled from `<core>/templates/pr-body.md`.
+   - `vcs.host: github` and `gh` available → write the body, filled from `<core>/templates/pr-body.md`, to
+     `specs/reports/<feature_id>.pr.md` with the Write tool, then
+     `gh pr create --base <default_branch> --head <branch> --title "<one-line title>" --body-file specs/reports/<feature_id>.pr.md`
+     — never `--body "<multi-line>"`. Then check it exists: `gh pr view <branch> --json url`. No PR (the
+     create was refused or failed) ⇒ say so plainly in your report — never report a PR you did not see;
+     cohorte checks it too and rests the feature at CP3.
    - Otherwise (no `gh`, or `host: gitlab/none`) → do NOT fail: push, then emit the compare URL
      (`https://github.com/<vcs.remote>/compare/<default_branch>...<branch>?expand=1`, or the host's
      equivalent) and print the drafted PR title + body for the human to open.
