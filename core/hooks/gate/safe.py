@@ -430,13 +430,18 @@ class SafeCommands(object):
                 raise NotSafe()
         return args[i:]
 
-    def inside(self, v, must_exist=True):
+    def inside(self, v):
         """`v` (relative to the cwd, or absolute) is inside a project root or one of its worktrees."""
         p = self._abs(v)
         if not p or ".." in v.replace("\\", "/").split("/"):
             return False
-        # the real path too: on Windows a cwd may carry an 8.3 short name (RUNNER~1) the roots don't
-        for c in (p, os.path.realpath(p)):
+        cands = [p, os.path.realpath(p)]
+        rel = expand_home(v)
+        if self.ctx.cwd0 and not (os.path.isabs(rel) or rel.startswith("/")):
+            # the cwd's real path: on Windows it may carry an 8.3 short name (RUNNER~1) the roots don't,
+            # and a path that does not exist yet is not expanded by realpath
+            cands.append(os.path.normpath(os.path.join(os.path.realpath(self.ctx.cwd0), rel)))
+        for c in cands:
             if any(self._under(c, r) or os.path.normcase(c) == os.path.normcase(r)
                    for r in self.ctx.roots):
                 return True
