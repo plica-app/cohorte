@@ -34,7 +34,8 @@ export function autonomyOf(f: Feature, human: HumanEntry[], nowMs: number): Auto
   const end = f.phase === 'done' || f.phase === 'abandoned' ? new Date(f.updatedAt).getTime() : nowMs;
   const c = f.counters || { permissions: { asked: 0, granted: 0, denied: 0 }, humanWaitMs: 0 };
   // a checkpoint still open counts as waiting until now
-  const openWait = f.checkpoint ? Math.max(0, nowMs - new Date(f.checkpoint.openedAt).getTime()) : 0;
+  const openWait = f.checkpoint ? Math.max(0, nowMs - new Date(f.checkpoint.openedAt).getTime())
+    : f.waiting ? Math.max(0, nowMs - new Date(f.waiting.at).getTime()) : 0; // 1.5.4: a detached drive's question, open
   return {
     decisions: { total, ...decisions },
     permissions: { ...c.permissions },

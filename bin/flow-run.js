@@ -153,6 +153,10 @@ function survey(h, plan) {
         if (x.kind !== 'question') continue; // a permission parks the feature at CP2 (answered in the foreground)
         waits.push({ kind: 'question', ticket: id, reason: whatOf(x), run: r.id, requestId: x.requestId, stage: r.meta.stage || r.meta.role, _r: r, _x: x });
       }
+      // 1.5.4: a question a detached drive waits on — "Waiting on you", answered with --follow, even when its run's file does not show it
+      const w = f.waiting;
+      if (w && !f.checkpoint && !waits.some((x) => x.ticket === id && x.requestId === w.requestId))
+        waits.push({ kind: 'question', ticket: id, reason: `${w.stage} asks: ${w.what} — answer it with: cohorte autopilot ${id} --follow`, run: w.runId, requestId: w.requestId, stage: w.stage });
     } else if (SHIPPED.includes(f.phase)) {
       row.state = 'shipped';
       const notMerged = deps.filter((d) => !mergedTicket(d));
@@ -454,6 +458,7 @@ async function answer(h, w, { quiet, event }) {
   if (!f) return;
   const bg = (args) => detach({ args, id, p, eng, out: quiet, drives, history });
   try {
+    if (w.kind === 'question' && !w._r) { out.line(`? ${id} — ${w.reason}`); return; } // its run is not readable here: --follow answers it
     if (w.kind === 'question') {
       const a = await ask.pending(w._r, w._x, new Promise((res) => { const t = setInterval(() => { if (!h.parked(eng, p, id).some(([, y]) => y.requestId === w._x.requestId)) { clearInterval(t); res('changed'); } }, 300); t.unref(); }));
       if (!a || a.cancelled) return;

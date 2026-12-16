@@ -24,6 +24,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   worktree), `-w/--workspace <name>` anywhere, `npm run-script`, `npm test` ⇄ `npm run test` — for scripts the
   profile declares only; never install/ci/publish/exec.
 
+- **A detached drive's question waits on you visibly (COH-40).** A question a background drive waits on is recorded
+  on the feature (`waiting`) and surfaced like a checkpoint: `cohorte run --status` lists it under "Waiting on you"
+  with `cohorte autopilot <id> --follow` as the answer, `autopilot --status` shows a "Waiting for an answer" block
+  (rest `question`), the inbox and `watch` emit a waiting event, and the autonomy metrics count the time it stays
+  open. Cleared when it is answered or its run ends.
+
 ## 1.5.3 — 2026-12-16
 
 - **A typed decision with `--detach` runs in the background (COH-47).** `cohorte checkpoint <id> correct

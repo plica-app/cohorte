@@ -1077,6 +1077,7 @@ export class Flow {
       if (r.status === 'failed') { const env = environmentalCause(Flow.failureText(r)); if (env) rec.envCause = env; }
     }
     if (f.currentRunId === r.id) f.currentRunId = null;
+    if (f.waiting?.runId === r.id) f.waiting = null;
     const stage = r.meta.stage || '';
     if (r.status === 'done') f.failures[stage] = 0; else f.failures[stage] = (f.failures[stage] || 0) + 1;
     if (stage === 'review' && r.status === 'done' && f.worktree) {
@@ -1422,7 +1423,16 @@ export class Flow {
   }
 
   /** What the developer answers by hand becomes a preference the decider reads next time. */
+  /** 1.5.4: a detached drive records the question it waits on (or clears it): every observer reads the feature. */
+  noteWaiting(projectId: string, id: string, w: NonNullable<Feature['waiting']> | null): void {
+    const f = this.features.get(projectId, id);
+    if (!f || (!w && !f.waiting) || (w && f.waiting?.requestId === w.requestId)) return;
+    f.waiting = w;
+    this.features.save(f);
+    this.changed(projectId);
+  }
   private onAnswered(r: Run, p: Pending, behavior: 'allow' | 'deny', answers: Record<string, string>, by: AnsweredBy): void {
+    if (r.meta.featureId) { const g = this.features.get(r.projectId, r.meta.featureId); if (g?.waiting?.requestId === p.requestId) this.noteWaiting(r.projectId, g.id, null); }
     if (by !== 'decider' && r.meta.featureId) this.count(r.projectId, r.meta.featureId, (c) => {
       if (p.kind === 'permission') { if (behavior === 'allow') c.permissions.granted += 1; else c.permissions.denied += 1; }
       if (p.at) c.humanWaitMs += Math.max(0, Date.now() - p.at); // a person was waited on, answering it
@@ -1579,12 +1589,19 @@ export class Flow {
         else if (f.checkpoint) out.push({ ...base, kind: f.checkpoint.kind, ref: f.id, feature: f.id, title: f.title, detail: f.checkpoint.reason, at: f.checkpoint.openedAt });
         else if (f.phase === 'pr' && f.pr) out.push({ ...base, kind: 'pr', ref: f.id, feature: f.id, title: f.title, detail: `PR #${f.pr.number} open${f.pr.checks ? ` · checks ${f.pr.checks}` : ''} — merge it, or tell cohorte to`, at: f.updatedAt });
       }
+      const before = out.length;
       for (const r of this.runs.forProject(p.id)) {
         for (const x of r.pending.values()) {
           if (x.deciding) continue;
           out.push({ ...base, kind: x.kind === 'question' ? 'question' : 'permission', ref: r.id, feature: r.meta.featureId || null, title: r.meta.title || r.command,
             detail: x.kind === 'question' ? (x.questions || []).map((q) => q.question).join(' · ') : `${x.tool}: ${x.summary || ''}`, at: r.startedAt });
         }
+      }
+      // 1.5.4: what a detached drive says it waits on, even when its run's file does not show it (yet)
+      for (const f of this.features.list(p.id)) {
+        const w = f.waiting;
+        if (!w || f.checkpoint || out.slice(before).some((i) => i.kind === 'question' && i.ref === w.runId)) continue;
+        out.push({ ...base, kind: 'question', ref: w.runId, feature: f.id, title: f.title, detail: w.what, at: w.at });
       }
     }
     return out.sort((a, b) => b.at.localeCompare(a.at));

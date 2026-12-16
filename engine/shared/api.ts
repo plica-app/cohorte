@@ -161,7 +161,11 @@ export interface FeatureView {
   /** COH-48: CP3 was approved, but the branch had to take the default branch first: verify runs again, then the ship
    *  starts on that approval (the ISO time of it) — unless a checkpoint opens in between. */
   shipOnClean?: string | null;
+  /** 1.5.4: a question a DETACHED drive waits on (nobody types at its terminal): surfaced like a checkpoint —
+   *  `run --status` "Waiting on you", `autopilot --status`, the inbox and `watch` — until it is answered or its run ends. */
+  waiting?: WaitingQuestion | null;
 }
+export interface WaitingQuestion { runId: string; requestId: string; stage: string; what: string; at: string }
 export interface KeptQuestion {
   runId: string; requestId: string; stage: string; at: string; questions: PendingQuestion[];
   /** Question text → the answer, once a person gave it. */

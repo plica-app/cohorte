@@ -212,6 +212,7 @@ function restOf(f, flow) {
   const lost = flow && flow.lostDriver(f);
   if (lost) return { code: EXIT.waiting, waiting: 'lost', reason: `the process driving it (pid ${lost.pid}) died — cohorte autopilot ${f.id} resumes it` };
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
+  if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
   if (f.phase === 'framing') return { code: EXIT.waiting, waiting: 'lead', reason: f.error || 'the lead waits for your reply' };
@@ -277,11 +278,14 @@ async function drive(ctx, id, { mode }) {
       await flow.park(p.id, id, reason, { answerAt: 'terminal' });
       return { code: EXIT.parked, waiting: 'question', reason, answerAt: 'terminal' };
     }
+    // 1.5.4: the question it said it waits on was answered (or its run ended): no longer waiting on anyone
+    if (f.waiting && !asked.some(([, x]) => x.requestId === f.waiting.requestId)) flow.noteWaiting(p.id, id, null);
     if (asked.length && ctx.driven) {
       // detached: nobody types here — the question waits on disk for `--follow`
       for (const [r, x] of asked) {
         if (announced.has(x.requestId)) continue;
         announced.add(x.requestId);
+        flow.noteWaiting(p.id, id, { runId: r.id, requestId: x.requestId, stage: r.meta.stage || r.meta.role, what: whatOf(x), at: new Date(x.at || Date.now()).toISOString() });
         out.line(`? waiting for an answer (${r.meta.stage || r.meta.role}): ${whatOf(x)} — answer it with: cohorte autopilot ${id} --follow`);
       }
     } else if (asked.length) {
@@ -814,6 +818,8 @@ function status({ id, p, eng, out, drives, history }) {
   const info = readJson(path.join(drives, `${id}.json`));
   const live = info && history.alive(info.pid, info.start);
   const qs = parked(eng, p, id).map(([r, x]) => ({ run: r.id, stage: r.meta.stage || r.meta.role, requestId: x.requestId, kind: x.kind, what: whatOf(x), questions: x.questions || null }));
+  // 1.5.4: the question a detached drive recorded it waits on, when its run's file does not show it
+  if (f && f.waiting && !qs.some((q) => q.requestId === f.waiting.requestId)) qs.push({ run: f.waiting.runId, stage: f.waiting.stage, requestId: f.waiting.requestId, kind: 'question', what: f.waiting.what, questions: null });
   const tail = info ? (() => { try { return fs.readFileSync(info.log, 'utf8').trim().split('\n').slice(-15); } catch { return []; } })() : [];
   const lines = [ticketText(t, f)];
   if (qs.length) lines.push('', 'Waiting for an answer:', ...qs.map((q) => `  ? (${q.stage}) ${q.what}`), `  answer: cohorte autopilot ${id} --follow`);
