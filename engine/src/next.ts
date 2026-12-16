@@ -6,7 +6,9 @@
 //   - a stage failed twice (or a human stopped it);
 //   - the spec is NOT-READY (the lead has to fix it), or a surface came back dead/failed from a build;
 //   - the review found a security issue (BLOCK) — never auto-fixed;
-//   - the spec had RESERVATIONS: after the first build, check the direction once before reviewing;
+//   - the spec had a reservation OF SUBSTANCE (an open product assumption, a declared risk, migrations with no way
+//     back — reservations.ts, COH-49): after the first build, check the direction once before reviewing — the exact
+//     reservation is the CP2's reason. A skipped mechanical step (rollback-check not run) never opens it;
 //   - the fix loop is out of rounds, over its budget, or treading water: "the review is not converging" (COH-37) —
 //     the developer defers the rest and goes to CP3, or abandons;
 //   - a stage failed on its environment (a missing command, a broken install): never retried on a bigger model (COH-39).
@@ -16,6 +18,7 @@
 
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
+import { reservationsReason } from './reservations';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
 export interface Signals {
@@ -24,6 +27,8 @@ export interface Signals {
   verdict: { verdict: string | null; blocking: number | null; high: number; medium: number; aborted: string | null } | null;
   verify: string | null;
   buildDead: boolean;
+  /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
+  reservations?: string[];
 }
 export interface Memory { rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[] }
 export type Step =
@@ -94,7 +99,8 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     return { kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note: '' };
   }
   if (next === 'cohorte-review') {
-    if (sig.readiness === 'RESERVATIONS' && !mem.reservationsAck && built) return cp2('the spec had reservations — check the direction of the first build before the review');
+    const rs = sig.reservations || [];
+    if (rs.length && !mem.reservationsAck && built) return cp2(reservationsReason(rs));
     return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: '' };
   }
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');

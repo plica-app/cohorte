@@ -65,7 +65,9 @@ them current (COH-48):
 - **Conflicts**: the merge is aborted (`git merge --abort`, the tree is as it was) and a targeted **fix** stage
   starts instead of a CP2: merge the default branch, resolve keeping both sides, regenerate generated files.
 - **Numbered migrations** both sides added (two `0004_*`): the feature's own are renumbered past main's —
-  see [`migrations`](/reference/profile#migrations-numbering-1-5-4).
+  see [`migrations`](/reference/profile#migrations-numbering-1-5-4). 1.5.5 (COH-50): each open ticket's build
+  brief reserves its own number (`0009` for one, `0010` for the next), the profile may declare a `pattern`
+  (`NNNN_*.sql`), and CP3 checks again before the push — a clash is renamed, recorded, verified again.
 - **Never ship a stale branch**: at CP3 approve, a branch that does not contain the default branch's head takes
   it first, verify runs again on the merged tree, and the ship starts on that same approval once it passes.
 

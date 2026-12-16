@@ -40,8 +40,16 @@ spec, the reports, the feature's record. Context is shed by the system at every 
 
 **CP2 opens only on a signal** — the point is that a feature with a good plan goes from CP1 to CP3
 without you: a stage failed twice, the spec is not ready, the review found a security issue (never
-auto-fixed), the spec had reservations (checked once after the first build), the fix loop is out of
-rounds or not making progress.
+auto-fixed), the spec had a reservation of substance (checked once after the first build), the fix loop is out
+of rounds or not making progress.
+
+**Reservations (1.5.5).** Only an open product assumption (`ambiguity`), a risk the lead declared and nobody
+settled (`risk`), or a migration with an empty `## Rollback` opens that CP2 — and its reason, in `run --status`
+and in the CP2 question, names each one (`the spec had a reservation — ambiguity: who may cancel a class is not
+settled (cancel) — …`). A step nobody ran is not a reservation: at the freeze the engine runs the migration
+rollback check itself (`verify-run.sh rollback-check`, same rules) and sends the lead back once to fill
+`## Rollback` if it fails; a spec that passes carries no rollback reservation. A missing error case (`contract`)
+goes to the implementers as a flagged assumption, never to you.
 
 **The review converges (1.5).** After a fix round, the review reads that round's diff first and checks each
 earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From

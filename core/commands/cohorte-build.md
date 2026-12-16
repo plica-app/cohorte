@@ -117,6 +117,11 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    listed as created by this feature ⇒ `NOT-READY`.
 4. **Residual ambiguity** (§10) — an open question a surface would have to *guess* at: blocks a
    contract decision ⇒ `NOT-READY`; merely narrows an implementation choice ⇒ `RESERVATIONS`.
+   A **risk** the spec or the plan declares and leaves unsettled (security, cost, irreversible data) is a
+   `RESERVATIONS` gap of its own, check `risk`.
+   **A skipped mechanical step is never a gap** — the lead not having run `verify-run.sh rollback-check`, a
+   command, a check: the engine runs the rollback check itself at the freeze, and anything else you can run in
+   one Bash call, run it. Only what the *spec* leaves open is a gap.
 5. **Design gate** — a `uses_design` surface in scope with `design_files` still empty ⇒ `NOT-READY`
    (this is §1's gate restated as a verdict, so an automated driver sees the same fact).
 
@@ -132,8 +137,9 @@ this gate and any automated driver, which parses no prose:
 ```
 
 - **`gaps`** — one normalized string per gap, `<check>|<where>|<what is missing>`: `<check>` is
-  `contract` · `coverage` · `dependency` · `ambiguity` · `design` — plus `repro` on a `kind: patch`
-  spec, for a gap check 1 raised against §1/§4; `<where>` is the contract entry,
+  `contract` · `coverage` · `dependency` · `ambiguity` · `risk` · `design` — plus `repro` on a `kind: patch`
+  spec, for a gap check 1 raised against §1/§4 (the autopilot stops once after the first build only on an
+  `ambiguity` or `risk` gap — an open product assumption, a declared risk — and names it in its CP2); `<where>` is the contract entry,
   surface key or dependency name (no `:line` — it shifts on every edit); `<what>` is the gap, not the
   fix. `READY` ⇒ `[]`.
 - **`NOT-READY` ⇒ STOP: author no contract and spawn NO agent.** Print the gaps and send the human to

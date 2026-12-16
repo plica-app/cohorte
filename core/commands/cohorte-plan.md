@@ -63,7 +63,8 @@ doctrine (`<core>/../commands/cohorte-spec.md` is the installed copy; you alread
 have run it): the **size budget** (≤ ~300 lines — propose a split into two tickets if it needs more),
 **§5 CONTRACT** precise enough that every surface builds with zero further questions, the
 **new-surface heads-up**, **migrations → `## Rollback`** (and `verify-run.sh rollback-check` before the
-freeze), DoD lines tagged `· runtime: <check>` only where a running app proves them. Carry the ticket's
+freeze — when the flow runs you, the engine runs that check again after your freeze and sends you back once to
+fill `## Rollback` if it fails; a check you skipped is never a reason to flag the spec), DoD lines tagged `· runtime: <check>` only where a running app proves them. Carry the ticket's
 business criteria into §9 as DoD lines, worded as checks.
 
 ## 3. Post the plan — CP1

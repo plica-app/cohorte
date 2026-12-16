@@ -10,7 +10,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { renumberMigrations, syncWithDefault } from './basesync';
+import { migrationParser, renumberMigrations, reserveMigration, syncWithDefault } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -222,6 +222,112 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       flow.checkpoint(project.id, 't', { action: 'approve' });
       expect(started.map((x) => x.stage)).toEqual(['ship']);
       expect(flow.features.get(project.id, 't')!.phase).toBe('shipping');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-50 — parallel tickets never ship two migrations with one number', () => {
+  const PROFILE = { name: 'tepida', migrations: { dir: 'apps/api/migrations', pattern: 'NNNN_*.sql' } };
+  const profile = (proj: string, prof: unknown = PROFILE): void => write(path.join(proj, '.claude', 'profile.json'), JSON.stringify(prof));
+  const d1 = (r: ReturnType<typeof repos>): void => r.landOnMain({ 'apps/api/migrations/0008_rooms.sql': 'create table rooms(x int);\n', 'apps/api/migrations/README.md': 'D1 migrations\n' }, 'up to 0008');
+
+  it('the profile pattern says which files are migrations and where their number is', () => {
+    const p = migrationParser('NNNN_*.sql');
+    expect(p('0009_planning.sql')).toEqual({ pre: '', digits: '0009', rest: '_planning.sql', n: 9 });
+    expect(p('README.md')).toBeNull();
+    expect(p('0009_planning.ts')).toBeNull();
+    expect(migrationParser('VN__*.sql')('V12__add_classes.sql')).toEqual({ pre: 'V', digits: '12', rest: '__add_classes.sql', n: 12 });
+    expect(migrationParser(null)('20261216120000_x.sql')).toBeNull(); // a timestamp never collides
+    expect(migrationParser(null)('0004_x.sql')?.n).toBe(4);
+  });
+
+  it('TEP-10 / TEP-16: 0009_planning merged, the open sibling\'s 0009_classes becomes 0010 at the merge-follow', () => {
+    const r = repos();
+    profile(r.proj); d1(r);
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wtA = r.worktree('tep-10'); const wtB = r.worktree('tep-16');
+      write(path.join(wtB, 'apps/api/migrations/0009_classes.sql'), 'create table classes(x int);\n');
+      write(path.join(wtB, 'apps/api/src/schema.ts'), "export const LAST = '0009_classes';\n");
+      git(wtB, 'add', '-A'); git(wtB, 'commit', '-q', '-m', 'classes');
+      const a = flow.features.create(project.id, 'tep-10', 'Planning'); a.worktree = wtA; a.branch = 'feature/tep-10';
+      const b = flow.features.create(project.id, 'tep-16', 'Classes'); b.worktree = wtB; b.branch = 'feature/tep-16';
+      flow.features.phase(b, 'cp2', { kind: 'cp2', reason: 'x', openedAt: iso() });
+      r.landOnMain({ 'apps/api/migrations/0009_planning.sql': 'create table planning(x int);\n' }, 'tep-10 merged');
+      flow.syncSiblings(project, a);
+      expect(fs.readdirSync(path.join(wtB, 'apps/api/migrations')).sort()).toEqual(['0008_rooms.sql', '0009_planning.sql', '0010_classes.sql', 'README.md']);
+      expect(fs.readFileSync(path.join(wtB, 'apps/api/src/schema.ts'), 'utf8')).toBe("export const LAST = '0010_classes';\n");
+      const g = flow.features.get(project.id, 'tep-16')!;
+      const sync = g.stages.find((x) => x.stage === 'sync');
+      expect(sync?.note).toMatch(/renumbered apps\/api\/migrations\/0009_classes\.sql → apps\/api\/migrations\/0010_classes\.sql/); // the drive log
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a branch that already contains main but reuses one of its numbers: renamed at CP3, verified again, then shipped', async () => {
+    const r = repos();
+    profile(r.proj); d1(r);
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      // main already had 0008 when the branch started, and the build still wrote 0008 (a conflict fix kept both…)
+      const wt = r.worktree('c');
+      write(path.join(wt, 'specs', 'c.md'), '---\nfeature_id: c\nstatus: frozen\n---\n# c\n');
+      write(path.join(wt, 'apps/api/migrations/0008_classes.sql'), 'create table classes(x int);\n');
+      git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'classes');
+      const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `c.${k}.json`), JSON.stringify(v));
+      rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true;
+      f.stages.push({ stage: 'verify', runId: 'v1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+      flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+
+      flow.checkpoint(project.id, 'c', { action: 'approve' });
+      await new Promise((res) => setTimeout(res, 50));
+      expect(fs.readdirSync(path.join(wt, 'apps/api/migrations')).sort()).toEqual(['0008_rooms.sql', '0009_classes.sql', 'README.md']);
+      expect(git(wt, 'status', '--porcelain', '--untracked-files=no')).toBe(''); // committed with the work
+      expect(started.map((x) => x.stage)).toEqual(['verify']); // the order of the migrations changed: verify first
+      let g = flow.features.get(project.id, 'c')!;
+      expect(g.shipOnClean).toBeTruthy();
+      rep('verify', { verdict: 'PASS' });
+      g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
+      await flow.advance(project, g);
+      expect(started.map((x) => x.stage)).toEqual(['verify', 'ship']);
+      g = flow.features.get(project.id, 'c')!;
+      expect(g.phase).toBe('shipping');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('no migrations declared and no migrations/ folder: nothing is touched', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('n');
+      write(path.join(wt, 'db', '0002_mine.sql'), 'x\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'n');
+      r.landOnMain({ 'db/0002_theirs.sql': 'y\n' });
+      const res = syncWithDefault(wt, 'main', { migrationsDir: null });
+      expect(res).toMatchObject({ status: 'merged', renumbered: [] });
+      expect(fs.readdirSync(path.join(wt, 'db')).sort()).toEqual(['0002_mine.sql', '0002_theirs.sql']);
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('each open ticket of a run gets its own number in its build brief', () => {
+    expect(reserveMigration(8, [])).toBe(9);
+    expect(reserveMigration(8, [9])).toBe(10);
+    expect(reserveMigration(8, [9, 10], 9)).toBe(11); // its old slot was taken since
+    expect(reserveMigration(8, [10], 9)).toBe(9); // its own slot stays
+    expect(reserveMigration(9, [10], 9)).toBe(11); // main reached it: a new one
+    const r = repos();
+    profile(r.proj); d1(r);
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wtA = r.worktree('a'); const wtB = r.worktree('b');
+      const a = flow.features.create(project.id, 'a', 'A'); a.worktree = wtA; a.branch = 'feature/a';
+      flow.features.phase(a, 'autopilot');
+      expect(flow.migrationBrief(project, a)).toBeNull(); // alone: nothing to reserve
+      const b = flow.features.create(project.id, 'b', 'B'); b.worktree = wtB; b.branch = 'feature/b';
+      flow.features.phase(b, 'autopilot');
+      expect(flow.migrationBrief(project, a)).toMatch(/number it 9 \(reserved for it — origin\/main ends at 8\)/);
+      expect(flow.migrationBrief(project, b)).toMatch(/number it 10 \(reserved for it — origin\/main ends at 8, siblings hold 9\)/);
+      expect(flow.migrationBrief(project, a)).toMatch(/number it 9 /); // stable
+      expect(flow.features.get(project.id, 'b')!.migrationSlot).toBe(10);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });
