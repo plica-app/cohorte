@@ -434,6 +434,10 @@ must be one of:
    optionally behind `bash`.
 4. **A write under the temporary directory**: every redirection, `tee`, `cat > … <<'EOF'`,
    `mkdir`/`touch`/`rm` target resolves under `/tmp`, `$TMPDIR` or is `/dev/null`.
+5. **A tool-results spill kept as evidence** (1.5.1): `cp [-p] <spill> <dst>` where `<spill>` is a
+   Claude Code tool-results file under `<config dir>/projects/**/tool-results/` (by its path or its
+   real path, when `projects` is a symlink) and `<dst>` lies under the project's `specs/reports/`.
+   `cohorte sync` also allows Reads of those files at the real path of a symlinked `projects`.
 
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,

@@ -140,6 +140,14 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 | CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note` |
 | Watch the autopilot, answer its questions | `cohorte autopilot <id>` (in the foreground), or `--follow` a detached one, `--status` | — |
 | CP3 Ship / Correct | `cohorte checkpoint <id> approve` (you type `yes`) / `correct --note …` | — |
+
+**A ship outlives its terminal** (1.5.1). Once CP3 is approved the approval stands: if the process running ship
+dies (the terminal closed, a crash), the next `cohorte autopilot <id>` resumes ship directly — no CP2, no second
+CP3. A question ship asks with nobody at the terminal (open DoD items, the release level) is handed to a
+background drive and waits for `cohorte autopilot <id> --follow` (exit 3), except a security, irreversible or
+cost one, which only the terminal running it answers. A ship that ends without a PR on the branch (`gh pr create`
+refused) is not a PR: the feature rests at CP3 with the cause, the tracker does not move. The release agent writes
+the PR body to `specs/reports/<id>.pr.md` and passes it with `gh pr create --body-file`.
 | Merge | `cohorte merge <id>` (you type `yes`) | — |
 | A spec written outside the flow → **Adopt** | `cohorte adopt <id>` (also listed by `cohorte ticket list`) | `/cohorte-spec <ticket id>` reuses the ticket id and adopts the spec once frozen |
 | A feature stuck on a vanished driver | `cohorte take-over <id>` (you type `yes`) | — |
@@ -191,7 +199,8 @@ it — from take to merge:
   the decider settles and traces, as on a single ticket. A question only a terminal may answer (security,
   irreversible, cost, a permission) is driven in the foreground of `cohorte run`, so it is asked right there.
   With no terminal nothing is asked: the run starts what it can, waits for its drives to rest, and exits 2.
-- **Seeing it.** `cohorte run --status [--json]` (the plan, each ticket's state, what waits on you, and how
+- **Seeing it.** `cohorte run --status [--json]` (the plan, each ticket's state — its CURRENT checkpoint and why,
+  one line each, a long command output never pasted there but named by its log path — what waits on you, and how
   autonomous each ticket's run was: your decisions by type, permission asks, build/fix/review rounds with BLOCKs and
   model escalations, cost by stage, time spent waiting on you — and a run line with the totals, the average per
   closed ticket and the target, 4 decisions and 0 permissions per ticket) and

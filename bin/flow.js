@@ -211,6 +211,7 @@ function restOf(f, flow) {
   if (!f) return { code: EXIT.ok, waiting: 'nothing' };
   const lost = flow && flow.lostDriver(f);
   if (lost) return { code: EXIT.waiting, waiting: 'lost', reason: `the process driving it (pid ${lost.pid}) died — cohorte autopilot ${f.id} resumes it` };
+  if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
   if (f.phase === 'framing') return { code: EXIT.waiting, waiting: 'lead', reason: f.error || 'the lead waits for your reply' };
@@ -286,7 +287,20 @@ async function drive(ctx, id, { mode }) {
     } else if (asked.length) {
       const [r, x] = asked[0];
       const what = whatOf(x);
+      // COH-41: a ship question with nobody to type here — the approved ship goes on in a detached drive, whose
+      // question waits for \`cohorte autopilot <id> --follow\` (never a CP2, never a new CP3)
+      const shipHandOff = async (why) => {
+        if (r.meta.stage !== 'ship' || !ctx.handOff || !ctx.remoteAnswerable(r, x)) return null;
+        const g = await flow.park(p.id, id, why);
+        if (!(g.phase === 'shipping' && g.pending)) return null;
+        try { await ctx.handOff(id); } catch (e) { out.line(`  ${e.message}`); }
+        const reason = `ship asks: ${what} — answer it with: cohorte autopilot ${id} --follow`;
+        out.line(`? ${reason}`);
+        return { code: EXIT.parked, waiting: 'question', reason, question: x.kind === 'question' ? x.questions : what };
+      };
       if (!ask.interactive) {
+        const handed = await shipHandOff('ship asked a question with no terminal to answer it');
+        if (handed) return handed;
         const reason = `a question waits for you (${r.meta.stage || r.meta.role}): ${what} — ${r.meta.role === 'lead' ? `answer it with \`cohorte lead ${id} --note "…"\`` : `run \`cohorte autopilot ${id}\` in a terminal to answer it`}`;
         // a question only a terminal may answer (security/irreversible/cost/ship, a permission) says so in a field
         const atTerminal = !ctx.remoteAnswerable(r, x) ? { answerAt: 'terminal' } : {};
@@ -296,6 +310,8 @@ async function drive(ctx, id, { mode }) {
       const a = await ask.pending(r, x, until(() => !r.pending.has(x.requestId)));
       if (a && a.cancelled) { out.line('  (answered elsewhere)'); continue; }
       if (a === null) { // stdin ran out mid-question: same as no terminal
+        const handed = await shipHandOff('the terminal closed while ship asked a question');
+        if (handed) return handed;
         const reason = `a question was left unanswered (${r.meta.stage || r.meta.role}): ${what}`;
         await flow.park(p.id, id, reason);
         return { code: EXIT.parked, waiting: 'question', reason };
@@ -489,6 +505,8 @@ async function run(argv, globalDir) {
     : registry.add(globalDir, root).project;
   const ask = asker(reader, out, interactive, flow, p);
   const ctx = { eng, p, out, ask, driven, remoteAnswerable: runsLib.remoteAnswerable };
+  // COH-41: an approved ship whose question nobody can answer here goes on in the background (its question: --follow)
+  ctx.handOff = driven ? null : (id) => detach({ args: ['autopilot', id], id, p, eng, out: { ...out, result: () => {} }, drives: path.join(eng.dataDir, 'drives', p.id), history });
   const drives = path.join(eng.dataDir, 'drives', p.id);
 
   const finish = async (code) => {

@@ -10,7 +10,7 @@ re-supplies everything they need as exact file paths.
 | Agent | Model | Tools | Job |
 | --- | --- | --- | --- |
 | `cohorte-review` | sonnet | Read, Grep, Glob, `mcp__serena`, `mcp__graphify` | Read-only reviewer / auditor. |
-| `cohorte-release` | haiku | Read, Grep, Glob, Bash | Commit / push / PR ritual at `/cohorte-ship`. |
+| `cohorte-release` | haiku | Read, Grep, Glob, Bash, Write | Commit / push / PR ritual at `/cohorte-ship` (Write: the PR body file only). |
 | `cohorte-profile-reader` | haiku | Read, Grep, Glob | `.claude/profile.json` (the parsed `PIPELINE.md` machine block) → JSON (workflow phase 0). |
 | `cohorte-tracker-jira` | sonnet | the Atlassian MCP server | The Jira provider's session (`cohorte ticket pull\|push`): reads an epic into the canonical format, or creates/updates one issue and returns its key. Appended to a `claude -p` system prompt by the engine, never dispatched as a subagent. |
 
@@ -52,7 +52,7 @@ instead of a verdict.
 
 Runs only after a human-confirmed SHIP. Sanity-checks the branch and staged files (refuses
 `.env`/secrets), writes conventional commits referencing the feature id, plain `git push`
-(never force, never history rewrites), opens the PR via `gh` — or emits the compare URL + a
+(never force, never history rewrites), opens the PR via `gh pr create --body-file specs/reports/<id>.pr.md` and checks it exists (`gh pr view <branch>`) — or emits the compare URL + a
 drafted PR body from the template when `gh`/GitHub isn't available. Never edits source, never
 runs migrations, never touches `gate.deny` commands.
 

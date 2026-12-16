@@ -135,10 +135,12 @@ function survey(h, plan) {
     const elsewhere = !!f && flow.drivenElsewhere(f) && !flow.lostDriver(f);
     const deps = (t?.dependsOn || prev.dependsOn || []);
     const row = { id, title: t ? t.title : prev.title || id, dependsOn: deps, status: t ? t.status : null, phase: f ? f.phase : null,
-      checkpoint: f && f.checkpoint ? { kind: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) } : null,
+      checkpoint: f && f.checkpoint ? { kind: f.checkpoint.kind, reason: oneLine(f.checkpoint.reason), ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) } : null,
       pr: f && f.pr ? f.pr.url : (t && t.pr) || null, worktree: f ? f.worktree : null,
       drive: info ? { pid: info.pid, running: driveLive, log: info.log } : null,
-      startedAt: prev.startedAt || null, startedTick: prev.startedTick ?? null, waitingOn: [], state: 'waiting', error: prev.error || null };
+      startedAt: prev.startedAt || null, startedTick: prev.startedTick ?? null, waitingOn: [], state: 'waiting',
+      // COH-42: a feature's state is read from it now — an error the plan kept (a take that failed once) is not carried over it
+      error: f ? null : prev.error || null };
     if ((t && t.status === 'done') || (f && f.phase === 'done')) row.state = 'done';
     else if ((t && t.status === 'rejected') || (f && f.phase === 'abandoned')) row.state = 'abandoned';
     else if (!f) {
@@ -158,15 +160,24 @@ function survey(h, plan) {
       if (f.phase === 'pr' && !notMerged.length) waits.push({ kind: 'merge', ticket: id, reason: `the PR is open${row.pr ? ` (${row.pr})` : ''} — merge it?` });
     } else {
       const rest = restOf(f, flow);
-      if (rest.code === 1) { row.state = 'failed'; row.error = rest.reason || row.error; } else if (rest.code === 2 || rest.code === 3) {
+      if (rest.code === 1) { row.state = 'failed'; row.error = oneLine(rest.reason) || row.error; } else if (rest.code === 2 || rest.code === 3) {
         row.state = 'you';
-        waits.push({ kind: rest.waiting, ticket: id, reason: rest.reason || '', ...(rest.answerAt ? { answerAt: rest.answerAt } : {}) });
+        waits.push({ kind: rest.waiting, ticket: id, reason: oneLine(rest.reason), ...(rest.answerAt ? { answerAt: rest.answerAt } : {}) });
       } else row.state = rest.waiting === 'framing' ? 'you' : 'running';
     }
     if (f) { const a = flow.autonomy(p.id, id); if (a) row.autonomy = a; } // COH-38
     rows.push(row);
   }
   return { rows, waits };
+}
+
+/** COH-42: one line of a reason or an error — a command's output is in its log, never pasted on a ticket line. */
+function oneLine(s) {
+  const t = String(s || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!t.length) return '';
+  const log = t.find((l) => /full output: |see .*\.log\b/.test(l));
+  const first = t[0].length > 200 ? `${t[0].slice(0, 200)}…` : t[0];
+  return log && log !== t[0] ? `${first} (${log.replace(/^.*?(full output: |see )/, 'log: ')})` : first;
 }
 
 const publicWait = (w) => Object.fromEntries(Object.entries(w).filter(([k]) => !k.startsWith('_')));
@@ -185,8 +196,8 @@ function human(s, drives) {
   for (const r of s.tickets) {
     const where = r.state === 'waiting' ? `waits for ${r.waitingOn.join(', ')} to be merged`
       : r.state === 'shipped' && r.waitingOn.length ? `${r.phase} · merges after ${r.waitingOn.join(', ')}`
-        : `${r.phase || '-'}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}` : ''}`;
-    L.push(`  ${r.state.padEnd(9)} ${r.id.padEnd(32)} ${where}${r.pr ? ` · ${r.pr}` : ''}${r.error ? ` · ${r.error}` : ''}`);
+        : `${r.phase || '-'}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}${r.checkpoint.reason ? ` — ${oneLine(r.checkpoint.reason)}` : ''}` : ''}`;
+    L.push(`  ${r.state.padEnd(9)} ${r.id.padEnd(32)} ${where}${r.pr ? ` · ${r.pr}` : ''}${r.error ? ` · ${oneLine(r.error)}` : ''}`);
     if (r.autonomy) L.push(...autonomyLines(r.autonomy));
   }
   const al = autonomyLine(s.autonomy);
@@ -509,4 +520,4 @@ function runsOf(eng, p, history) {
   return outv;
 }
 
-module.exports = { runVerb, runsOf, resolve, keyOf };
+module.exports = { runVerb, runsOf, resolve, keyOf, oneLine, human };

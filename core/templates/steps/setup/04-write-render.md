@@ -70,6 +70,9 @@
    substituting the `__TOKENS__` (project
    slug, DB pattern, port bases, compose file, branch prefix, install/dev/migrate commands, per-surface
    env stanzas). `chmod +x` them. If isolation is disabled, skip and note features build in the main checkout.
+   The rendered `new-feature.sh` also creates the local dev env file from each committed
+   `.dev.vars.example` / `.env.example` (safe local values only, never committed) and copies it into
+   the new worktree (COH-43) — nothing to render for it.
 8. **Wire the project: run `<sync>`** from the repo root (one Bash call) and show its output — always
    AFTER step 1 wrote `PIPELINE.md`, never before: it parses the machine block into
    `<state>/profile.json`, the file the agents read instead of `PIPELINE.md`. It is

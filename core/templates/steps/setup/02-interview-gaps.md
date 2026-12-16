@@ -46,6 +46,13 @@ Ask ONLY what you couldn't confidently detect. Batch related questions. Cover:
   exist, and `commands.migrate_down` when migrations do; ask `verify.db`: `local` (the dev DB is the
   human's own) or `shared` (others use it — migrations are then refused unless isolation gives each
   worktree its own DB). Declined ⇒ leave `dev_ready` empty: verify stays off and ship never asks.
+  No `migrate_down` (a forward-only database such as Cloudflare D1) is fine: the DoD's rollback item
+  is then N/A, never an open item at ship. **Local dev env** (COH-43): when the dev server or e2e needs
+  env and the repo commits an example next to the app (`.dev.vars.example`, `.env.example`), say that
+  the local file (`.dev.vars`, `.env`) will be created from it with safe local values only —
+  `DEV_LOGIN=1`, a freshly generated `SESSION_SECRET`, `MAIL_TRANSPORT=log`, the example's other
+  values as they are — never a real secret, kept out of git (`.git/info/exclude`) and copied into each
+  feature worktree by `scripts/new-feature.sh`. Without isolation, create it now the same way.
 - **Contract** — mechanism (`shared-types-zod` / `openapi` / `protobuf` / `json-schema` / `none`) and
   where feature contracts are authored. If `none`, surfaces sync by the spec prose alone.
 - **Release notes (only if Phase 1 found a versioning tool or a note-enforcing CI job)** — confirm the

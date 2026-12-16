@@ -39,7 +39,7 @@ import { nextStep, type Signals, type Stage } from './next';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
-import { HumanLog, type HumanKind } from './humanlog';
+import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
@@ -83,6 +83,8 @@ export class Flow {
   readonly readOnly: boolean;
   /** Pause / cancel requests (`cohorte autopilot <id> --pause|--cancel`), one file per feature, applied by its driver. */
   private controlDir = '';
+  /** COH-42: where a failed command's full output goes — a feature's error is one line naming this file. */
+  private logDir = '';
   private controlTimer: NodeJS.Timeout | null = null;
   /** Projects a read-only engine was shown without registering them (registry.resolve): read, never added. */
   private transient = new Map<string, Project>();
@@ -105,6 +107,7 @@ export class Flow {
       onPermission: (r) => this.onPermission(r),
     };
     this.readOnly = o.readOnly === true;
+    this.logDir = path.join(o.dataDir, 'logs');
     this.controlDir = path.join(o.dataDir, 'control'); // an observer reads pending requests too (autopilot --status, watch)
     if (this.readOnly) return;
     this.features.onPhase = (f) => this.declare(f);
@@ -241,7 +244,9 @@ export class Flow {
     const f = this.mustFeature(p.id, id);
     this.noteHuman(p, f, 'take-over');
     f.driver = null; f.integrity = null; f.pending = null;
-    if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
+    const approval = f.phase === 'shipping' && !this.mine(p.id, id) ? this.shipApproval(f) : null;
+    if (approval) this.shipLater(f, approval);
+    else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
       f.currentRunId = null;
       this.features.phase(f, 'cp2', { kind: 'cp2', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} — continue to resume`, openedAt: now() });
@@ -325,6 +330,16 @@ export class Flow {
   async park(projectId: string, id: string, reason: string, o: { answerAt?: 'terminal' } = {}): Promise<Feature> {
     const p = this.project(projectId);
     const f = this.mustFeature(p.id, id);
+    const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
+    if (approval) {
+      // COH-41: an approved ship is never sent back through CP2/CP3 — it stays approved, pending, for the next drive
+      for (const r of this.runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === f.id && r.status === 'running' && r.child) this.runs.stop(r);
+      await this.idle(p.id, f.id);
+      const g = this.mustFeature(p.id, id);
+      if (g.phase === 'shipping') this.shipLater(g, approval);
+      this.changed(p.id);
+      return this.mustFeature(p.id, id);
+    }
     if (['autopilot', 'shipping', 'closing'].includes(f.phase)) {
       // the stage in flight is stopped in the same write as the CP2: a reader never sees CP2 over a running stage
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
@@ -507,6 +522,20 @@ export class Flow {
     return wts.find((w) => w.branch === `${prefix}${id}`) || wts.find((w) => path.basename(w.path) === `${path.basename(p.root)}-${id}`) || null;
   }
 
+  /**
+   * COH-42: a command's output never goes into a feature's error (it is shown on one ticket line): its full text is
+   * written to <data>/logs/<project>/<id>.<what>.log, and the error is its last meaningful line plus that path.
+   */
+  failureLog(projectId: string, id: string, what: string, lines: string[]): string {
+    const last = [...lines].reverse().map((l) => l.trim()).find((l) => l && /error|fail|denied|not found|cannot|ERR/i.test(l))
+      || [...lines].reverse().map((l) => l.trim()).find(Boolean) || 'no output';
+    const summary = last.length > 160 ? `${last.slice(0, 160)}…` : last;
+    if (!/^[A-Za-z0-9._-]+$/.test(projectId) || !/^[A-Za-z0-9._-]+$/.test(id) || !this.logDir) return summary;
+    const file = path.join(this.logDir, projectId, `${id}.${what}.log`);
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `${lines.join('\n')}\n`); } catch { return summary; }
+    return `${summary} — full output: ${file}`;
+  }
+
   onJob(job: Job): void {
     if (job.kind !== 'worktree-create' || !job.tag || job.status === 'running' || job.status === 'starting') return;
     const f = this.features.get(job.projectId, job.tag);
@@ -514,7 +543,7 @@ export class Flow {
     let p: Project;
     try { p = this.project(job.projectId); } catch { return; }
     if (job.status !== 'done') {
-      this.features.phase(f, 'failed', null, `the worktree could not be created:\n${job.lines.slice(-12).join('\n')}`);
+      this.features.phase(f, 'failed', null, `the worktree could not be created: ${this.failureLog(p.id, f.id, 'worktree', job.lines)}`);
       this.release(p.id, f.id);
       this.changed(p.id);
       return;
@@ -760,10 +789,17 @@ export class Flow {
         f.reservationsAck = true; f.failures = {};
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
+        // COH-41: a ship stopped after its CP3 approval (a record from before 1.5.1) ships again — no new CP3
+        const approval = last && last.stage === 'ship' && last.status === 'stopped' ? this.shipApproval(f) : null;
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
-        this.features.phase(f, 'autopilot');
-        void this.track(this.advance(p, f), f);
+        if (approval) {
+          this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3 — resumed');
+          this.features.phase(f, 'shipping');
+        } else {
+          this.features.phase(f, 'autopilot');
+          void this.track(this.advance(p, f), f);
+        }
       } else if (action === 'correct') {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
@@ -944,7 +980,16 @@ export class Flow {
       this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended without opening the PR${r.result?.text ? `: ${r.result.text.slice(0, 300)}` : ''}`, openedAt: now() });
       return;
     }
-    const pull = f.branch && (await gitinfo.ghAvailable()) ? await gitinfo.pullFor(p.root, f.branch) : null;
+    const gh = !!f.branch && (await gitinfo.ghAvailable());
+    const pull = gh && f.branch ? await gitinfo.pullFor(p.root, f.branch) : null;
+    if (gh && !pull) {
+      // COH-44: "done" is the agent's word; the PR is the fact. A `gh pr create` that was refused (a permission
+      // denied, a multi-line --body) leaves no PR: the stage failed, the feature rests at CP3, the tracker stays put
+      const rec = f.stages.find((x) => x.runId === r.id);
+      if (rec) { rec.status = 'failed'; rec.note = `no PR exists for ${f.branch}`; }
+      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended but no PR exists for ${f.branch} (gh pr view ${f.branch} finds none) — approve to ship again`, openedAt: now() });
+      return;
+    }
     f.pr = pull ? { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks } : null;
     this.features.phase(f, 'pr');
     this.setTicket(p, f.id, { status: 'pr', pr: pull ? `#${pull.number}` : null });
@@ -1196,6 +1241,8 @@ export class Flow {
         if (this.leases.acquire(p.id, f.id, this.by)) continue; // a live process (the UI, a terminal) has its run in flight
         const r = f.currentRunId ? this.runs.get(f.currentRunId) : null;
         if (r && r.status === 'running') { this.leases.release(p.id, f.id); continue; }
+        const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
+        if (approval) { this.shipLater(f, approval); this.leases.release(p.id, f.id); continue; } // COH-41: approved already — ship resumes, no CP2, no new CP3
         for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
         f.currentRunId = null;
         f.driver = null;
@@ -1203,6 +1250,30 @@ export class Flow {
         this.leases.release(p.id, f.id);
       }
     }
+  }
+
+  /**
+   * COH-41: the CP3 approval behind the feature's last, unfinished ship stage — given after the stage before it ended
+   * and at most as the ship started. Null when the ship finished, or no approval of the person is on file for it.
+   */
+  shipApproval(f: Feature): HumanEntry | null {
+    let i = f.stages.length - 1;
+    while (i >= 0 && f.stages[i].stage !== 'ship') i -= 1;
+    const ship = i >= 0 ? f.stages[i] : null;
+    if (!ship || ship.status === 'done') return null;
+    const prev = i > 0 ? f.stages[i - 1] : null;
+    const floor = prev?.endedAt ? new Date(prev.endedAt).getTime() - 2000 : 0;
+    const ceil = new Date(ship.startedAt).getTime() + 2000;
+    const ok = this.human.entries(f.projectId, f.id).filter((e) => e.kind === 'cp3-approve' && new Date(e.at).getTime() >= floor && new Date(e.at).getTime() <= ceil);
+    return ok.length ? ok[ok.length - 1] : null;
+  }
+  /** COH-41: an approved ship that did not finish is left `pending` (as a deferred CP3 approve): the next drive resumes it. */
+  private shipLater(f: Feature, approval: HumanEntry): void {
+    for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
+    f.currentRunId = null;
+    f.driver = null;
+    f.pending = { stage: 'ship', at: approval.at, by: approval.by };
+    this.features.phase(f, 'shipping');
   }
 
   /** The process died before CP1: the lead's conversation goes on if it has a session, else the ticket is taken again. */

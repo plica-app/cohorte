@@ -129,7 +129,10 @@ Spawn one agent (`subagent_type: cohorte-release`):
 <the --confirmed list §1 used, if any>` and stop on a non-zero exit, relaying it (§2/§2b changed the
 tree, so the stamp is re-made here). Read `.claude/profile.json` `vcs` first. Spec: `specs/$ARGUMENTS.md` (already
 `status: shipped` — stage it). Write conventional commit(s), push (no force), open the PR (use `gh` if
-`host: github` + available; else emit the compare URL + drafted PR body from `<core>/templates/pr-body.md`).
+`host: github` + available — the body written to `specs/reports/$ARGUMENTS.pr.md` and passed with
+`gh pr create --body-file`, never a multi-line `--body`, then `gh pr view <branch> --json url` to see it exists;
+else emit the compare URL + drafted PR body from `<core>/templates/pr-body.md`). A PR the release agent did not
+see is not reported as opened: the autopilot checks it too, and a ship with no PR rests at CP3.
 Stage **all** the feature's changes including `specs/$ARGUMENTS.md` and, if `release_notes.enabled`, the
 release note at `<release_notes.dir>/<release_notes.filename>` — it is already written, stage it as-is and
 never author or edit one yourself. Never edit source, never force-push, never run migrations."

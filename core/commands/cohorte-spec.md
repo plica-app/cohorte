@@ -70,7 +70,8 @@ Detect the mode from the input:
    freeze, `<core>/pipeline/scripts/verify-run.sh rollback-check specs/<id>.md` must exit 0 —
    `/cohorte-ship` refuses the spec otherwise. Tag DoD lines only a running app can prove
    `· runtime: <check>` (see the template's §9 note), and drop the template's runtime lines that
-   do not apply: `rollback` without `migrations: true`, and `e2e` when the profile has no
+   do not apply: `rollback` without `migrations: true` (with it but no `commands.migrate_down` — a
+   forward-only database — keep it: it is N/A, never an open item), and `e2e` when the profile has no
    `commands.e2e` (retag it `smoke`, or bare `· runtime` for a human check).
 5. When the human validates, **freeze**: write `specs/<id>.md` (`status: frozen`, front-matter filled).
    Create the file — do not ask the human to. **Postcondition:** `grep -q '^status: frozen' specs/<id>.md`

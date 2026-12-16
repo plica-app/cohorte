@@ -86,6 +86,10 @@ Go through the spec's `## 9. Acceptance criteria / DoD`, handling only the `- [ 
   check named `<check>` or `<check>:…`, and all of them are `PASS`. Leave everything else alone. A
   `SKIPPED` check proves nothing.
 - A bare `· runtime` is never ticked. It needs a human eye.
+- A `· runtime: rollback` line when the profile has **no** `commands.migrate_down` (nor
+  `commands.rollback`) — a forward-only database such as D1 — is **N/A**, not an open item: append
+  ` — N/A: forward-only database, no commands.migrate_down` to it and leave it unticked;
+  `ship-check.sh` reports it as `rollback-dod: skip` and never asks the human about it.
 - Never tick an untagged line, never untick a line, and edit nothing else in the spec.
 
 Append to `specs/reports/$ARGUMENTS.verify.md`, under `## DoD`, one line per runtime item:

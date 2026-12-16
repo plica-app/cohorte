@@ -103,6 +103,34 @@ set_env() {
   printf '%s=%s\n' "$key" "$value" >>"$file"
 }
 
+# --- local dev env files (COH-43) ---------------------------------------------
+# A dev server / e2e that needs local env declares it with a committed example next to it
+# (`.dev.vars.example`, `.env.example`). The real file (`.dev.vars`, `.env`) is never committed:
+# when the main checkout has none, it is created ONCE from the example with safe local values
+# only (DEV_LOGIN=1, a freshly generated SESSION_SECRET, MAIL_TRANSPORT=log — never a real
+# secret), kept out of git through .git/info/exclude; then each new worktree gets a copy.
+rand_secret() { openssl rand -hex 32 2>/dev/null || od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+while IFS= read -r example; do
+  [[ -n "$example" ]] || continue
+  local_rel="${example%.example}"
+  src="$repo_root/$local_rel"
+  if [[ ! -f "$src" ]]; then
+    cp "$repo_root/$example" "$src"
+    grep -qE '^DEV_LOGIN=' "$src" && set_env "$src" DEV_LOGIN 1
+    grep -qE '^SESSION_SECRET=' "$src" && set_env "$src" SESSION_SECRET "$(rand_secret)"
+    grep -qE '^MAIL_TRANSPORT=' "$src" && set_env "$src" MAIL_TRANSPORT log
+    echo "→ created $local_rel from $example (local dev values only)"
+  fi
+  if ! git -C "$repo_root" check-ignore -q "$local_rel" 2>/dev/null; then
+    printf '%s\n' "/$local_rel" >> "$(git -C "$repo_root" rev-parse --git-common-dir)/info/exclude"
+  fi
+  if [[ ! -f "$worktree_dir/$local_rel" ]]; then
+    mkdir -p "$(dirname "$worktree_dir/$local_rel")"
+    cp -p "$src" "$worktree_dir/$local_rel"
+    echo "→ copied $local_rel into the worktree"
+  fi
+done < <(git -C "$repo_root" ls-files -- '.dev.vars.example' '*/.dev.vars.example' '.env.example' '*/.env.example' | sort -u)
+
 # --- per-worktree env (init customizes these stanzas per surface) -----------
 # __ENV_STANZAS__
 
