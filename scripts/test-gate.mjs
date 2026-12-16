@@ -1021,7 +1021,8 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
     ["cat f.txt | xargs rm", "ask"],
     ["cat f.txt | xargs wc -l", "pass"],
     ["eval 'ls'", "pass"],
-    ["bash -c 'ls'", "pass"],
+    ["bash -c 'ls'", "allow!"],                 // COH-45: a literal script, itself safe
+    ["bash -c 'rm x'", "pass"],
     ["source x.sh", "pass"],
     ["diff <(ls) <(ls -a)", "pass"],
     ["(ls; pwd)", "pass"],
@@ -1085,6 +1086,85 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
   check("safe: surface agent `cat > apps/x <<'EOF'` ⇒ deny (unchanged)", sa.decision === "deny", `${sa.decision}: ${sa.reason}`);
   const st = run({ ...bash("cat > /tmp/note.md <<'EOF'\nx\nEOF", d), ...who }, { projectDir: d, env });
   check("safe: surface agent `cat > /tmp/x <<'EOF'` ⇒ allow!", st.raw !== "" && st.decision === "allow", st.raw);
+}
+
+// ── COH-45: the read-only commands agents really run (seen live on a project) ───────────────
+console.log("gate.py — what agents really run is allowed without asking (COH-45)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeProfile(d, {
+    name: "p",
+    commands: { test: "npm test", format: "npx prettier --write apps/api", lint: "npx eslint .", typecheck: "npx tsc --noEmit" },
+  });
+  // a sibling worktree of the project (outside its directory) and a stranger repo
+  const wt = sh(join(realpathSync(mkdtempSync(join(tmpdir(), "gate-wt-"))), "w")); tmps.push(join(wt, ".."));
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feature/w", wt], { cwd: d, stdio: "ignore" });
+  const other = scratch({ pointer: false }); gitRepo(other, "main");
+  const env = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
+  const rows = [
+    // live commands ⇒ allowed
+    ["gh pr checks 1", "allow!"],
+    ["gh --version", "allow!"],
+    ["gh auth status", "allow!"],
+    ["gh auth login", "pass"],
+    ["gh pr view 12 --json state,mergedAt", "allow!"],
+    ["gh run list --branch feat --limit 5", "allow!"],
+    ["gh api repos/o/r/pulls/1", "allow!"],
+    ["gh api -X GET repos/o/r/actions/runs", "allow!"],
+    ["cohorte ticket show demo-reservation-en-ligne --json", "allow!"],
+    ["cohorte autopilot demo --status --json", "allow!"],
+    ["cohorte run epic-1 --status", "allow!"],
+    ["cohorte doctor --json", "allow!"],
+    ["cohorte --help", "allow!"],
+    [`git -C ${wt} ls-files apps/api packages/api-client package.json`, "allow!"],
+    [`git -C ${wt} status --short`, "allow!"],
+    ["git --no-pager -c color.ui=never log -3", "allow!"],
+    ["npx prettier --check apps/api packages/api-client", "allow!"],
+    ["npx prettier --check apps/api", "allow!"],
+    ["npx eslint apps/api --max-warnings 0", "allow!"],
+    ["npx tsc --noEmit -p apps/api", "allow!"],
+    [`bash -c 'cd ${wt}; ls apps/api/migrations; grep -o "\\"stripe\\"" apps/api/package.json; ls apps/web/src/routes 2>&1 | head -30; wc -l x'`, "allow!"],
+    // their writing twins ⇒ not allowed
+    ["gh pr merge 1 --squash", "ask"],         // the gate's own rule
+    ["gh pr view 1 --web", "pass"],
+    ["gh api -X POST repos/o/r/issues", "pass"],
+    ["gh api repos/o/r/issues -f title=x", "pass"],
+    ["gh api --method=PATCH repos/o/r", "pass"],
+    ["gh run rerun 5 --failed", "pass"],
+    ["cohorte ticket create --title x", "pass"],
+    ["cohorte autopilot demo", "pass"],
+    ["cohorte autopilot demo --status --cancel", "pass"],
+    ["cohorte run epic-1", "pass"],
+    [`git -C ${wt} commit -m x`, "ask"],
+    [`git -C ${sh(other)} status --short`, "pass"],
+    ["git -c core.pager=evil log", "pass"],
+    ["git -c alias.x=!rm log", "pass"],
+    ["npx prettier --write apps/api packages/api-client", "allow!"],   // the profile command itself (prefix)
+    ["npx prettier --write packages/api-client", "pass"],
+    ["npx prettier --check ../elsewhere", "pass"],
+    ["npx eslint --fix apps/api", "pass"],
+    ["npx tsc -p apps/api", "pass"],
+    ["npx vitest run", "pass"],                        // vitest isn't the profile's (npm test may be anything)
+    [`bash -c 'cd ${wt}; ls apps/api; echo x > apps/api/package.json'`, "pass"],
+    [`bash -c 'cd ${wt}; ls; rm -f x'`, "pass"],
+    ["bash -c \"ls $X\"", "ask"],
+  ];
+  for (const [cmd, want] of rows) {
+    const r = run(bash(cmd, d), { projectDir: d, env });
+    const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+    check(`safe (COH-45): ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  // vitest when the profile's test command uses it
+  writeProfile(d, { name: "p", commands: { test: "npx vitest run" } });
+  for (const [cmd, want] of [["npx vitest run apps/api", "allow!"], ["npx vitest watch", "pass"], ["npx vitest", "pass"]]) {
+    const r = run(bash(cmd, d), { projectDir: d, env });
+    const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+    check(`safe (COH-45): ${cmd} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  // a settings ask rule on the inner command of `bash -c` keeps its prompt
+  writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(wc:*)"] } }));
+  const ra = run(bash("bash -c 'ls; wc -l f.txt'", d), { projectDir: d, env });
+  check("safe (COH-45): a settings ask rule inside `bash -c` ⇒ pass", ra.raw === "", ra.raw);
 }
 
 // ── --check / CLI contract ───────────────────────────────────────────────────

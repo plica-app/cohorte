@@ -194,7 +194,7 @@ each finding, red check, correction and contested decision becomes a journal ent
 the motifs across features (`journal-count.sh`): a motif seen in two features, or one blocking entry, is
 a candidate rule; you ratify each one, and it lands in `PIPELINE.md` §Conventions and the re-rendered
 agents. A rule violated despite existing is flagged ineffective. `/cohorte-ship` also queues the
-`PRODUCT.md` update and any profile drift in `.claude/product-updates.md`, proposed by `/cohorte-product`
+`PRODUCT.md` update and any profile drift in `specs/_product-updates.md`, proposed by `/cohorte-product`
 and `/cohorte-update`.
 
 ## The short way in — `/cohorte-spec` on a bug
@@ -259,5 +259,5 @@ artifacts `cohorte sync` gitignores ([Installers](/reference/installers)).
 | `specs/reports/<id>.build.json` | `/cohorte-build` §4, every batch | you; an external driver (dead implementers) |
 | `<state>/pipeline-metrics.jsonl` | `/cohorte-build` `/cohorte-review` `/cohorte-fix` (gitignored) | surface-split decisions, `cohorte metrics` |
 | `specs/refactor-backlog.md` | `/cohorte-audit` + `/cohorte-review`'s deferred findings | you; `/cohorte-audit` proposes its top items as tickets |
-| `specs/_journal/`, `.claude/journal/` | `/cohorte-journal` | `/cohorte-learn` |
+| `specs/_journal/`, `specs/journal/` | `/cohorte-journal` | `/cohorte-learn` |
 | `specs/_decisions.md` | `/cohorte-spec` at freeze, `/cohorte-build` on a surface split | `/cohorte-ticket` `/cohorte-spec` `/cohorte-audit` only |

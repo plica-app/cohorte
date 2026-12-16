@@ -483,6 +483,10 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const spill = `Read(/${cfgAbs.startsWith("/") ? "" : "/"}${cfgAbs}/projects/**/tool-results/**)`;
   check("sync allows Reads of Claude Code's tool-results spill files, absolute and ~ forms (COH-36)",
     allow.includes(spill) && allow.includes("Read(~/.claude/projects/**/tool-results/**)"), JSON.stringify(allow));
+  check("sync allows Reads of the pipeline's local state under .claude/ (COH-45: learn reads the metrics)",
+    ["Read(**/.claude/pipeline-metrics.jsonl)", "Read(**/.claude/journal/**)", "Read(**/.claude/product-updates.md)"].every((r) => allow.includes(r)), JSON.stringify(allow));
+  check("sync gitignores the journal and the product-update queue at their new places (COH-45)",
+    ["specs/journal/", "specs/_product-updates.md"].every((l) => readFileSync(join(d, ".gitignore"), "utf8").includes(l)));
   const again = cli(sb, "sync", d);
   const allow2 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
   check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)

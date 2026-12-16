@@ -4798,7 +4798,31 @@ GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--ver
                  "--show-current", "--contains", "--merged", "--no-merged", "--no-color",
                  "--color", "--format", "--sort", "--points-at"}
 # Commands whose options matter: an expansion or glob there could turn into one.
-STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir", "touch", "rm"}
+STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir", "touch", "rm",
+               "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest"}
+# ── COH-45: what agents really run ──
+GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "list", "watch"},
+           "repo": {"view"}}
+GH_BAD = {"-w", "--web", "--browser"}
+GH_API_BAD = {"-f", "-F", "--field", "--raw-field", "--input"}
+COHORTE_BAD = {"--pause", "--cancel", "--resume", "--follow", "--detach", "--note", "--parallel"}
+GIT_COLOR_RE = re.compile(r"^(color(\.[A-Za-z0-9.-]+)?|core\.quotepath|column\.ui|log\.decorate)=[A-Za-z0-9_-]*$")
+GIT_PAGER_RE = re.compile(r"^(core\.pager=(cat|less)|pager\.[a-z-]+=(true|false|0|1|off|on))$")
+C_SHELLS = {"bash", "sh", "zsh"}
+# The check-only forms: every option a tool may carry (a value-taking one names its value's arity).
+CHECK_TOOLS = {
+    "prettier": {"--check": 0, "-c": 0, "--list-different": 0, "-l": 0, "--log-level": 1,
+                 "--loglevel": 1, "--ignore-unknown": 0, "-u": 0, "--no-color": 0, "--color": 0,
+                 "--no-error-on-unmatched-pattern": 0, "--config": 1, "--ignore-path": 1},
+    "eslint": {"--max-warnings": 1, "--quiet": 0, "--format": 1, "-f": 1, "--ext": 1, "-c": 1,
+               "--config": 1, "--no-eslintrc": 0, "--report-unused-disable-directives": 0,
+               "--no-error-on-unmatched-pattern": 0, "--color": 0, "--no-color": 0,
+               "--no-warn-ignored": 0},
+    "tsc": {"--noEmit": 0, "-p": 1, "--project": 1, "--pretty": 0, "--skipLibCheck": 0},
+    "vitest": {"--reporter": 1, "--silent": 0, "--passWithNoTests": 0, "-t": 1,
+               "--testNamePattern": 1, "--project": 1, "--dir": 1, "--bail": 1, "--no-color": 0,
+               "--color": 0},
+}
 TMP_WRITERS = {"tee", "mkdir", "touch", "rm"}
 SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
@@ -4827,6 +4851,9 @@ class SafeCommands(object):
         self.ctx = ctx
         self.tmps = tmp_roots()
         self.profile = []
+        self.tools = set()
+        self.scripts = []          # literal `sh -c` scripts met, for the settings rules
+        self._inside = {}
         for r in ctx.roots:
             prof = ctx.approvals()._load(os.path.join(r, ".claude", "profile.json"))
             if not isinstance(prof, dict):
@@ -4849,7 +4876,16 @@ class SafeCommands(object):
 
     def _add(self, v):
         if isinstance(v, str) and v.strip() and not v.strip().startswith("<"):
-            self.profile.append(norm_cmd(v))
+            n = norm_cmd(v)
+            self.profile.append(n)
+            words = n.split()
+            # COH-45: the check-only twin of a writing profile command (`--write` → `--check`,
+            # `--fix` dropped), allowed like the command itself.
+            if "--write" in words or "-w" in words or "--fix" in words:
+                twin = [("--check" if w in ("--write", "-w") else w) for w in words if w != "--fix"]
+                self.profile.append(" ".join(twin))
+            for w in words:
+                self.tools.add(cmd_name(w))
 
     # ── the verdict ──
     def judge(self, cmd):
@@ -4862,10 +4898,13 @@ class SafeCommands(object):
             segs = parse_command(cmd)
             if not segs or not any(s.words for s in segs):
                 return None
+            self.scripts = []
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
         except Exception:
+            return None
+        if not all(self._settings_ok(s) for s in self.scripts):
             return None
         return self._settings_ok(cmd) and "read-only, a profile command, a pipeline script or a write under the temporary directory"
 
@@ -4914,6 +4953,8 @@ class SafeCommands(object):
         if self.core_script(words):
             return
         name = head.value
+        if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
+            return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
             raise NotSafe()
         args = words[1:]
@@ -4923,6 +4964,14 @@ class SafeCommands(object):
             return self.tmp_writer(name, args)
         if name == "cp":
             return self.spill_copy(args)
+        if name == "gh":
+            return self.gh(args)
+        if name == "cohorte":
+            return self.cohorte(args)
+        if name == "npx":
+            return self.npx(args)
+        if name in CHECK_TOOLS:
+            return self.check_tool(name, args)
         if name not in READ_ONLY:
             raise NotSafe()
         bad = BAD_FLAGS.get(name, ())
@@ -4941,6 +4990,7 @@ class SafeCommands(object):
             self.git(args)
 
     def git(self, args):
+        args = self.git_globals(args)
         if not args or args[0].value not in GIT_READ:
             raise NotSafe()
         sub = args[0].value
@@ -5035,8 +5085,9 @@ class SafeCommands(object):
 
     @staticmethod
     def _under(p, root):
-        pre = os.path.normcase(root.replace("\\", "/").rstrip("/")) + "/"
-        return os.path.normcase(p.replace("\\", "/")).startswith(pre)
+        # normcase first: on Windows it turns `/` back into `\\`
+        pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
+        return os.path.normcase(p).replace("\\", "/").startswith(pre)
 
     def is_spill(self, v):
         p = self._abs(v)
@@ -5091,6 +5142,157 @@ class SafeCommands(object):
                     and core.endswith(os.sep + "cohorte"):
                 return True
         return False
+
+    # ── COH-45 ──
+    def git_globals(self, args):
+        """Strip git's display-only global options; NotSafe on any other one."""
+        i = 0
+        while i < len(args) and args[i].value.startswith("-"):
+            v = args[i].value
+            if v in ("--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"):
+                i += 1
+                continue
+            if v in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(args):
+                val, i = args[i + 1].value, i + 2
+            elif v.startswith("--git-dir=") or v.startswith("--work-tree="):
+                v, val = v.split("=", 1)
+                i += 1
+            else:
+                raise NotSafe()
+            if v == "-c":
+                if not (GIT_COLOR_RE.match(val) or GIT_PAGER_RE.match(val)):
+                    raise NotSafe()
+            elif not self.inside(val):
+                raise NotSafe()
+        return args[i:]
+
+    def inside(self, v):
+        """`v` (relative to the cwd, or absolute) is inside a project root or one of its worktrees."""
+        p = self._abs(v)
+        if not p or ".." in v.replace("\\", "/").split("/"):
+            return False
+        cands = [p, os.path.realpath(p)]
+        rel = expand_home(v)
+        if self.ctx.cwd0 and not (os.path.isabs(rel) or rel.startswith("/")):
+            # the cwd's real path: on Windows it may carry an 8.3 short name (RUNNER~1) the roots don't,
+            # and a path that does not exist yet is not expanded by realpath
+            cands.append(os.path.normpath(os.path.join(os.path.realpath(self.ctx.cwd0), rel)))
+        for c in cands:
+            if any(self._under(c, r) or os.path.normcase(c).replace("\\", "/").rstrip("/")
+                   == os.path.normcase(r).replace("\\", "/").rstrip("/")
+                   for r in self.ctx.roots):
+                return True
+        d = p if os.path.isdir(p) else os.path.dirname(p)
+        if not os.path.isdir(d):
+            return False
+        if d not in self._inside:
+            from_git = git_top_and_common(d)
+            self._inside[d] = bool(from_git[1]) and any(
+                os.path.normcase(os.path.realpath(from_git[1])) == os.path.normcase(r)
+                for r in self.ctx.roots)
+        return self._inside[d]
+
+    def gh(self, args):
+        if not args:
+            raise NotSafe()
+        vals = [w.value for w in args]
+        if vals in (["--version"], ["auth", "status"]):
+            return
+        if any(v.split("=", 1)[0] in GH_BAD for v in vals):
+            raise NotSafe()
+        if vals[0] == "api":
+            i = 1
+            while i < len(vals):
+                v = vals[i]
+                flag = v.split("=", 1)[0]
+                if flag in GH_API_BAD or (v.startswith("-f") and v != "-f" and not v.startswith("--")) \
+                        or (v.startswith("-F") and not v.startswith("--")):
+                    raise NotSafe()
+                if flag in ("-X", "--method"):
+                    m = v.split("=", 1)[1] if "=" in v else (vals[i + 1] if i + 1 < len(vals) else "")
+                    if m.upper() != "GET":
+                        raise NotSafe()
+                    i += 1 if "=" in v else 2
+                    continue
+                if v.startswith("-X") and v[2:].upper() != "GET":
+                    raise NotSafe()
+                i += 1
+            if "graphql" in vals[1:2]:
+                raise NotSafe()
+            return
+        subs = GH_READ.get(vals[0])
+        if not subs or len(vals) < 2 or vals[1] not in subs:
+            raise NotSafe()
+
+    def cohorte(self, args):
+        vals = [w.value for w in args]
+        if any(v.split("=", 1)[0] in COHORTE_BAD for v in vals):
+            raise NotSafe()
+        if not vals or vals[0] in ("--help", "-h", "help", "doctor", "version", "--version", "-v"):
+            if len(vals) > 1 and any(v not in ("--json", "--help", "-h") for v in vals[1:]):
+                raise NotSafe()
+            return
+        if vals[0] == "ticket" and len(vals) > 1 and vals[1] in ("show", "list", "--help"):
+            return
+        if vals[0] in ("autopilot", "run") and "--status" in vals:
+            return
+        if "--help" in vals or "-h" in vals:
+            return
+        raise NotSafe()
+
+    def npx(self, args):
+        i = 0
+        while i < len(args) and args[i].value in ("--no-install", "--no", "--offline"):
+            i += 1
+        if i >= len(args) or args[i].value not in CHECK_TOOLS:
+            raise NotSafe()
+        self.check_tool(args[i].value, args[i + 1:])
+
+    def check_tool(self, name, args):
+        """The check-only form of a tool the profile uses, on paths inside the project."""
+        if name not in self.tools:
+            raise NotSafe()
+        opts = CHECK_TOOLS[name]
+        vals = [w.value for w in args]
+        if name == "vitest":
+            if not vals or vals[0] != "run":
+                raise NotSafe()
+            vals = vals[1:]
+        if name == "tsc" and "--noEmit" not in vals:
+            raise NotSafe()
+        if name == "prettier" and not ({"--check", "-c", "--list-different", "-l"} & set(vals)):
+            raise NotSafe()
+        i = 0
+        while i < len(vals):
+            v = vals[i]
+            if v.startswith("-"):
+                flag, eq = v.split("=", 1)[0], "=" in v
+                if flag not in opts:
+                    raise NotSafe()
+                if opts[flag] and not eq:
+                    i += 1
+                    if i >= len(vals):
+                        raise NotSafe()
+                    v = vals[i]
+                    if flag in ("--config", "-c", "-p", "--project", "--dir", "--ignore-path") \
+                            and not self.inside(v):
+                        raise NotSafe()
+                i += 1
+                continue
+            if not self.inside(v):
+                raise NotSafe()
+            i += 1
+
+    def shell_c(self, args):
+        """`bash -c '<literal script>'`: allowed when everything inside is."""
+        if len(args) != 2 or args[1].dynamic or args[1].glob or args[1].substs:
+            raise NotSafe()
+        script = args[1].value
+        self.scripts.append(script)
+        inner = parse_command(script)
+        if not inner or not any(s.words for s in inner):
+            raise NotSafe()
+        self.segs(inner)
 
 
 # ══ core/hooks/gate/preflight.py ═════════════════════════════════════════════

@@ -43,6 +43,11 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   // 1. the stage that just ended did not finish
   if (last && last.status !== 'done' && last.stage !== 'ship') {
     if (last.status === 'stopped') return cp2(`you stopped the ${last.stage} run`);
+    // COH-45: the person answered the stop with continue — the same stage again, on the same model
+    if (last.retrySame && ['build', 'review', 'fix', 'verify'].includes(last.stage)) {
+      const st = last.stage as Stage;
+      return { kind: 'run', stage: st, model: last.model || modelFor(st, s), args: last.stage === 'fix' ? `${id} the previous fix run stopped before finishing — redo its open Remediation items` : id, note: 'run again after continue at CP2 (same model)' };
+    }
     const n = mem.failures[last.stage] || 0;
     // COH-39: a failure of the environment is not the model's — a bigger one would fail the same way, and cost more
     if (last.envCause) return cp2(`the ${last.stage} run failed on its environment, not its code (${last.envCause}) — fix it, then continue`, 'environment');

@@ -169,7 +169,10 @@ under the `shipped` heading — never re-read the whole board into context.
   (or leave it to `/cohorte-check`'s reconcile — it does the same check). If `isolation.enabled`, propose the teardown —
   `scripts/remove-feature.sh $ARGUMENTS` (add `--drop-db` to also drop the feature db; kept by
   default). It removes the worktree, deletes the merged branch, frees the slot. Never run it before
-  the merge is confirmed, and only with the human's go-ahead (the gate will ask anyway).
+  the merge is confirmed, and only with the human's go-ahead (the gate will ask anyway). When it is not run now
+  (declined, or nobody here to answer), your final line says the exact command to run later, from the main
+  checkout: `scripts/remove-feature.sh $ARGUMENTS` — e.g. `done — worktree kept; remove it later with:
+  scripts/remove-feature.sh $ARGUMENTS`.
 - **Write the journal** once the merge is confirmed, BEFORE clearing the report buffer (it is the journal's
   source): run `/cohorte-journal $ARGUMENTS merged` (`<core>/pipeline/schema/learning.md`). It stops by
   itself when the feature is already journaled — the autopilot journals before it starts this command.
@@ -180,7 +183,8 @@ under the `shipped` heading — never re-read the whole board into context.
   - **Profile** — if the merged diff touched a manifest, a lockfile's dependency set, a workspace or CI
     config, a Dockerfile/compose file, or added a top-level source folder, say which and that the technical
     profile (stack, surfaces, commands) may be stale.
-  Append both to `<main>/.claude/product-updates.md` (`<main>` = the main checkout,
+  Append both to `<main>/specs/_product-updates.md` — never under `.claude/`, where Claude Code asks before
+  every write (`<main>` = the main checkout,
   `$(dirname "$(git rev-parse --git-common-dir)")`; gitignored; create it with a `# Pending product and
   profile updates` heading): one `## $ARGUMENTS — <title> (<date>)` section with the drafted lines and, when
   relevant, a `- profile: <what changed> → /cohorte-update` line. It is a **proposal**: never edit

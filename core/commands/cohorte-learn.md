@@ -28,12 +28,12 @@ Scope: `all` (default), or `last <n>` features by spec mtime. In as few Bash cal
 - `specs/refactor-backlog.md` — the `deferred:<id>` tagged items: debt reviews kept finding
   but no feature owned.
 - **The learning journal** (`<core>/pipeline/schema/learning.md`) — this machine's unprocessed entries,
-  `<main>/.claude/journal/*.md` (not `processed/`; `<main>` = `$(dirname "$(git rev-parse --git-common-dir)")`),
+  `<main>/specs/journal/*.md` and, written before 1.5.2, `<main>/.claude/journal/*.md` (not `processed/`; `<main>` = `$(dirname "$(git rev-parse --git-common-dir)")`),
   one file per feature written by `/cohorte-journal`, **and** the team's committed history
   `<main>/specs/_journal/*.md` (pull first) — so a motif counts across every developer's features. It is the
   richest source: besides review findings it carries red CI and preflight checks, **corrections the developer
   asked for at a checkpoint**, **decisions the developer contested** and implementer traps. **Count it with code,
-  not by reading**: `<core>/pipeline/scripts/journal-count.sh <main>/.claude/journal <main>/specs/_journal` prints
+  not by reading**: `<core>/pipeline/scripts/journal-count.sh <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` prints
   one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candidate=yes|no`, `violated=<ids>`) and one
   `rule` line per convention cited as violated despite existing. Its `candidate=yes` lines are the journal's
   patterns; grep the entries of those motifs only for their `- what happened:` and `- rule that would have
@@ -122,8 +122,8 @@ For each adopted rule, in this order:
    next retro does not propose it again.
 4. **Archive the journal entries you processed** (ratified, rejected or "not a pattern") into the team's
    committed history: append them verbatim to `specs/_journal/<YYYY-MM>.md` (create it with a
-   `# Journal — <YYYY-MM>` heading), then move their local files to `.claude/journal/processed/` in the main
-   checkout. A file holding a **Later** entry stays where it is and counts again next time. Never archive an
+   `# Journal — <YYYY-MM>` heading), then move their local files to `specs/journal/processed/` in the main
+   checkout (from either local location). A file holding a **Later** entry stays where it is and counts again next time. Never archive an
    entry you flagged as carrying real data.
 5. **Propose the commit** — `PIPELINE.md`, the re-rendered agents, `specs/_decisions.md` and `specs/_journal/`
    together, on a `learn/<YYYY-MM-DD>` branch, so the team's next count and every clone's agents carry the new

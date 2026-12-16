@@ -5,7 +5,7 @@ core upgrade never requires re-running init — new pipeline features flow into 
 files automatically. It works because every generated artifact is a **deterministic function of
 (current template × the profile's data)**; nothing needs re-detecting or re-interviewing.
 
-0. **Profile drift — re-propose what the stack changed.** Read `<state>/product-updates.md` `- profile:`
+0. **Profile drift — re-propose what the stack changed.** Read `specs/_product-updates.md` (and, before 1.5.2, `<state>/product-updates.md`) `- profile:`
    lines (queued by `/cohorte-ship` after a merge that touched manifests, CI, containers or the source
    layout), then compare the profile's `surfaces[]` (paths, `*_cmd`s) and `commands` to what the repo now
    declares (the manifests' scripts, workspace members, top-level source folders, CI jobs). Each difference is a

@@ -438,10 +438,26 @@ must be one of:
    Claude Code tool-results file under `<config dir>/projects/**/tool-results/` (by its path or its
    real path, when `projects` is a symlink) and `<dst>` lies under the project's `specs/reports/`.
    `cohorte sync` also allows Reads of those files at the real path of a symlinked `projects`.
+6. **What agents really run** (1.5.2, COH-45):
+   - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view` (never
+     `--web`), and `gh api` with GET only — no `-X`/`--method` other than `GET`, no
+     `-f`/`-F`/`--field`/`--raw-field`/`--input`, no `graphql`;
+   - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
+     `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
+     `--resume`/`--follow`);
+   - `git` behind display-only global options: `-C <dir>`, `--git-dir`/`--work-tree` inside the
+     project or one of its worktrees, `--no-pager`, and `-c` limited to `color.*`,
+     `core.quotepath`, `column.ui`, `log.decorate`, `core.pager=cat|less`, `pager.<cmd>=true|false`;
+   - the check-only form of a tool the profile's commands use — `prettier --check`/`-l`, `eslint`
+     without `--fix`, `tsc --noEmit`, `vitest run` (plain or behind `npx`) — on paths inside the
+     project, even when the path list differs from the profile command; and a profile command
+     whose `--write` becomes `--check` (or `--fix` dropped);
+   - `bash -c '<script>'` / `sh -c` / `zsh -c` with one literal script: the script is classified
+     with the same rules, and allowed only when everything in it is (settings rules included).
 
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
-`source`, `sh -c`/`bash -c`, `xargs`, an unquoted expansion or glob where it could become an
+`source`, a `sh -c`/`bash -c` whose script is built at run time or not itself safe, `xargs`, an unquoted expansion or glob where it could become an
 option (`find`, `git`, `sort`, `rg`, …), network tools, `git push`/`fetch`/`pull`, and any command
 a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`

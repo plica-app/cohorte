@@ -111,6 +111,8 @@ export interface StageRecord {
   verdict?: string | null;
   /** A failed run whose cause is its environment, not its code (command not found, npm ci failed…): never retried. */
   envCause?: string;
+  /** The person answered this stage's stop with continue at CP2: it runs again on the same model, never escalated (COH-45). */
+  retrySame?: boolean;
   /** A fix round's starting tree (git write-tree of the worktree): what the next review diffs against (COH-37). */
   tree?: string;
 }

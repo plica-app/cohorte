@@ -7,6 +7,33 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.2 — 2026-12-16
+
+- **The gate allows what agents really run (COH-45).** A background drive no longer stops at CP2 on a read-only
+  command: the gate now answers `allow` for read-only `gh` (`pr view|checks|list|diff|status`, `run
+  view|list|watch`, `repo view`, `gh api` GET only), read-only `cohorte` verbs (`ticket show|list`, `--status`,
+  `doctor`, `version`, `--help`), `git -C <worktree>` / `--no-pager` / `-c color.*` before a read-only subcommand,
+  the check-only form of the profile's tools (`prettier --check`, `eslint` without `--fix`, `tsc --noEmit`, `vitest
+  run`) on paths inside the project, and `bash -c '<literal script>'` whose script is itself entirely safe. Gate
+  rules and settings deny/ask rules still win.
+- **Continue after a merge finishes the close-out (COH-45).** A CP2 over a merged feature, or one whose
+  learn/reconcile was cut short, resumes learn (or closes it) on `continue` — it never goes back through the build
+  path to CP3.
+- **The journal leaves `.claude/` (COH-45).** `/cohorte-journal` writes `specs/reports/<id>.journal.md`; the flow
+  files it into the main checkout's `specs/journal/<date>-<id>.md` (gitignored by `cohorte sync`). Claude Code
+  asks before any write under `.claude/`, so unattended runs lost their entries. `/cohorte-learn` and
+  `journal-count.sh` read the new place and still the old `.claude/journal/`.
+- **Ship does not ask after CP3 (COH-45).** The gate allows `gh --version` and `gh auth status`; once CP3 is
+  approved the ship run may, without asking, `git push [-u] origin <the feature's own branch>` and `gh pr create
+  --base <default> --head <that branch> …` — exact shapes, never the default branch, never a force-push. (A denied
+  `gh --version` made ship conclude gh was missing and open no PR.)
+- **Nothing a stage writes lives under `.claude/` any more (COH-45).** The product/profile update queue moves to
+  `specs/_product-updates.md` (the old `.claude/product-updates.md` is still read); `cohorte sync` allows Reads of
+  `.claude/pipeline-metrics.jsonl`, `.claude/journal/**` and the old queue, so learn never stops on them. When the
+  merged feature's worktree is kept, the close-out's last line gives the exact `scripts/remove-feature.sh <id>`.
+- **A stop is not a failure (COH-39 follow-up).** A stage stopped at CP2 (a permission ask, a pause, a restart)
+  that you answer with `continue` runs again on the same model; escalation stays for a genuine agent failure.
+
 ## 1.5.1 — 2026-12-16
 
 - **Ship outlives the terminal that approved it (COH-41).** A ship whose CP3 approval is on file resumes ship
