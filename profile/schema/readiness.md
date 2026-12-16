@@ -12,6 +12,11 @@ of the step: a spec that cannot be built does not get cheaper by being built on 
 - **`NOT-READY` aborts the build with no agent spawned** and sends the human to `/cohorte-spec`.
   A driver reads the same file and must stop rather than retry — it is the one outcome more passes
   cannot fix.
+- **A reservation of substance is checked once (COH-49).** The autopilot opens a CP2 after the first build only for
+  an `ambiguity` gap (a product assumption the spec leaves open) or a `risk` gap (a declared risk nobody settled) —
+  or a spec with `migrations: true` and an empty `## Rollback`, which the engine checks itself at the freeze. The
+  CP2 reason names each one. A `contract` or `repro` gap, or a mechanical step nobody ran (`rollback-check`), never
+  stops it — and a skipped step is not a gap at all.
 - **`RESERVATIONS` never blocks.** Each gap is inlined verbatim into the dispatch of the surface it
   affects, as an assumption the implementer must apply *and* flag in its handoff. A gate that stalled a
   sound build on a missing error case would cost more human round-trips than it saves.

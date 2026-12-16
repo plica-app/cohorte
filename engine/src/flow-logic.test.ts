@@ -99,10 +99,14 @@ describe('autopilot routing', () => {
   const s = DEFAULTS;
   it('builds a frozen spec', () => { expect(nextStep('f', sig(), mem(), s)).toMatchObject({ kind: 'run', stage: 'build', model: 'sonnet', args: 'f' }); });
   it('stops on a NOT-READY spec', () => { expect(nextStep('f', sig({ readiness: 'NOT-READY' }), mem(), s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' }); });
-  it('checks the direction once after a build on a spec with reservations', () => {
+  it('checks the direction once after a build on a spec with a reservation of substance, saying which (COH-49)', () => {
     const m = mem({ stages: [done('build')] });
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review', 'done'), readiness: 'RESERVATIONS' }), m, s)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review', 'done'), readiness: 'RESERVATIONS' }), { ...m, reservationsAck: true }, s)).toMatchObject({ kind: 'run', stage: 'review' });
+    const rs = ['ambiguity: who may cancel a class is not settled (cancel)'];
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review', 'done'), readiness: 'RESERVATIONS', reservations: rs }), m, s))
+      .toMatchObject({ kind: 'checkpoint', cp: 'cp2', reason: 'the spec had a reservation — ambiguity: who may cancel a class is not settled (cancel) — check the direction of the first build before the review' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review', 'done'), readiness: 'RESERVATIONS', reservations: rs }), { ...m, reservationsAck: true }, s)).toMatchObject({ kind: 'run', stage: 'review' });
+    // RESERVATIONS with nothing of substance (a missing error case, a skipped mechanical check): straight to the review
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-review', 'done'), readiness: 'RESERVATIONS', reservations: [] }), m, s)).toMatchObject({ kind: 'run', stage: 'review' });
   });
   it('always reviews after a fix, even with a stale REVISE on disk', () => {
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-fix'), verdict: { verdict: 'REVISE', blocking: 2, high: 0, medium: 0, aborted: null } }), mem({ rounds: 1, stages: [done('build'), done('review'), done('fix')] }), s))

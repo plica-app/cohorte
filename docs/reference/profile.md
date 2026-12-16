@@ -227,14 +227,23 @@ Optional, every key too. Below the threshold, findings go to the report's Deferr
 ```yaml
 migrations:
   dir: apps/api/migrations   # where numbered migrations live (default: migrations/ when it exists)
+  pattern: "NNNN_*.sql"      # 1.5.5: which files are migrations — the run of N is the number, * any text
   naming: sequential         # sequential (0004_x.sql) | timestamp (20261216120000_x.sql: never renumbered)
 ```
 
-Optional. When a sibling ticket merges, cohorte merges the default branch into every open feature (COH-48). If
-both sides added a migration with the same number (`0004_*` on main and on the feature), the feature's **own**
-new migrations are renamed (`git mv`) to the next free numbers, in their order, with the same width, and their
-old names are replaced in the files the feature changed. Main's migrations never move. With `naming: timestamp`
-nothing is renumbered.
+Optional, and stack-independent. When a sibling ticket merges, cohorte merges the default branch into every open
+feature (COH-48). If both sides added a migration with the same number (`0004_*` on main and on the feature), the
+feature's **own** new migrations are renamed (`git mv`) to the next free numbers, in their order, with the same
+width, and their old names are replaced in the files the feature changed. Main's migrations never move. With
+`naming: timestamp` nothing is renumbered; with no `migrations` block and no `migrations/` folder, nothing at all.
+
+`pattern` (1.5.5, COH-50) narrows what counts as a migration (`NNNN_*.sql` leaves `README.md` or a `.ts` helper
+alone; `VN__*.sql` reads Flyway's `V12__x.sql`). Without it, a file name starting with a number followed by `_`,
+`.` or `-` is one. The same check runs **at CP3 approve, before the push**, on a branch that already contains the
+default branch: a clash is renamed, committed with the work, recorded as a `sync` stage, and verify runs again
+before the ship starts on that approval. While several tickets are open, each build and fix brief **reserves** a
+number for its ticket — the next free one past the default branch's highest and the siblings' (kept on each
+feature as `migrationSlot`) — so parallel builds do not both write `0009_*` in the first place.
 
 ## Prose sections
 

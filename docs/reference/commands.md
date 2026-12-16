@@ -141,7 +141,8 @@ rendered immediately per the shared procedure, plus one line in `specs/_decision
 residual ambiguity · design links — and writes `specs/reports/<id>.readiness.json`
 (`READY`/`RESERVATIONS`/`NOT-READY` + `gaps[]`). **`NOT-READY` stops the build with zero agents
 spawned** (go patch the spec); `RESERVATIONS` proceeds, each gap inlined into the affected surface's
-dispatch as a flagged assumption. Costs no extra agent — the lead already holds the spec.
+dispatch as a flagged assumption. Under the autopilot only an `ambiguity` or `risk` gap opens a CP2 after the
+first build, its reason naming the gap; a skipped mechanical step (`rollback-check` not run) is never a gap. Costs no extra agent — the lead already holds the spec.
 §2 authors the contract (postcondition:
 file exists). §3 dispatches all implementers in one message, byte-stable prompts, variable slots
 last. §3.5 does the **roll call**: a surface that returned no handoff is dead, not clean — retried once alone

@@ -5,7 +5,8 @@
 //   clean merge        → the merge commit stays (pushed normally when the PR is open); the preflight stamp is dropped
 //   conflicts          → `git merge --abort`: the tree is as before; the caller starts a targeted fix stage
 //   numbered migrations → two branches that each added e.g. 0004_*.sql: the feature's OWN new migrations are renamed
-//                          (git mv) to the next free numbers, and the references to their old names fixed
+//                          (git mv) to the next free numbers, and the references to their old names fixed — checked
+//                          too when the branch already contains the default branch (COH-50: CP3 before the push)
 //
 // Synchronous and bounded (spawnSync with timeouts, no shell); never throws — the result says what happened.
 
@@ -28,6 +29,8 @@ export interface SyncOpts {
   push?: string | null;
   /** The profile's migrations directory (relative to the worktree), when it numbers them. */
   migrationsDir?: string | null;
+  /** COH-50: the profile's `migrations.pattern` (`NNNN_*.sql`): which files are migrations, where their number is. */
+  migrationsPattern?: string | null;
   /** Fetch origin first (default true). */
   fetch?: boolean;
 }
@@ -65,11 +68,17 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   const base = defaultRef(wt, def, o.fetch !== false);
   res.base = base;
   if (!base) { res.detail = `no ${def} branch to merge from`; return res; }
+  const wasClean = !git(wt, ['status', '--porcelain', '--untracked-files=no']).out.trim();
   if (git(wt, ['merge-base', '--is-ancestor', base, 'HEAD']).code === 0) {
     res.status = 'current'; res.detail = `already contains ${base}`;
+    // COH-50: current, yet a migration of this branch may still share its number with one of the default branch's
+    // (both created from the same "next number"; a conflict fix that kept both) — renamed before anything ships
+    if (o.migrationsDir && renumbered(wt, base, o, wasClean, res)) {
+      dropPreflight(wt);
+      pushTo(wt, o, res);
+    }
     return res;
   }
-  const wasClean = !git(wt, ['status', '--porcelain', '--untracked-files=no']).out.trim();
   // --autostash: the autopilot's work stays uncommitted until ship — it is put aside and back around the merge
   const m = git(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '--autostash', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], 120000);
   if (m.code !== 0) {
@@ -85,21 +94,27 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   }
   res.status = 'merged';
   res.detail = `merged ${base}`;
-  if (o.migrationsDir) {
-    res.renumbered = renumberMigrations(wt, base, o.migrationsDir);
-    if (res.renumbered.length) {
-      res.detail += `; renumbered ${res.renumbered.map((r) => `${r.from} → ${r.to}`).join(', ')}`;
-      // committed work stays committed: the renames join it in one commit (uncommitted work ships with them)
-      if (wasClean) git(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations after merging ${base}`]);
-    }
-  }
+  if (o.migrationsDir) renumbered(wt, base, o, wasClean, res);
   dropPreflight(wt);
-  if (o.push) {
-    const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${o.push}`], 60000);
-    res.pushed = p.code === 0;
-    if (!res.pushed) res.detail += `; the push failed: ${(p.err || '').trim().split('\n').slice(-2).join(' ')}`;
-  }
+  pushTo(wt, o, res);
   return res;
+}
+
+/** The branch's migrations that clash with the default branch's are renamed (committed when the tree was clean). */
+function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, res: SyncResult): boolean {
+  res.renumbered = renumberMigrations(wt, base, o.migrationsDir as string, o.migrationsPattern);
+  if (!res.renumbered.length) return false;
+  res.detail += `; renumbered ${res.renumbered.map((r) => `${r.from} → ${r.to}`).join(', ')}`;
+  // committed work stays committed: the renames join it in one commit (uncommitted work ships with them)
+  if (wasClean) git(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`]);
+  return true;
+}
+
+function pushTo(wt: string, o: SyncOpts, res: SyncResult): void {
+  if (!o.push) return;
+  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${o.push}`], 60000);
+  res.pushed = p.code === 0;
+  if (!res.pushed) res.detail += `; the push failed: ${(p.err || '').trim().split('\n').slice(-2).join(' ')}`;
 }
 
 function branchOf(wt: string): string | null {
@@ -112,18 +127,39 @@ export function dropPreflight(wt: string): void {
   for (const d of ['.claude', '.cohorte']) { try { fs.rmSync(path.join(wt, d, 'preflight.ok'), { force: true }); } catch { /* not there */ } }
 }
 
-const NUM = /^(\d+)([_.-].*)$/;
+const NUM = /^()(\d+)([_.-].*)$/;
 const TS = /^\d{12,}/; // a timestamp (20261216120000_x.sql) never collides: left alone
 
+/** A migration file name, split around its number: `V` + `12` + `__x.sql`, `` + `0004` + `_x.sql`. */
+export interface MigrationName { pre: string; digits: string; rest: string; n: number }
+export type MigrationParser = (name: string) => MigrationName | null;
+
 /**
- * After the merge: the migrations this branch added whose number the default branch also uses (two branches each
- * added 0004_*) are renamed to the next free numbers, in their original order, with the same width; every text file the
- * branch touched has the old names replaced. Returns what was renamed.
+ * COH-50: the profile's `migrations.pattern` — `NNNN_*.sql`, `V*__*.sql`… — as a parser: the run of `N` is the
+ * number (any width: the new one keeps the old one's), `*` any text, the rest literal. Without a pattern: a leading
+ * number followed by `_`, `.` or `-` (never a 12+-digit timestamp).
  */
-export function renumberMigrations(wt: string, base: string, dir: string): { from: string; to: string }[] {
-  const rel = dir.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+export function migrationParser(pattern?: string | null): MigrationParser {
+  const p = typeof pattern === 'string' ? pattern.trim().replace(/\\/g, '/').split('/').pop() || '' : '';
+  const m = /^([^N]*?)N+(.*)$/.exec(p);
+  if (!m) {
+    return (name) => { const x = NUM.exec(name); return x && !TS.test(name) ? { pre: '', digits: x[2], rest: x[3], n: Number(x[2]) } : null; };
+  }
+  const glob = (s: string): string => s.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*?');
+  const re = new RegExp(`^(${glob(m[1])})(\\d+)(${glob(m[2])})$`);
+  return (name) => { const x = re.exec(name); return x ? { pre: x[1], digits: x[2], rest: x[3], n: Number(x[2]) } : null; };
+}
+
+/**
+ * After the merge (or at CP3 on a current branch): the migrations this branch added whose number the default branch
+ * also uses (two branches each added 0004_*) are renamed to the next free numbers, in their original order, with the
+ * same width; every text file the branch touched has the old names replaced. Returns what was renamed.
+ */
+export function renumberMigrations(wt: string, base: string, dir: string, pattern?: string | null): { from: string; to: string }[] {
+  const rel = cleanDir(dir);
   const abs = path.join(wt, rel);
-  if (!rel || rel.split('/').includes('..') || !fs.existsSync(abs)) return [];
+  if (!rel || !fs.existsSync(abs)) return [];
+  const parse = migrationParser(pattern);
   const theirs = new Set(lines(git(wt, ['ls-tree', '--name-only', `${base}:${rel}`]).out));
   const mb = git(wt, ['merge-base', base, 'HEAD']).out.trim();
   // the branch's own new files: committed since the merge base, staged, or untracked
@@ -132,19 +168,19 @@ export function renumberMigrations(wt: string, base: string, dir: string): { fro
   for (const f of lines(git(wt, ['diff', '--name-only', '--diff-filter=A', '--cached', '--no-renames', '--', rel]).out)) mine.add(path.posix.basename(f));
   for (const f of lines(git(wt, ['ls-files', '--others', '--exclude-standard', '--', rel]).out)) mine.add(path.posix.basename(f));
   const theirNums = new Set<number>();
-  for (const n of theirs) { const m = NUM.exec(n); if (m && !TS.test(n) && !mine.has(n)) theirNums.add(Number(m[1])); }
-  const all = fs.readdirSync(abs);
+  for (const n of theirs) { const m = parse(n); if (m && !mine.has(n)) theirNums.add(m.n); }
   let max = 0;
-  for (const n of all) { const m = NUM.exec(n); if (m && !TS.test(n)) max = Math.max(max, Number(m[1])); }
+  for (const n of fs.readdirSync(abs)) { const m = parse(n); if (m) max = Math.max(max, m.n); }
+  for (const n of theirs) { const m = parse(n); if (m) max = Math.max(max, m.n); }
   // a number shared by several files of one migration (0004_x.up.sql + 0004_x.down.sql) moves together
-  const clash = [...mine].filter((n) => { const m = NUM.exec(n); return m && !TS.test(n) && theirNums.has(Number(m[1])); })
-    .sort((a, b) => Number(NUM.exec(a)![1]) - Number(NUM.exec(b)![1]) || a.localeCompare(b));
+  const clash = [...mine].map((n) => ({ name: n, m: parse(n) })).filter((x) => x.m && theirNums.has(x.m.n))
+    .sort((a, b) => a.m!.n - b.m!.n || a.name.localeCompare(b.name));
   const moved = new Map<string, number>(); // old number string → new number
   const out: { from: string; to: string }[] = [];
-  for (const name of clash) {
-    const [, digits, rest] = NUM.exec(name)!;
+  for (const { name, m } of clash) {
+    const { pre, digits, rest } = m!;
     if (!moved.has(digits)) moved.set(digits, ++max);
-    const to = String(moved.get(digits)).padStart(digits.length, '0') + rest;
+    const to = pre + String(moved.get(digits)).padStart(digits.length, '0') + rest;
     const tracked = git(wt, ['ls-files', '--error-unmatch', '--', `${rel}/${name}`]).code === 0;
     if (tracked) { if (git(wt, ['mv', '--', `${rel}/${name}`, `${rel}/${to}`]).code !== 0) continue; }
     else fs.renameSync(path.join(abs, name), path.join(abs, to));
@@ -152,6 +188,35 @@ export function renumberMigrations(wt: string, base: string, dir: string): { fro
   }
   if (out.length) fixReferences(wt, mb, out);
   return out;
+}
+
+function cleanDir(dir: string): string {
+  const rel = dir.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return !rel || rel.split('/').includes('..') || path.isAbsolute(rel) ? '' : rel;
+}
+
+/** The migration numbers used in `dir` at `ref` (a commit), or in the worktree when `ref` is null. */
+export function migrationNumbers(wt: string, ref: string | null, dir: string, pattern?: string | null): number[] {
+  const rel = cleanDir(dir);
+  if (!rel) return [];
+  const parse = migrationParser(pattern);
+  let names: string[] = [];
+  if (ref) names = lines(git(wt, ['ls-tree', '--name-only', `${ref}:${rel}`]).out);
+  else { try { names = fs.readdirSync(path.join(wt, rel)); } catch { names = []; } }
+  return names.map((n) => parse(n)?.n).filter((n): n is number => typeof n === 'number');
+}
+
+/**
+ * COH-50: the migration number a feature should use while sibling tickets are open — its own slot when it is still
+ * free (past the default branch's highest, not a sibling's), else the next number past both the default branch's
+ * highest and every sibling's slot.
+ */
+export function reserveMigration(mainMax: number, siblings: number[], own?: number | null): number {
+  const taken = new Set(siblings);
+  if (typeof own === 'number' && own > mainMax && !taken.has(own)) return own;
+  let n = Math.max(mainMax, ...siblings, 0) + 1;
+  while (taken.has(n)) n++;
+  return n;
 }
 
 /** The old migration names (with and without extension) → the new ones, in the files this branch changed. */

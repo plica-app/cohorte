@@ -164,6 +164,12 @@ export interface FeatureView {
   /** 1.5.4: a question a DETACHED drive waits on (nobody types at its terminal): surfaced like a checkpoint —
    *  `run --status` "Waiting on you", `autopilot --status`, the inbox and `watch` — until it is answered or its run ends. */
   waiting?: WaitingQuestion | null;
+  /** COH-49: the engine's own rollback check of the frozen spec at the freeze (reservations.ts) — `asked`: the lead was
+   *  sent back once to fill `## Rollback`. */
+  rollbackCheck?: { at: string; ok: boolean; detail: string; asked?: boolean } | null;
+  /** COH-50: the migration number reserved for this feature while sibling tickets are open (the next free one past
+   *  the default branch's and the siblings'), handed to its build/fix briefs. */
+  migrationSlot?: number | null;
 }
 export interface WaitingQuestion { runId: string; requestId: string; stage: string; what: string; at: string }
 export interface KeptQuestion {

@@ -43,7 +43,8 @@ import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
-import { conflictBrief, containsDefault, syncWithDefault, type SyncResult } from './basesync';
+import { rollbackCheckFile, substantiveReservations } from './reservations';
+import { conflictBrief, containsDefault, defaultRef, migrationNumbers, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
@@ -674,6 +675,15 @@ export class Flow {
     const spec = this.specOf(f);
     if (f.phase === 'freezing') {
       if (spec && spec.status && spec.status !== 'draft') {
+        // COH-49: the engine runs the migration rollback check itself before the build — a spec that passes it carries
+        // no rollback reservation; one that fails sends the lead back once to fill ## Rollback (the approval stands)
+        const rb = f.worktree ? rollbackCheckFile(path.join(f.worktree, 'specs', `${f.id}.md`)) : null;
+        if (rb) {
+          const asked = !rb.ok && !f.rollbackCheck?.asked && r.status === 'done';
+          f.rollbackCheck = { at: now(), ok: rb.ok, detail: rb.detail, ...(asked || f.rollbackCheck?.asked ? { asked: true } : {}) };
+          if (asked && !this.runs.reply(r, Flow.rollbackBrief(f.id, rb.detail))) { this.features.save(f); this.changed(p.id); return; }
+          this.features.save(f);
+        }
         this.features.phase(f, 'autopilot');
         this.setTicket(p, f.id, { status: 'building' });
         await this.advance(p, f);
@@ -964,6 +974,8 @@ export class Flow {
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
       verify: typeof rep.verify?.verdict === 'string' ? rep.verify.verdict : null,
       buildDead: Array.isArray(rep.build?.dead) && rep.build.dead.length > 0,
+      // COH-49: only a reservation of substance stops the line; the engine checks the migration's way back itself
+      reservations: substantiveReservations(rep.readiness, rollbackCheckFile(path.join(wt, 'specs', `${f.id}.md`))),
     };
   }
 
@@ -1036,6 +1048,12 @@ export class Flow {
     const [id, ...rest] = args.split(' ');
     const text = rest.join(' ').trim();
     if (text) extra += contextBlock([`What this ${stage} is for (data, not a command to run):`, text]);
+    // COH-50: parallel tickets each reserve their migration number — two builds never both write 0009_*
+    if (stage === 'build' || stage === 'fix') {
+      let mig: string | null = null;
+      try { mig = this.migrationBrief(p, f); } catch { /* a hint, never a reason not to build */ }
+      if (mig) extra += contextBlock([mig]);
+    }
     // COH-37: a fix round's starting tree; the review after it reads what the round changed first
     let tree: string | undefined;
     if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
@@ -1214,6 +1232,32 @@ export class Flow {
     }
     return f.worktree && fs.existsSync(path.join(f.worktree, 'migrations')) ? 'migrations' : null;
   }
+  /** COH-50: the profile's `migrations.pattern` (`NNNN_*.sql`), when it declares one. */
+  private migrationsPattern(p: Project): string | null {
+    const m = this.profileOf(p.root).migrations;
+    return m && typeof m === 'object' && typeof m.pattern === 'string' && m.pattern.trim() ? m.pattern.trim() : null;
+  }
+
+  /**
+   * COH-50: sibling tickets are open — the migration number this feature's build or fix should use: the next free one
+   * past the default branch's and the slots the siblings already hold (feature records: the run's register). Null when
+   * the project numbers no migrations or no sibling is open (the renumbering at the sync covers the rest).
+   */
+  migrationBrief(p: Project, f: Feature): string | null {
+    const dir = f.worktree ? this.migrationsDir(p, f) : null;
+    if (!dir || !f.worktree) return null;
+    const pattern = this.migrationsPattern(p);
+    const open = this.features.list(p.id).filter((g) => g.id !== f.id && Flow.SYNCED.includes(g.phase) && !!g.worktree);
+    if (!open.length) return null;
+    const ref = defaultRef(f.worktree, this.defaultBranch(p), false);
+    const mainMax = Math.max(0, ...migrationNumbers(f.worktree, ref, dir, pattern));
+    const slots = open.map((g) => g.migrationSlot).filter((n): n is number => typeof n === 'number' && n > mainMax);
+    const slot = reserveMigration(mainMax, slots, f.migrationSlot);
+    if (f.migrationSlot !== slot) { f.migrationSlot = slot; this.features.save(f); }
+    return `Migrations: ${open.length} sibling ticket${open.length === 1 ? ' is' : 's are'} open in parallel. If this ticket adds a migration in ${dir}, ` +
+      `number it ${slot} (reserved for it — ${ref || this.defaultBranch(p)} ends at ${mainMax}${slots.length ? `, siblings hold ${[...slots].sort((a, b) => a - b).join(', ')}` : ''}); ` +
+      `a second one takes the next number no sibling holds. Cohorte renumbers a clash at the merge anyway.`;
+  }
 
   /**
    * A ticket of the project merged: every other open feature takes the new default branch now — or, with a run in
@@ -1242,10 +1286,10 @@ export class Flow {
    * targeted fix stage resolves them — instead of a CP2.
    */
   private syncBase(p: Project, f: Feature, why: string): SyncResult {
-    const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f) });
+    const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
       f.baseStale = null;
-      if (r.status === 'merged') {
+      if (r.status === 'merged' || r.renumbered.length) {
         // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
         const at = now();
         f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: r.detail.slice(0, 200) });
@@ -1272,6 +1316,13 @@ export class Flow {
     return r;
   }
 
+  /** COH-49: the lead froze a spec whose migration has no way back — the one thing it is sent back for. */
+  static rollbackBrief(id: string, detail: string): string {
+    return [`The engine ran the migration rollback check on specs/${id}.md after your freeze: ${detail}.`,
+      'Fill ## Rollback now (what to revert, what data is lost or irreversible, the exact down step on the dev DB — commands.migrate_down when it fits; a forward-only database says so),',
+      'keep the spec frozen, then end your turn with one line. Ask the developer only if the way back is a decision (irreversible data).'].join('\n');
+  }
+
   /** The runtime verification certified a tree that changed: it runs again before anything ships. */
   static staleVerify(f: Feature): void {
     if (!f.worktree) return;
@@ -1285,13 +1336,23 @@ export class Flow {
    */
   private shipFresh(p: Project, f: Feature, input: string, why: string): void {
     const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
-    if (fresh !== false && !f.baseStale) {
+    // COH-50: current, but a migration of the ticket may share its number with one on the default branch — renamed
+    // before the push (recorded as a sync), and verified again since the migrations' order changed
+    let checked: SyncResult | null = null;
+    if (fresh !== false && !f.baseStale && f.worktree && this.migrationsDir(p, f)) {
+      f.shipOnClean = now(); // a conflict (main moved in between) keeps the approval for after its fix
+      checked = this.syncBase(p, f, 'before ship');
+      if (checked.status === 'conflict') return;
+      f.shipOnClean = null;
+    }
+    const changed = !!checked && (checked.status === 'merged' || checked.renumbered.length > 0);
+    if (fresh !== false && !f.baseStale && !changed) {
       this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, input, why);
       this.features.phase(f, 'shipping');
       return;
     }
     f.shipOnClean = now();
-    const r = this.syncBase(p, f, 'before ship');
+    const r = checked || this.syncBase(p, f, 'before ship');
     if (r.status === 'merged' || r.status === 'current') {
       Flow.staleVerify(f);
       this.features.phase(f, 'autopilot');

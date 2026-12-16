@@ -7,6 +7,25 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.5 — 2026-12-16
+
+- **A skipped check no longer stops a ticket at CP2 (COH-49).** At the freeze the engine runs the migration
+  rollback check itself (`verify-run.sh rollback-check`, same rules) and sends the lead back once to fill
+  `## Rollback` when it fails; a spec that passes carries no rollback reservation. After the first build, the
+  autopilot stops at CP2 only for a reservation of substance — an open product assumption (`ambiguity`), a risk
+  nobody settled (`risk`), a migration with no way back — never for a mechanical step nobody ran, a missing error
+  case or a patch's hypothesis.
+- **The CP2 says which reservation (COH-49).** Its reason — in `run --status`, `autopilot --status` and the CP2
+  question — names each one: `the spec had a reservation — ambiguity: who may cancel a class is not settled
+  (cancel) — check the direction of the first build before the review`.
+- **Parallel tickets no longer ship two migrations with one number (COH-50).** While several tickets are open,
+  each build and fix brief reserves the ticket's own migration number (the next free one past the default
+  branch's and the siblings'). At CP3 approve, a branch that already contains the default branch is checked too: a
+  migration sharing its number with one on main is renamed (`git mv`, references fixed), committed with the work,
+  recorded as a `sync` stage, verified again, then shipped on the same approval. New optional
+  `migrations.pattern` (`NNNN_*.sql`, `VN__*.sql`) says which files are migrations; no `migrations` block and no
+  `migrations/` folder: nothing is touched.
+
 ## 1.5.4 — 2026-12-16
 
 - **Parallel tickets no longer ship from a stale main (COH-48).** When a ticket of the project merges, every other
