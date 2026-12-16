@@ -7,6 +7,23 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.4 — 2026-12-16
+
+- **Parallel tickets no longer ship from a stale main (COH-48).** When a ticket of the project merges, every other
+  open feature (autopilot, CP2, CP3, open PR) gets the new default branch merged in — never a rebase, never a
+  force-push; an open PR gets the merge commit pushed. A feature with a run in flight takes it before its next stage.
+  Conflicts abort the merge and start a targeted fix stage (resolve keeping both sides, regenerate generated files)
+  instead of a CP2. A clean merge drops the preflight stamp; at CP3, verify runs again.
+- **Duplicate migration numbers are renumbered (COH-48).** Two branches that each added `0004_*`: after the merge,
+  the feature's own new migrations move to the next free numbers (`git mv`) and their references are fixed. New
+  optional profile block `migrations: { dir, naming: sequential | timestamp }`.
+- **CP3 never ships a stale branch (COH-48).** Approving a branch behind the default branch merges it first,
+  verifies again, then ships on that same approval.
+- **The gate allows profile package scripts written another way.** `npm --prefix <worktree> run generate` (the
+  build that stopped at CP2 on TEP-9), `npm -C`, `pnpm -C|--dir`, `yarn --cwd` (path inside the project or a
+  worktree), `-w/--workspace <name>` anywhere, `npm run-script`, `npm test` ⇄ `npm run test` — for scripts the
+  profile declares only; never install/ci/publish/exec.
+
 ## 1.5.3 — 2026-12-16
 
 - **A typed decision with `--detach` runs in the background (COH-47).** `cohorte checkpoint <id> correct

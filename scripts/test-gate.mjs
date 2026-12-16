@@ -1167,6 +1167,71 @@ console.log("gate.py — what agents really run is allowed without asking (COH-4
   check("safe (COH-45): a settings ask rule inside `bash -c` ⇒ pass", ra.raw === "", ra.raw);
 }
 
+// ── 1.5.4: profile npm/pnpm/yarn scripts written with a location / workspace option ─────────
+console.log("gate.py — profile package scripts with --prefix/-C/--cwd/-w are allowed (1.5.4)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeProfile(d, {
+    name: "p",
+    commands: { test: "npm test", generate: "npm run generate", build: "npm run build -w web", install: "npm ci" },
+  });
+  const wt = sh(join(realpathSync(mkdtempSync(join(tmpdir(), "gate-pkg-"))), "tepida-page-de-reservation-publique")); tmps.push(join(wt, ".."));
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feature/pkg", wt], { cwd: d, stdio: "ignore" });
+  const other = scratch({ pointer: false }); gitRepo(other, "main");
+  const o = sh(other);
+  const env = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
+  const rows = [
+    // the live TEP-9 command, and its spellings ⇒ allowed
+    [`npm --prefix ${wt} run generate`, "allow!"],
+    [`npm --prefix=${wt} run generate`, "allow!"],
+    [`npm -C ${wt} run-script generate`, "allow!"],
+    [`npm run generate --prefix ${wt}`, "allow!"],
+    ["npm run-script generate", "allow!"],
+    ["npm run test", "allow!"],
+    [`npm --prefix ${wt} test`, "allow!"],
+    ["npm run build --workspace web", "allow!"],
+    ["npm -w web run build", "allow!"],
+    [`npm --prefix ${wt} --workspace=web run-script build`, "allow!"],
+    // writing / other twins ⇒ not allowed
+    [`npm --prefix ${wt} install`, "pass"],
+    [`npm --prefix ${wt} ci`, "pass"],
+    [`npm -C ${wt} publish`, "pass"],
+    [`npm --prefix ${wt} exec rimraf x`, "pass"],
+    [`npm --prefix ${wt} run deploy`, "pass"],
+    [`npm --prefix ${o} run generate`, "pass"],
+    ["npm --prefix ../elsewhere run generate", "pass"],
+    ["npm run build -w api", "pass"],
+    ["npm run build", "pass"],
+    ["npm generate", "pass"],
+    ["npm --prefix $X run generate", "pass"],
+  ];
+  for (const [cmd, want] of rows) {
+    const r = run(bash(cmd, d), { projectDir: d, env });
+    const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+    check(`safe (1.5.4): ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  // pnpm and yarn profiles, their own location options
+  const others = [
+    [{ generate: "pnpm generate", test: "pnpm test" }, [
+      [`pnpm -C ${wt} run generate`, "allow!"], [`pnpm --dir ${wt} generate`, "allow!"], [`pnpm --dir=${wt} test`, "allow!"],
+      [`pnpm -C ${wt} add left-pad`, "pass"], [`pnpm -C ${wt} dlx x`, "pass"], [`pnpm -C ${o} generate`, "pass"],
+      [`npm --prefix ${wt} run generate`, "pass"],
+    ]],
+    [{ generate: "yarn generate", test: "yarn test" }, [
+      [`yarn --cwd ${wt} generate`, "allow!"], [`yarn --cwd ${wt} run test`, "allow!"],
+      [`yarn --cwd ${wt} install`, "pass"], [`yarn --cwd ${wt} add x`, "pass"], [`yarn --cwd ${o} generate`, "pass"],
+    ]],
+  ];
+  for (const [commands, rs] of others) {
+    writeProfile(d, { name: "p", commands });
+    for (const [cmd, want] of rs) {
+      const r = run(bash(cmd, d), { projectDir: d, env });
+      const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+      check(`safe (1.5.4): ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+    }
+  }
+}
+
 // ── --check / CLI contract ───────────────────────────────────────────────────
 console.log("gate.py — --check mode and CLI arguments");
 {

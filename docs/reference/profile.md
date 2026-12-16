@@ -222,6 +222,20 @@ autopilot:
 Optional, every key too. Below the threshold, findings go to the report's Deferred block (listed at CP3). See
 [the company flow](/guide/company-flow).
 
+### Migrations numbering (1.5.4)
+
+```yaml
+migrations:
+  dir: apps/api/migrations   # where numbered migrations live (default: migrations/ when it exists)
+  naming: sequential         # sequential (0004_x.sql) | timestamp (20261216120000_x.sql: never renumbered)
+```
+
+Optional. When a sibling ticket merges, cohorte merges the default branch into every open feature (COH-48). If
+both sides added a migration with the same number (`0004_*` on main and on the feature), the feature's **own**
+new migrations are renamed (`git mv`) to the next free numbers, in their order, with the same width, and their
+old names are replaced in the files the feature changed. Main's migrations never move. With `naming: timestamp`
+nothing is renumbered.
+
 ## Prose sections
 
 - **Conventions** — terse, rule-shaped, per surface (`### Shared`, `### Surface: <key>`).

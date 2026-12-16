@@ -454,6 +454,13 @@ must be one of:
      whose `--write` becomes `--check` (or `--fix` dropped);
    - `bash -c '<script>'` / `sh -c` / `zsh -c` with one literal script: the script is classified
      with the same rules, and allowed only when everything in it is (settings rules included).
+7. **A profile package script written another way** (1.5.4): a profile `npm`/`pnpm`/`yarn` script
+   with a location option — `npm --prefix <path>` / `npm -C <path>`, `pnpm -C <path>` /
+   `pnpm --dir <path>`, `yarn --cwd <path>`, the path inside the project or one of its worktrees —
+   `-w`/`--workspace <name>` in any position (npm), `npm run-script <s>` for `npm run <s>`, and
+   `npm test` for `npm run test`. `npm --prefix <worktree> run generate` is allowed when the
+   profile declares `npm run generate`. Never `install`/`ci`/`add`/`publish`/`exec`/`dlx`, a script
+   the profile does not declare, a workspace it does not name, or a path outside the project.
 
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,

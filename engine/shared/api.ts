@@ -156,6 +156,11 @@ export interface FeatureView {
    *  the flow does nothing automatic on it until a person acts (a checkpoint, or `cohorte take-over`). */
   integrity?: { at: string; reason: string } | null;
   counters?: FeatureCounters;
+  /** COH-48: the default branch moved (a sibling merged) while a run was in flight: merged in before the next stage. */
+  baseStale?: { at: string; after: string } | null;
+  /** COH-48: CP3 was approved, but the branch had to take the default branch first: verify runs again, then the ship
+   *  starts on that approval (the ISO time of it) — unless a checkpoint opens in between. */
+  shipOnClean?: string | null;
 }
 export interface KeptQuestion {
   runId: string; requestId: string; stage: string; at: string; questions: PendingQuestion[];
