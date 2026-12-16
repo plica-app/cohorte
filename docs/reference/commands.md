@@ -86,6 +86,13 @@ granted only where its run runs). Exit codes: `0` nothing waits on you, `2` a ch
 on you, `3` a question was parked (the feature is at CP2), `4` another process drives the feature, `5` a
 person's decision refused here (no terminal, or an agent), `1` an error.
 
+A person-only decision typed at a terminal with `--detach` (CP3 `approve`/`correct`, CP2
+`continue`/`correct`/`defer`, `merge`) is recorded there, and the stage it starts (the ship, the fix, the
+review → verify, the merge) runs in the background drive — never in that terminal, which may close. A question
+a stage asked and nobody answered before its drive stopped or died is kept on the feature:
+`cohorte autopilot <id> --follow` (with no drive running) asks it, and the answer — or a CP2 `--note`, handed over with it — reaches
+the stage when it resumes (COH-47).
+
 ## `/cohorte-setup`
 
 One-time per project, interactive, driven by step files (`templates/steps/setup/01…05`):

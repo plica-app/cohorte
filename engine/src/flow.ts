@@ -254,6 +254,7 @@ export class Flow {
     const f = this.mustFeature(p.id, id);
     this.noteHuman(p, f, 'take-over');
     f.driver = null; f.integrity = null; f.pending = null;
+    if (!this.mine(p.id, id)) this.keepQuestions(f);
     const approval = f.phase === 'shipping' && !this.mine(p.id, id) ? this.shipApproval(f) : null;
     if (approval) this.shipLater(f, approval);
     else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
@@ -291,7 +292,7 @@ export class Flow {
       if (before.decisions.has(d.id) || d.by !== 'human') continue;
       if (!this.human.has(f.projectId, f.id, 'answer', { ref: d.id })) why.push(`"${d.question}" is recorded as your answer, but you did not give it`);
     }
-    if (f.pending && !this.human.has(f.projectId, f.id, f.pending.stage === 'ship' ? 'cp3-approve' : 'merge', { since: f.pending.at }))
+    if (f.pending && !this.human.has(f.projectId, f.id, Flow.pendingKind(f.pending), { since: f.pending.at }))
       why.push(`a pending ${f.pending.stage} with no decision of yours on file`);
     if (!why.length) return;
     f.integrity = { at: now(), reason: `changed outside cohorte: ${why.join('; ')}` };
@@ -314,19 +315,71 @@ export class Flow {
       const f = this.mustFeature(p.id, id);
       if (!f.pending) return f;
       this.intact(f);
-      const kind: HumanKind = f.pending.stage === 'ship' ? 'cp3-approve' : 'merge';
+      const kind = Flow.pendingKind(f.pending);
       if (!this.human.has(p.id, f.id, kind, { since: f.pending.at })) {
         f.integrity = { at: now(), reason: `changed outside cohorte: a pending ${f.pending.stage} with no decision of yours on file` };
         this.features.save(f);
         this.intact(f);
       }
-      const stage = f.pending.stage;
+      const { stage, input, why } = f.pending;
       f.pending = null;
-      if (stage === 'ship') { this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3'); this.features.phase(f, 'shipping'); }
-      else { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
+      const models = this.settings.get(p.id).models;
+      if (stage === 'ship') { this.startStage(p, f, 'ship', models.ship, input || f.id, why || 'approved at CP3'); this.features.phase(f, 'shipping'); }
+      else if (stage === 'merge') { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
+      // COH-47: what a typed CP2/CP3 decision started, run by the detached drive (never the terminal that typed it)
+      else if (stage === 'fix' || stage === 'review') { this.features.phase(f, 'autopilot'); this.startStage(p, f, stage, models[stage], input || f.id, why || ''); }
+      else { this.features.phase(f, 'autopilot'); this.features.save(f); void this.track(this.advance(p, f), f); }
       this.changed(p.id);
       return f;
     } finally { this.release(p.id, id); }
+  }
+
+  /** The person's decision a `pending` step rests on (checked on file before the background drive starts it). */
+  static pendingKind(pd: NonNullable<Feature['pending']>): HumanKind {
+    return (pd.decision as HumanKind | undefined) || (pd.stage === 'ship' ? 'cp3-approve' : 'merge');
+  }
+
+  /**
+   * COH-47: the questions the feature's running stages asked and never got answered — kept on the feature before those
+   * stages are stopped (a park, a restart, a take-over), with any answer another process already left for them.
+   */
+  private keepQuestions(f: Feature): void {
+    const kept = [...(f.questions || [])];
+    for (const s of f.stages) {
+      if (s.status !== 'running' || !s.runId) continue;
+      const ref = { projectId: f.projectId, id: s.runId };
+      const r = this.runs.get(s.runId);
+      const live = r ? [...r.pending.values()].filter((x) => x.kind === 'question' && !x.deciding && Array.isArray(x.questions)) : [];
+      const stored = this.runs.store?.questionsOf(ref) || [];
+      const given = this.runs.store?.takeAnswers(ref) || [];
+      for (const x of [...live, ...stored]) {
+        if (kept.some((k) => k.runId === s.runId && k.requestId === x.requestId)) continue;
+        const a = given.find((g) => g.requestId === x.requestId && g.behavior === 'allow');
+        const answers = a ? Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])) : null;
+        kept.push({ runId: s.runId, requestId: x.requestId, stage: s.stage, at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers, answeredAt: answers ? now() : null });
+      }
+    }
+    if (kept.length) f.questions = kept;
+  }
+
+  /** COH-47: a person answers a question kept on the feature (its run is gone): applied when the next stage starts. */
+  answerKept(projectId: string, id: string, requestId: string, answers: Record<string, string>, how = 'typed at a terminal'): Feature {
+    const p = this.project(projectId);
+    const f = this.mustFeature(p.id, id);
+    const k = (f.questions || []).find((x) => x.requestId === requestId && !x.answers);
+    if (!k) throw new FlowError('no such unanswered question on this feature', 404);
+    k.answers = answers; k.answeredAt = now();
+    for (const q of k.questions) {
+      const a = answers[q.question];
+      if (!a) continue;
+      const did = FeatureStore.newId();
+      this.noteHuman(p, f, 'answer', did);
+      this.features.addDecision(f, { id: did, runId: k.runId, stage: k.stage, question: q.question, header: q.header, options: q.options.map((o) => o.label),
+        chosen: a, by: 'human', agreement: null, category: null, source: null, rationale: `${how} — its run had stopped; applied when the stage resumes` });
+    }
+    this.features.save(f);
+    this.changed(p.id);
+    return f;
   }
 
   /** Resolves once this process has nothing of the feature in flight (runs ended, their hooks done). */
@@ -340,6 +393,7 @@ export class Flow {
   async park(projectId: string, id: string, reason: string, o: { answerAt?: 'terminal' } = {}): Promise<Feature> {
     const p = this.project(projectId);
     const f = this.mustFeature(p.id, id);
+    this.keepQuestions(f);
     const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
     if (approval) {
       // COH-41: an approved ship is never sent back through CP2/CP3 — it stays approved, pending, for the next drive
@@ -713,7 +767,8 @@ export class Flow {
   // -------------------------------------------------------------------------------------------------------------
   // Checkpoints
 
-  /** `defer`: CP3 approve from a terminal that detaches — recorded and left `pending` for the background drive (resume). */
+  /** `defer`: a typed decision (CP3 approve/correct, CP2 continue/correct/defer) from a terminal that detaches — recorded,
+   *  and the stage it starts left `pending` for the background drive (resume). COH-47. */
   checkpoint(projectId: string, id: string, body: { action?: unknown; text?: unknown; relayed?: unknown; defer?: unknown }): Feature {
     const p = this.project(projectId);
     this.mustFeature(p.id, id);
@@ -747,6 +802,13 @@ export class Flow {
         options: [], chosen: String(action), by: 'remote', agreement: null, category: null, source: null, rationale: `relayed from a Claude Code session — the developer said: "${text}"` });
     }
     const cp = f.checkpoint?.kind;
+    // COH-47: typed in a terminal that detaches — the stage it starts is left `pending` for the background drive
+    const later = body.defer === true;
+    const pend = (stage: NonNullable<Feature['pending']>['stage'], decision: HumanKind, input = '', why = '') => { f.pending = { stage, at: now(), by: this.by, decision, input, why }; this.features.save(f); };
+    // COH-47: a note given at the checkpoint answers what a stopped stage asked and nobody answered
+    if (text && cp === 'cp2' && typeof action === 'string' && ['continue', 'correct', 'defer'].includes(action)) {
+      for (const k of f.questions || []) if (!k.answers) k.note = text; // it may answer it: the next stage reads it with the question
+    }
     if (action === 'abandon') {
       const run = f.currentRunId ? this.runs.get(f.currentRunId) : null;
       if (run) this.runs.stop(run);
@@ -793,8 +855,9 @@ export class Flow {
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.reservationsAck = true; f.failures = {};
         this.features.phase(f, 'autopilot');
-        this.startStage(p, f, 'review', this.settings.get(p.id).models.review,
-          `${f.id} DEFER-REST: the developer deferred every remaining non-security finding at CP2 (the review was not converging) — do not review again: follow /cohorte-review §Autopilot rounds (DEFER-REST)`, 'the developer deferred the rest at CP2');
+        const input = `${f.id} DEFER-REST: the developer deferred every remaining non-security finding at CP2 (the review was not converging) — do not review again: follow /cohorte-review §Autopilot rounds (DEFER-REST)`;
+        if (later) pend('review', 'cp2-defer', input, 'the developer deferred the rest at CP2');
+        else this.startStage(p, f, 'review', this.settings.get(p.id).models.review, input, 'the developer deferred the rest at CP2');
       } else if (action === 'continue' && Flow.closingInterrupted(f)) {
         // COH-45: merged already (or its learn/reconcile was cut short): continue finishes the close-out — never the
         // build path again, which would send a merged feature back to CP3
@@ -818,18 +881,21 @@ export class Flow {
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         if (approval) {
-          this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3 — resumed');
+          if (later) pend('ship', 'cp2-continue', f.id, 'approved at CP3 — resumed');
+          else this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3 — resumed');
           this.features.phase(f, 'shipping');
         } else {
           this.features.phase(f, 'autopilot');
-          void this.track(this.advance(p, f), f);
+          if (later) pend('advance', 'cp2-continue');
+          else void this.track(this.advance(p, f), f);
         }
       } else if (action === 'correct') {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.reservationsAck = true; f.failures = {};
         this.features.phase(f, 'autopilot');
-        this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP2');
+        if (later) pend('fix', 'cp2-correct', `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP2');
+        else this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP2');
       } else if (action === 'reframe') {
         if (!text) throw new FlowError('say what the lead should change');
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
@@ -848,7 +914,7 @@ export class Flow {
           this.prefs.add(p.id, { feature: f.id, question: d.question, header: d.header, answer: d.chosen, kind: 'confirmed' });
         }
         this.features.save(f);
-        if (body.defer === true) { f.pending = { stage: 'ship', at: now(), by: this.by }; this.features.phase(f, 'shipping'); }
+        if (later) { f.pending = { stage: 'ship', at: now(), by: this.by }; this.features.phase(f, 'shipping'); }
         else {
           this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3');
           this.features.phase(f, 'shipping');
@@ -858,7 +924,8 @@ export class Flow {
         f.corrections.push({ at: now(), checkpoint: 'cp3', text });
         this.features.phase(f, 'autopilot');
         f.rounds = 0; // a human correction starts a fresh loop budget
-        this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP3');
+        if (later) pend('fix', 'cp3-correct', `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP3');
+        else this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP3');
       } else throw new FlowError('CP3 takes approve, correct or abandon');
     }
     const status = ['framing', 'cp1', 'freezing'].includes(f.phase) ? 'framing' : ['cp3', 'shipping'].includes(f.phase) ? 'checkpoint' : 'building';
@@ -962,6 +1029,17 @@ export class Flow {
       const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
       const round = lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+    }
+    // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
+    const kept = stage !== 'learn' ? f.questions || [] : [];
+    if (kept.length) {
+      const lines = ['Questions an earlier run of this feature asked before it was stopped. The developer\'s answers given since apply now — do not ask them again:'];
+      for (const k of kept) for (const q of k.questions) {
+        const a = k.answers?.[q.question];
+        lines.push(`- (${k.stage}) ${q.question} → ${a ? `answer: ${a}` : `not answered${k.note ? ` (the developer's note since, which may answer it: "${k.note}")` : ''} — ask it again (AskUserQuestion) if it still matters`}`);
+      }
+      extra += contextBlock(lines);
+      f.questions = [];
     }
     const prompt = expandCommand(this.globalDir, cmd, id) + extra;
     // CP3 approved IS the developer's yes to commit and push this branch: the ship run may, without asking again.
@@ -1296,6 +1374,7 @@ export class Flow {
         const r = f.currentRunId ? this.runs.get(f.currentRunId) : null;
         if (r && r.status === 'running') { this.leases.release(p.id, f.id); continue; }
         const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
+        this.keepQuestions(f); // COH-47: what its stage asked survives the restart
         if (approval) { this.shipLater(f, approval); this.leases.release(p.id, f.id); continue; } // COH-41: approved already — ship resumes, no CP2, no new CP3
         for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
         f.currentRunId = null;

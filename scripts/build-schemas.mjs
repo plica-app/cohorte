@@ -57,6 +57,7 @@ const DEFS = {
     pr: nullable(obj({ number: int, url: str, state: str }, ["number", "url"])),
     error: strOrNull, warning: strOrNull, createdAt: str, updatedAt: str, costUsd: num,
     driver: nullable(obj({ pid: int, by: { enum: ["ui", "cli"] }, at: str }, ["pid", "by"])),
+    questions: arr(obj({ runId: str, requestId: str, stage: str, at: str, questions: arr({ type: "object" }), answers: { type: ["object", "null"] } }, ["requestId", "stage", "questions"])),
   }, ["id", "projectId", "ticketId", "title", "phase", "checkpoint", "stages", "decisions", "createdAt", "updatedAt"]),
   rest: obj({ code: { type: "integer", minimum: 0, maximum: 5 }, waiting: str, reason: str, answerAt: { enum: ["terminal"] } }, ["code", "waiting"]),
   tracker: obj({ kind: { enum: ["obsidian", "local"] }, dir: str, board: strOrNull, reason: str }, ["kind", "dir"]),

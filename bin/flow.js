@@ -688,9 +688,15 @@ async function run(argv, globalDir) {
   }
   if (o.detach && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
-    if (confirmed && verb === 'checkpoint' && pos[0] === 'approve') {
-      // CP3: shipping is the person's — applied here (recorded, `pending`), the ship stage left to the background
-      flow.checkpoint(p.id, id, { action: 'approve', text: o.note, defer: true });
+    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
+    // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
+    // terminal (which may close: the stage would die with it, and a question it asks would be lost)
+    const cpNow = verb === 'checkpoint' ? flow.features.get(p.id, id)?.checkpoint?.kind : null;
+    const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
+      || (cpNow === 'cp2' && ['continue', 'correct', 'defer'].includes(pos[0])));
+    if (deferrable) {
+      flow.checkpoint(p.id, id, { action: pos[0], text: o.note, defer: true });
+      out.line(`${cpNow.toUpperCase()} · ${pos[0]} — recorded; what it starts runs in the background`);
       return finish(await detach({ args: ['autopilot', id], id, p, eng, out, drives, history }));
     }
     if (confirmed && verb === 'merge') {
@@ -833,6 +839,18 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
   if (!info || !history.alive(info.pid, info.start)) {
     flush();
     out.line(info ? '(the detached drive has ended)' : `no detached drive of ${id} — start one with: cohorte autopilot ${id} --detach`);
+    // COH-47: what a stage asked before its drive stopped or died is kept on the feature — answered here, applied
+    // when the stage resumes (never dropped)
+    const kept = ((eng.flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers);
+    for (const k of kept) {
+      if (!ask.interactive) { out.line(`? kept from a stopped ${k.stage}: ${k.questions.map((q) => q.question).join(' / ')} — answer it at a terminal: cohorte autopilot ${id} --follow`); continue; }
+      const a = await ask.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions },
+        until(() => !((eng.flow.features.get(p.id, id) || {}).questions || []).some((y) => y.requestId === k.requestId && !y.answers)));
+      if (!a || a.cancelled || a.behavior !== 'allow') break;
+      const flat = Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)]));
+      eng.flow.answerKept(p.id, id, k.requestId, flat);
+      out.line('  recorded — applied when the stage resumes');
+    }
   }
   const told = new Set();
   while (info && history.alive(info.pid, info.start)) {

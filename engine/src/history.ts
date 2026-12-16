@@ -120,6 +120,17 @@ export class RunStore {
     return out;
   }
 
+  /** COH-47: the QUESTIONS a run's file still holds unanswered — live or not (a dead driver's are what a restart keeps). */
+  questionsOf(run: Pick<Run, 'projectId' | 'id'>): Pending[] {
+    const f = this.fileOf(run);
+    if (!f) return [];
+    try {
+      const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (v.status !== 'running' || !Array.isArray(v.pending)) return [];
+      return v.pending.filter((x: Pending) => x && x.kind === 'question' && typeof x.requestId === 'string' && Array.isArray(x.questions) && !x.deciding).map((x: Pending) => ({ ...x, input: {} }));
+    } catch { return []; }
+  }
+
   /** The run ids stored for a project. */
   ids(projectId: string): string[] {
     if (!SAFE.test(projectId)) return [];

@@ -484,6 +484,21 @@ try {
     check("…and watch reports the feature lost, no live driver", hello?.features.some((f) => f.id === K && f.lost === true && !f.driver), JSON.stringify(hello?.features?.find((f) => f.id === K)));
     const re = cli(["autopilot", K, "--json"]);
     check("cohorte autopilot recovers it to CP2", [2, 3].includes(re.code) && re.json?.feature?.phase === "cp2", `${re.code} ${JSON.stringify(re.json?.rest)}`);
+    // COH-47: the question the killed drive's build asked survives the restart — answered later, applied on resume
+    const kq = re.json?.feature?.questions || [];
+    check("…the build's unanswered question is kept on the feature", kq.length === 1 && kq[0].stage === "build" && /validation library/.test(kq[0].questions[0].question) && !kq[0].answers, JSON.stringify(kq));
+    const fq = term(["autopilot", K, "--follow"], "2\n");
+    const kept = (await call(`${P}/features/${K}`)).json.questions || [];
+    check("autopilot --follow with no drive asks the kept question and records the answer", /Which validation library\?/.test(fq.out) && kept[0]?.answers?.["Which validation library?"] === "yup", `${fq.out.slice(-400)} ${JSON.stringify(kept)}`);
+    const t1 = Date.now();
+    const cd = term(["checkpoint", K, "continue", "--detach", "--json"]);
+    check("CP2 continue --detach typed at a terminal returns at once — the stage runs in a background drive", cd.code === 0 && cd.json?.detached?.pid && !/in the foreground/.test(cd.out) && Date.now() - t1 < 30000, `${cd.code} ${cd.out.slice(-500)}`);
+    const wtK = (await call(`${P}/features/${K}`)).json.worktree;
+    const applied = await until("the resumed build gets the kept answer in its prompt", async () => { try { return readFileSync(join(wtK, "specs", "reports", ".kept-answer"), "utf8"); } catch { return null; } }, 30000);
+    check("…and applies it (never asked again, never dropped)", applied === "yup", String(applied));
+    const fK = (await call(`${P}/features/${K}`)).json;
+    check("…the build ran in the detached drive, not in the terminal", fK.stages.filter((x) => x.stage === "build").at(-1)?.status !== "stopped" && fK.decisions.some((x) => x.by === "human" && x.chosen === "yup") && !(fK.questions || []).length, JSON.stringify({ s: fK.stages.map((x) => x.stage + ":" + x.status), q: fK.questions }));
+    try { process.kill(cd.json?.detached?.pid, "SIGKILL"); } catch { /* ended */ }
     await post(`${P}/settings`, { autonomy: "balanced" });
   }
 
