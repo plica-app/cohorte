@@ -77,7 +77,7 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
       flow.syncSiblings(project, a);
       expect(git(wtB, 'merge-base', '--is-ancestor', main, 'HEAD')).toBe('');
       expect(git(wtB, 'rev-list', '--parents', '-1', 'HEAD').split(' ')).toEqual([git(wtB, 'rev-parse', 'HEAD'), bHead, main]);
-      expect(fs.readFileSync(path.join(wtB, 'wip.txt'), 'utf8')).toBe('uncommitted work\n');
+      expect(fs.readFileSync(path.join(wtB, 'wip.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('uncommitted work\n'); // core.autocrlf on Windows
       expect(fs.existsSync(path.join(wtB, '.claude', 'preflight.ok'))).toBe(false);
       const g = flow.features.get(project.id, 'b')!;
       expect(g.phase).toBe('cp2');
