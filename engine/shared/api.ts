@@ -121,7 +121,7 @@ export interface FeatureCounters { permissions: { asked: number; granted: number
 /** `cohorte run --status`: how autonomous a ticket's run was (COH-38). */
 export interface AutonomyReport {
   decisions: { total: number; cp0: number; cp1: number; cp2: number; cp3: number; merge: number; questions: number; leadReplies: number };
-  permissions: { asked: number; granted: number; denied: number };
+  permissions: { asked: number; granted: number; denied: number; /** 1.5.4: denied by the gate in a detached drive */ deniedInBackground?: number };
   rounds: { build: number; buildFailed: number; escalations: number; fix: number; review: number; blocks: number };
   cost: { totalUsd: number; byStage: Record<string, number>; topModel: string | null };
   duration: { totalMs: number; waitingOnHumanMs: number };
@@ -156,7 +156,16 @@ export interface FeatureView {
    *  the flow does nothing automatic on it until a person acts (a checkpoint, or `cohorte take-over`). */
   integrity?: { at: string; reason: string } | null;
   counters?: FeatureCounters;
+  /** COH-48: the default branch moved (a sibling merged) while a run was in flight: merged in before the next stage. */
+  baseStale?: { at: string; after: string } | null;
+  /** COH-48: CP3 was approved, but the branch had to take the default branch first: verify runs again, then the ship
+   *  starts on that approval (the ISO time of it) — unless a checkpoint opens in between. */
+  shipOnClean?: string | null;
+  /** 1.5.4: a question a DETACHED drive waits on (nobody types at its terminal): surfaced like a checkpoint —
+   *  `run --status` "Waiting on you", `autopilot --status`, the inbox and `watch` — until it is answered or its run ends. */
+  waiting?: WaitingQuestion | null;
 }
+export interface WaitingQuestion { runId: string; requestId: string; stage: string; what: string; at: string }
 export interface KeptQuestion {
   runId: string; requestId: string; stage: string; at: string; questions: PendingQuestion[];
   /** Question text → the answer, once a person gave it. */

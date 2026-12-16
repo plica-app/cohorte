@@ -212,6 +212,7 @@ function restOf(f, flow) {
   const lost = flow && flow.lostDriver(f);
   if (lost) return { code: EXIT.waiting, waiting: 'lost', reason: `the process driving it (pid ${lost.pid}) died — cohorte autopilot ${f.id} resumes it` };
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
+  if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
   if (f.phase === 'framing') return { code: EXIT.waiting, waiting: 'lead', reason: f.error || 'the lead waits for your reply' };
@@ -277,11 +278,14 @@ async function drive(ctx, id, { mode }) {
       await flow.park(p.id, id, reason, { answerAt: 'terminal' });
       return { code: EXIT.parked, waiting: 'question', reason, answerAt: 'terminal' };
     }
+    // 1.5.4: the question it said it waits on was answered (or its run ended): no longer waiting on anyone
+    if (f.waiting && !asked.some(([, x]) => x.requestId === f.waiting.requestId)) flow.noteWaiting(p.id, id, null);
     if (asked.length && ctx.driven) {
       // detached: nobody types here — the question waits on disk for `--follow`
       for (const [r, x] of asked) {
         if (announced.has(x.requestId)) continue;
         announced.add(x.requestId);
+        flow.noteWaiting(p.id, id, { runId: r.id, requestId: x.requestId, stage: r.meta.stage || r.meta.role, what: whatOf(x), at: new Date(x.at || Date.now()).toISOString() });
         out.line(`? waiting for an answer (${r.meta.stage || r.meta.role}): ${whatOf(x)} — answer it with: cohorte autopilot ${id} --follow`);
       }
     } else if (asked.length) {
@@ -346,7 +350,7 @@ function asker(reader, out, interactive, flow, p) {
   return {
     interactive,
     /** A parked question or permission ask, asked here. {cancelled} when `cancel` resolves first (answered elsewhere). */
-    async pending(r, x, cancel) {
+    async pending(r, x, cancel, memo = null) {
       if (x.kind === 'permission') {
         prompt(`\n? ${r.meta.stage || r.meta.role} asks to run ${x.tool}: ${x.summary || ''}${x.reason ? `\n  (${x.reason})` : ''}\n  allow? [y/N] `);
         const l = await reader.next(cancel);
@@ -354,9 +358,17 @@ function asker(reader, out, interactive, flow, p) {
         if (typeof l === 'object') return l;
         return { behavior: /^y(es)?$/i.test(l.trim()) ? 'allow' : 'deny', answers: {} };
       }
-      const answers = {};
-      for (const q of x.questions || []) {
-        prompt(`\n? [${r.meta.stage || r.meta.role}] ${q.header ? `${q.header} · ` : ''}${q.question}\n`
+      // 1.5.4: several questions in one batch — numbered, each answer acknowledged, and (with a memo: --follow) kept
+      // across re-runs, so only the unanswered ones are asked again
+      const qs = x.questions || [];
+      const n = qs.length;
+      const answers = { ...((memo && memo.get()) || {}) };
+      const stage = r.meta.stage || r.meta.role;
+      if (n > 1) prompt(`\n${n} questions from ${stage}${Object.keys(answers).length ? ` — ${qs.filter((q) => q.question in answers).length} already answered` : ''}\n`);
+      for (const [i, q] of qs.entries()) {
+        if (q.question in answers) continue;
+        const k = n > 1 ? ` ${i + 1}/${n}` : '';
+        prompt(`\n?${k} [${stage}] ${q.header ? `${q.header} · ` : ''}${q.question}\n`
           + q.options.map((o, i) => `  ${i + 1}) ${o.label}${o.description ? ` — ${o.description}` : ''}`).join('\n')
           + (x.advice ? `\n  the decider would pick: ${x.advice.choice || '(nothing)'} — handed to you: ${x.advice.escalated}` : '')
           + `\n  answer [1-${q.options.length}${q.multiSelect ? ', comma-separated' : ''}, or your own words]: `);
@@ -366,6 +378,8 @@ function asker(reader, out, interactive, flow, p) {
         const picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
           .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
         answers[q.question] = q.multiSelect ? picks : (picks[0] || '');
+        if (memo) memo.set(answers);
+        if (n > 1) prompt(`  recorded ${i + 1}/${n}${i + 1 < n ? '' : ' — sent'}\n`);
       }
       return { behavior: 'allow', answers };
     },
@@ -505,6 +519,8 @@ async function run(argv, globalDir) {
     : registry.add(globalDir, root).project;
   const ask = asker(reader, out, interactive, flow, p);
   const ctx = { eng, p, out, ask, driven, remoteAnswerable: runsLib.remoteAnswerable };
+  // 1.5.4: a detached drive — nobody answers a permission: the gate denies (with a reason the agent follows) instead of asking
+  if (driven) eng.runs.detached = { denyDir: path.join(eng.dataDir, 'denied') };
   // COH-41: an approved ship whose question nobody can answer here goes on in the background (its question: --follow)
   ctx.handOff = driven ? null : (id) => detach({ args: ['autopilot', id], id, p, eng, out: { ...out, result: () => {} }, drives: path.join(eng.dataDir, 'drives', p.id), history });
   const drives = path.join(eng.dataDir, 'drives', p.id);
@@ -814,14 +830,19 @@ function status({ id, p, eng, out, drives, history }) {
   const info = readJson(path.join(drives, `${id}.json`));
   const live = info && history.alive(info.pid, info.start);
   const qs = parked(eng, p, id).map(([r, x]) => ({ run: r.id, stage: r.meta.stage || r.meta.role, requestId: x.requestId, kind: x.kind, what: whatOf(x), questions: x.questions || null }));
+  // 1.5.4: the question a detached drive recorded it waits on, when its run's file does not show it
+  if (f && f.waiting && !qs.some((q) => q.requestId === f.waiting.requestId)) qs.push({ run: f.waiting.runId, stage: f.waiting.stage, requestId: f.waiting.requestId, kind: 'question', what: f.waiting.what, questions: null });
   const tail = info ? (() => { try { return fs.readFileSync(info.log, 'utf8').trim().split('\n').slice(-15); } catch { return []; } })() : [];
   const lines = [ticketText(t, f)];
   if (qs.length) lines.push('', 'Waiting for an answer:', ...qs.map((q) => `  ? (${q.stage}) ${q.what}`), `  answer: cohorte autopilot ${id} --follow`);
+  // 1.5.4: what the gate denied in the background — what the profile or the gate could learn
+  const denied = eng.flow.deniedInBackground(p.id, id);
+  if (denied.length) lines.push('', `Denied in the background (${denied.length}) — declare them in the profile, or the gate, if they are safe:`, ...denied.slice(-10).map((d) => `  ✗ ${String(d.command).replace(/\s+/g, ' ').slice(0, 160)}`));
   if (info) lines.push('', `Detached drive: ${live ? `running (pid ${info.pid})` : 'ended'} — ${info.log}`, ...tail.map((l) => `  | ${l}`));
   // a pause or cancel filed but not applied yet (the driver applies it): what a host shows as "pausing…"
   const control = eng.flow.controlRequest(p.id, id);
   if (control) lines.push('', `${control.action === 'pause' ? 'Pause' : 'Cancel'} requested ${control.at} — the driver applies it ${control.action === 'pause' ? 'when the stage in flight ends' : 'within a second'}`);
-  out.result('autopilot-status', { ticket: t, feature: f, waiting: qs, drive: info ? { ...info, running: !!live, tail } : null, rest: restOf(f, eng.flow), control }, lines.join('\n'));
+  out.result('autopilot-status', { ticket: t, feature: f, waiting: qs, denied, drive: info ? { ...info, running: !!live, tail } : null, rest: restOf(f, eng.flow), control }, lines.join('\n'));
   return EXIT.ok;
 }
 
@@ -859,7 +880,14 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
     if (qs.length) {
       const [r, x] = qs[0];
       if (ask.interactive) {
-        const a = await ask.pending(r, x, until(() => !parked(eng, p, id).some(([, y]) => y.requestId === x.requestId)));
+        // 1.5.4: the answers given so far to this batch, kept on disk until the last one is sent
+        const memoFile = path.join(drives, `${id}.answers.json`);
+        const memo = {
+          get: () => { const m = readJson(memoFile); return m && m.requestId === x.requestId ? m.answers : null; },
+          set: (answers) => { try { fs.writeFileSync(memoFile, JSON.stringify({ requestId: x.requestId, answers })); } catch { /* best effort */ } },
+        };
+        const a = await ask.pending(r, x, until(() => !parked(eng, p, id).some(([, y]) => y.requestId === x.requestId)), memo);
+        if (a && !a.cancelled && a !== null) { try { fs.rmSync(memoFile, { force: true }); } catch { /* gone */ } }
         if (a && a.cancelled) out.line('  (answered elsewhere)');
         else if (a === null) break;
         else eng.runs.respond(r, x.requestId, a.behavior, a.answers); // another process's run: through the store, recorded as remote
@@ -978,4 +1006,4 @@ async function main(argv, globalDir) {
   }
 }
 
-module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions }; // restOf, parked, whatOf: for the in-process run tests
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker }; // restOf, parked, whatOf: for the in-process run tests

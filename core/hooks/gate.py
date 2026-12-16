@@ -4829,6 +4829,13 @@ DUP_RE = re.compile(r"^(\d+|-)$")
 TMPDIR_RAW_RE = re.compile(r"""^["']?\$\{?TMPDIR\}?/[^$`'"\\]*["']?$""")
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
                 "generate"}
+PKG_MANAGERS = {"npm", "pnpm", "yarn"}
+PKG_LOCATION = {"npm": {"--prefix", "-C"}, "pnpm": {"-C", "--dir"}, "yarn": {"--cwd"}}
+PKG_RUN = {"run", "run-script", "rum", "urn"}
+PKG_SHORT = {"test", "t", "tst"}         # `npm test` ≡ `npm run test`
+PKG_NEVER = {"install", "i", "in", "add", "ci", "clean-install", "publish", "exec", "x", "dlx",
+             "create", "init", "update", "up", "upgrade", "uninstall", "remove", "rm", "link",
+             "unlink", "pack", "version", "set-script", "pkg", "config", "set"}
 SURFACE_KEYS = {"test_cmd", "test_quiet_cmd", "lint_cmd", "lint_quiet_cmd", "typecheck_cmd",
                 "build_cmd", "format_cmd", "generate_cmd"}
 
@@ -4851,7 +4858,9 @@ class SafeCommands(object):
         self.ctx = ctx
         self.tmps = tmp_roots()
         self.profile = []
+        self.pkg_profile = []      # canonical forms of the profile's npm/pnpm/yarn scripts
         self.tools = set()
+        self.writers = set()       # 1.5.4: tools a profile format command runs in writing form (prettier --write, eslint --fix)
         self.scripts = []          # literal `sh -c` scripts met, for the settings rules
         self._inside = {}
         for r in ctx.roots:
@@ -4862,10 +4871,14 @@ class SafeCommands(object):
             for k, v in (cmds.items() if isinstance(cmds, dict) else ()):
                 if k in PROFILE_KEYS:
                     self._add(v)
+                if k == "format":
+                    self._writer(v)
             for s in prof.get("surfaces") if isinstance(prof.get("surfaces"), list) else []:
                 for k, v in (s.items() if isinstance(s, dict) else ()):
                     if k in SURFACE_KEYS:
                         self._add(v)
+                    if k == "format_cmd":
+                        self._writer(v)
         pats = []
         for k in ("deny", "ask", "ask_on_default_branch"):
             for p in ctx.cfg.get(k) or []:
@@ -4874,11 +4887,20 @@ class SafeCommands(object):
                     pats.append([w.lower() for w in words])
         self.gate_pats = pats
 
+    def _writer(self, v):
+        words = v.split() if isinstance(v, str) else []
+        names = [cmd_name(w) for w in words]
+        if "prettier" in names and ("--write" in words or "-w" in words):
+            self.writers.add("prettier")
+        if "eslint" in names and "--fix" in words:
+            self.writers.add("eslint")
+
     def _add(self, v):
         if isinstance(v, str) and v.strip() and not v.strip().startswith("<"):
             n = norm_cmd(v)
             self.profile.append(n)
             words = n.split()
+            twin = None
             # COH-45: the check-only twin of a writing profile command (`--write` → `--check`,
             # `--fix` dropped), allowed like the command itself.
             if "--write" in words or "-w" in words or "--fix" in words:
@@ -4886,6 +4908,83 @@ class SafeCommands(object):
                 self.profile.append(" ".join(twin))
             for w in words:
                 self.tools.add(cmd_name(w))
+            for form in ([words] + ([twin] if twin else [])):
+                c = self.pkg_canon(form, check_paths=False)
+                if c:
+                    self.pkg_profile.append(c)
+
+    def pkg_canon(self, vals, check_paths=True):
+        """`npm --prefix x run-script build -w web -- --flag` → `npm run build -w web -- --flag`:
+        the location dropped (it must point inside the project), workspaces sorted after the
+        script, `run-script`/`test` spelled `run`/`run test`. None when it isn't a script run."""
+        if not vals or cmd_name(vals[0]) not in PKG_MANAGERS or "/" in vals[0] or "\\" in vals[0]:
+            return None
+        tool = vals[0]
+        loc = PKG_LOCATION[tool]
+        sub, script, ws, rest = None, None, [], []
+        i = 1
+        while i < len(vals):
+            v = vals[i]
+            if v == "--":
+                rest.extend(vals[i:])
+                break
+            flag, eq = v.split("=", 1)[0], "=" in v
+            if flag in loc:
+                if eq:
+                    path = v.split("=", 1)[1]
+                    i += 1
+                elif i + 1 < len(vals):
+                    path = vals[i + 1]
+                    i += 2
+                else:
+                    return None
+                if check_paths and not self.inside(path):
+                    return None
+                continue
+            if tool == "npm" and flag in ("-w", "--workspace"):
+                if eq:
+                    ws.append(v.split("=", 1)[1])
+                    i += 1
+                elif i + 1 < len(vals) and not vals[i + 1].startswith("-"):
+                    ws.append(vals[i + 1])
+                    i += 2
+                else:
+                    return None
+                continue
+            if sub is None:
+                if v.startswith("-"):
+                    return None          # another global option before the verb: not ours to judge
+                if v in PKG_NEVER:
+                    return None
+                if v in PKG_RUN:
+                    sub = "run"
+                elif v in PKG_SHORT:
+                    sub, script = "run", "test"
+                else:
+                    sub, script = "run", v
+                    if tool == "npm":    # npm runs only its own verbs; `npm generate` isn't a script
+                        return None
+                i += 1
+                continue
+            if script is None:
+                if v.startswith("-"):
+                    return None
+                script = v
+                i += 1
+                continue
+            rest.append(v)
+            i += 1
+        if sub is None or not script:
+            return None
+        return " ".join([tool, "run", script] + ["-w " + w for w in sorted(ws)] + rest)
+
+    def pkg_seg(self, words):
+        if not self.pkg_profile or any(w.dynamic or w.glob for w in words):
+            return False
+        c = self.pkg_canon([w.value for w in words])
+        if not c:
+            return False
+        return any(c == p or c.startswith(p + " ") for p in self.pkg_profile)
 
     # ── the verdict ──
     def judge(self, cmd):
@@ -4945,7 +5044,7 @@ class SafeCommands(object):
             return
         self.gate_patterns(words)
         self.redirs(seg)
-        if self.profile_seg(words):
+        if self.profile_seg(words) or self.pkg_seg(words):
             return
         head = words[0]
         if head.dynamic or head.glob or head.value in RESERVED_SKIP or head.value in RESERVED_HEADER:
@@ -5260,7 +5359,12 @@ class SafeCommands(object):
             vals = vals[1:]
         if name == "tsc" and "--noEmit" not in vals:
             raise NotSafe()
-        if name == "prettier" and not ({"--check", "-c", "--list-different", "-l"} & set(vals)):
+        writing = False
+        if name in self.writers and ({"--write", "-w", "--fix"} & set(vals)):
+            # 1.5.4: the profile's formatter in its writing form, on explicit paths inside the project
+            writing = True
+            opts = dict(opts, **{"--write": 0, "-w": 0, "--fix": 0})
+        if name == "prettier" and not writing and not ({"--check", "-c", "--list-different", "-l"} & set(vals)):
             raise NotSafe()
         i = 0
         while i < len(vals):
@@ -5507,6 +5611,50 @@ def edit_ownership(ctx, tool, targets):
     return None
 
 
+DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
+                   "with Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands "
+                   "(test, lint, typecheck, build, format, generate). Adapt and go on — do not retry this command.")
+
+
+def detached_deny(ctx, cmd):
+    """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
+    would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
+    ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
+    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
+    if os.environ.get("COHORTE_DETACHED") != "1":
+        return None
+    try:
+        if ctx.approvals().judge(cmd) == "allow":
+            return None
+    except Exception:
+        pass
+    try:
+        grants = json.loads(os.environ.get("COHORTE_ALLOWED") or "[]")
+    except Exception:
+        grants = []
+    parts = []
+    try:
+        parts = ctx.approvals().simple_commands(cmd) or []
+    except Exception:
+        parts = []
+    contents = []
+    for g in grants if isinstance(grants, list) else []:
+        m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        if m:
+            contents.append(m.group(1))
+    if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
+        return None
+    log = os.environ.get("COHORTE_DENY_LOG")
+    if log:
+        try:
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "a") as fh:
+                fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
+        except Exception:
+            pass
+    return ("deny", DETACHED_REASON)
+
+
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
     tool = payload.get("tool_name")
@@ -5546,6 +5694,9 @@ def evaluate(payload):
             why = SafeCommands(ctx).judge(cmd)
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
+            denied = detached_deny(ctx, cmd)
+            if denied:
+                return denied
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:

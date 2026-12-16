@@ -7,6 +7,41 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.4 — 2026-12-16
+
+- **Parallel tickets no longer ship from a stale main (COH-48).** When a ticket of the project merges, every other
+  open feature (autopilot, CP2, CP3, open PR) gets the new default branch merged in — never a rebase, never a
+  force-push; an open PR gets the merge commit pushed. A feature with a run in flight takes it before its next stage.
+  Conflicts abort the merge and start a targeted fix stage (resolve keeping both sides, regenerate generated files)
+  instead of a CP2. A clean merge drops the preflight stamp; at CP3, verify runs again.
+- **Duplicate migration numbers are renumbered (COH-48).** Two branches that each added `0004_*`: after the merge,
+  the feature's own new migrations move to the next free numbers (`git mv`) and their references are fixed. New
+  optional profile block `migrations: { dir, naming: sequential | timestamp }`.
+- **CP3 never ships a stale branch (COH-48).** Approving a branch behind the default branch merges it first,
+  verifies again, then ships on that same approval.
+- **The gate allows profile package scripts written another way.** `npm --prefix <worktree> run generate` (the
+  build that stopped at CP2 on TEP-9), `npm -C`, `pnpm -C|--dir`, `yarn --cwd` (path inside the project or a
+  worktree), `-w/--workspace <name>` anywhere, `npm run-script`, `npm test` ⇄ `npm run test` — for scripts the
+  profile declares only; never install/ci/publish/exec.
+
+- **A detached drive's question waits on you visibly (COH-40).** A question a background drive waits on is recorded
+  on the feature (`waiting`) and surfaced like a checkpoint: `cohorte run --status` lists it under "Waiting on you"
+  with `cohorte autopilot <id> --follow` as the answer, `autopilot --status` shows a "Waiting for an answer" block
+  (rest `question`), the inbox and `watch` emit a waiting event, and the autonomy metrics count the time it stays
+  open. Cleared when it is answered or its run ends.
+- **`--follow` answers a batch of questions one at a time.** Two questions in one batch: `--follow` says "2 questions
+  from fix", numbers each (1/2, 2/2), acknowledges every answer ("recorded 1/2") and keeps it, so a re-run asks only
+  the unanswered ones; the batch is sent to the run once complete.
+- **The gate allows the profile's formatter on explicit paths.** When the profile's format command is
+  `prettier --write` (or `eslint --fix`), the same tool in its writing form is allowed on any explicit paths inside
+  the project or its worktrees — never `..`, an absolute path outside, a glob, or an unknown option.
+- **A background run no longer stops on a permission nobody can answer.** In a detached drive the engine sets
+  `COHORTE_DETACHED=1` on the agent; the gate then DENIES a command it would leave to the permission prompt, with a
+  reason the agent follows (use Read/Grep/Glob, Write/Edit, and the project's declared commands) — the stage goes
+  on, no CP2. Gate ask/deny rules, the Claude Code settings' allow rules and the run's own grants keep their
+  behaviour; the foreground is unchanged. Each denial is logged, counted in the autonomy metrics ("denied in
+  background") and listed by `autopilot --status`, so the profile or the gate can learn it.
+
 ## 1.5.3 — 2026-12-16
 
 - **A typed decision with `--detach` runs in the background (COH-47).** `cohorte checkpoint <id> correct

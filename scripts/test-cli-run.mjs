@@ -255,6 +255,30 @@ try {
     check("…saying the answer did not move it", lines.some((l) => /answering continue did not move .*preflight is still red — try correct\/reframe\/abandon/.test(l)), lines.slice(-5).join(" | "));
   }
 
+  console.log("--follow: two questions in one batch — numbered, each acknowledged, a re-run asks only the open one (1.5.4)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const x = { kind: "question", requestId: "rq", questions: [
+      { question: "Which export format?", header: "format", options: [{ label: "CSV" }, { label: "XLSX" }] },
+      { question: "Include archived rows?", header: "scope", options: [{ label: "yes" }, { label: "no" }] },
+    ] };
+    const r = { meta: { stage: "fix" } };
+    let kept = null;
+    const memo = { get: () => kept, set: (a) => { kept = { ...a }; } };
+    // first --follow: the first answered, then the terminal closes (null) before the second
+    const said1 = []; const in1 = ["2", null];
+    const a1 = await asker({ next: async () => in1.shift() }, { prompt: (t) => said1.push(t), line: (t) => said1.push(t) }, true).pending(r, x, new Promise(() => {}), memo);
+    const t1 = said1.join("");
+    check("up front: 2 questions from fix, the first numbered 1/2", /2 questions from fix/.test(t1) && /\? 1\/2 \[fix\] format · Which export format\?/.test(t1), t1);
+    check("the first answer is acknowledged as recorded 1/2, and kept", /recorded 1\/2/.test(t1) && a1 === null && kept?.["Which export format?"] === "XLSX", JSON.stringify({ a1, kept }));
+    // re-run: only the open one is asked; the batch is sent whole
+    const said2 = []; const in2 = ["1"];
+    const a2 = await asker({ next: async () => in2.shift() }, { prompt: (t) => said2.push(t), line: (t) => said2.push(t) }, true).pending(r, x, new Promise(() => {}), memo);
+    const t2 = said2.join("");
+    check("a re-run says 1 already answered and asks only 2/2", /1 already answered/.test(t2) && !/Which export format/.test(t2) && /\? 2\/2 \[fix\]/.test(t2) && /recorded 2\/2 — sent/.test(t2), t2);
+    check("…and returns both answers", a2?.behavior === "allow" && a2.answers["Which export format?"] === "XLSX" && a2.answers["Include archived rows?"] === "yes", JSON.stringify(a2));
+  }
+
   console.log("the tracker mirror");
   {
     const pushes = []; let fail = false; let t = { id: "t1", status: "framing", key: null };

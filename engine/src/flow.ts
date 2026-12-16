@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
-import type { AnsweredBy, Pending, Run, Runs } from './runs';
+import { deniedOf, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
@@ -43,6 +43,7 @@ import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
+import { conflictBrief, containsDefault, syncWithDefault, type SyncResult } from './basesync';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
@@ -324,7 +325,7 @@ export class Flow {
       const { stage, input, why } = f.pending;
       f.pending = null;
       const models = this.settings.get(p.id).models;
-      if (stage === 'ship') { this.startStage(p, f, 'ship', models.ship, input || f.id, why || 'approved at CP3'); this.features.phase(f, 'shipping'); }
+      if (stage === 'ship') this.shipFresh(p, f, input || f.id, why || 'approved at CP3');
       else if (stage === 'merge') { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
       // COH-47: what a typed CP2/CP3 decision started, run by the detached drive (never the terminal that typed it)
       else if (stage === 'fix' || stage === 'review') { this.features.phase(f, 'autopilot'); this.startStage(p, f, stage, models[stage], input || f.id, why || ''); }
@@ -915,10 +916,7 @@ export class Flow {
         }
         this.features.save(f);
         if (later) { f.pending = { stage: 'ship', at: now(), by: this.by }; this.features.phase(f, 'shipping'); }
-        else {
-          this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3');
-          this.features.phase(f, 'shipping');
-        }
+        else this.shipFresh(p, f, f.id, 'approved at CP3');
       } else if (action === 'correct') {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp3', text });
@@ -988,8 +986,24 @@ export class Flow {
         this.setTicket(p, f.id, { status: 'building' });
         return;
       }
+      // COH-48: a sibling merged while a run was in flight, or CP3 was approved on a branch behind the default one:
+      // take the default branch first (conflicts start a fix stage)
+      if (f.baseStale || (f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p)) === false)) {
+        const r = this.syncBase(p, f, f.baseStale ? `${f.baseStale.after} merged` : 'before ship');
+        if (r.status === 'conflict') return;
+        if (r.status === 'merged' && f.shipOnClean) Flow.staleVerify(f);
+      }
       const step = nextStep(f.id, this.signals(f, spec), f, s, policyOf(this.profileOf(p.root)));
+      if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
+        // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
+        f.shipOnClean = null;
+        this.startStage(p, f, 'ship', s.models.ship, f.id, 'approved at CP3 — shipped after merging the default branch and verifying again');
+        this.features.phase(f, 'shipping');
+        this.setTicket(p, f.id, { status: 'checkpoint' });
+        return;
+      }
       if (step.kind === 'checkpoint') {
+        f.shipOnClean = null;
         this.features.phase(f, step.cp, { kind: step.cp, reason: step.reason, openedAt: now(), ...(step.cause ? { cause: step.cause } : {}) });
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
@@ -1063,6 +1077,7 @@ export class Flow {
       if (r.status === 'failed') { const env = environmentalCause(Flow.failureText(r)); if (env) rec.envCause = env; }
     }
     if (f.currentRunId === r.id) f.currentRunId = null;
+    if (f.waiting?.runId === r.id) f.waiting = null;
     const stage = r.meta.stage || '';
     if (r.status === 'done') f.failures[stage] = 0; else f.failures[stage] = (f.failures[stage] || 0) + 1;
     if (stage === 'review' && r.status === 'done' && f.worktree) {
@@ -1180,6 +1195,111 @@ export class Flow {
     if (f.pr) f.pr.state = 'MERGED';
     this.features.phase(f, 'closing');
     this.learn(p, f, 'merged');
+    try { this.syncSiblings(p, f); } catch (e) { process.stderr.write(`cohorte: the post-merge sync failed: ${String((e as Error).message || e)}\n`); }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // COH-48: open features follow the default branch
+
+  /** Phases where a feature has a branch of its own that has not merged yet. */
+  static readonly SYNCED = ['autopilot', 'cp2', 'cp3', 'pr'];
+
+  private defaultBranch(p: Project): string { return this.profileOf(p.root).vcs?.default_branch || 'main'; }
+  /** The profile's numbered migrations folder: `migrations.dir` (none when `migrations.naming` is `timestamp`), else `migrations/` when it exists. */
+  private migrationsDir(p: Project, f: Feature): string | null {
+    const m = this.profileOf(p.root).migrations;
+    if (m && typeof m === 'object') {
+      if (m.naming === 'timestamp') return null;
+      if (typeof m.dir === 'string' && m.dir.trim()) return m.dir.trim();
+    }
+    return f.worktree && fs.existsSync(path.join(f.worktree, 'migrations')) ? 'migrations' : null;
+  }
+
+  /**
+   * A ticket of the project merged: every other open feature takes the new default branch now — or, with a run in
+   * flight in its worktree (or driven by another process), before its next stage (`baseStale`).
+   */
+  syncSiblings(p: Project, merged: Feature): void {
+    for (const g of this.features.list(p.id)) {
+      if (g.id === merged.id || !Flow.SYNCED.includes(g.phase) || !g.worktree || !fs.existsSync(g.worktree) || g.integrity) continue;
+      const running = g.currentRunId ? this.runs.get(g.currentRunId)?.status === 'running' : false;
+      if (running || this.drivenElsewhere(g) || this.leases.acquire(p.id, g.id, this.by)) {
+        g.baseStale = { at: now(), after: merged.id };
+        this.features.save(g);
+        continue;
+      }
+      try {
+        g.baseStale = { at: now(), after: merged.id };
+        this.syncBase(p, g, `${merged.id} merged`);
+      } finally { this.release(p.id, g.id); }
+      this.changed(p.id);
+    }
+  }
+
+  /**
+   * Merge the default branch into the feature (never a rebase, never a force-push). Clean: the preflight is stale, a
+   * feature at CP3 must verify again (`reverify`), an open PR gets the merge commit pushed. Conflicts: aborted, and a
+   * targeted fix stage resolves them — instead of a CP2.
+   */
+  private syncBase(p: Project, f: Feature, why: string): SyncResult {
+    const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f) });
+    if (r.status === 'current' || r.status === 'merged') {
+      f.baseStale = null;
+      if (r.status === 'merged') {
+        // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
+        const at = now();
+        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: r.detail.slice(0, 200) });
+        f.warning = `${why}: ${r.detail}${f.phase === 'pr' && !r.pushed ? ' (not pushed)' : ''}`;
+        if (['cp3', 'pr'].includes(f.phase) || f.shipOnClean) Flow.staleVerify(f);
+      }
+      this.features.save(f);
+    } else if (r.status === 'conflict') {
+      f.baseStale = null;
+      f.warning = `${why}: ${r.detail}`;
+      const phase = f.phase;
+      this.features.phase(f, 'autopilot');
+      try {
+        this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${conflictBrief(r.base || this.defaultBranch(p), r.conflicts)}`, `merge ${r.base} (${why})`);
+        if (phase === 'cp3' || phase === 'pr') Flow.staleVerify(f);
+        this.setTicket(p, f.id, { status: 'building' });
+      } catch (e) {
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${r.detail}, and the fix stage could not start: ${String((e as Error).message || e)}`, openedAt: now() });
+      }
+    } else {
+      f.warning = `${why}: the default branch could not be merged in (${r.detail}) — it will be tried again before the next stage`;
+      this.features.save(f);
+    }
+    return r;
+  }
+
+  /** The runtime verification certified a tree that changed: it runs again before anything ships. */
+  static staleVerify(f: Feature): void {
+    if (!f.worktree) return;
+    const v = path.join(f.worktree, 'specs', 'reports', `${f.id}.verify.json`);
+    try { if (fs.existsSync(v)) fs.renameSync(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verify.stale.json`)); } catch { /* best effort */ }
+  }
+
+  /**
+   * COH-48: CP3 approved — never ship a stale branch. Current: the ship starts. Behind: the default branch is merged in,
+   * verify runs again, and the ship starts on this approval once it is clean (`shipOnClean`); conflicts: a fix first.
+   */
+  private shipFresh(p: Project, f: Feature, input: string, why: string): void {
+    const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
+    if (fresh !== false && !f.baseStale) {
+      this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, input, why);
+      this.features.phase(f, 'shipping');
+      return;
+    }
+    f.shipOnClean = now();
+    const r = this.syncBase(p, f, 'before ship');
+    if (r.status === 'merged' || r.status === 'current') {
+      Flow.staleVerify(f);
+      this.features.phase(f, 'autopilot');
+      void this.track(this.advance(p, f), f);
+    } else if (r.status === 'error') {
+      f.shipOnClean = null;
+      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `not shipped: the branch does not contain the default branch and it could not be merged in (${r.detail})`, openedAt: now() });
+    }
   }
 
   /** COH-45: a CP2 over a feature that merged, or whose learn/reconcile stage was cut short. */
@@ -1303,7 +1423,16 @@ export class Flow {
   }
 
   /** What the developer answers by hand becomes a preference the decider reads next time. */
+  /** 1.5.4: a detached drive records the question it waits on (or clears it): every observer reads the feature. */
+  noteWaiting(projectId: string, id: string, w: NonNullable<Feature['waiting']> | null): void {
+    const f = this.features.get(projectId, id);
+    if (!f || (!w && !f.waiting) || (w && f.waiting?.requestId === w.requestId)) return;
+    f.waiting = w;
+    this.features.save(f);
+    this.changed(projectId);
+  }
   private onAnswered(r: Run, p: Pending, behavior: 'allow' | 'deny', answers: Record<string, string>, by: AnsweredBy): void {
+    if (r.meta.featureId) { const g = this.features.get(r.projectId, r.meta.featureId); if (g?.waiting?.requestId === p.requestId) this.noteWaiting(r.projectId, g.id, null); }
     if (by !== 'decider' && r.meta.featureId) this.count(r.projectId, r.meta.featureId, (c) => {
       if (p.kind === 'permission') { if (behavior === 'allow') c.permissions.granted += 1; else c.permissions.denied += 1; }
       if (p.at) c.humanWaitMs += Math.max(0, Date.now() - p.at); // a person was waited on, answering it
@@ -1346,7 +1475,14 @@ export class Flow {
   /** `cohorte run --status`: how autonomous a feature's run was (COH-38). */
   autonomy(projectId: string, id: string): AutonomyReport | null {
     const f = this.features.get(projectId, id);
-    return f ? autonomyOf(f, this.human.entries(projectId, id), Date.now()) : null;
+    if (!f) return null;
+    const a = autonomyOf(f, this.human.entries(projectId, id), Date.now());
+    a.permissions.deniedInBackground = this.deniedInBackground(projectId, id).length; // 1.5.4
+    return a;
+  }
+  /** 1.5.4: the commands the gate denied in a detached drive of this feature (none answered by a person). */
+  deniedInBackground(projectId: string, id: string): { at: string; command: string; stage?: string }[] {
+    return deniedOf(path.join(path.dirname(this.logDir), 'denied'), projectId, id);
   }
 
   /**
@@ -1460,12 +1596,19 @@ export class Flow {
         else if (f.checkpoint) out.push({ ...base, kind: f.checkpoint.kind, ref: f.id, feature: f.id, title: f.title, detail: f.checkpoint.reason, at: f.checkpoint.openedAt });
         else if (f.phase === 'pr' && f.pr) out.push({ ...base, kind: 'pr', ref: f.id, feature: f.id, title: f.title, detail: `PR #${f.pr.number} open${f.pr.checks ? ` · checks ${f.pr.checks}` : ''} — merge it, or tell cohorte to`, at: f.updatedAt });
       }
+      const before = out.length;
       for (const r of this.runs.forProject(p.id)) {
         for (const x of r.pending.values()) {
           if (x.deciding) continue;
           out.push({ ...base, kind: x.kind === 'question' ? 'question' : 'permission', ref: r.id, feature: r.meta.featureId || null, title: r.meta.title || r.command,
             detail: x.kind === 'question' ? (x.questions || []).map((q) => q.question).join(' · ') : `${x.tool}: ${x.summary || ''}`, at: r.startedAt });
         }
+      }
+      // 1.5.4: what a detached drive says it waits on, even when its run's file does not show it (yet)
+      for (const f of this.features.list(p.id)) {
+        const w = f.waiting;
+        if (!w || f.checkpoint || out.slice(before).some((i) => i.kind === 'question' && i.ref === w.runId)) continue;
+        out.push({ ...base, kind: 'question', ref: w.runId, feature: f.id, title: f.title, detail: w.what, at: w.at });
       }
     }
     return out.sort((a, b) => b.at.localeCompare(a.at));

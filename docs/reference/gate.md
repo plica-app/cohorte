@@ -454,6 +454,18 @@ must be one of:
      whose `--write` becomes `--check` (or `--fix` dropped);
    - `bash -c '<script>'` / `sh -c` / `zsh -c` with one literal script: the script is classified
      with the same rules, and allowed only when everything in it is (settings rules included).
+7. **A profile package script written another way** (1.5.4): a profile `npm`/`pnpm`/`yarn` script
+   with a location option — `npm --prefix <path>` / `npm -C <path>`, `pnpm -C <path>` /
+   `pnpm --dir <path>`, `yarn --cwd <path>`, the path inside the project or one of its worktrees —
+   `-w`/`--workspace <name>` in any position (npm), `npm run-script <s>` for `npm run <s>`, and
+   `npm test` for `npm run test`. `npm --prefix <worktree> run generate` is allowed when the
+   profile declares `npm run generate`. Never `install`/`ci`/`add`/`publish`/`exec`/`dlx`, a script
+   the profile does not declare, a workspace it does not name, or a path outside the project.
+8. **The profile's formatter on explicit paths** (1.5.4): when `commands.format` or a surface's
+   `format_cmd` runs `prettier --write` (or `eslint --fix`), that tool's writing form is allowed
+   on any explicit paths inside the project or one of its worktrees (`npx prettier --write
+   apps/api/src/index.ts …`) — never a `..` path, an absolute path outside, a glob, or an option
+   outside the check-only list.
 
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
@@ -462,6 +474,16 @@ option (`find`, `git`, `sort`, `rg`, …), network tools, `git push`/`fetch`/`pu
 a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
 (or `/cohorte-update`) copies the new gate into each project.
+
+### Detached drives (1.5.4)
+
+A detached drive (`--detach`, `cohorte run`) has nobody to answer a permission prompt, which used to stop the
+ticket at CP2. The engine sets `COHORTE_DETACHED=1` on its agents; the gate then **denies** a command it would
+otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with
+Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands" — the agent adapts and the
+stage continues. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
+(`COHORTE_ALLOWED`, e.g. the ship's push). Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
+--status` lists them and `cohorte run --status` counts them ("denied in background").
 
 ### Permission modes
 

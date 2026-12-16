@@ -265,11 +265,16 @@ try {
     check("the host sees the parked question of a run another process drives", q && q.kind === "question" && /validation library/.test(q.questions[0].question) && !q.deciding, JSON.stringify(run?.pending));
     const st = cli(["autopilot", S, "--status", "--json"]);
     check("autopilot --status: the question it waits for, the drive running", st.code === 0 && st.json?.waiting.length === 1 && st.json.drive?.running === true, st.out.slice(0, 300));
+    // 1.5.4: the detached drive records what it waits on — every observer reads it like a checkpoint
+    const waitSt = await until("the feature records the question the detached drive waits on", async () => { const x = cli(["autopilot", S, "--status", "--json"]); return x.json?.feature?.waiting?.requestId === q?.requestId ? x : null; }, 30000);
+    check("autopilot --status: rest is 'question', answered with --follow", waitSt?.json?.rest?.waiting === "question" && /cohorte autopilot second-export --follow/.test(waitSt.json.rest.reason), JSON.stringify(waitSt?.json?.rest));
+    check("…and its text shows a Waiting for an answer block", /Waiting for an answer:[\s\S]*validation library/.test(cli(["autopilot", S, "--status"]).out));
     const r = q && await post(`${P}/runs/${item.ref}/respond`, { requestId: q.requestId, behavior: "allow", answers: { [q.questions[0].question]: ["zod (Recommended)"] } });
     check("the host answers it", r && r.status === 200, JSON.stringify(r?.json));
     const f2 = await until("the fix's SECURITY question parks the detached drive at CP2 — never answerable from elsewhere", async () => { const f = (await call(`${P}/features/${S}`)).json; return f.phase === "cp2" && !f.driver ? f : null; }, 30000);
     check("…marked answerAt: terminal (a host must not offer continue for it)", f2 && f2.checkpoint.answerAt === "terminal" && cli(["autopilot", S, "--status", "--json"]).json?.rest?.answerAt === "terminal", JSON.stringify(f2?.checkpoint));
     check("…the question in the reason, the fix stage stopped", f2 && /admin role/.test(f2.checkpoint.reason) && /only at the terminal/.test(f2.checkpoint.reason) && f2.stages.at(-1).stage === "fix" && f2.stages.at(-1).status === "stopped", JSON.stringify(f2 && { c: f2.checkpoint, s: f2.stages.at(-1) }));
+    check("1.5.4: answered, the feature no longer waits on it", f2 && !(f2.waiting && f2.waiting.requestId === q?.requestId), JSON.stringify(f2?.waiting));
     check("the host's answer is on the record as remote — not as the developer's own", f2 && f2.decisions.some((x) => x.by === "remote" && x.chosen === "zod (Recommended)") && !f2.decisions.some((x) => x.by === "human" && x.chosen === "zod (Recommended)"), JSON.stringify(f2?.decisions));
     const text = log ? readFileSync(log, "utf8") : "";
     check("its log has the stages, the wait and the stop", /▶ build/.test(text) && /\? waiting for an answer \(build\)/.test(text) && /! fix asks: .*admin role/.test(text), text.slice(-800));

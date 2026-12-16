@@ -52,6 +52,23 @@ Both scripts are rendered from templates by `/cohorte-setup` with your project's
 pattern, port bases, and compose file substituted in. `/cohorte-ship` proposes the teardown once you
 confirm the merge — never before.
 
+### Open features follow the default branch (1.5.4)
+
+With `cohorte run --parallel N`, a ticket that merges moves the default branch under the others. Cohorte keeps
+them current (COH-48):
+
+- **When a ticket of the project merges**, every other open feature (autopilot, CP2, CP3, PR open) gets the new
+  default branch **merged** in — never a rebase, never a force-push. A feature with a run in flight takes it
+  before its next stage. An open PR gets the merge commit pushed normally.
+- **A clean merge** drops the preflight stamp (the next review or ship runs it again) and is recorded as a `sync`
+  stage. A feature at CP3 verifies again.
+- **Conflicts**: the merge is aborted (`git merge --abort`, the tree is as it was) and a targeted **fix** stage
+  starts instead of a CP2: merge the default branch, resolve keeping both sides, regenerate generated files.
+- **Numbered migrations** both sides added (two `0004_*`): the feature's own are renumbered past main's —
+  see [`migrations`](/reference/profile#migrations-numbering-1-5-4).
+- **Never ship a stale branch**: at CP3 approve, a branch that does not contain the default branch's head takes
+  it first, verify runs again on the merged tree, and the ship starts on that same approval once it passes.
+
 ## The real multiplier: one session per feature
 
 While feature A's `/cohorte-build` runs its agents (minutes of wall-clock you'd otherwise spend

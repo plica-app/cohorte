@@ -5,7 +5,10 @@ NotebookEdit to surface ownership and self-protection, and turns "ask" into "den
 permission modes where nobody can answer.
 """
 
+import json
 import os
+import re
+import time
 
 from .runtime import expand_home
 from .ownership import Ownership
@@ -13,6 +16,7 @@ from .context import Ctx
 from .analyze import Analyzer, State
 from .preflight import Dispatch
 from .safe import SafeCommands
+from .approve import rule_matches
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -72,6 +76,50 @@ def edit_ownership(ctx, tool, targets):
     return None
 
 
+DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
+                   "with Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands "
+                   "(test, lint, typecheck, build, format, generate). Adapt and go on — do not retry this command.")
+
+
+def detached_deny(ctx, cmd):
+    """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
+    would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
+    ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
+    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
+    if os.environ.get("COHORTE_DETACHED") != "1":
+        return None
+    try:
+        if ctx.approvals().judge(cmd) == "allow":
+            return None
+    except Exception:
+        pass
+    try:
+        grants = json.loads(os.environ.get("COHORTE_ALLOWED") or "[]")
+    except Exception:
+        grants = []
+    parts = []
+    try:
+        parts = ctx.approvals().simple_commands(cmd) or []
+    except Exception:
+        parts = []
+    contents = []
+    for g in grants if isinstance(grants, list) else []:
+        m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        if m:
+            contents.append(m.group(1))
+    if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
+        return None
+    log = os.environ.get("COHORTE_DENY_LOG")
+    if log:
+        try:
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "a") as fh:
+                fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
+        except Exception:
+            pass
+    return ("deny", DETACHED_REASON)
+
+
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
     tool = payload.get("tool_name")
@@ -111,6 +159,9 @@ def evaluate(payload):
             why = SafeCommands(ctx).judge(cmd)
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
+            denied = detached_deny(ctx, cmd)
+            if denied:
+                return denied
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:
