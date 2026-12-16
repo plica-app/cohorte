@@ -5,8 +5,8 @@
 #
 # Reads every journal entry (`## <feature>-<R1|CI1|H1|D1…>` heading, then `- motif:`, `- severity:`,
 # `- existing rule:` lines — format in <core>/pipeline/schema/learning.md) in the files given, and in the `*.md`
-# files directly inside each directory given (the local journal `.claude/journal/` and the committed history
-# `specs/_journal/`). A path that does not exist is skipped: an empty journal is a normal state.
+# files directly inside each directory given (the local journal `specs/journal/` — `.claude/journal/` before
+# 1.5.2, still read — and the committed history `specs/_journal/`). A path that does not exist is skipped: an empty journal is a normal state.
 #
 # Prints, one line per motif, sorted by distinct features then entries (both descending):
 #   motif <TAB> <motif> <TAB> features=<n> <TAB> entries=<n> <TAB> blocking=<n> <TAB> candidate=yes|no <TAB> violated=<ids|->

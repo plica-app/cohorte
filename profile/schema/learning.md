@@ -15,13 +15,16 @@ The pipeline improves itself in three steps, each with one owner:
 
 | Path | Committed | Holds | Written by |
 | --- | --- | --- | --- |
-| `.claude/journal/<YYYY-MM-DD>-<id>.md` (main checkout) | no — `<sync>` gitignores it | this machine's entries no retro has processed yet | `/cohorte-journal` |
+| `specs/journal/<YYYY-MM-DD>-<id>.md` (main checkout) | no — `<sync>` gitignores it | this machine's entries no retro has processed yet | `/cohorte-journal` (into `specs/reports/<id>.journal.md`; the flow, or the command outside it, files it here) |
 | `specs/_journal/<YYYY-MM>.md` | **yes** | every entry a retro processed, appended verbatim | `/cohorte-learn` |
+
+Before 1.5.2 the local journal was `.claude/journal/`; Claude Code asks before every write under `.claude/`, so an
+unattended run lost its entries. Its files are still read and counted (COH-45).
 
 Why two places: the raw journal is written at the end of each ticket on each developer's machine, before anyone
 has checked it; the committed history is what lets the team **count across developers** — a motif that one
 person hit once and a colleague hit once is a pattern only if both entries are counted in the same place. A retro
-moves what it processed from the first to the second (the local file goes to `.claude/journal/processed/`), so an
+moves what it processed from the first to the second (the local file goes to `specs/journal/processed/`), so an
 entry is counted exactly once, and the shared history travels with the repo through ordinary commits.
 
 ### Entry format
@@ -40,7 +43,7 @@ entry is counted exactly once, and the shared history travels with the repo thro
 
 The suffix letter says the source: `R` review finding, `V` failing runtime check, `CI` red CI or preflight check,
 `H` correction asked by the human, `D` contested decision, `I` implementer trap. The **motif** is the counting
-key: list the motifs already used (`journal-count.sh .claude/journal specs/_journal`) and reuse one rather than
+key: list the motifs already used (`journal-count.sh specs/journal .claude/journal specs/_journal`) and reuse one rather than
 invent a synonym. **Never real data** — no names, contact details, customer data, credentials, tokens, URLs
 carrying secrets, transcript or session excerpts: the entry describes the shape, and it may end up committed.
 

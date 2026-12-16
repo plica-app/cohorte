@@ -88,7 +88,7 @@ confirmations and contests the next time — the more features go through, the f
 | Level | Written by | Read by |
 | --- | --- | --- |
 | Your preferences | the flow, from every answer, confirmation and contest | the decider, on every question |
-| The journal (`.claude/journal/`, main checkout, gitignored) | `/cohorte-journal`, when a feature merges or is abandoned: findings, red checks, your corrections, contested decisions, implementer traps — as counted **motifs** | `/cohorte-learn` |
+| The journal (`specs/journal/`, main checkout, gitignored — `.claude/journal/` before 1.5.2, still read) | `/cohorte-journal`, when a feature merges or is abandoned: findings, red checks, your corrections, contested decisions, implementer traps — as counted **motifs** | `/cohorte-learn` |
 | Conventions (`PIPELINE.md` §Conventions) | `/cohorte-learn`, one rule at a time, **ratified by you**, with a stable id (`SH-004`, `BACKEND-002`) | every implementer (baked) and reviewer (cited by id) |
 | Model routing | the feature record: every stage, its model, whether it finished, its cost | the flow: a failed stage retries one model up automatically |
 

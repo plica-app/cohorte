@@ -50,8 +50,18 @@ import type {
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
 const PR_POLL_MS = 60000;
-const SHIP_ALLOWED = ['Bash(git config user.email)', 'Bash(git config user.name)', 'Bash(git add:*)', 'Bash(git commit:*)',
-  'Bash(git push -u origin:*)', 'Bash(git push origin:*)', 'Bash(git branch --show-current)', 'Bash(gh pr create:*)', 'Bash(gh pr view:*)', 'Bash(glab mr create:*)'];
+/**
+ * What a ship run may do without asking once CP3 is approved — the person's typed consent for exactly these (COH-45):
+ * push the feature's OWN branch (never force, never the default branch) and open its PR against the default branch.
+ */
+export function shipAllowed(branch: string | null | undefined, defaultBranch: string): string[] {
+  const base = ['Bash(git config user.email)', 'Bash(git config user.name)', 'Bash(git add:*)', 'Bash(git commit:*)',
+    'Bash(git branch --show-current)', 'Bash(gh --version)', 'Bash(gh auth status)', 'Bash(gh pr view:*)'];
+  const safe = /^[A-Za-z0-9._\/-]+$/;
+  if (!branch || !safe.test(branch) || !safe.test(defaultBranch) || branch === defaultBranch) return base;
+  return [...base, `Bash(git push -u origin ${branch})`, `Bash(git push origin ${branch})`,
+    `Bash(gh pr create --base ${defaultBranch} --head ${branch}:*)`, `Bash(glab mr create --target-branch ${defaultBranch} --source-branch ${branch}:*)`];
+}
 export { expandCommand, FlowError };
 
 interface FlowOpts {
@@ -785,10 +795,24 @@ export class Flow {
         this.features.phase(f, 'autopilot');
         this.startStage(p, f, 'review', this.settings.get(p.id).models.review,
           `${f.id} DEFER-REST: the developer deferred every remaining non-security finding at CP2 (the review was not converging) — do not review again: follow /cohorte-review §Autopilot rounds (DEFER-REST)`, 'the developer deferred the rest at CP2');
+      } else if (action === 'continue' && Flow.closingInterrupted(f)) {
+        // COH-45: merged already (or its learn/reconcile was cut short): continue finishes the close-out — never the
+        // build path again, which would send a merged feature back to CP3
+        const last = f.stages[f.stages.length - 1];
+        if (last && last.status === 'stopped') last.status = 'failed';
+        if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        this.features.phase(f, 'closing');
+        if (f.stages.some((x) => x.stage === 'learn' && x.status === 'done')) this.close(p, f);
+        else this.learn(p, f, 'merged');
+        this.changed(p.id);
+        return f;
       } else if (action === 'continue') {
         f.reservationsAck = true; f.failures = {};
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
+        // COH-45: a stage the person answers with continue (stopped on a permission, a pause, a restart) is run again
+        // on the SAME model — escalation is for a genuine failure of the agent, never for a stop
+        if (last && last.status !== 'done' && last.stage !== 'ship') last.retrySame = true;
         // COH-41: a ship stopped after its CP3 approval (a record from before 1.5.1) ships again — no new CP3
         const approval = last && last.stage === 'ship' && last.status === 'stopped' ? this.shipApproval(f) : null;
         if (last && last.status === 'stopped') last.status = 'failed';
@@ -942,7 +966,7 @@ export class Flow {
     const prompt = expandCommand(this.globalDir, cmd, id) + extra;
     // CP3 approved IS the developer's yes to commit and push this branch: the ship run may, without asking again.
     // The project's gate still runs on each call (ship-check before the push, never the default branch, no force).
-    const allowedTools = stage === 'ship' ? SHIP_ALLOWED : undefined;
+    const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
       allowedTools, meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
     f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}) });
@@ -970,7 +994,11 @@ export class Flow {
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);
-    if (stage === 'learn' || r.meta.stage === 'reconcile') return;
+    if (stage === 'learn') {
+      try { Flow.fileJournal(p.root, f); } catch (e) { f.warning = `the journal was not filed: ${String((e as Error).message || e)}`; this.features.save(f); }
+      return;
+    }
+    if (r.meta.stage === 'reconcile') return;
     if (f.phase === 'autopilot') await this.advance(p, f);
   }
 
@@ -1076,11 +1104,37 @@ export class Flow {
     this.learn(p, f, 'merged');
   }
 
+  /** COH-45: a CP2 over a feature that merged, or whose learn/reconcile stage was cut short. */
+  static closingInterrupted(f: Feature): boolean {
+    if (f.pr?.state === 'MERGED') return true;
+    const last = f.stages[f.stages.length - 1];
+    return !!last && ['learn', 'reconcile'].includes(last.stage);
+  }
+
+  /**
+   * COH-45: the learn stage writes the journal into the worktree's report buffer (specs/reports/<id>.journal.md —
+   * inside its working directory, never `.claude/**`, which Claude Code always asks for); the flow files it into the
+   * main checkout's local journal, specs/journal/<date>-<id>.md, where /cohorte-learn counts it.
+   */
+  static fileJournal(root: string, f: Feature): string | null {
+    if (!f.worktree) return null;
+    const src = path.join(f.worktree, 'specs', 'reports', `${f.id}.journal.md`);
+    if (!fs.existsSync(src)) return null;
+    const dir = path.join(root, 'specs', 'journal');
+    const done = (d: string) => fs.existsSync(d) && fs.readdirSync(d).some((n) => n.endsWith(`-${f.id}.md`));
+    if (done(dir) || done(path.join(dir, 'processed'))) return null;
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `${now().slice(0, 10)}-${f.id}.md`);
+    fs.copyFileSync(src, dest);
+    return dest;
+  }
+
   /** /cohorte-journal writes the journal; on a merge the feature closes (close). */
   private learn(p: Project, f: Feature, why: 'merged' | 'abandoned'): void {
     if (!f.worktree || !fs.existsSync(f.worktree)) { if (why === 'merged') this.close(p, f); return; }
     try {
-      this.startStage(p, f, 'learn', this.settings.get(p.id).models.learn, `${f.id} ${why}`, why);
+      this.startStage(p, f, 'learn', this.settings.get(p.id).models.learn,
+        `${f.id} ${why} — the flow files specs/reports/${f.id}.journal.md into the main checkout's journal itself: write that file only, copy nothing`, why);
     } catch (e) {
       f.warning = `the journal was not written: ${String((e as Error).message || e)}`;
       this.features.save(f);

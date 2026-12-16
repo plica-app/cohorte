@@ -17,8 +17,9 @@ job is to keep what they teach: one journal entry per thing the pipeline got wro
 ## 0. Once per feature
 
 The flow runs this command after a merge, and `/cohorte-ship` runs it in a plain session — the same feature can
-reach it twice. Glob `<main>/.claude/journal/*-$ARGUMENTS.md`, `<main>/.claude/journal/processed/*-$ARGUMENTS.md`
-and grep `^## $ARGUMENTS-` in `<main>/specs/_journal/*.md` (`<main>` = the main checkout,
+reach it twice. Glob `<main>/specs/journal/*-$ARGUMENTS.md`, `<main>/specs/journal/processed/*-$ARGUMENTS.md`,
+the pre-1.5.2 `<main>/.claude/journal/*-$ARGUMENTS.md` and `<main>/.claude/journal/processed/*-$ARGUMENTS.md`,
+`specs/reports/$ARGUMENTS.journal.md`, and grep `^## $ARGUMENTS-` in `<main>/specs/_journal/*.md` (`<main>` = the main checkout,
 `$(dirname "$(git rev-parse --git-common-dir)")`). A hit ⇒ the feature is already journaled: say so in one line
 and stop.
 
@@ -47,13 +48,17 @@ reported (environment, tooling, a misleading convention). Skip LOW nits and anyt
 Typical yield: 0–8 entries. Zero is a fine outcome for a clean feature.
 
 Before writing, list the motifs already used — the local journal and the team's committed history:
-`<core>/pipeline/scripts/journal-count.sh <main>/.claude/journal <main>/specs/_journal` — **reuse a motif rather
+`<core>/pipeline/scripts/journal-count.sh <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` — **reuse a motif rather
 than invent a synonym**: the motif is what the retro counts, across every developer's features.
 
-Write `$(dirname "$(git rev-parse --git-common-dir)")/.claude/journal/<YYYY-MM-DD>-$ARGUMENTS.md` — the
-**main checkout's** journal (the worktree dies at teardown; the journal accumulates across features;
+Write the entries with the Write tool to `specs/reports/$ARGUMENTS.journal.md` — in this checkout's report
+buffer, inside your working directory. **Never under `.claude/`**: Claude Code asks before any write there, even
+with edits accepted, and an unattended run loses the entries. When the flow runs you (the context says so), stop
+there: it files that file into the main checkout's journal itself. Otherwise copy it to
+`<main>/specs/journal/<YYYY-MM-DD>-$ARGUMENTS.md` (`<main>` = `$(dirname "$(git rev-parse --git-common-dir)")`)
+— the **main checkout's** journal (the worktree dies at teardown; the journal accumulates across features;
 `cohorte sync` gitignores it — it is raw material; `/cohorte-learn` moves what it processed into the committed
-`specs/_journal/` history). Create the directory first, then write the file. Each entry exactly — the suffix
+`specs/_journal/` history). Each entry exactly — the suffix
 letter says the source (`R` review, `V` verify, `CI` red check, `H` human correction, `D` contested decision,
 `I` implementer trap):
 

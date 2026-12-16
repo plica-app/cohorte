@@ -45,7 +45,7 @@ adopts the spec it froze.
   it reads the ticket with `cohorte ticket show`, takes it with `cohorte take <id> --no-lead`, and on the
   developer's approval freezes and runs `cohorte checkpoint <id> approve --detach`.
 - **`/cohorte-journal <id> [merged|abandoned]`** — the feature's journal: one entry per pattern worth
-  counting, in `.claude/journal/<date>-<id>.md` of the main checkout, reusing existing motifs.
+  counting, in `specs/journal/<date>-<id>.md` of the main checkout (never under `.claude/`), reusing existing motifs.
 ## The flow verbs (`cohorte …`)
 
 The company flow from the terminal — on the flow's state (`~/.claude/cohorte-ui/`, the project's
@@ -243,7 +243,7 @@ confirm each.
 ## `/cohorte-learn [last <n> | all]`
 
 The retro. Counts the journal's motifs with `journal-count.sh` over the local journal
-(`.claude/journal/`) and the committed history (`specs/_journal/`, so the count spans the team), plus the
+(`specs/journal/`, and `.claude/journal/` written before 1.5.2) and the committed history (`specs/_journal/`, so the count spans the team), plus the
 residue every review leaves (`verdict.json`s, `## Remediation` history, the `deferred:` backlog). A motif
 across two features, or one blocking entry, is a candidate: each becomes one drafted, rule-shaped
 `PIPELINE.md` §Conventions line with its evidence. You ratify them **one by one** (none is a fine answer);
