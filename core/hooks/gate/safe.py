@@ -130,6 +130,7 @@ class SafeCommands(object):
         self.profile = []
         self.pkg_profile = []      # canonical forms of the profile's npm/pnpm/yarn scripts
         self.tools = set()
+        self.writers = set()       # 1.5.4: tools a profile format command runs in writing form (prettier --write, eslint --fix)
         self.scripts = []          # literal `sh -c` scripts met, for the settings rules
         self._inside = {}
         for r in ctx.roots:
@@ -140,10 +141,14 @@ class SafeCommands(object):
             for k, v in (cmds.items() if isinstance(cmds, dict) else ()):
                 if k in PROFILE_KEYS:
                     self._add(v)
+                if k == "format":
+                    self._writer(v)
             for s in prof.get("surfaces") if isinstance(prof.get("surfaces"), list) else []:
                 for k, v in (s.items() if isinstance(s, dict) else ()):
                     if k in SURFACE_KEYS:
                         self._add(v)
+                    if k == "format_cmd":
+                        self._writer(v)
         pats = []
         for k in ("deny", "ask", "ask_on_default_branch"):
             for p in ctx.cfg.get(k) or []:
@@ -151,6 +156,14 @@ class SafeCommands(object):
                 if words:
                     pats.append([w.lower() for w in words])
         self.gate_pats = pats
+
+    def _writer(self, v):
+        words = v.split() if isinstance(v, str) else []
+        names = [cmd_name(w) for w in words]
+        if "prettier" in names and ("--write" in words or "-w" in words):
+            self.writers.add("prettier")
+        if "eslint" in names and "--fix" in words:
+            self.writers.add("eslint")
 
     def _add(self, v):
         if isinstance(v, str) and v.strip() and not v.strip().startswith("<"):
@@ -616,7 +629,12 @@ class SafeCommands(object):
             vals = vals[1:]
         if name == "tsc" and "--noEmit" not in vals:
             raise NotSafe()
-        if name == "prettier" and not ({"--check", "-c", "--list-different", "-l"} & set(vals)):
+        writing = False
+        if name in self.writers and ({"--write", "-w", "--fix"} & set(vals)):
+            # 1.5.4: the profile's formatter in its writing form, on explicit paths inside the project
+            writing = True
+            opts = dict(opts, **{"--write": 0, "-w": 0, "--fix": 0})
+        if name == "prettier" and not writing and not ({"--check", "-c", "--list-different", "-l"} & set(vals)):
             raise NotSafe()
         i = 0
         while i < len(vals):

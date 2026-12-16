@@ -1140,7 +1140,15 @@ console.log("gate.py — what agents really run is allowed without asking (COH-4
     ["git -c core.pager=evil log", "pass"],
     ["git -c alias.x=!rm log", "pass"],
     ["npx prettier --write apps/api packages/api-client", "allow!"],   // the profile command itself (prefix)
-    ["npx prettier --write packages/api-client", "pass"],
+    ["npx prettier --write packages/api-client", "allow!"],            // 1.5.4: the profile's formatter on paths inside the project
+    ["npx prettier --write apps/api/src/booking apps/api/src/domain/booking-money.ts apps/api/src/index.ts", "allow!"], // the live fix-stage command
+    [`npx prettier --write ${wt}`, "allow!"],                          // inside a worktree
+    ["prettier -w apps/api/src/index.ts", "allow!"],
+    ["npx prettier --write ../elsewhere/x.ts", "pass"],
+    ["npx prettier --write /etc/hosts", "pass"],
+    [`npx prettier --write ${sh(other)}/x.ts`, "pass"],
+    ["npx prettier --write apps/api/*.ts", "pass"],                      // a glob: where it expands is not known here
+    ["npx prettier --write --plugin=evil apps/api", "pass"],
     ["npx prettier --check ../elsewhere", "pass"],
     ["npx eslint --fix apps/api", "pass"],
     ["npx tsc -p apps/api", "pass"],
@@ -1230,6 +1238,29 @@ console.log("gate.py — profile package scripts with --prefix/-C/--cwd/-w are a
       check(`safe (1.5.4): ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
     }
   }
+}
+
+// ── 1.5.4: a detached drive — what would wait on a prompt nobody answers is denied, with a reason to follow ─────
+console.log("gate.py — in a detached drive, an unclassified command is denied, not asked (1.5.4)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeProfile(d, { name: "p", commands: { test: "npm test" } });
+  const log = join(d, "..", `denied-${Date.now()}.jsonl`); tmps.push(log);
+  const bg = { ...ISOLATED_USER.env, TMPDIR: tmpdir(), COHORTE_DETACHED: "1", COHORTE_DENY_LOG: log, COHORTE_ALLOWED: JSON.stringify(["Bash(git push origin feat)"]) };
+  const fg = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
+  const live = `python3 -c "p='apps/api/x.ts'; print(open(p).read()[:200])"`;
+  const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
+  const rb = run(bash(live, d), { projectDir: d, env: bg });
+  check("detached + an unclassified command (the live python3 -c read) ⇒ deny", rb.decision === "deny", got(rb));
+  check("…with the reason the agent can follow", /denied in a background run.*Read\/Grep\/Glob.*Write\/Edit.*declared commands \(test, lint, typecheck, build, format, generate\)/.test(rb.reason || ""), rb.reason);
+  check("…logged for --status and the autonomy metrics", existsSync(log) && JSON.parse(readFileSync(log, "utf8").trim().split("\n").pop()).command === live);
+  check("detached + a gate ask pattern ⇒ ask, unchanged", got(run(bash("psql -c 'select 1'", d), { projectDir: d, env: bg })) === "ask");
+  check("detached + a gate deny pattern ⇒ deny, unchanged (its own reason)", !/background run/.test(run(bash("rm -rf build", d), { projectDir: d, env: bg }).reason || ""));
+  check("detached + a safe command ⇒ allow", got(run(bash("npm test", d), { projectDir: d, env: bg })) === "allow!");
+  check("detached + the run's own grant (a ship's push) ⇒ not denied", got(run(bash("git push origin feat", d), { projectDir: d, env: bg })) !== "deny");
+  check("foreground + the same command ⇒ left to the prompt, unchanged", got(run(bash(live, d), { projectDir: d, env: fg })) === "pass");
+  writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(python3:*)"] } }));
+  check("detached + a command the Claude Code settings allow ⇒ not denied", got(run(bash(live, d), { projectDir: d, env: bg })) !== "deny");
 }
 
 // ── --check / CLI contract ───────────────────────────────────────────────────

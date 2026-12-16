@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { Flow } from './flow';
-import { Runs } from './runs';
+import { Runs, deniedLog } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
 
@@ -45,6 +45,18 @@ describe('1.5.4 — a detached drive\'s question waits on the developer, visibly
       flow.noteWaiting(project.id, 'c', { runId: 'run-2', requestId: 'req-2', stage: 'fix', what: 'Admin role?', at: new Date().toISOString() });
       flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'parked', openedAt: new Date().toISOString() });
       expect(flow.inbox().filter((i) => i.feature === 'c').map((i) => i.kind)).toEqual(['cp2']);
+    } finally { flow.stop(); fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it('1.5.4: what the gate denied in a detached drive is counted and listed', () => {
+    const { base, project, flow } = setup();
+    try {
+      flow.features.create(project.id, 'd', 'D');
+      const log = deniedLog(path.join(base, 'data', 'denied'), project.id, 'd');
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.writeFileSync(log, JSON.stringify({ at: 'x', command: 'python3 -c "print(1)"' }) + '\nnot json\n' + JSON.stringify({ at: 'y', command: 'make x' }) + '\n');
+      expect(flow.deniedInBackground(project.id, 'd').map((x) => x.command)).toEqual(['python3 -c "print(1)"', 'make x']);
+      expect(flow.autonomy(project.id, 'd')!.permissions.deniedInBackground).toBe(2);
     } finally { flow.stop(); fs.rmSync(base, { recursive: true, force: true }); }
   });
 });

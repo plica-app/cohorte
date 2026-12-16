@@ -26,6 +26,8 @@
 // parsed as the lead's words (its HANDOFF / REVIEW REPORT is not the lead's ticket or plan).
 
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
 import type { RunStore } from './history';
@@ -124,6 +126,19 @@ const HUMAN_ONLY_CLASSES = /^(security|irreversible|cost)$/i;
  * the decider) is answerable from `cohorte autopilot <id> --follow` unless its header says security/irreversible/cost.
  * A permission ask never.
  */
+/** 1.5.4: where the gate logs what it denied in a detached drive (one JSON line per command). */
+export function deniedLog(dir: string, projectId: string, featureId: string): string {
+  const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '_');
+  return path.join(dir, safe(projectId), `${safe(featureId)}.jsonl`);
+}
+/** The commands the gate denied in the background for a feature, oldest first. */
+export function deniedOf(dir: string, projectId: string, featureId: string): { at: string; command: string; stage?: string }[] {
+  try {
+    return fs.readFileSync(deniedLog(dir, projectId, featureId), 'utf8').split('\n').filter(Boolean)
+      .map((l: string) => { try { return JSON.parse(l); } catch { return null; } }).filter((x: unknown) => x && typeof (x as { command?: unknown }).command === 'string');
+  } catch { return []; }
+}
+
 export function remoteAnswerable(run: Pick<Run, 'meta'>, p: Pick<Pending, 'kind' | 'deciding' | 'questions' | 'advice'>): boolean {
   if (p.kind !== 'question' || p.deciding) return false;
   if (run.meta.stage === 'reconcile') return false;
@@ -142,6 +157,9 @@ export class Runs {
   hooks: RunHooks = {};
   quietMs: number;
   stallMs: number;
+  /** 1.5.4: this process is a detached drive — no person answers a permission here. The gate (COHORTE_DETACHED) then
+   *  denies what it would leave to the prompt, with a reason the agent can follow, and logs it under this folder. */
+  detached: { denyDir: string } | null = null;
   constructor({ bin, store, quietMs, stallMs }: { bin?: string; store?: RunStore; quietMs?: number; stallMs?: number } = {}) {
     this.bin = bin || process.env.COHORTE_CLAUDE_BIN || 'claude';
     this.quietMs = quietMs ?? QUIET_AFTER_RESULT_MS;
@@ -188,7 +206,13 @@ export class Runs {
     this.#owned.add(run.id);
     // COHORTE_RUN_ID tells the `cohorte` CLI it is called by an agent of a run: it then refuses every flow transition
     // HAMEAU_*: the optional declaration to Hameau (hameau.ts) — plain variables, inert when Hameau is not installed
-    const env = { ...process.env, ...hameauEnv(run.meta), COHORTE_RUN_ID: run.id, COHORTE_RUN_PROJECT: run.projectId };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...hameauEnv(run.meta), COHORTE_RUN_ID: run.id, COHORTE_RUN_PROJECT: run.projectId };
+    delete env.COHORTE_DETACHED; delete env.COHORTE_ALLOWED; delete env.COHORTE_DENY_LOG;
+    if (this.detached) {
+      env.COHORTE_DETACHED = '1';
+      env.COHORTE_ALLOWED = JSON.stringify(run.allowedTools || []); // the run's own grants (a ship's push) stay granted
+      env.COHORTE_DENY_LOG = deniedLog(this.detached.denyDir, run.projectId, run.meta.featureId || run.id);
+    }
     const child = spawn(this.bin, args, { cwd: run.cwd, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], env });
     run.child = child;
     run.childPid = child.pid || null;

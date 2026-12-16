@@ -121,7 +121,7 @@ export interface FeatureCounters { permissions: { asked: number; granted: number
 /** `cohorte run --status`: how autonomous a ticket's run was (COH-38). */
 export interface AutonomyReport {
   decisions: { total: number; cp0: number; cp1: number; cp2: number; cp3: number; merge: number; questions: number; leadReplies: number };
-  permissions: { asked: number; granted: number; denied: number };
+  permissions: { asked: number; granted: number; denied: number; /** 1.5.4: denied by the gate in a detached drive */ deniedInBackground?: number };
   rounds: { build: number; buildFailed: number; escalations: number; fix: number; review: number; blocks: number };
   cost: { totalUsd: number; byStage: Record<string, number>; topModel: string | null };
   duration: { totalMs: number; waitingOnHumanMs: number };

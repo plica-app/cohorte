@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
-import type { AnsweredBy, Pending, Run, Runs } from './runs';
+import { deniedOf, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
@@ -1475,7 +1475,14 @@ export class Flow {
   /** `cohorte run --status`: how autonomous a feature's run was (COH-38). */
   autonomy(projectId: string, id: string): AutonomyReport | null {
     const f = this.features.get(projectId, id);
-    return f ? autonomyOf(f, this.human.entries(projectId, id), Date.now()) : null;
+    if (!f) return null;
+    const a = autonomyOf(f, this.human.entries(projectId, id), Date.now());
+    a.permissions.deniedInBackground = this.deniedInBackground(projectId, id).length; // 1.5.4
+    return a;
+  }
+  /** 1.5.4: the commands the gate denied in a detached drive of this feature (none answered by a person). */
+  deniedInBackground(projectId: string, id: string): { at: string; command: string; stage?: string }[] {
+    return deniedOf(path.join(path.dirname(this.logDir), 'denied'), projectId, id);
   }
 
   /**

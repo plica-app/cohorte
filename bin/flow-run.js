@@ -42,7 +42,7 @@ function autonomyLines(a) {
   const kinds = [['CP0', d.cp0], ['CP1', d.cp1], ['CP2', d.cp2], ['CP3', d.cp3], ['merge', d.merge], ['questions', d.questions], ['lead replies', d.leadReplies]].filter(([, n]) => n).map(([k, n]) => `${k} ${n}`);
   const r = a.rounds;
   return [
-    `            decisions ${d.total}${kinds.length ? ` (${kinds.join(', ')})` : ''} · permissions ${a.permissions.asked}${a.permissions.asked ? ` (${a.permissions.granted} granted, ${a.permissions.denied} denied)` : ''}`,
+    `            decisions ${d.total}${kinds.length ? ` (${kinds.join(', ')})` : ''} · permissions ${a.permissions.asked}${a.permissions.asked ? ` (${a.permissions.granted} granted, ${a.permissions.denied} denied)` : ''}${a.permissions.deniedInBackground ? ` · ${a.permissions.deniedInBackground} denied in background (autopilot --status lists them)` : ''}`,
     `            rounds: build ${r.build}${r.buildFailed ? ` (${r.buildFailed} failed)` : ''}, fix ${r.fix}, review ${r.review}${r.blocks ? ` (${r.blocks} BLOCK)` : ''}${r.escalations ? `, ${r.escalations} escalation${r.escalations === 1 ? '' : 's'}` : ''}`
       + ` · ${usd(a.cost.totalUsd)}${a.cost.topModel ? ` (most on ${a.cost.topModel})` : ''} · ${dur(a.duration.totalMs)}, ${dur(a.duration.waitingOnHumanMs)} waiting on you`,
   ];

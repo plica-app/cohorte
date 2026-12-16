@@ -29,6 +29,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   with `cohorte autopilot <id> --follow` as the answer, `autopilot --status` shows a "Waiting for an answer" block
   (rest `question`), the inbox and `watch` emit a waiting event, and the autonomy metrics count the time it stays
   open. Cleared when it is answered or its run ends.
+- **`--follow` answers a batch of questions one at a time.** Two questions in one batch: `--follow` says "2 questions
+  from fix", numbers each (1/2, 2/2), acknowledges every answer ("recorded 1/2") and keeps it, so a re-run asks only
+  the unanswered ones; the batch is sent to the run once complete.
+- **The gate allows the profile's formatter on explicit paths.** When the profile's format command is
+  `prettier --write` (or `eslint --fix`), the same tool in its writing form is allowed on any explicit paths inside
+  the project or its worktrees — never `..`, an absolute path outside, a glob, or an unknown option.
+- **A background run no longer stops on a permission nobody can answer.** In a detached drive the engine sets
+  `COHORTE_DETACHED=1` on the agent; the gate then DENIES a command it would leave to the permission prompt, with a
+  reason the agent follows (use Read/Grep/Glob, Write/Edit, and the project's declared commands) — the stage goes
+  on, no CP2. Gate ask/deny rules, the Claude Code settings' allow rules and the run's own grants keep their
+  behaviour; the foreground is unchanged. Each denial is logged, counted in the autonomy metrics ("denied in
+  background") and listed by `autopilot --status`, so the profile or the gate can learn it.
 
 ## 1.5.3 — 2026-12-16
 
