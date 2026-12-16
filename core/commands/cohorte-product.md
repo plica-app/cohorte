@@ -17,7 +17,7 @@ which says how the repo is built.
 ## Pending updates — what shipped since the last map
 
 `/cohorte-ship` queues, after every merge, the lines a feature adds or changes in this map:
-`.claude/product-updates.md` (gitignored). Read it first when it exists — each `## <id> — <title>` section is a
+`specs/_product-updates.md` (gitignored; `.claude/product-updates.md` before 1.5.2 — read both). Read it first when it exists — each `## <id> — <title>` section is a
 **proposal**, not a fact: check it against the code, then fold what is true into the map below. Its `- profile:`
 lines are about the technical profile, not this map: do not act on them here — list them in your final message
 with `/cohorte-update` (its reconcile re-proposes the profile, `<core>/pipeline/schema/reconcile.md` step 0).
@@ -25,7 +25,7 @@ with `/cohorte-update` (its reconcile re-proposes the profile, `<core>/pipeline/
 When `PRODUCT.md` already exists and a person is in this session, show the changed sections (before → after)
 and ask before writing (AskUserQuestion: **Write it** · **Change something** · **Not now**). Under the autopilot
 (the person asked the flow for the map — that request is the confirmation), write it and list the changed sections in your final message. Once written, remove the sections you folded in
-from `.claude/product-updates.md` (delete the file when none is left); on **Not now**, leave the queue as it is.
+from `specs/_product-updates.md` (and the old `.claude/product-updates.md`; delete a file when none is left); on **Not now**, leave the queue as it is.
 
 ## Discover — bounded
 

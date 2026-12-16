@@ -27,6 +27,10 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   approved the ship run may, without asking, `git push [-u] origin <the feature's own branch>` and `gh pr create
   --base <default> --head <that branch> …` — exact shapes, never the default branch, never a force-push. (A denied
   `gh --version` made ship conclude gh was missing and open no PR.)
+- **Nothing a stage writes lives under `.claude/` any more (COH-45).** The product/profile update queue moves to
+  `specs/_product-updates.md` (the old `.claude/product-updates.md` is still read); `cohorte sync` allows Reads of
+  `.claude/pipeline-metrics.jsonl`, `.claude/journal/**` and the old queue, so learn never stops on them. When the
+  merged feature's worktree is kept, the close-out's last line gives the exact `scripts/remove-feature.sh <id>`.
 - **A stop is not a failure (COH-39 follow-up).** A stage stopped at CP2 (a permission ask, a pause, a restart)
   that you answer with `continue` runs again on the same model; escalation stays for a genuine agent failure.
 

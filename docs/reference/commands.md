@@ -226,7 +226,7 @@ release commit, not a follow-up), `cohorte-release` agent (re-runs `ship-check.s
 conventional commits, plain push, PR via `gh` or
 compare URL + drafted body), kanban → Shipped with the PR number,
 CI watch, and — after the confirmed merge — `/cohorte-journal <id> merged`, the `PRODUCT.md` and profile
-updates queued in `.claude/product-updates.md`, and the worktree teardown proposal.
+updates queued in `specs/_product-updates.md`, and the worktree teardown proposal.
 
 ## `/cohorte-audit [target]`
 
@@ -262,7 +262,7 @@ motif (existing motifs reused), at most once per feature.
 
 Writes `PRODUCT.md` — what the product does, in business language, discovered from the code — so
 `/cohorte-ticket` knows what exists. After each merge `/cohorte-ship` queues the update in
-`.claude/product-updates.md`; `/cohorte-product` proposes those, nothing is rewritten unconfirmed.
+`specs/_product-updates.md`; `/cohorte-product` proposes those, nothing is rewritten unconfirmed.
 
 ## `/cohorte-plan <ticket>`
 
@@ -279,7 +279,7 @@ pointer. §3 prints old → new and the CHANGELOG delta.
 §3.5 **reconciles** this repo's generated files: profile top-up (new fields at defaults, one batched
 question set for genuine decisions), agent re-render into `.claude/agents` (refreshes baked
 conventions), additive permissions/gate-config patch, capability wiring + health checks, config
-seed, kanban sync; step 0 proposes the profile drift queued in `.claude/product-updates.md`. §4 follow-ups: session restart, `/cohorte-update` in each other repo,
+seed, kanban sync; step 0 proposes the profile drift queued in `specs/_product-updates.md`. §4 follow-ups: session restart, `/cohorte-update` in each other repo,
 commit.
 
 ## `/cohorte-check`

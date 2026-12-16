@@ -21,6 +21,10 @@ describe('product updates queue', () => {
       fs.appendFileSync(path.join(root, '.claude', 'product-updates.md'), '\n## A-1 — Export (2026-12-01)\n- x\n\n## A-2 — Import (2026-12-02)\n- y\n');
       const [line] = productUpdatesLine(root);
       expect(line).toMatch(/^Pending product-map updates: .*product-updates\.md — 2 shipped feature/);
+      // COH-45: the new place, out of .claude/, counts with the old one
+      fs.mkdirSync(path.join(root, 'specs'));
+      fs.writeFileSync(path.join(root, 'specs', '_product-updates.md'), '# Pending product and profile updates\n\n## A-3 — Sync (2026-12-16)\n- z\n');
+      expect(productUpdatesLine(root)[0]).toMatch(/_product-updates\.md and .* — 3 shipped feature/);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });

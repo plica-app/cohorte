@@ -53,7 +53,7 @@ finding, red check and correction is written with a stable motif. `/cohorte-lear
 features and the team's committed history, proposes a rule for each repeating one, and you ratify them one
 by one; adopted rules land in `PIPELINE.md` and the implementers' agents, and a rule that keeps being
 violated is flagged ineffective. After each merge, the `PRODUCT.md` update and any drift of the project
-profile are queued in `.claude/product-updates.md`, proposed by `/cohorte-product` and `/cohorte-update`.
+profile are queued in `specs/_product-updates.md`, proposed by `/cohorte-product` and `/cohorte-update`.
 
 ## Install
 
