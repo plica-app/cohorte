@@ -171,6 +171,9 @@ resumes it.
 process of its own and returns at once: it holds the feature until its next checkpoint, logs under
 `~/.claude/cohorte-ui/drives/`, and waits for answers from `cohorte autopilot <id> --follow`; a permission ask parks it at CP2 instead. That is how `/cohorte-plan` starts the autopilot
 from a Claude Code session.
+A decision you type with `--detach` (CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
+in your terminal and what it starts runs in the background drive; a question a stopped drive left unanswered
+is kept and asked by `cohorte autopilot <id> --follow`, then applied when the stage resumes.
 
 **Who drives.** While a run of a feature is in flight, the process that started it holds the feature's lease (a lock file naming that process by pid and start time); any other
 refuses to move it (it says which process has it) until the run ends. Between runs, at a checkpoint or

@@ -233,6 +233,43 @@
             "pid",
             "by"
           ]
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "answers": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "requestId",
+              "stage",
+              "questions"
+            ]
+          }
         }
       },
       "required": [

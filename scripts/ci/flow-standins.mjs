@@ -157,6 +157,13 @@ rl.on("line", (line) => {
   if (cmd === "cohorte-build") {
     W("specs/reports/" + id + ".readiness.json", JSON.stringify({ verdict: "READY" }));
     if (!/Model routing: dispatch every implementer subagent with \`model: "sonnet"\`/.test(prompt)) { text("NO ROUTING LINE"); return done("no routing"); }
+    // COH-47: a question a stopped run asked, answered since, comes with the prompt: applied, not asked again
+    const kept = (prompt.match(/Which validation library\\? → answer: ([^\\n]+)/) || [])[1];
+    if (kept) {
+      W("specs/reports/.kept-answer", kept);
+      W("specs/reports/" + id + ".build.json", JSON.stringify({ id, surfaces: { api: "ok" }, dead: [] }));
+      text("built with the kept answer " + kept); return done("built", 0.5);
+    }
     return ask("visible", "Which validation library?", ["zod (Recommended)", "yup"], (r) => {
       W("specs/reports/" + id + ".build.json", JSON.stringify({ id, surfaces: { api: "ok" }, dead: [] }));
       W("specs/reports/" + id + ".notes.md", "## api · build\\n- assumed UTF-8 output\\n");

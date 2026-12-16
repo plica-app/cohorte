@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.3 — 2026-12-16
+
+- **A typed decision with `--detach` runs in the background (COH-47).** `cohorte checkpoint <id> correct
+  --detach` at CP3, and `continue`, `correct` or `defer --detach` at CP2, typed at a terminal, are recorded there
+  and what they start (the fix, the review → verify, the rest of the autopilot) runs in a detached drive — as CP3
+  approve and merge already did. Closing the terminal no longer kills the stage ("cohorte restarted while this
+  feature was running").
+- **A question survives its driver (COH-47).** A question a stage asked and nobody answered before its drive
+  stopped or died is kept on the feature (`questions`), with any answer already sent from `--follow`. `cohorte
+  autopilot <id> --follow` with no drive running asks it; the answer (or a CP2 `--note`, handed over with it)
+  reaches the stage when it resumes — never silently dropped.
+
 ## 1.5.2 — 2026-12-16
 
 - **The gate allows what agents really run (COH-45).** A background drive no longer stops at CP2 on a read-only

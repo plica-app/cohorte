@@ -145,12 +145,24 @@ export interface FeatureView {
   error: string | null; warning: string | null; createdAt: string; updatedAt: string; costUsd: number;
   /** The process with a run of this feature in flight — a `cohorte` verb in a terminal, or a detached drive. Absent when idle. */
   driver?: FeatureDriver | null;
-  /** A person approved a step (CP3 ship, merge) in a terminal that then detached: the background drive starts it. */
-  pending?: { stage: 'ship' | 'merge'; at: string; by: 'ui' | 'cli' } | null;
+  /** A person decided a step (CP3 ship or correct, CP2 continue/correct/defer, merge) in a terminal that then detached:
+   *  the background drive starts it (COH-47). `decision`: the person's decision on file it rests on (default: cp3-approve
+   *  for ship, merge for merge); `input`/`why`: the stage's input and note. */
+  pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
+  /** COH-47: questions a stage asked that its run never got answered (its driver stopped or died): kept, answerable
+   *  later (`autopilot --follow`, a checkpoint `--note`), and handed to the next stage that runs. */
+  questions?: KeptQuestion[];
   /** The record was changed outside cohorte (a step past a person's checkpoint with no decision of theirs on file):
    *  the flow does nothing automatic on it until a person acts (a checkpoint, or `cohorte take-over`). */
   integrity?: { at: string; reason: string } | null;
   counters?: FeatureCounters;
+}
+export interface KeptQuestion {
+  runId: string; requestId: string; stage: string; at: string; questions: PendingQuestion[];
+  /** Question text → the answer, once a person gave it. */
+  answers?: Record<string, string> | null; answeredAt?: string | null;
+  /** A note the developer gave at CP2 since (continue/correct/defer --note): handed over with the question, which it may answer. */
+  note?: string;
 }
 export interface FeatureDriver { pid: number; start?: number | null; by: 'ui' | 'cli'; at: string }
 /** A spec written outside the flow (a plain Claude Code session) that no feature record follows yet. */
