@@ -165,7 +165,7 @@ try {
     await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
     await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
-    await t.sees(/Plan · to approve/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
+    await t.sees(/The plan is ready/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); // the details' own words: another ticket of the list may wait at its plan too await t.press("y");
     check("abandon goes to the plain terminal, which asks for yes", await t.sees(/type yes to confirm/), t.text());
     await t.press("yes\n"); await t.sees(/Enter: back to the screen/, 40000);
     check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");
