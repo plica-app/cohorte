@@ -8,21 +8,33 @@ cohorte
 Typed alone at a terminal, `cohorte` opens one screen over [the company flow](/guide/company-flow): the tickets on the
 left, the chosen one on the right, what you can do at the bottom.
 
-The list puts what waits on you first, then what runs, the open pull requests, what is left to do, and the last tickets
-done. Epics are not listed: they are followed through their tickets.
+In a project, it shows that project. In a folder that holds projects (one or two levels down), it shows the tickets of
+all of them. Anywhere else, every project of the Claude profile.
+
+**The list** puts what waits on you first, then what runs, the open pull requests, and what is left to do, in the order
+to take it: priority, not blocked by another ticket, then the epics and tickets in your tracker's order. Under each
+ticket on its way, a bar and the name of its stage. Epics are not listed: they are followed through their tickets.
+
+**The details** open on why the ticket stands where it stands, under the stepper Ticket → Plan → Build → Review → Verify
+→ Ship → Merge. Below: the question to answer when there is one, the activity (stages, findings, live log), the plan,
+the ticket.
 
 ## Keys
 
 | Key | Does |
 | --- | --- |
-| `↑` `↓` (or `k` `j`) | choose a ticket |
-| `Enter` | the answer the flow waits for on it; nothing while a stage runs |
-| `Tab`, or `1` `2` `3` | activity (stages, findings, live log), plan, ticket |
-| `PgUp` `PgDn` (or `[` `]`) | scroll the details |
-| `g` | this project, or every project of the Claude profile |
-| `h` | show or hide the older done tickets |
+| `↑` `↓` | choose a ticket; in the details, scroll or choose an answer |
+| `→` `←` | go into the details, back to the list |
+| `Enter` | the answer the flow waits for; a plan is opened before it is approved; nothing while a stage runs |
+| `Tab`, or `1` `2` `3` | the tabs of the details |
+| `PgUp` `PgDn`, `Space` | scroll the details a page |
+| `g` | what you opened it on, or every project of the Claude profile |
+| `h` | show or hide the done tickets |
 | `u` | pull the tickets from your tracker |
 | `?` · `q` | the keys · quit |
+
+**Mouse**: click a ticket, a tab, an answer or an action; the wheel scrolls what is under it. Hold Shift or Option to
+select text, as in any full-screen program. `COHORTE_MOUSE=0 cohorte` leaves the mouse to the terminal.
 
 The other keys depend on where the ticket stands, and are written at the bottom of the screen:
 
@@ -32,7 +44,7 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | backlog | `t` take |
 | the lead waits | `c` reply |
 | CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon |
-| a question | `a` answer: a number, or your own words |
+| a question | `Enter`, then `↑` `↓` and `Enter`, or its number; the last choice is your own words |
 | a stage running | `p` pause after it · `s` stop now |
 | CP2 | `o` continue · `c` correct · `f` reframe · `d` defer (when the review does not converge) · `x` abandon |
 | CP3 | `a` ship · `c` correct · `x` abandon |

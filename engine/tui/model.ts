@@ -2,21 +2,24 @@
 // Everything a project or an agent wrote (titles, questions, log lines) goes through clean() before it is drawn:
 // an escape sequence in it would otherwise drive the developer's terminal.
 
+import stringWidth from 'string-width';
 import type { Checkpoint, FeatureView, KeptQuestion, PendingQuestion, Ticket } from '../shared/api';
 
 export interface QuestionAsk { runId: string; requestId: string; stage: string; questions: PendingQuestion[]; /** Its run has stopped: the answer is kept for the next stage. */ kept: boolean; /** May be answered from here (a security or cost question of a live run is answered where it runs). */ here: boolean; advice?: string }
 export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' | 'checkpoint' | 'costUsd' | 'error' | 'warning'> {
-  stage: string | null; model: string | null; since: string | null; driven: boolean; lost: boolean;
+  stage: string | null; /** The last stage that ran, running or not; how many reviews there were. */ lastStage: string | null; reviews: number; model: string | null; since: string | null; driven: boolean; lost: boolean;
   pausing: 'pause' | 'cancel' | null; asks: QuestionAsk[]; permission: string | null;
   pr: FeatureView['pr']; pendingStage: string | null; sessionLead: boolean; leadBusy: boolean;
 }
 export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null }
-export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null }
+export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null; /** What the screen looks at: a project's name, or a folder's. */ scope: string }
 
 export type LogKind = 'text' | 'tool' | 'error' | 'you' | 'info';
 export interface LogLine { kind: LogKind; text: string }
 export interface Detail {
-  log: LogLine[]; stages: { stage: string; status: string; costUsd: number | null; verdict: string | null; note: string }[];
+  log: LogLine[]; stages: { stage: string; status: string; costUsd: number | null; verdict: string | null; note: string; startedAt: string; endedAt: string | null }[];
+  /** The last words of the run that waits (the lead's, as a rule). */
+  says: string;
   plan: FeatureView['plan']; findings: { severity: string; where: string; problem: string }[]; deferred: { severity: string; where: string; problem: string }[];
   decided: { question: string; chosen: string }[]; worktree: string | null;
 }
@@ -60,34 +63,107 @@ export function groupOf(r: TuiRow): Group {
   return s === 'done' || s === 'rejected' ? 'done' : 'todo';
 }
 
-/** One short phrase: where it stands. */
-export function stateOf(r: TuiRow): string {
-  const f = r.feature;
-  if (f && f.phase !== 'abandoned') {
-    if (f.lost) return 'stopped — resume it';
-    if (f.asks.length) return `asks a question (${f.asks[0].stage})`;
-    if (f.permission) return 'asks a permission';
-    if (f.checkpoint) return { cp1: 'plan to approve', cp2: 'needs you', cp3: 'ready to ship' }[f.checkpoint.kind];
-    if (f.phase === 'framing') return f.leadBusy ? 'the lead is framing' : f.sessionLead ? 'framed in your session' : 'the lead waits for you';
-    if (f.phase === 'autopilot') return f.pausing === 'pause' ? `${f.stage || 'autopilot'} · pausing` : f.pausing ? 'stopping' : f.driven ? f.stage || 'autopilot' : 'idle — resume it';
-    if (f.phase === 'pr') return `PR #${f.pr?.number ?? '?'}${f.pr?.checks ? ` · checks ${f.pr.checks}` : ''}`;
-    if (f.phase === 'provisioning') return 'creating its worktree';
-    return f.phase;
-  }
-  return r.ticket?.status === 'validate' ? 'to validate' : r.ticket?.status || f?.phase || '';
-}
-
 const RANK = { high: 0, medium: 1, low: 2 } as const;
-/** The list, grouped; epics are left out (they are followed through their tickets). `allDone`: every done ticket, else the last 5. */
-export function listOf(s: Snapshot, o: { allDone: boolean }): { group: Group; label: string; rows: TuiRow[]; hidden: number }[] {
+/** The order a tracker gave its keys in: COH-9 before COH-12; a ticket with no key goes last. */
+const keyNo = (t: Ticket | null | undefined): number => Number(/-(\d+)$/.exec(t?.key || '')?.[1] ?? Infinity);
+/** What to take next: priority, then what nothing holds back, then the epics in their order, then the tickets in theirs. */
+function nextUp(a: TuiRow, b: TuiRow, s: Snapshot): number {
+  const epic = (r: TuiRow) => keyNo(s.rows.find((x) => x.projectId === r.projectId && x.id === r.ticket?.parent)?.ticket);
+  const cmp = (x: number, y: number) => (x === y ? 0 : x < y ? -1 : 1);
+  return RANK[a.ticket?.priority || 'medium'] - RANK[b.ticket?.priority || 'medium']
+    || cmp(blockedBy(a, s).length ? 1 : 0, blockedBy(b, s).length ? 1 : 0) || cmp(epic(a), epic(b)) || cmp(keyNo(a.ticket), keyNo(b.ticket));
+}
+/** The list, grouped; epics are left out (they are followed through their tickets), the done tickets are only counted unless `allDone`. */
+export function listOf(s: Snapshot, o: { allDone: boolean }): { group: Group; label: string; rows: TuiRow[]; total: number }[] {
   const rows = s.rows.filter((r) => r.feature || r.ticket?.type !== 'epic');
+  const many = s.projects.length > 1;
   return GROUPS.map(({ key, label }) => {
     const all = rows.filter((r) => groupOf(r) === key);
-    all.sort((a, b) => (key === 'todo' ? RANK[a.ticket?.priority || 'medium'] - RANK[b.ticket?.priority || 'medium'] : 0)
+    all.sort((a, b) => (key === 'todo' ? (many ? a.project.localeCompare(b.project) : 0) || nextUp(a, b, s) : 0)
       || (b.ticket?.updated || '').localeCompare(a.ticket?.updated || '') || a.id.localeCompare(b.id));
-    const shown = key === 'done' && !o.allDone ? all.slice(0, 5) : all;
-    return { group: key, label, rows: shown, hidden: all.length - shown.length };
-  }).filter((g) => g.rows.length);
+    return { group: key, label, rows: key === 'done' && !o.allDone ? [] : all, total: all.length };
+  }).filter((g) => g.total);
+}
+
+export const STEPS = ['Ticket', 'Plan', 'Build', 'Review', 'Verify', 'Ship', 'Merge'] as const;
+/** Where the ticket is on its way: the step, how it stands there, and its name (a fix and a later review say so). `at` past the last step: merged. */
+export function stepOf(r: TuiRow): { at: number; state: 'you' | 'run' | 'todo' | 'done'; label: string } {
+  const f = r.feature;
+  const g = groupOf(r);
+  const state = g === 'running' ? 'run' : g === 'todo' ? 'todo' : g === 'done' ? 'done' : 'you';
+  if (g === 'done') return { at: r.ticket?.status === 'rejected' ? 0 : STEPS.length, state, label: r.ticket?.status === 'rejected' ? 'Rejected' : 'Merged' };
+  if (!f || f.phase === 'abandoned') return { at: r.ticket?.status === 'backlog' ? 1 : 0, state, label: STEPS[r.ticket?.status === 'backlog' ? 1 : 0] };
+  const at = (n: number, label: string = STEPS[n]) => ({ at: n, state, label }) as const;
+  if (['provisioning', 'framing', 'cp1', 'freezing'].includes(f.phase)) return at(1);
+  if (['cp3', 'shipping'].includes(f.phase)) return at(5);
+  if (['pr', 'merging'].includes(f.phase)) return at(6);
+  if (f.phase === 'closing') return at(6, 'Journal');
+  const last = f.stage || f.lastStage;
+  const round = f.reviews > 1 ? ` ${f.reviews}` : '';
+  if (last === 'review') return at(3, `Review${round}`);
+  if (last === 'fix') return at(3, `Fix${round}`);
+  if (last === 'verify') return at(4);
+  if (last === 'ship') return at(5);
+  if (!last && f.phase === 'failed') return at(1);
+  return at(2);
+}
+
+/** `2m 14s`, `1h 05m`. */
+export function lasted(from: string | null | undefined, to: string | null | undefined, now = Date.now()): string {
+  const ms = (to ? Date.parse(to) : now) - Date.parse(from || '');
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.floor(ms / 1000);
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+}
+
+/** What is said beside the stage in the list. */
+export function shortOf(r: TuiRow, now = Date.now()): string {
+  const f = r.feature;
+  if (!f || f.phase === 'abandoned') return r.ticket?.status === 'validate' ? 'to validate' : '';
+  if (f.phase === 'failed') return 'failed';
+  if (f.lost || (f.pendingStage && !f.driven)) return 'stopped';
+  const n = f.asks.reduce((k, a) => k + a.questions.length, 0);
+  if (n) return `${n} question${n > 1 ? 's' : ''}`;
+  if (f.permission) return 'asks a permission';
+  if (f.checkpoint) return { cp1: 'to approve', cp2: 'needs you', cp3: 'ready' }[f.checkpoint.kind];
+  if (f.phase === 'framing' && !f.leadBusy) return 'waits for you';
+  if (f.phase === 'pr') return f.pr?.checks ? `checks ${f.pr.checks}` : `PR #${f.pr?.number ?? '?'}`;
+  if (f.pausing) return f.pausing === 'pause' ? 'pausing' : 'stopping';
+  if (f.phase === 'autopilot' && !f.driven) return 'idle';
+  return lasted(f.since, null, now);
+}
+
+/** Why it stands where it stands, in a sentence: what the details open on. */
+export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string; tone: 'warn' | 'accent' | 'bad' | 'ok' | 'muted' } {
+  const f = r.feature;
+  const warn = (text: string) => ({ text, tone: 'warn' }) as const;
+  if (f && f.phase !== 'abandoned') {
+    if (f.phase === 'done') return { text: f.pr ? `Merged with PR #${f.pr.number}.` : 'Done.', tone: 'ok' };
+    if (f.phase === 'failed') return { text: `It failed: ${f.error || 'no reason recorded'}`, tone: 'bad' };
+    if (f.lost || (f.pendingStage && !f.driven)) return warn('The process driving it has stopped. Resume it to go on.');
+    const ask = f.asks[0];
+    if (ask?.here) return warn(ask.stage === 'lead' ? 'The lead needs your answer to write the plan.' : `The ${ask.stage} stage needs your answer to go on.`);
+    if (ask) return warn(`The ${ask.stage} stage asks a question. Only the terminal that runs it may answer.`);
+    if (f.permission) return warn(`It asks a permission: ${f.permission}. Answer it in the terminal that runs it.`);
+    if (f.checkpoint?.kind === 'cp1') return warn(f.checkpoint.reason === 'the plan is ready' ? 'The plan is ready. Read it, then approve it or reply.' : `About the plan: ${f.checkpoint.reason}`);
+    if (f.checkpoint?.kind === 'cp2') return warn(`It stopped: ${f.checkpoint.reason}`);
+    if (f.checkpoint) return warn(`Ship it? ${f.checkpoint.reason}`);
+    if (f.phase === 'framing' && !f.leadBusy) {
+      if (f.sessionLead) return warn('You frame it in your Claude Code session.');
+      return warn(f.error ? `The lead stopped (${f.error}). Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
+    }
+    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
+    if (f.phase === 'autopilot' && !f.driven) return warn('Nothing drives it any more. Resume it to go on.');
+    const what = f.phase === 'framing' ? 'The lead is framing the ticket' : f.phase === 'provisioning' ? 'Its worktree is being created' : f.phase === 'freezing' ? 'The lead is freezing the spec' : `${stepOf(r).label} is running`;
+    const more = [f.model, lasted(f.since, null, now), f.pausing === 'pause' ? 'it stops when this stage ends' : f.pausing ? 'stopping' : ''].filter(Boolean).join(' · ');
+    return { text: `${what}${more ? ` · ${more}` : ''}`, tone: 'accent' };
+  }
+  const t = r.ticket?.status;
+  if (t === 'validate' || t === 'discussion') return warn('This ticket waits for your validation.');
+  if (t === 'done') return { text: 'Done.', tone: 'ok' };
+  if (t === 'rejected') return { text: 'Rejected.', tone: 'muted' };
+  const waits = blockedBy(r, s);
+  return { text: waits.length ? `It waits for ${waits.join(', ')}.` : 'Ready to take.', tone: 'muted' };
 }
 
 /** The tickets this one waits for, by id (a dependency the project does not know is ignored). */
@@ -134,7 +210,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       : [{ key: 'a', name: 'approve', label: 'approve the plan', input: { prompt: 'Approve the plan. Anything to add? (Enter: nothing)', required: false } }, A.reply, A.abandon];
     if (f.checkpoint?.kind === 'cp2') return [...answer, ...cp2(f.checkpoint).map((n) => A[n])];
     if (f.checkpoint?.kind === 'cp3') return [{ key: 'a', name: 'approve', label: 'ship', confirm: `Ship ${name}? This pushes the branch and opens the PR.` }, A.correct, A.abandon];
-    if (answer.length) return answer;
+    if (answer.length) return f.phase === 'framing' && !f.leadBusy ? [...answer, A.reply] : answer;
     if (f.phase === 'framing') return f.leadBusy || f.sessionLead ? [] : [A.reply];
     if (f.phase === 'autopilot') {
       if (!f.driven) return [A.resume];
@@ -174,20 +250,56 @@ export function answerOf(q: PendingQuestion, typed: string): string | string[] |
 }
 
 /** Wraps on words to `width` columns (a longer word is cut). Plain text only. */
+export const widthOf = (s: string): number => stringWidth(s);
+/** The first `w` columns of `s`, with an ellipsis when something is left out. */
+export function cut(s: string, w: number): string {
+  if (widthOf(s) <= w) return s;
+  let out = '';
+  for (const ch of s) { if (widthOf(out + ch) > w - 1) break; out += ch; }
+  return `${out}…`;
+}
 export function wrap(text: string, width: number): string[] {
   const w = Math.max(8, width);
   const out: string[] = [];
   for (const para of text.split('\n')) {
     let line = '';
     for (let word of para.split(' ')) {
-      while (word.length > w) { if (line) { out.push(line); line = ''; } out.push(word.slice(0, w)); word = word.slice(w); }
+      while (widthOf(word) > w) { if (line) { out.push(line); line = ''; } let k = word.length; while (k > 1 && widthOf(word.slice(0, k)) > w) k--; out.push(word.slice(0, k)); word = word.slice(k); }
       if (!line) line = word;
-      else if (line.length + 1 + word.length <= w) line += ` ${word}`;
+      else if (widthOf(line) + 1 + widthOf(word) <= w) line += ` ${word}`;
       else { out.push(line); line = word; }
     }
     out.push(line);
   }
   return out;
+}
+
+/** A mouse event (SGR encoding, as Ink hands it over: without its escape), 1-based; null when it is something else. */
+export function mouseOf(input: string): { kind: 'click' | 'up' | 'down' | 'other'; x: number; y: number } | null {
+  const m = /^\x1b?\[<(\d+);(\d+);(\d+)([Mm])$/.exec(input); // eslint-disable-line no-control-regex
+  if (!m) return null;
+  const b = Number(m[1]);
+  return { kind: b === 64 ? 'up' : b === 65 ? 'down' : b === 0 && m[4] === 'M' ? 'click' : 'other', x: Number(m[2]), y: Number(m[3]) };
+}
+
+export type Rgb = [number, number, number];
+/** A terminal's background, from its OSC 11 answer (`rgb:fdfd/f6f6/e3e3`); null: no readable answer. */
+export function backgroundOf(answer: string): Rgb | null {
+  const m = /\]11;rgba?:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})/i.exec(answer);
+  return m ? m.slice(1, 4).map((h) => Math.round((parseInt(h, 16) / (16 ** h.length - 1)) * 255)) as Rgb : null;
+}
+
+export interface Palette { text?: string; strong?: string; muted?: string; line?: string; accent: string; warn: string; ok: string; bad: string; /** Backgrounds; none: the selection is drawn inverted. */ sel?: string; call?: string }
+const hex = (c: Rgb): string => `#${c.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('')}`;
+const rgb = (h: string): Rgb => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb;
+const mix = (a: Rgb, b: Rgb, part: number): string => hex(a.map((x, i) => x + (b[i] - x) * part) as Rgb);
+/** The colours, made for the terminal's own background. Unknown background: the terminal's own sixteen colours, its own text. */
+export function paletteOf(bg: Rgb | null): Palette {
+  if (!bg) return { accent: 'cyan', warn: 'yellow', ok: 'green', bad: 'red' };
+  const light = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2] > 127;
+  const p = light ? { text: '#43565e', strong: '#073642', accent: '#1b74ab', warn: '#8a5d00', ok: '#547200', bad: '#c4302b' }
+    : { text: '#c5ccd3', strong: '#ffffff', accent: '#5cc2e8', warn: '#e5b84b', ok: '#8cc265', bad: '#f07178' };
+  return { ...p, muted: mix(bg, rgb(p.text), 0.72), line: mix(bg, rgb(p.text), 0.26), sel: mix(bg, rgb(p.strong), 0.1), call: mix(bg, rgb(p.warn), 0.16) };
 }
 
 /** The first visible index so that `at` stays in a window of `size` over `total` lines. */

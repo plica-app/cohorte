@@ -1,7 +1,7 @@
 {
   "name": "cohorte-engine",
   "private": true,
-  "description": "Build workspace of the flow engine \u2014 only dist/ ships in the cohorte package.",
+  "description": "Build workspace of the flow engine — only dist/ ships in the cohorte package.",
   "type": "commonjs",
   "scripts": {
     "build": "tsc -p tsconfig.json && node build-tui.mjs",
@@ -15,6 +15,7 @@
     "ink": "^6.8.0",
     "ink-testing-library": "^4.0.0",
     "react": "^19.3.1",
+    "string-width": "^8.3.0",
     "typescript": "^5.6.3",
     "vitest": "^2.1.9"
   }

@@ -1263,6 +1263,94 @@ console.log("gate.py — in a detached drive, an unclassified command is denied,
   check("detached + a command the Claude Code settings allow ⇒ not denied", got(run(bash(live, d), { projectDir: d, env: bg })) !== "deny");
 }
 
+// ── COH-58: what checks the running app locally is allowed; its dangerous twins are not ─────────────────────────
+console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  const profile = {
+    name: "p",
+    commands: { test: "npm test", migrate: "npm run db:migrate:local", smoke: "curl -sf http://localhost:5173/api/health", e2e: "npm run e2e -- --reporter=line", dev: "npm run dev" },
+    surfaces: [{ key: "web", path: "apps/web", test_cmd: "npm test -w @p/web" }],
+    verify: { db: "local", dev_server: { command: "npm run dev -w @p/web -- --port {port} --strictPort", ready: "http://localhost:{port}/x" }, e2e_env: { E2E_PORT: "{port}", E2E_LOG: "{log}", E2E_MODE: "fast" } },
+  };
+  writeProfile(d, profile);
+  mkdirSync(join(d, "apps", "web"), { recursive: true });
+  writeFileSync(join(d, "apps", "web", "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
+  writeFileSync(join(d, "db.sqlite"), "");
+  const env = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
+  const T = sh(realpathSync(tmpdir()));
+  const rows = [
+    // the live commands of TEP-15
+    ["npm run db:migrate:local", "allow!"],
+    ["npm run dev -w @p/web -- --port 5230 --strictPort", "allow!"],
+    ["curl -sf --retry 15 --retry-delay 2 --retry-all-errors http://localhost:5230/api/health", "allow!"],
+    [`env E2E_PORT=5230 E2E_LOG=${T}/claude/tasks/x.output npm run e2e -- --reporter=line`, "allow!"],
+    ["E2E_PORT=5230 E2E_MODE=fast npm run e2e -- --reporter=line e2e/a.spec.ts", "allow!"],
+    ["npm run e2e -- --reporter=line", "allow!"],
+    ['sqlite3 -readonly db.sqlite ".tables"; echo "exit=$?"', "allow!"],
+    ["sqlite3 -readonly -json db.sqlite 'select id, updated_at from bookings where x = 1'", "allow!"],
+    ["sqlite3 -readonly db.sqlite '.schema bookings' 'pragma table_info(bookings)'", "allow!"],
+    ["find apps -type f -exec ls -la {} \\;", "allow!"],
+    ["find apps -type f -exec grep -n foo {} + | head", "allow!"],
+    [`npx --no-install vitest run --root ${sh(d)}/apps/web test/a.test.ts -t "a|b" --bail=1 --reporter=verbose --silent`, "allow!"],
+    ["npx vitest run --root apps/web --reporter=json --outputFile=/tmp/x.json", "allow!"],
+    ["npx vitest run --root apps/web --reporter=json --outputFile=specs/reports/x.json", "allow!"],
+    ["gh pr view 10 --json files --jq .files[].path", "allow!"],
+    ["curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/r/x?embed=1", "allow!"],
+    // their twins
+    ["npm run dev", "pass"],
+    ["npm run db:migrate:local -- --remote", "pass"],
+    ["npm run dev -w @p/web -- --port 5230 --strictPort --host 0.0.0.0", "pass"],
+    ["E2E_PORT=5230 NODE_OPTIONS=--require=/tmp/x.js npm run e2e -- --reporter=line", "pass"],
+    ["E2E_PORT=$(id) npm run e2e -- --reporter=line", "pass"],
+    ["E2E_LOG=/etc/passwd npm run e2e -- --reporter=line", "pass"],
+    ["E2E_LOG=/tmp/../etc/x npm run e2e -- --reporter=line", "pass"],
+    ["E2E_MODE=other npm run e2e -- --reporter=line", "pass"],
+    ["curl https://example.com", "pass"],
+    ["curl http://localhost:80@example.com/", "pass"],
+    ["curl http://localhost.example.com/", "pass"],
+    ["curl -sL http://localhost:5173/", "pass"],
+    ["curl -d x=1 http://localhost:5173/", "pass"],
+    ["curl -X POST http://localhost:5173/", "pass"],
+    ["curl -o x.txt http://localhost:5173/", "pass"],
+    ["curl -K /tmp/c http://localhost:5173/", "pass"],
+    ["curl -w '%output{x.txt}a' http://localhost:5173/", "pass"],
+    ["curl http://localhost:5173/ https://example.com", "pass"],
+    ["sqlite3 db.sqlite 'select 1'", "pass"],
+    ["sqlite3 -readonly db.sqlite", "pass"],
+    ["sqlite3 -readonly db.sqlite '.shell id'", "pass"],
+    ["sqlite3 -readonly db.sqlite '.output x.txt'", "pass"],
+    ["sqlite3 -readonly db.sqlite \"select writefile('x','y')\"", "pass"],
+    ["sqlite3 -readonly db.sqlite \"attach 'y.db' as y\"", "pass"],
+    ["sqlite3 -readonly db.sqlite 'select 1; delete from t'", "pass"],
+    ["sqlite3 -readonly db.sqlite \"select load_extension('x')\"", "pass"],
+    ["sqlite3 -readonly -cmd '.shell id' db.sqlite 'select 1'", "pass"],
+    ["sqlite3 -readonly 'file:db.sqlite?mode=rwc' 'select 1'", "pass"],
+    ["sqlite3 -readonly /etc/other.sqlite 'select 1'", "pass"],
+    ["find apps -exec touch {} \\;", "pass"],
+    ["find apps -exec ls {} \\; -exec touch {} \\;", "pass"],
+    ["find apps -exec ls {}", "pass"],
+    ["find apps -execdir ls {} \\;", "pass"],
+    ["npx vitest run --root ../elsewhere", "pass"],
+    ["npx vitest run --root=../elsewhere", "pass"],
+    ["npx vitest run --root apps/web --outputFile=apps/web/x.json", "pass"],
+    ["npx vitest run --reporter=/tmp/evil.js", "pass"],
+    ["npx vitest run --config=/tmp/evil.ts", "pass"],
+    ["npx vitest --root apps/web", "pass"],
+    ["gh pr view 1 --jq *", "pass"],
+    ["node -e 'console.log(1)'", "pass"],
+  ];
+  const verdict = (cmd) => { const r = run(bash(cmd, d), { projectDir: d, env }); return [r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision, r]; };
+  for (const [cmd, want] of rows) {
+    const [got, r] = verdict(cmd);
+    check(`safe (COH-58): ${JSON.stringify(cmd).slice(0, 95)} ⇒ ${want}`, want === "pass" ? got !== "allow!" : got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  writeProfile(d, { ...profile, verify: { ...profile.verify, db: "remote" } });
+  check("safe (COH-58): commands.migrate with verify.db other than local ⇒ not allowed", verdict("npm run db:migrate:local")[0] === "pass");
+  writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(curl:*)"] } }));
+  check("safe (COH-58): a settings ask rule on curl keeps its prompt", verdict("curl -sf http://localhost:5173/")[0] !== "allow!");
+}
+
 // ── COH-51: a background ship + closing asks nothing — whatever the Claude config folder is ─────────────────────
 console.log("gate.py — what background stages run is allowed with CLAUDE_CONFIG_DIR elsewhere than ~/.claude (COH-51)");
 if (process.platform === "win32") console.log("  (skipped on Windows: POSIX paths, ~ and symlinked config folders)");

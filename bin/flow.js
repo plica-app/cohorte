@@ -224,7 +224,10 @@ function restOf(f, flow) {
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
-  if (f.phase === 'framing') return { code: EXIT.waiting, waiting: 'lead', reason: f.error || 'the lead waits for your reply' };
+  if (f.phase === 'framing') {
+    const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers).flatMap((k) => k.questions.map((q) => q.question));
+    return { code: EXIT.waiting, waiting: 'lead', reason: f.error || (asks.length ? `the lead asks: ${asks.join(' · ')}` : 'the lead waits for your reply') };
+  }
   if (f.phase === 'failed') return { code: EXIT.error, waiting: 'failed', reason: f.error || 'failed' };
   return { code: EXIT.ok, waiting: f.phase };
 }
@@ -277,9 +280,18 @@ async function drive(ctx, id, { mode }) {
     }
     // detached: no terminal — and a permission, a ship-stage question or a security/irreversible/cost one is never
     // answered from elsewhere (runs.ts remoteAnswerable): stop safely, as with no terminal
+    // COH-58: …but a tool the gate does not see (a Read outside the project) is refused, and the run goes on
+    const refused = ctx.driven ? asked.filter(([r, x]) => flow.denyInBackground(r, x)) : [];
+    if (refused.length) { for (const [r, x] of refused) out.line(`  refused in the background (${r.meta.stage || r.meta.role}): ${whatOf(x)}`); continue; }
     const perm = ctx.driven ? asked.find(([r, x]) => !ctx.remoteAnswerable(r, x)) : null;
     if (perm) {
       const [r, x] = perm;
+      if (r.meta.role === 'lead' && x.kind === 'question') { // kept on the feature: the developer's reply answers it
+        const reason = `the lead asks: ${whatOf(x)} — answer it with: cohorte lead ${id} --note "…"`;
+        out.line(`? ${reason}`);
+        await flow.park(p.id, id, reason);
+        return { code: EXIT.parked, waiting: 'question', reason, question: x.questions };
+      }
       const reason = x.kind === 'permission'
         ? `${r.meta.stage || r.meta.role} asks to run ${whatOf(x)} — a permission is answered only where its run runs: run \`cohorte autopilot ${id}\` in a terminal`
         : `${r.meta.stage || r.meta.role} asks: ${whatOf(x)} — a ${(x.questions || [])[0]?.header || 'ship'} question is answered only at the terminal that runs it: run \`cohorte autopilot ${id}\` in a terminal`;

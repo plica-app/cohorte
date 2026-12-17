@@ -6,7 +6,7 @@
 //   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
@@ -19,7 +19,7 @@ const PTY = join(root, "scripts", "ci", "pty-run.py");
 let failures = 0;
 const check = (name, cond, detail = "") => {
   if (cond) console.log(`  ✓ ${name}`);
-  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${String(detail).slice(-1500)}` : ""}`); }
+  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${String(detail).slice(0, 1500)}` : ""}`); }
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -69,9 +69,10 @@ try {
   console.log("a ticket, from CP0 to merged, by keys");
   {
     cli(["ticket", "create", "--title", "Export appointments as CSV", "--need", "The office exports by hand \x1b]0;owned\x07", "--criteria", "a CSV downloads", "--status", "validate"]);
+    writeFileSync(join(home, "lead-asks"), "");
     t = onTerminal(proj);
     check("the bundle starts and shows what waits", await t.sees(/Waiting on you[\s\S]*Export appointm[\s\S]*to validate/), t.raw);
-    check("it took the alternate screen", t.raw.includes("\x1b[?1049h"));
+    check("it took the alternate screen and the mouse", t.raw.includes("\x1b[?1049h") && t.raw.includes("\x1b[?1006h"));
     await t.press("3"); await t.sees(/The office exports by hand/);
     check("an escape sequence in a ticket never reaches the terminal", !t.raw.includes("\x1b]0;owned"));
 
@@ -81,32 +82,40 @@ try {
     check("validated", !!(await until("backlog", () => ticket()?.status === "backlog")));
 
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Export/); await t.press("y");
+    // COH-58: this lead reads outside the project, then asks: neither may kill it
+    const asks = await until("the lead's question", () => { const f = feature(); return f?.phase === "framing" && !f.driver && f.questions?.length && f; });
+    check("a Read outside the project is refused, the lead goes on to its question", asks?.questions[0].stage === "lead" && !asks.error, JSON.stringify(asks));
+    check("…the refusal is listed", cli(["autopilot", ID, "--status", "--json"]).json?.denied.some((d) => /Read .*paddle/.test(d.command)), cli(["autopilot", ID, "--status"]).out);
+    check("the list says a question waits", await t.sees(/Plan · 1 question/), t.text());
+    check("…the details ask it, and say who waits for it", await t.sees(/One file or one per month/) && await t.sees(/The lead needs your answer/), t.text());
+    await t.press("a"); await t.sees(/2\s+Per month/); await t.press("2");
     const f1 = await until("CP1", () => { const f = feature(); return f?.phase === "cp1" && !f.driver && f; });
     check("taken: the lead ran in the background, its plan waits", !!f1?.plan);
-    check("…the screen shows it", await t.sees(/plan to approve/));
-    await t.press("2"); check("…the plan is on its tab", await t.sees(/export endpoint/i));
+    check("…the screen shows it", await t.sees(/Plan · to approve/));
+    await t.press("2"); check("…the plan is on its tab, made with the answer", await t.sees(/A CSV button/), t.text());
+    check("…the question is settled", !(feature()?.questions || []).length);
 
     await t.press("a"); await t.sees(/Anything to add/); await t.press("keep it small"); await t.press("\r");
     const f2 = await until("the fix stage's security question", () => { const f = feature(); return f?.phase === "cp2" && !f.driver && f; });
     check("approved, with the note on the record", f2?.decisions.some((d) => d.chosen === "approve" && /keep it small/.test(d.rationale)), JSON.stringify(f2?.decisions));
     check("a security question stops the background drive at CP2, kept for the developer", f2?.questions?.some((q) => /admin role/.test(q.questions[0].question) && !q.answers), JSON.stringify(f2?.questions));
 
-    check("the screen offers to answer it", await t.sees(/asks a question/));
-    await t.press("a"); check("…with its options", await t.sees(/admin role[\s\S]*1\) Yes/), t.text());
-    await t.press("1"); await t.press("\r");
+    check("the screen offers to answer it", await t.sees(/The fix stage needs your answer/));
+    await t.press("a"); check("…with its options", await t.sees(/admin role[\s\S]*1\s+Yes[\s\S]*recommended/), t.text());
+    await t.press("1");
     const f3 = await until("the answer on file", () => { const f = feature(); return f?.decisions.some((d) => d.by === "human" && /admin role/.test(d.question)) && f; });
     check("answered as the developer's own decision", f3?.decisions.find((d) => /admin role/.test(d.question))?.chosen === "Yes (Recommended)", JSON.stringify(f3?.decisions));
     await t.sees(/continue/); await t.press("o"); await t.sees(/note for the next stage/); await t.press("\r");
     const f4 = await until("CP3", () => { const f = feature(); return f?.phase === "cp3" && !f.driver && f; }, 60000);
     check("continued in the background to CP3, nothing asked again", !!f4 && !(f4.questions || []).length, JSON.stringify(f4?.questions));
-    check("…the screen says it is ready", await t.sees(/ready to ship/));
+    check("…the screen says it is ready", await t.sees(/Ship · ready/));
 
     console.log("closing the screen stops nothing");
     await t.press("q");
-    check("q quits, exit 0, the terminal is given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l"), t.code);
+    check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), t.code);
     check("the feature is where it was", feature()?.phase === "cp3");
     t = onTerminal(proj);
-    await t.sees(/ready to ship/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
+    await t.sees(/Ship · ready/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
     await t.press("q"); await t.ends();
     check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && f.pr?.number === 7; })));
 
@@ -119,6 +128,14 @@ try {
     await t.press("q"); await t.ends();
   }
 
+  console.log("from a folder that holds projects");
+  {
+    t = onTerminal(home);
+    check("the folder's projects are listed, with their tickets", await t.sees(/1 · h to show/) && /nothing waits on you/.test(t.text()), t.text());
+    await t.press("h"); check("h shows the done tickets", await t.sees(/Export appointments as CSV/), t.text());
+    await t.press("q"); await t.ends();
+  }
+
   console.log("what only the plain terminal settles");
   {
     cli(["ticket", "create", "--title", "Second one", "--need", "Another need", "--criteria", "it works", "--status", "validate"]);
@@ -127,7 +144,7 @@ try {
     await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
     await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
-    await t.sees(/plan to approve/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
+    await t.sees(/Plan · to approve/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
     check("abandon goes to the plain terminal, which asks for yes", await t.sees(/type yes to confirm/), t.text());
     await t.press("yes\n"); await t.sees(/Enter: back to the screen/, 40000);
     check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");

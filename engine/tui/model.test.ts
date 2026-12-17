@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, answerOf, clean, expected, groupOf, keptAsks, listOf, scrollTo, stateOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { actionsOf, answerOf, clean, backgroundOf, cut, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
-const feature = (o: Partial<TuiFeature> = {}): TuiFeature => ({ id: 'a', title: 'a', phase: 'autopilot', checkpoint: null, costUsd: 0, error: null, warning: null, stage: 'build', model: 'sonnet', since: null,
+const feature = (o: Partial<TuiFeature> = {}): TuiFeature => ({ id: 'a', title: 'a', phase: 'autopilot', checkpoint: null, costUsd: 0, error: null, warning: null, stage: 'build', lastStage: 'build', reviews: 0, model: 'sonnet', since: null,
   driven: true, lost: false, pausing: null, asks: [], permission: null, pr: null, pendingStage: null, sessionLead: false, leadBusy: false, ...o });
 const row = (f: TuiFeature | null, t: Partial<Ticket> = {}, id = 'a'): TuiRow => ({ projectId: 'p', project: 'app', id, ticket: ticket(id, t), feature: f });
-const snap = (...rows: TuiRow[]): Snapshot => ({ rows, projects: [], errors: [], notice: null });
+const snap = (...rows: TuiRow[]): Snapshot => ({ rows, projects: [], errors: [], notice: null, scope: 'app' });
 const cp = (kind: Checkpoint['kind'], cause?: Checkpoint['cause']): Partial<TuiFeature> => ({ phase: kind, driven: false, stage: null, checkpoint: { kind, reason: 'why', openedAt: '', cause } });
 const names = (r: TuiRow, s = snap(r)) => actionsOf(r, s).map((a) => a.name);
 
@@ -23,33 +23,62 @@ describe('clean', () => {
 
 describe('groups and states', () => {
   it.each([
-    ['cp1', row(feature(cp('cp1'))), 'you', 'plan to approve'],
-    ['cp3', row(feature(cp('cp3'))), 'you', 'ready to ship'],
-    ['a running stage', row(feature()), 'running', 'build'],
-    ['a pause on its way', row(feature({ pausing: 'pause' })), 'running', 'build · pausing'],
-    ['the autopilot with no driver', row(feature({ driven: false })), 'you', 'idle — resume it'],
-    ['a dead driver', row(feature({ driven: false, lost: true })), 'you', 'stopped — resume it'],
-    ['the lead at work', row(feature({ phase: 'framing', leadBusy: true })), 'running', 'the lead is framing'],
-    ['the lead waiting', row(feature({ phase: 'framing', driven: false })), 'you', 'the lead waits for you'],
-    ['an open PR', row(feature({ phase: 'pr', driven: false, pr: { number: 7, url: '', state: 'OPEN', checks: 'success' } })), 'pr', 'PR #7 · checks success'],
-    ['done', row(feature({ phase: 'done', driven: false })), 'done', 'done'],
-    ['abandoned: back to its ticket', row(feature({ phase: 'abandoned', driven: false })), 'todo', 'backlog'],
-    ['CP0', row(null, { status: 'validate' }), 'you', 'to validate'],
-    ['backlog', row(null), 'todo', 'backlog'],
-  ])('%s', (_n, r, group, state) => { expect(groupOf(r)).toBe(group); expect(stateOf(r)).toBe(state); });
+    ['cp1', row(feature(cp('cp1'))), 'you', 'Plan · to approve'],
+    ['cp3', row(feature(cp('cp3'))), 'you', 'Ship · ready'],
+    ['a running stage', row(feature()), 'running', 'Build'],
+    ['a pause on its way', row(feature({ pausing: 'pause' })), 'running', 'Build · pausing'],
+    ['the autopilot with no driver', row(feature({ driven: false })), 'you', 'Build · idle'],
+    ['a dead driver', row(feature({ driven: false, lost: true })), 'you', 'Build · stopped'],
+    ['the lead at work', row(feature({ phase: 'framing', leadBusy: true })), 'running', 'Plan'],
+    ['the lead waiting', row(feature({ phase: 'framing', driven: false })), 'you', 'Plan · waits for you'],
+    ['an open PR', row(feature({ phase: 'pr', driven: false, pr: { number: 7, url: '', state: 'OPEN', checks: 'success' } })), 'pr', 'Merge · checks success'],
+    ['done', row(feature({ phase: 'done', driven: false })), 'done', 'Merged'],
+    ['abandoned: back to its ticket', row(feature({ phase: 'abandoned', driven: false })), 'todo', 'Plan'],
+    ['CP0', row(null, { status: 'validate' }), 'you', 'Ticket · to validate'],
+    ['backlog', row(null), 'todo', 'Plan'],
+  ])('%s', (_n, r, group, state) => { expect(groupOf(r)).toBe(group); const { label } = stepOf(r); expect([label, shortOf(r)].filter(Boolean).join(' · ')).toBe(state); });
 
-  it('lists what waits on the person first, leaves epics out, folds the older done tickets', () => {
+  it('places each state on the stepper', () => {
+    const at = (r: TuiRow) => { const s = stepOf(r); return [s.at, s.state, s.label]; };
+    expect(at(row(null, { status: 'validate' }))).toEqual([0, 'you', 'Ticket']);
+    expect(at(row(feature({ stage: null, lastStage: 'fix', reviews: 2, driven: false, phase: 'cp2', checkpoint: { kind: 'cp2', reason: '', openedAt: '' } })))).toEqual([3, 'you', 'Fix 2']);
+    expect(at(row(feature({ stage: 'review', reviews: 1 })))).toEqual([3, 'run', 'Review']);
+    expect(at(row(feature({ stage: 'verify' })))).toEqual([4, 'run', 'Verify']);
+    expect(at(row(feature({ phase: 'done', driven: false })))).toEqual([7, 'done', 'Merged']);
+  });
+  it('says why it waits, whatever stopped it', () => {
+    const why = (f: Partial<TuiFeature>, t: Partial<Ticket> = {}) => { const r = row(feature(f), t); return whyOf(r, snap(r)).text; };
+    const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };
+    expect(why({ phase: 'framing', driven: false, asks: [ask] })).toMatch(/lead needs your answer/);
+    expect(why({ phase: 'framing', driven: false, error: 'the lead run stopped' })).toMatch(/the lead run stopped.*Reply/);
+    expect(why({ phase: 'framing', driven: false })).toMatch(/waits for your reply/);
+    expect(why(cp('cp2'))).toBe('It stopped: why');
+    expect(why({ permission: 'Read /x' })).toMatch(/Read \/x.*terminal that runs it/);
+    expect(why({ since: new Date(Date.now() - 134_000).toISOString() })).toMatch(/^Build is running · sonnet · 2m 1[45]s$/);
+  });
+
+  it('lists what waits on the person first, leaves epics out, only counts the done tickets', () => {
     const done = Array.from({ length: 8 }, (_, i) => row(feature({ phase: 'done', driven: false }), { updated: `2026-01-0${i + 1}` }, `d${i}`));
     const s = snap(row(null, { priority: 'low' }, 'low'), row(null, { priority: 'high' }, 'high'), row(null, { type: 'epic' }, 'epic'), ...done, row(feature(cp('cp2')), {}, 'w'));
     const g = listOf(s, { allDone: false });
-    expect(g.map((x) => [x.group, x.rows.length, x.hidden])).toEqual([['you', 1, 0], ['todo', 2, 0], ['done', 5, 3]]);
+    expect(g.map((x) => [x.group, x.rows.length, x.total])).toEqual([['you', 1, 1], ['todo', 2, 2], ['done', 0, 8]]);
     expect(g[1].rows.map((r) => r.id)).toEqual(['high', 'low']);
-    expect(g[2].rows[0].id).toBe('d7');
+    expect(listOf(s, { allDone: true })[2].rows[0].id).toBe('d7');
     expect(listOf(s, { allDone: true })[2].rows).toHaveLength(8);
   });
 });
 
 describe('actions', () => {
+  it('what to take next: priority, then unblocked, then the epics and tickets in their tracker order', () => {
+    const e = (id: string, key: string) => row(null, { type: 'epic', key }, id);
+    const t = (id: string, key: string, parent: string, o: Partial<Ticket> = {}) => row(null, { key, parent, ...o }, id);
+    const s = snap(e('later', 'T-3'), e('pilot', 'T-2'), t('sub', 'T-13', 'later'), t('imp', 'T-14', 'later', { updated: '2026-12-17' }), t('plan', 'T-17', 'pilot'), t('wait', 'T-4', 'pilot', { dependsOn: ['plan'] }), t('hot', 'T-99', 'later', { priority: 'high' }));
+    expect(listOf(s, { allDone: false })[0].rows.map((r) => r.id)).toEqual(['hot', 'plan', 'sub', 'imp', 'wait']);
+  });
+  it('a question the stopped lead asked is answered, or replied to in words', () => {
+    const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };
+    expect(names(row(feature({ phase: 'framing', driven: false, asks: [ask] })))).toEqual(['answer', 'reply']);
+  });
   it('each state offers what the CLI accepts there', () => {
     expect(names(row(null, { status: 'validate' }))).toEqual(['validate', 'reject']);
     expect(names(row(null))).toEqual(['take']);
@@ -113,6 +142,30 @@ describe('answers and layout', () => {
   });
   it('wraps on words and cuts a word wider than the column', () => {
     expect(wrap('one two three', 8)).toEqual(['one two', 'three']); expect(wrap('abcdefghijkl', 8)).toEqual(['abcdefgh', 'ijkl']); expect(wrap('a\n\nb', 8)).toEqual(['a', '', 'b']);
+  });
+  it('reads a mouse event, and nothing else as one', () => {
+    expect(mouseOf('[<0;12;5M')).toEqual({ kind: 'click', x: 12, y: 5 }); expect(mouseOf('[<0;12;5m')?.kind).toBe('other');
+    expect(mouseOf('[<64;1;1M')?.kind).toBe('up'); expect(mouseOf('[<65;300;1M')).toEqual({ kind: 'down', x: 300, y: 1 }); expect(mouseOf('[<2;1;1M')?.kind).toBe('other');
+    expect(mouseOf('[')).toBeNull(); expect(mouseOf('see [<0;1;1M')).toBeNull();
+  });
+  it('makes its colours for the background the terminal says it has', () => {
+    const bg = backgroundOf('\x1b]11;rgb:fdfd/f6f6/e3e3\x07')!; expect(bg).toEqual([253, 246, 227]);
+    expect(backgroundOf('\x1b[?1;2c')).toBeNull();
+    const lum = (h: string) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((n, c, k) => n + c * [0.2126, 0.7152, 0.0722][k], 0);
+    const contrast = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+    for (const b of [bg, [20, 24, 28], [255, 255, 255], [0, 0, 0], [0, 43, 54]] as [number, number, number][]) {
+      const p = paletteOf(b); const on = `#${b.map((x) => x.toString(16).padStart(2, '0')).join('')}`;
+      for (const k of ['text', 'strong', 'accent', 'warn', 'ok', 'bad'] as const) expect(contrast(p[k]!, on), `${k} on ${on}`).toBeGreaterThan(4.4);
+      expect(contrast(p.muted!, on), `muted on ${on}`).toBeGreaterThan(3); expect(contrast(p.text!, on)).toBeGreaterThan(contrast(p.muted!, on));
+    }
+    expect(paletteOf(null).text).toBeUndefined();
+  });
+  it('counts columns, not characters', () => {
+    expect(widthOf('日本')).toBe(4); expect(cut('日本語', 5)).toBe('日本…'); expect(cut('abc', 3)).toBe('abc'); expect(wrap('日本語日本語', 8)).toEqual(['日本語日', '本語']);
+  });
+  it('tells durations short', () => {
+    const at = (s: number) => new Date(s * 1000).toISOString();
+    expect(lasted(at(0), at(9))).toBe('9s'); expect(lasted(at(0), at(134))).toBe('2m 14s'); expect(lasted(at(0), at(3900))).toBe('1h 05m'); expect(lasted(null, null)).toBe('');
   });
   it('keeps the selection in view', () => {
     expect(scrollTo(0, 5, 10, 30)).toBe(0); expect(scrollTo(12, 0, 10, 30)).toBe(3); expect(scrollTo(29, 0, 10, 30)).toBe(20); expect(scrollTo(2, 0, 10, 3)).toBe(0);

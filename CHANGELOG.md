@@ -7,6 +7,22 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.1 — 2026-12-17
+
+- **The screen says why it waits (COH-58).** Redesigned: the reason is the first thing the details show, a stepper
+  (Ticket → Plan → Build → Review → Verify → Ship → Merge) says where the ticket is, and the list carries the same as a
+  bar under each title. A question is shown whole, each choice with what it means.
+- **Everything scrolls, everything clicks.** `→` goes into the details, the arrows and the wheel scroll them, and their
+  position is written. Tickets, tabs, answers and actions take a click (`COHORTE_MOUSE=0` turns the mouse off; hold Shift
+  or Option to select text).
+- **`cohorte` in a folder of projects** lists the tickets of all of them. Colours follow the terminal's own background,
+  light or dark. To do is in the order to take them: priority, not blocked, then the epics in theirs.
+- **The lead is no longer killed in the background.** A tool that would ask a permission (a Read outside the project) is
+  refused with a reason, and the run goes on; a question the lead asks is kept, shown, and answered as your reply.
+- **Fewer permissions.** The gate allows what checks the app locally: the profile's smoke, dev server, e2e and local
+  migration, `curl` to localhost, `sqlite3 -readonly`, `find -exec` of a read, `vitest run --root`. A formatter or
+  reporter given as a path is no longer allowed. `feature-diff.sh --out` writes a report without a redirection.
+
 ## 1.6.0 — 2026-12-17
 
 - **`cohorte` opens a screen over the flow (COH-57).** Typed alone at a terminal (or `cohorte tui`), it shows every

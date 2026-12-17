@@ -394,7 +394,7 @@ export class Runs {
   }
 
   // behavior: 'allow' | 'deny'. For a question, `answers` maps each question text to the chosen label(s).
-  respond(run: Run, requestId: string, behavior: 'allow' | 'deny', answers?: Record<string, string | string[]>, by: AnsweredBy = 'human'): boolean {
+  respond(run: Run, requestId: string, behavior: 'allow' | 'deny', answers?: Record<string, string | string[]>, by: AnsweredBy = 'human', why?: string): boolean {
     const p = run.pending.get(requestId);
     if (!p) return false;
     if (!this.#mine(run)) { // another process drives it: a question's answer goes to it through the store; a permission never
@@ -419,7 +419,7 @@ export class Runs {
       }
       response = { behavior: 'allow', updatedInput: updated };
     } else {
-      response = { behavior: 'deny', message: p.kind === 'question' ? 'The user declined to answer.' : DENY_MESSAGE };
+      response = { behavior: 'deny', message: why || (p.kind === 'question' ? 'The user declined to answer.' : DENY_MESSAGE) };
     }
     run.pending.delete(requestId);
     this.#write(run, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });

@@ -7,6 +7,7 @@ comes from ONE shipped script, `<core>/pipeline/scripts/feature-diff.sh`, never 
 ```
 feature-diff.sh --default <default_branch> (--numstat|--name-only|--patch|--digest|--base-only) [-- <pathspec>…]
 feature-diff.sh --base <sha>               (same modes)
+  --out specs/reports/<file>               write the answer there instead of printing it (no redirection)
 ```
 
 - **Untracked files are in.** Feature work stays uncommitted until `/cohorte-ship`, and `git diff <ref>`

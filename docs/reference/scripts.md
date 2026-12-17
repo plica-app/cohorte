@@ -26,7 +26,7 @@ freshness digest `/cohorte-ship` recomputes, the review workflow):
 
 ```sh
 <core>/pipeline/scripts/feature-diff.sh --default main --numstat      # changed files, full paths
-<core>/pipeline/scripts/feature-diff.sh --default main --patch -- apps/api > specs/reports/x.api.diff
+<core>/pipeline/scripts/feature-diff.sh --default main --patch --out specs/reports/x.api.diff -- apps/api
 <core>/pipeline/scripts/feature-diff.sh --default main --digest       # the freshness stamp
 ```
 

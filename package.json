@@ -1,6 +1,6 @@
 {
   "name": "@plica/cohorte",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Ticket-to-merge pipeline for Claude Code \u2014 a PO writes tickets in plain language, an orchestrator or a developer takes them to a merged PR, and the agents improve as the project ships.",
   "bin": {
     "cohorte": "bin/cli.js"
