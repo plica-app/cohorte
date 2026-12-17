@@ -386,7 +386,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     : para(snap.notice || 'No tickets yet. Press u to pull them from your tracker, or run /cohorte-ticket in Claude Code.', LW, 'muted');
 
   // ---- the details ----
-  const head: Row[] = [];
+  const head: Row[] = []; let whyCut = false;
   let body: Row[] = []; let marks: number[] = [];
   if (row) {
     const t = row.ticket;
@@ -402,11 +402,15 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (!tight) head.push(BLANK);
     const many_ = ask && ask.questions.length > 1 ? `Question ${now.at + 1} of ${ask.questions.length}` : '';
     const said = para(why.text, DW - (many_ ? many_.length + 2 : 0), why.tone, { b: why.tone !== 'muted', indent: why.tone === 'warn' || why.tone === 'bad' ? seg('▌ ', why.tone) : why.tone === 'accent' ? seg('● ', why.tone) : undefined, bg: why.tone === 'warn' ? 'call' : undefined });
-    head.push(...said.slice(0, tight ? 2 : 4).map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
+    // whole, up to a third of the pane; a longer one says so, and is whole at the end of the activity
+    const most = Math.max(2, Math.floor(bodyH / 3));
+    if (said.length > most) { said.length = most; const end = said[most - 1]; said[most - 1] = { ...end, l: end.l.map((x, i) => (i === end.l.length - 1 ? { ...x, t: `${cut(x.t, DW - 4).replace(/…$/, '')}…` } : x)) }; whyCut = true; }
+    head.push(...said.map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
     if (!tight) head.push(BLANK);
     if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
     else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
+    if (whyCut && tab === 'Activity') body = [...body, BLANK, { l: [seg('Why it stopped', 'strong', true)] }, ...prose(why.text, DW, 'warn')];
   }
   const contentH = Math.max(1, bodyH - head.length - 2);
   const last = Math.max(0, body.length - contentH);

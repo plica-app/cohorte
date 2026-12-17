@@ -205,6 +205,14 @@ describe('the screen', () => {
     expect(plain()).toMatch(/▌ Customers/); expect(plain()).toMatch(/app · feature · First pilot/);
   });
 
+  it('never hides the end of a reason: whole in the banner, or whole at the end of the activity', async () => {
+    const stop = (reason: string) => row('s', 'Stopped one', 'building', { phase: 'cp2', driven: false, stage: null, checkpoint: { kind: 'cp2', reason, openedAt: '' } });
+    const short = screen([stop(`${'one more reason '.repeat(12)}THE END`)]); await short.tick(); await short.tick();
+    expect(short.frame()).toContain('THE END'); expect(short.frame()).not.toContain('Why it stopped');
+    const long = screen([stop(`${'one more reason '.repeat(50)}THE END`)]); await long.tick(); await long.tick();
+    expect(long.frame()).toContain('THE END'); expect(long.frame()).toContain('…');
+  });
+
   it('several answers are picked, then sent together', async () => {
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', kept: true, here: true, questions: [{ ...question, multiSelect: true }] };
     const t = screen([row('q', 'Asking one', 'framing', { phase: 'framing', driven: false, stage: null, lastStage: null, asks: [ask] })]);
