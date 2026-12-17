@@ -46,12 +46,13 @@ the project's issues not in a Done category. For each, one object in the canonic
 | `priority` | Highest/High → `high`, Low/Lowest → `low`, else `medium` |
 | `parent` | the parent epic's key, else `null` |
 | `dependsOn` | the keys of its "is blocked by" links |
+| `comments` | how many comments the issue has (a number; ask the search for the `comment` field) — never their text, here or in another field |
 
 Reply with ONE block holding the JSON array (nothing outside it matters):
 
 ```cohorte-tickets
 [{ "key": "COH-3", "title": "…", "type": "epic", "need": "…", "value": "", "criteria": [], "outOfScope": [],
-   "status": "backlog", "priority": "medium", "parent": null, "dependsOn": [] }]
+   "status": "backlog", "priority": "medium", "parent": null, "dependsOn": [], "comments": 0 }]
 ```
 
 ## push — one Cohorte ticket into Jira

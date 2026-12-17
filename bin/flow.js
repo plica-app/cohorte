@@ -195,6 +195,15 @@ function providerKind(root) {
 }
 
 /** The Jira project the tickets mirror to, when the provider is Jira: what a host checks a key against. */
+/** Other Claude config folders (~/.claude*) that hold tickets or features of this project: a terminal on the wrong profile. Read only. */
+function otherProfiles(globalDir, projectId) {
+  const real = (d) => { try { return fs.realpathSync(d); } catch { return d; } };
+  const holds = (d, kind, ext) => { try { return fs.readdirSync(path.join(d, 'cohorte-ui', kind, projectId)).some((f) => f.endsWith(ext)); } catch { return false; } };
+  let dirs = [];
+  try { dirs = fs.readdirSync(os.homedir()).filter((d) => d.startsWith('.claude')).map((d) => path.join(os.homedir(), d)); } catch { return []; }
+  return dirs.filter((d) => real(d) !== real(globalDir) && (holds(d, 'tickets', '.md') || holds(d, 'features', '.json')));
+}
+
 function jiraOf(root) {
   if (providerKind(root) !== 'jira') return {};
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
@@ -569,11 +578,16 @@ async function run(argv, globalDir) {
   if (verb === 'ticket') {
     const sub = pos.shift();
     const tr = flow.tracker(flow.project(p.id));
+    const elsewhere = tr.list().length ? [] : otherProfiles(globalDir, p.id);
+    const wrongProfile = elsewhere.length
+      ? `this project's tickets are in another Claude profile (${elsewhere.join(', ')}), not in ${globalDir} — run:\n  export CLAUDE_CONFIG_DIR=${elsewhere[0]}` : '';
+    if (wrongProfile && (json || (sub && sub !== 'list'))) err(`cohorte: ${wrongProfile}`);
     if (sub === 'list' || !sub) {
       const ts = tr.list().filter((t) => typeof o.status !== 'string' || t.status === o.status);
       const adoptable = flow.adoptable(p.id);
       const human = [ts.length ? ts.map((t) => ticketLine(t, flow.features.get(p.id, t.id))).join('\n') : `no tickets (${tr.info.kind === 'local' ? tr.info.dir : tr.info.board})`];
-      if (adoptable.length) human.push('', 'Started in a Claude Code session (no feature here yet — cohorte adopt <id>):', ...adoptable.map((a) => `  ${a.id.padEnd(30)} ${String(a.status).padEnd(8)} ${a.title}${a.worktree ? '' : '  (main checkout)'}`));
+      if (wrongProfile) human.push('', wrongProfile);
+      else if (adoptable.length) human.push('', 'Started in a Claude Code session (no feature here yet — cohorte adopt <id>):', ...adoptable.map((a) => `  ${a.id.padEnd(30)} ${String(a.status).padEnd(8)} ${a.title}${a.worktree ? '' : '  (main checkout)'}`));
       out.result('ticket-list', { project: p.root, tracker: tr.info, provider: providerKind(p.root), ...jiraOf(p.root), tickets: ts.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable }, human.join('\n'));
       return finish(EXIT.ok);
     }

@@ -109,7 +109,12 @@ engine parses: ` ```cohorte-tickets ` (pull: the issues in the canonical format,
 | To Do · In Progress · In Review · Done · Won't Do | `backlog` · `building` · `pr` · `done` · `rejected` |
 
 A pulled issue updates the local ticket with the same `key`, or creates one whose id comes from its title. While the
-flow works on a ticket (framing → pr), its local status is kept unless Jira says done or rejected.
+flow works on a ticket (framing → pr), or while it waits for a person (discussion, validate — a To Do in Jira never
+validates a ticket), its local status is kept unless Jira says done or rejected. Comments are not pulled: the open
+issues that have some are named, with their number — put what matters in the description.
+
+Tickets belong to one Claude profile (`CLAUDE_CONFIG_DIR`). When this project has none in the current profile but has
+some in another `~/.claude*` folder, `cohorte ticket` says which, with the `export` to run.
 
 ```yaml
 tickets:

@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.5.7 — 2026-12-17
+
+- **`ticket pull` never validates a ticket for you (COH-54).** A ticket waiting for its CP0 (`validate`) or still in
+  discussion keeps that status when Jira says To Do or In Progress; only Done or Rejected change it.
+- **`ticket pull` says what it leaves behind (COH-55).** Open issues with comments are named with their number:
+  comments are not pulled, what matters goes in the description.
+- **The wrong Claude profile is named (COH-56).** When the project's tickets live in another `~/.claude*` folder,
+  `cohorte ticket` says which and gives the `export CLAUDE_CONFIG_DIR=…` to run, instead of "no tickets" and
+  `cohorte adopt`.
+- **A test fake must look like the real thing (COH-46).** Implementers copy the installed library's shape and take one
+  real API error through the real client to the screen; the review checks every fake against the library's types.
+
 ## 1.5.6 — 2026-12-16
 
 - **A background ship and closing ask nothing (COH-51).** Cohorte's own pipeline scripts are allowed under any

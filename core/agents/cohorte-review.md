@@ -73,7 +73,11 @@ be precise and self-contained.
 6. **Mobile-first / responsive** — _only if a surface has `uses_design: true`_: base styles small-screen,
    additive `sm:/md:/lg:`, no fixed widths that break on mobile. (You can't render; judge from the code.)
 7. **TDD coverage.** Each surface's tests cover its slice of the contract (statuses, validation, auth,
-   behavior). Flag untested contract surface.
+   behavior). Flag untested contract surface. **A fake must have the shape of what it replaces**: for each
+   client, SDK or `fetch` stub the diff adds or relies on, check its return and error shape against the real
+   library (its installed types) — e.g. a client that has already read the body and returns
+   `{ data, error, response }`. A fake that differs is a HIGH finding; CRITICAL when the code under test only
+   works with the fake.
 8. **Over-engineering (lowest priority, never blocking).** Code the diff *added* that didn't need to
    exist. Tag each one and always name the replacement — a finding with no cheaper alternative is an
    opinion, not a finding:

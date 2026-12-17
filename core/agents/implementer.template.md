@@ -116,6 +116,9 @@ with its limit and what would trigger the upgrade — not in a comment, and not 
 
 1. **Write the failing test(s) first** from the frozen contract. Cover exactly what your baked
    Testing rules (§Your conventions) prescribe. Run the test command and watch it fail (red).
+   A fake has the exact shape of what it replaces (read the installed library's types, not your code's
+   expectations). If your surface consumes an API contract, at least one test takes a real error response of
+   the contract (status + body) through the real client to the message the user sees.
 2. Implement until green, following your baked conventions.
 3. Refactor to the conventions. Keep tests green.
 4. **Lint + format before handoff:** run your surface's lint and fix every issue. If the project
