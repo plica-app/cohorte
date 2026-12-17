@@ -136,6 +136,27 @@ try {
     await t.press("q"); await t.ends();
   }
 
+  console.log("an epic, run from the screen");
+  {
+    const made = (args) => cli(["ticket", "create", ...args, "--status", "validate", "--json"]).json?.ticket?.id;
+    const state = () => cli(["run", "first-epic", "--status", "--json"]).json?.run || null;
+    made(["--title", "First epic", "--type", "epic", "--need", "All of it"]);
+    const kid = made(["--title", "Epic ticket", "--need", "A part", "--criteria", "it works", "--parent", "first-epic"]);
+    t = onTerminal(proj);
+    await t.sees(/Epic ticket/); await t.press("v"); await t.sees(/Validate "/); await t.press("y");
+    await until("the ticket validated", () => cli(["ticket", "show", kid, "--json"]).json?.ticket.status === "backlog");
+    check("the ticket is listed under its epic, with its progress", await t.sees(/First epic +0\/1[\s\S]*Epic ticket/), t.text());
+    await t.press("\x1b[A"); await t.sees(/run the epic/); await t.press("r");
+    check("running it is confirmed, with what it starts", await t.sees(/Run "First epic"\? Its 1 open ticket starts/), t.text());
+    await t.press("y");
+    const r = await until("the epic's run", () => { const s = state(); return s?.running && s.tickets[0].phase === "cp1" && s; });
+    check("it runs in the background, up to the plan that waits for you", r?.epic?.id === "first-epic", JSON.stringify(r));
+    check("…the screen says so", await t.sees(/running +0\/1/), t.text());
+    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop the run of/); await t.press("y");
+    check("stopped from the screen", !!(await until("the run stopped", () => state()?.running === false)));
+    await t.press("q"); await t.ends();
+  }
+
   console.log("what only the plain terminal settles");
   {
     cli(["ticket", "create", "--title", "Second one", "--need", "Another need", "--criteria", "it works", "--status", "validate"]);
@@ -144,7 +165,8 @@ try {
     await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
     await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
-    await t.sees(/Plan · to approve/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
+    // the details' own words: another ticket of the list may wait at its plan too
+    await t.sees(/The plan is ready/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
     check("abandon goes to the plain terminal, which asks for yes", await t.sees(/type yes to confirm/), t.text());
     await t.press("yes\n"); await t.sees(/Enter: back to the screen/, 40000);
     check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, answerOf, clean, backgroundOf, cut, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { actionsOf, answerOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -50,7 +50,7 @@ describe('groups and states', () => {
     const why = (f: Partial<TuiFeature>, t: Partial<Ticket> = {}) => { const r = row(feature(f), t); return whyOf(r, snap(r)).text; };
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };
     expect(why({ phase: 'framing', driven: false, asks: [ask] })).toMatch(/lead needs your answer/);
-    expect(why({ phase: 'framing', driven: false, error: 'the lead run stopped' })).toMatch(/the lead run stopped.*Reply/);
+    expect(why({ phase: 'framing', driven: false, error: 'the lead run stopped' })).toBe('The lead was stopped before it finished. Reply to it to go on.');
     expect(why({ phase: 'framing', driven: false })).toMatch(/waits for your reply/);
     expect(why(cp('cp2'))).toBe('It stopped: why');
     expect(why({ permission: 'Read /x' })).toMatch(/Read \/x.*terminal that runs it/);
@@ -61,19 +61,31 @@ describe('groups and states', () => {
     const done = Array.from({ length: 8 }, (_, i) => row(feature({ phase: 'done', driven: false }), { updated: `2026-01-0${i + 1}` }, `d${i}`));
     const s = snap(row(null, { priority: 'low' }, 'low'), row(null, { priority: 'high' }, 'high'), row(null, { type: 'epic' }, 'epic'), ...done, row(feature(cp('cp2')), {}, 'w'));
     const g = listOf(s, { allDone: false });
-    expect(g.map((x) => [x.group, x.rows.length, x.total])).toEqual([['you', 1, 1], ['todo', 2, 2], ['done', 0, 8]]);
-    expect(g[1].rows.map((r) => r.id)).toEqual(['high', 'low']);
+    expect(g.map((x) => [x.group, x.rows.length, x.total])).toEqual([['you', 1, 1], ['todo', 3, 2], ['done', 0, 8]]);
+    expect(g[1].rows.map((r) => r.id)).toEqual(['epic', 'high', 'low']);
     expect(listOf(s, { allDone: true })[2].rows[0].id).toBe('d7');
     expect(listOf(s, { allDone: true })[2].rows).toHaveLength(8);
   });
 });
 
 describe('actions', () => {
-  it('what to take next: priority, then unblocked, then the epics and tickets in their tracker order', () => {
+  it('what to take next, under its epic: priority, then unblocked, then the tracker order', () => {
     const e = (id: string, key: string) => row(null, { type: 'epic', key }, id);
     const t = (id: string, key: string, parent: string, o: Partial<Ticket> = {}) => row(null, { key, parent, ...o }, id);
     const s = snap(e('later', 'T-3'), e('pilot', 'T-2'), t('sub', 'T-13', 'later'), t('imp', 'T-14', 'later', { updated: '2026-12-17' }), t('plan', 'T-17', 'pilot'), t('wait', 'T-4', 'pilot', { dependsOn: ['plan'] }), t('hot', 'T-99', 'later', { priority: 'high' }));
-    expect(listOf(s, { allDone: false })[0].rows.map((r) => r.id)).toEqual(['hot', 'plan', 'sub', 'imp', 'wait']);
+    expect(listOf(s, { allDone: false })[0].rows.map((r) => r.id)).toEqual(['pilot', 'plan', 'wait', 'later', 'hot', 'sub', 'imp']);
+  });
+  it('an epic stays listed while it has work left, with its progress; its run is started, paused, stopped', () => {
+    const e = row(null, { type: 'epic', key: 'T-1' }, 'e');
+    const done = row(feature({ phase: 'done', driven: false }), { parent: 'e' }, 'd'); const doing = row(feature(), { parent: 'e' }, 'w'); const idea = row(null, { parent: 'e', status: 'validate' }, 'i'); const no = row(null, { parent: 'e', status: 'rejected' }, 'x');
+    const s = snap(e, done, doing, idea, no);
+    expect(listOf(s, { allDone: false }).find((g) => g.group === 'todo')).toMatchObject({ total: 0, rows: [{ id: 'e' }] });
+    expect(childrenOf(e, s).map((r) => r.id)).toEqual(['d', 'w', 'i']); expect(epicOf(done, s)).toBe(e);
+    expect(whyOf(e, s).text).toBe('1 of 3 tickets merged, 1 waiting on you.');
+    expect(actionsOf(e, s).map((a) => a.name)).toEqual(['run']); expect(actionsOf(e, s)[0].confirm).toMatch(/2 open tickets.*1 must be validated/); expect(expected(actionsOf(e, s))).toBeUndefined();
+    e.run = { state: 'running', running: true, paused: false }; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['pause', 'cancel']); expect(whyOf(e, s).text).toMatch(/^The epic is running/);
+    e.run.paused = true; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['resume', 'cancel']);
+    const all = snap(e, done); expect(listOf(all, { allDone: false }).map((g) => g.group)).toEqual(['done']); expect(actionsOf(e, all)).toEqual([]);
   });
   it('a question the stopped lead asked is answered, or replied to in words', () => {
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, clean, cut, expected, groupOf, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
   type Action, type ActionName, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
@@ -39,7 +39,7 @@ const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; 
 };
 
 type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' };
-type Tab = 'Question' | 'Activity' | 'Plan' | 'Ticket';
+type Tab = 'Tickets' | 'Question' | 'Activity' | 'Plan' | 'Ticket';
 /** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
 interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
 const errorText = (e: unknown): string => clean(e instanceof Error ? e.message : e, true);
@@ -141,38 +141,61 @@ function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] 
   return out;
 }
 
+/** An epic's tickets, each where it stands; a click goes to it. */
+function epicRows(r: TuiRow, s: Snapshot, w: number, go: (r: TuiRow) => void): Row[] {
+  const kids = childrenOf(r, s);
+  if (!kids.length) return para('No ticket yet: /cohorte-ticket in Claude Code writes them with you.', w, 'muted');
+  return kids.map((x) => {
+    const g = groupOf(x); const { label } = stepOf(x); const short = shortOf(x);
+    const waits = g === 'todo' ? blockedBy(x, s) : [];
+    const [mark, c]: [string, Tone] = g === 'done' ? ['✓', 'ok'] : g === 'you' || g === 'pr' ? ['◆', 'warn'] : g === 'running' ? ['●', 'accent'] : ['○', 'muted'];
+    const state = g === 'done' ? 'merged' : g === 'todo' ? (waits.length ? `waits for ${waits.length}` : 'to do') : `${label}${short ? ` · ${short}` : ''}`;
+    return { l: [seg(`${mark} `, c, true), seg(clean(x.ticket?.title || x.id, true), g === 'done' ? 'muted' : 'text')], r: [seg(state, c), seg(`  ${clean(x.ticket?.key || '', true)}`, 'muted')], run: () => go(x) };
+  });
+}
+
+/** What an agent wrote, its list items aligned under their text, its bold marks dropped. */
+function prose(text: string, w: number, c: Tone): Row[] {
+  return clean(text).split('\n').flatMap((line) => {
+    const item = /^(\s*(?:[-*•]|\d+[.)])\s+)(.*)$/.exec(line);
+    const plain = (x: string) => x.replace(/\*\*(.+?)\*\*/g, '$1');
+    const head = /^#{1,6}\s+(.*)$/.exec(line);
+    if (head) return para(plain(head[1]), w, 'strong', { b: true });
+    return item ? para(plain(item[2]), w, c, { indent: seg(item[1], 'muted') }) : para(plain(line), w, c);
+  });
+}
+
+/** Read from its end, like a log: the latest is last. While it runs, that is the log; once it waits, what the stages gave. */
 function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
-  const out: Row[] = [];
-  const title = (x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
   const f = r.feature;
   if (!f || !d) return para('Nothing has run on this ticket yet.', w, 'muted');
-  const waits = groupOf(r) === 'you';
-  // what the lead said comes first when it waits: it is what there is to answer
-  if (waits && f.phase === 'framing' && d.says) { title('The lead says'); out.push(...para(d.says, w)); }
-  if (f.warning) out.push(...para(f.warning, w, 'warn'));
-  if (d.stages.length) {
-    if (out.length) out.push(BLANK);
-    for (const x of d.stages.slice(-10)) {
-      const c: Tone = x.status === 'done' ? 'ok' : x.status === 'running' ? 'accent' : 'bad';
-      const time = lasted(x.startedAt, x.endedAt);
-      out.push({ l: [seg(x.status === 'done' ? '✓ ' : x.status === 'running' ? '● ' : '✗ ', c, true), seg(x.stage.padEnd(10)), seg(time.padStart(8), 'muted'), seg((x.costUsd != null ? `$${x.costUsd.toFixed(2)}` : '').padStart(9), 'muted'),
-        ...(x.verdict ? [seg(`   ${clean(x.verdict, true)}`, x.verdict === 'SHIP' ? 'ok' : 'warn')] : [])] });
-      if (x.status === 'failed' && x.note) out.push(...para(x.note, w, 'bad', { indent: seg('  ') }));
-    }
+  const title = (out: Row[], x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
+
+  const log: Row[] = [];
+  for (const l of d.log) {
+    if (l.kind === 'tool') { const [name, ...rest] = clean(l.text, true).split(' '); log.push({ l: [seg(`  ${name.padEnd(6)} `, 'muted'), seg(rest.join(' '), 'muted')] }); }
+    else if (l.kind === 'you') log.push(...para(l.text, w, 'accent', { indent: seg('› ', 'accent') }));
+    else if (l.kind === 'error') log.push(...para(l.text, w, 'bad', { indent: seg('  ✗ ', 'bad') }).slice(0, 3));
+    else log.push(...prose(l.text, w, l.kind === 'info' ? 'muted' : 'text'));
   }
+
+  const stages: Row[] = [];
+  for (const x of d.stages.slice(-10)) {
+    const c: Tone = x.status === 'done' ? 'ok' : x.status === 'running' ? 'accent' : 'bad';
+    stages.push({ l: [seg(x.status === 'done' ? '✓ ' : x.status === 'running' ? '● ' : '✗ ', c, true), seg(x.stage.padEnd(10)), seg(lasted(x.startedAt, x.endedAt).padStart(8), 'muted'), seg((x.costUsd != null ? `$${x.costUsd.toFixed(2)}` : '').padStart(9), 'muted'),
+      ...(x.verdict ? [seg(`   ${clean(x.verdict, true)}`, x.verdict === 'SHIP' ? 'ok' : 'warn')] : [])] });
+    if (x.status === 'failed' && x.note) stages.push(...para(x.note, w, 'bad', { indent: seg('  ') }));
+  }
+
+  const results: Row[] = [];
   if (f.checkpoint && f.checkpoint.kind !== 'cp1') {
-    const each = (xs: Detail['findings']) => { for (const x of xs) out.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
-    if (d.findings.length) { title('Findings', String(d.findings.length)); each(d.findings); }
-    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title('Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) out.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
-    if (d.deferred.length) { title('Deferred by the review', String(d.deferred.length)); each(d.deferred); }
+    const each = (xs: Detail['findings']) => { for (const x of xs) results.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
+    if (d.deferred.length) { title(results, 'Deferred by the review', String(d.deferred.length)); each(d.deferred); }
+    if (d.findings.length) { title(results, 'Findings', String(d.findings.length)); each(d.findings); }
+    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title(results, 'Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) results.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
   }
-  if (d.log.length) {
-    if (waits) title('Log'); else if (out.length) out.push(BLANK);
-    for (const l of d.log) {
-      if (l.kind === 'tool') { const [name, ...rest] = clean(l.text, true).split(' '); out.push({ l: [seg(`  ${name.padEnd(6)} `, 'muted'), seg(rest.join(' '), 'muted')] }); }
-      else out.push(...para(l.text, w, l.kind === 'error' ? 'bad' : l.kind === 'you' ? 'accent' : l.kind === 'info' ? 'muted' : 'text', l.kind === 'you' ? { indent: seg('› ', 'accent') } : {}));
-    }
-  }
+  const parts = [f.warning ? para(f.warning, w, 'muted') : [], ...(groupOf(r) === 'running' || f.phase === 'framing' ? [stages, log] : [log, stages, results])].filter((x) => x.length);
+  const out = parts.flatMap((x, k) => (k ? [BLANK, ...x] : x));
   return out.length ? out : para('Nothing has run on this ticket yet.', w, 'muted');
 }
 
@@ -192,7 +215,7 @@ function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number,
     rows.push(BLANK);
   });
   if (ask.advice) rows.push(...para(ask.advice, w, 'muted'), BLANK);
-  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...para(d.says, w));
+  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...prose(d.says, w, 'text'));
   return { rows, marks };
 }
 
@@ -214,7 +237,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const [sel, setSel] = useState<string | null>(null);
   const [focus, setFocus] = useState<'list' | 'detail'>('list');
   const [picked, setPicked] = useState<Tab | null>(null); // the tab chosen by hand, for this ticket
-  const [scroll, setScroll] = useState<number | null>(null); // null: where it belongs (a live log's end, else the top)
+  const [scroll, setScroll] = useState<number | null>(null); // null: where it belongs (the activity's end, else the top)
   const [mode, setMode] = useState<Mode>({ kind: 'list' });
   const [form, setForm] = useState<Form | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -266,8 +289,10 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
 
   // ---- the details: what they are on ----
   const ask = row?.feature?.asks.find((a) => a.here && a.questions.length);
-  const tabs: Tab[] = [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
-  const natural: Tab = ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
+  const epic = !!row && isEpic(row);
+  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
+  const nameOfTab = (t: Tab) => (epic && t === 'Ticket' ? 'Goal' : t);
+  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
   const tab = picked && tabs.includes(picked) ? picked : natural;
   const askKey = ask ? `${ask.runId}/${ask.requestId}` : '';
   const now: Form = form && form.key === askKey ? form : { key: askKey, at: 0, cursor: 0, picked: [], answers: {} };
@@ -316,6 +341,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
 
   // ---- the list ----
   const move = (n: number) => { const r = rows[Math.max(0, Math.min(rows.length - 1, index + n))]; if (r && keyOf(r) !== rowKey) { setSel(keyOf(r)); setScroll(null); setPicked(null); setDetail(null); setMsg(null); } };
+  /** Goes to a ticket from elsewhere than the list: a done one is made to show. */
+  const goTo = (r: TuiRow) => { if (groupOf(r) === 'done') setAllDone(true); setSel(keyOf(r)); setScroll(null); setPicked(null); setDetail(null); setMsg(null); };
   const many = snap.projects.length > 1;
   const listRows: { row: Row; at?: number }[] = [];
   let n = 0;
@@ -324,7 +351,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     const c: Tone = g.group === 'you' ? 'warn' : g.group === 'running' ? 'accent' : 'strong';
     const done = g.group === 'done';
     listRows.push({ row: { l: [seg(g.label, c, true)], r: [seg(done ? `${g.total} · h to ${allDone ? 'hide' : 'show'}` : String(g.total), done || g.group === 'todo' ? 'muted' : c)], run: done ? () => setAllDone((x) => !x) : undefined } });
-    let project = '';
+    let project = ''; let inEpic = '';
     for (const r of g.rows) {
       const at = n++;
       const on = at === index;
@@ -333,13 +360,23 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       const mark = seg(on ? '▌ ' : '  ', c === 'strong' ? 'accent' : c);
       const base = { bg: on ? 'sel' as const : undefined, run: choice };
       const name = clean(r.project, true);
+      const kind: Seg[] = r.ticket?.type === 'bug' ? [seg('bug  ', 'bad')] : r.ticket?.type === 'tech' ? [seg('tech  ', 'muted')] : [];
+      if (isEpic(r)) {
+        const kids = childrenOf(r, snap);
+        const run = r.run?.running ? [seg(r.run.paused ? 'paused  ' : '● running  ', r.run.paused ? 'warn' : 'accent')] : [];
+        listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...run, seg(`${doneIn(kids)}/${kids.length}`, 'muted'), ...(many ? [seg(` ${cut(name, 14)}`, 'muted')] : [])] } });
+        inEpic = r.id; project = name;
+        continue;
+      }
       if (g.group === 'todo' || done) {
-        if (many && name !== project) { project = name; listRows.push({ row: { l: [seg(`  ${name}`, 'muted')] } }); }
-        listRows.push({ at, row: { ...base, l: [mark, seg(title, on ? 'strong' : 'text', on)], r: [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+        const under = g.group === 'todo' && !!r.ticket?.parent && r.ticket.parent === inEpic && name === project;
+        if (g.group === 'todo' && !under && inEpic) { inEpic = ''; project = name; listRows.push({ row: { l: [seg(`  No epic${many ? ` · ${name}` : ''}`, 'muted')] } }); }
+        else if (!under && many && name !== project) { project = name; listRows.push({ row: { l: [seg(`  ${name}`, 'muted')] } }); }
+        listRows.push({ at, row: { ...base, l: [mark, ...(under ? [seg('  ')] : []), seg(title, on ? 'strong' : 'text', on)], r: [...kind, seg(clean(r.ticket?.key || '', true), 'muted')] } });
         continue;
       }
       const { label } = stepOf(r); const short = shortOf(r);
-      listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: many ? [seg(cut(name, 16), 'muted')] : [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+      listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...kind, many ? seg(cut(name, 16), 'muted') : seg(clean(r.ticket?.key || '', true), 'muted')] } });
       listRows.push({ row: { ...base, l: [mark, ...bar(r, c), seg('  '), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
     }
   }
@@ -349,35 +386,45 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     : para(snap.notice || 'No tickets yet. Press u to pull them from your tracker, or run /cohorte-ticket in Claude Code.', LW, 'muted');
 
   // ---- the details ----
-  const head: Row[] = [];
+  const head: Row[] = []; let whyCut = false;
   let body: Row[] = []; let marks: number[] = [];
   if (row) {
     const t = row.ticket;
     const why = whyOf(row, snap);
-    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
-    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted')] });
+    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature?.costUsd ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
+    const of = epicOf(row, snap);
+    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted'), ...(of ? [seg(' · ', 'muted'), seg(clean(of.ticket?.title || of.id, true), 'accent', false, () => goTo(of))] : [])] });
     if (!tight) head.push(BLANK);
-    head.push(stepper(row, DW));
+    if (epic) { // how far it is, in as many columns as fit
+      const kids = childrenOf(row, snap); const full = Math.min(DW - 8, 42); const n_ = doneIn(kids); const filled = kids.length ? Math.round((n_ / kids.length) * full) : 0;
+      head.push({ l: [seg('━'.repeat(filled), 'ok'), seg('─'.repeat(full - filled), 'line'), seg(`  ${n_}/${kids.length}`, 'muted')] });
+    } else head.push(stepper(row, DW));
     if (!tight) head.push(BLANK);
     const many_ = ask && ask.questions.length > 1 ? `Question ${now.at + 1} of ${ask.questions.length}` : '';
     const said = para(why.text, DW - (many_ ? many_.length + 2 : 0), why.tone, { b: why.tone !== 'muted', indent: why.tone === 'warn' || why.tone === 'bad' ? seg('▌ ', why.tone) : why.tone === 'accent' ? seg('● ', why.tone) : undefined, bg: why.tone === 'warn' ? 'call' : undefined });
-    head.push(...said.slice(0, tight ? 2 : 4).map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
+    // whole, up to a third of the pane; a longer one says so, and is whole at the end of the activity
+    const most = Math.max(2, Math.floor(bodyH / 3));
+    if (said.length > most) { said.length = most; const end = said[most - 1]; said[most - 1] = { ...end, l: end.l.map((x, i) => (i === end.l.length - 1 ? { ...x, t: `${cut(x.t, DW - 4).replace(/…$/, '')}…` } : x)) }; whyCut = true; }
+    head.push(...said.map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
     if (!tight) head.push(BLANK);
-    if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
+    if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
+    else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
+    if (whyCut && tab === 'Activity') body = [...body, BLANK, { l: [seg('Why it stopped', 'strong', true)] }, ...prose(why.text, DW, 'warn')];
   }
   const contentH = Math.max(1, bodyH - head.length - 2);
   const last = Math.max(0, body.length - contentH);
-  const live = tab === 'Activity' && !!row && groupOf(row) === 'running';
+  const follows = tab === 'Activity'; // always read from its end
+  const live = follows && !!row && groupOf(row) === 'running';
   // a choice and what it means stay in view under the cursor
   const kept = marks.length ? scrollTo(Math.min(body.length - 1, (marks[now.cursor + 1] ?? marks[now.cursor] + 2) - 1), scrollTo(marks[now.cursor], 0, contentH, body.length), contentH, body.length) : 0;
-  const top = Math.min(scroll ?? (live ? last : tab === 'Question' ? kept : 0), last);
-  const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (live ? null : last) : to); };
+  const top = Math.min(scroll ?? (follows ? last : tab === 'Question' ? kept : 0), last);
+  const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (follows ? null : last) : to); };
   const place = body.length > contentH ? (live && scroll === null ? 'live' : `${top + 1}–${Math.min(body.length, top + contentH)} of ${body.length}${top < last ? ' ↓' : ''}`) : '';
   const detailShown: Row[] = mode.kind === 'help'
     ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
     : row ? [...head,
-      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${t}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
+      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${nameOfTab(t)}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
       { l: [seg('─'.repeat(DW), 'line')] }, ...body.slice(top, top + contentH)] : [];
 
   // ---- the foot ----
@@ -403,7 +450,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   else {
     const others = actions.filter((a) => a.name !== 'answer');
     foot.push({ l: inQuestion
-      ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list'))]
+      ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : ask && ask.questions.length > now.at + 1 ? 'answer and go on' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list')), ...others.filter((a) => a.name === 'reply').flatMap((a) => key(a.key, 'reply in your own words', () => start(a)))]
       : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(focus === 'detail' ? [...key('↑↓', 'scroll'), ...key('←', 'back to the list', () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
     foot.push(busy ? { l: [seg(busy, 'accent')] } : note ? { l: [seg(note.text, note.ok ? 'ok' : 'bad')] }
       : { l: [seg(all ? 'g back to these projects' : 'g all projects', 'muted', false, () => setAll((x) => !x)), seg('   u pull tickets   ? help   q quit', 'muted')] });

@@ -79,6 +79,9 @@ interface FlowOpts {
   readOnly?: boolean;
 }
 
+/** The stages that may read the web: never ship nor the closing, which hold the push. */
+const WEB_STAGES = ['build', 'review', 'fix', 'verify'];
+
 export class Flow {
   globalDir: string; runs: Runs; jobs: Jobs; features: FeatureStore; settings: SettingsStore; prefs: Preferences; decider: Decider;
   changed: (projectId: string) => void;
@@ -455,6 +458,9 @@ export class Flow {
     this.release(r.projectId, id);
     this.changed(r.projectId);
   }
+  /** COH-60: reading the web (a library's documentation) asks nobody — in the background it could only be refused. A
+   *  deny or ask rule of the developer's own settings still wins; `autopilot.web: false` in the profile turns it off. */
+  private webOf(p: Project): string[] | undefined { return policyOf(this.profileOf(p.root)).web ? ['WebFetch', 'WebSearch'] : undefined; }
   private profileOf(root: string) { return ops.readProfile(root); }
   private specOf(f: Feature): { id: string; status?: string; kind?: string; file?: string } | null {
     if (!f.worktree) return null;
@@ -673,7 +679,7 @@ export class Flow {
       `Product map: ${fs.existsSync(path.join(p.root, 'PRODUCT.md')) ? path.join(p.root, 'PRODUCT.md') : 'none'}`,
       '', 'THE TICKET (validated by the business at CP0):', ticketBrief(t),
     ]);
-    const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-plan ${f.id}`, prompt, model: s.models.lead, permissionMode: 'acceptEdits',
+    const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-plan ${f.id}`, prompt, model: s.models.lead, permissionMode: 'acceptEdits', allowedTools: this.webOf(p),
       meta: { role: 'lead', featureId: f.id, ticketId: f.id, title: t.title } });
     f.leadRunId = run.id;
     this.own(f);
@@ -1150,7 +1156,7 @@ export class Flow {
     const prompt = expandCommand(this.globalDir, cmd, id) + extra;
     // CP3 approved IS the developer's yes to commit and push this branch: the ship run may, without asking again.
     // The project's gate still runs on each call (ship-check before the push, never the default branch, no force).
-    const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : undefined;
+    const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : WEB_STAGES.includes(stage) ? this.webOf(p) : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
       allowedTools, addDirs: Flow.mainDir(p, f), meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
     f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}) });

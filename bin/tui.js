@@ -10,6 +10,7 @@ const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 const flowCli = require('./flow.js');
 const registry = require('../lib/registry.js');
+const { runsOf, pausedRun } = require('./flow-run.js');
 
 const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
 const CLI = path.join(__dirname, 'cli.js');
@@ -72,6 +73,12 @@ function verb(args, root) {
   });
 }
 
+/** What Claude Code tells the agent when its run is cut, said for the person reading: it is no error of theirs. */
+const CUT = [
+  [/^The user doesn't want to proceed with this tool use|^The user declined to answer/, 'stopped here: nobody had answered'],
+  [/^Tool permission request failed/, 'stopped here: it needed a permission nobody could give'],
+  [/^Refused: this runs in the background/, 'refused: outside what this project allows — it goes on without it'],
+];
 function logOf(run, worktree) {
   const out = [];
   const home = require('os').homedir();
@@ -80,7 +87,10 @@ function logOf(run, worktree) {
   for (const e of (run ? run.events : []).slice(-LOG_LINES * 3)) {
     if (e.kind === 'text') out.push({ kind: 'text', text: String(e.text).trim() });
     else if (e.kind === 'tool') out.push({ kind: 'tool', text: short(`${e.name}${e.summary ? ` ${e.summary}` : ''}`).replace(/\s+/g, ' ').slice(0, 300) });
-    else if (e.kind === 'tool_result' && e.error) out.push({ kind: 'error', text: String(e.text).trim().slice(0, 400) });
+    else if (e.kind === 'tool_result' && e.error) {
+      const said = String(e.text).trim(); const cut = CUT.find(([re]) => re.test(said));
+      out.push(cut ? { kind: 'info', text: `  (${cut[1]})` } : { kind: 'error', text: said.slice(0, 400) });
+    }
     else if (e.kind === 'reply') out.push({ kind: 'you', text: String(e.text).trim() });
     else if (e.kind === 'stderr') out.push({ kind: 'error', text: String(e.text).trim() });
     else if (e.kind === 'system') out.push({ kind: 'info', text: String(e.text).trim() });
@@ -155,7 +165,8 @@ function createHost({ globalDir, version, scope }) {
         try { tickets = eyes.flow.tracker(p).list(); } catch (e) { errs.push(`${name}: ${e.message}`); }
         const runs = eyes.runs.forProject(p.id);
         const features = new Map(eyes.flow.features.list(p.id).map((f) => [f.id, f]));
-        const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null }); };
+        const epics = new Map(runsOf(eyes, p, history).filter((r) => r.epic).map((r) => [r.epic.id, { state: r.state, running: r.running, paused: pausedRun(eyes, p, r.key) }]));
+        const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null, run: epics.get(id) || null }); };
         for (const t of tickets) add(t.id, t);
         for (const id of [...features.keys()]) add(id, null);
       }
@@ -193,6 +204,15 @@ function createHost({ globalDir, version, scope }) {
       const { flow, runs } = write(p);
       const f = flow.features.get(p.id, id);
       const cp = f && f.checkpoint ? f.checkpoint.kind : null;
+      const asked = f ? null : flow.tracker(p).get(id);
+      if (asked && asked.type === 'epic') { // its orchestrator is a background process of its own: `cohorte run`
+        const going = runsOf(eyes, p, history).some((r) => r.epic && r.epic.id === id && r.running);
+        const how = req.name === 'run' || (req.name === 'resume' && !going) ? ['--detach'] : { pause: ['--pause'], cancel: ['--cancel'], resume: ['--resume'] }[req.name];
+        if (!how) throw new Error(`${req.name} is not for an epic`);
+        const r = await verb(['run', id, ...how], p.root);
+        if (r.code !== 0 && r.code !== flowCli.EXIT.waiting) return { ok: false, message: r.text.split('\n').filter((l) => l.trim()).pop() || 'the run did not answer' };
+        return { ok: true, message: { run: 'The epic is running: what waits on you comes up here', resume: 'The run goes on', pause: 'Paused: no other ticket starts, the stages in flight end first', cancel: 'The run is stopping' }[req.name] };
+      }
       // the decision is recorded here, as the person's; the stage it starts is left to the background drive
       const decide = async (action, done) => {
         flow.checkpoint(p.id, id, { action, text, defer: true });

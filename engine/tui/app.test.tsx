@@ -170,6 +170,49 @@ describe('the screen', () => {
     expect(t.frame()).toMatch(/━━─{12} +Ticket · to validate/); expect(t.frame()).toMatch(/━{6}─{8} +Build/);
   });
 
+  it('the activity opens on its end and stays there, running or waiting; scrolling up holds still', async () => {
+    const r = row('f', 'Framed one', 'framing', { phase: 'framing', driven: false, stage: null, lastStage: null });
+    const t = screen([r]); const log = Array.from({ length: 80 }, (_, i) => ({ kind: 'text' as const, text: `said ${i + 1}.` }));
+    t.host.detail = () => ({ log: [...log], stages: [], says: '', plan: null, findings: [], deferred: [], decided: [], worktree: null });
+    await t.tick(); await t.tick(); expect(t.frame()).toContain('said 80.');
+    log.push({ kind: 'text', text: 'said 81.' }); await t.tick(); await t.tick(); expect(t.frame()).toContain('said 81.');
+    await t.press('\x1b[C', '\x1b[A', '\x1b[A'); expect(t.frame()).not.toContain('said 81.');
+    log.push({ kind: 'text', text: 'said 82.' }); await t.tick(); expect(t.frame()).not.toContain('said 82.');
+    await t.press('\x1b[B', '\x1b[B', '\x1b[B', '\x1b[B'); expect(t.frame()).toContain('said 82.');
+    await t.press('\x1b[D'); r.feature = feature('f', {}); await t.tick(); await t.tick(); expect(t.frame()).toContain('said 82.');
+  });
+
+  it('what is to sign off ends the activity at a checkpoint; list items hang under their text', async () => {
+    const t = screen([row('s', 'Ready one', 'checkpoint', CP3)]);
+    t.host.detail = () => ({ log: [{ kind: 'text', text: `- **${'word '.repeat(20)}**` }], stages: [], says: '', plan: null, deferred: [], worktree: null,
+      findings: [{ severity: 'LOW', where: 'x.ts:3', problem: 'a name' }], decided: [{ question: 'Which?', chosen: 'zod' }] });
+    await t.tick(); await t.tick(); const s = t.frame().replace(/\x1b\[[0-9;]*m/g, ''); // eslint-disable-line no-control-regex
+    expect(s).toMatch(/- word word[\s\S]*│   word[\s\S]*Findings[\s\S]*Decided on your behalf[\s\S]*Which\? → zod/); expect(s).not.toContain('**');
+  });
+
+  it('an epic shows its tickets, opens them, and is run after y', async () => {
+    const e = row('e', 'First pilot', 'backlog', null); e.ticket!.type = 'epic';
+    const a = row('a', 'Planning', 'backlog', null); a.ticket!.parent = 'e'; a.ticket!.type = 'bug'; a.ticket!.key = 'T-7';
+    const d = row('d', 'Customers', 'done', { phase: 'done', driven: false }); d.ticket!.parent = 'e';
+    const t = screen([e, a, d, row('o', 'Orphan', 'backlog', null)]); await t.tick();
+    const plain = () => t.frame().replace(/\x1b\[[0-9;]*m/g, ''); // eslint-disable-line no-control-regex
+    expect(plain()).toMatch(/▌ First pilot +1\/2[\s\S]*    Planning +bug  T-7[\s\S]*No epic[\s\S]*Orphan/);
+    expect(plain()).toMatch(/1 Tickets   2 Goal/); expect(plain()).toMatch(/✓ Customers +merged/); expect(plain()).toContain('1 of 2 tickets merged.');
+    await t.press('\r'); expect(t.acts).toHaveLength(0); // Enter reads it, never runs it
+    await t.press('r'); expect(t.frame()).toContain('Run "First pilot"?'); await t.press('y');
+    expect(t.acts).toEqual([{ id: 'e', req: { name: 'run', text: undefined } }]);
+    const ls = plain().split('\n'); const y = ls.findIndex((l) => l.includes('✓ Customers')); await t.press(`\x1b[<0;${ls[y].indexOf('Customers') + 1};${y + 1}M`);
+    expect(plain()).toMatch(/▌ Customers/); expect(plain()).toMatch(/app · feature · First pilot/);
+  });
+
+  it('never hides the end of a reason: whole in the banner, or whole at the end of the activity', async () => {
+    const stop = (reason: string) => row('s', 'Stopped one', 'building', { phase: 'cp2', driven: false, stage: null, checkpoint: { kind: 'cp2', reason, openedAt: '' } });
+    const short = screen([stop(`${'one more reason '.repeat(12)}THE END`)]); await short.tick(); await short.tick();
+    expect(short.frame()).toContain('THE END'); expect(short.frame()).not.toContain('Why it stopped');
+    const long = screen([stop(`${'one more reason '.repeat(50)}THE END`)]); await long.tick(); await long.tick();
+    expect(long.frame()).toContain('THE END'); expect(long.frame()).toContain('…');
+  });
+
   it('several answers are picked, then sent together', async () => {
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', kept: true, here: true, questions: [{ ...question, multiSelect: true }] };
     const t = screen([row('q', 'Asking one', 'framing', { phase: 'framing', driven: false, stage: null, lastStage: null, asks: [ask] })]);

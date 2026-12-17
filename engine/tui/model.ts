@@ -11,7 +11,9 @@ export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' |
   pausing: 'pause' | 'cancel' | null; asks: QuestionAsk[]; permission: string | null;
   pr: FeatureView['pr']; pendingStage: string | null; sessionLead: boolean; leadBusy: boolean;
 }
-export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null }
+/** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. */
+export interface EpicRun { state: string; running: boolean; paused: boolean }
+export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null }
 export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null; /** What the screen looks at: a project's name, or a folder's. */ scope: string }
 
 export type LogKind = 'text' | 'tool' | 'error' | 'you' | 'info';
@@ -73,16 +75,31 @@ function nextUp(a: TuiRow, b: TuiRow, s: Snapshot): number {
   return RANK[a.ticket?.priority || 'medium'] - RANK[b.ticket?.priority || 'medium']
     || cmp(blockedBy(a, s).length ? 1 : 0, blockedBy(b, s).length ? 1 : 0) || cmp(epic(a), epic(b)) || cmp(keyNo(a.ticket), keyNo(b.ticket));
 }
-/** The list, grouped; epics are left out (they are followed through their tickets), the done tickets are only counted unless `allDone`. */
+export const isEpic = (r: TuiRow): boolean => r.ticket?.type === 'epic' && !r.feature;
+/** An epic's tickets in their order, the rejected ones left out. */
+export const childrenOf = (r: TuiRow, s: Snapshot): TuiRow[] => s.rows.filter((x) => x.projectId === r.projectId && x.ticket?.parent === r.id && !isEpic(x) && x.ticket.status !== 'rejected')
+  .sort((a, b) => Number(groupOf(b) === 'done') - Number(groupOf(a) === 'done') || nextUp(a, b, s));
+export const epicOf = (r: TuiRow, s: Snapshot): TuiRow | undefined => (r.ticket?.parent ? s.rows.find((x) => x.projectId === r.projectId && x.id === r.ticket?.parent && isEpic(x)) : undefined);
+export const doneIn = (rows: TuiRow[]): number => rows.filter((x) => groupOf(x) === 'done').length;
+const epicIsDone = (r: TuiRow, s: Snapshot): boolean => { const c = childrenOf(r, s); return c.length ? doneIn(c) === c.length : groupOf(r) === 'done'; };
+
+/**
+ * The list, grouped. What is left to do is under its epic — every epic that has work left, so the tickets no epic holds
+ * come last; the done tickets are only counted unless `allDone`. `total` counts tickets, never epics.
+ */
 export function listOf(s: Snapshot, o: { allDone: boolean }): { group: Group; label: string; rows: TuiRow[]; total: number }[] {
-  const rows = s.rows.filter((r) => r.feature || r.ticket?.type !== 'epic');
+  const rows = s.rows.filter((r) => !isEpic(r));
   const many = s.projects.length > 1;
   return GROUPS.map(({ key, label }) => {
     const all = rows.filter((r) => groupOf(r) === key);
     all.sort((a, b) => (key === 'todo' ? (many ? a.project.localeCompare(b.project) : 0) || nextUp(a, b, s) : 0)
       || (b.ticket?.updated || '').localeCompare(a.ticket?.updated || '') || a.id.localeCompare(b.id));
-    return { group: key, label, rows: key === 'done' && !o.allDone ? [] : all, total: all.length };
-  }).filter((g) => g.total);
+    if (key !== 'todo') return { group: key, label, rows: key === 'done' && !o.allDone ? [] : all, total: all.length };
+    const epics = s.rows.filter((r) => isEpic(r) && !epicIsDone(r, s)).sort((a, b) => (many ? a.project.localeCompare(b.project) : 0) || keyNo(a.ticket) - keyNo(b.ticket) || a.id.localeCompare(b.id));
+    const held = new Set<TuiRow>();
+    const placed = epics.flatMap((e) => { const mine = all.filter((r) => epicOf(r, s) === e); for (const r of mine) held.add(r); return [e, ...mine]; });
+    return { group: key, label, rows: [...placed, ...all.filter((r) => !held.has(r))], total: all.length };
+  }).filter((g) => g.total || g.rows.length);
 }
 
 export const STEPS = ['Ticket', 'Plan', 'Build', 'Review', 'Verify', 'Ship', 'Merge'] as const;
@@ -136,6 +153,15 @@ export function shortOf(r: TuiRow, now = Date.now()): string {
 /** Why it stands where it stands, in a sentence: what the details open on. */
 export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string; tone: 'warn' | 'accent' | 'bad' | 'ok' | 'muted' } {
   const f = r.feature;
+  if (isEpic(r)) {
+    const kids = childrenOf(r, s); const done = doneIn(kids);
+    const you = kids.filter((x) => groupOf(x) === 'you').length;
+    if (!kids.length) return { text: 'This epic has no ticket yet.', tone: 'muted' };
+    if (done === kids.length) return { text: 'Every ticket of this epic is merged.', tone: 'ok' };
+    const where = `${done} of ${kids.length} tickets merged${you ? `, ${you} waiting on you` : ''}`;
+    if (r.run?.running) return r.run.paused ? { text: `Its run is paused · ${where}`, tone: 'warn' } : { text: `The epic is running · ${where}`, tone: you ? 'warn' : 'accent' };
+    return { text: `${where}.`, tone: you ? 'warn' : 'muted' };
+  }
   const warn = (text: string) => ({ text, tone: 'warn' }) as const;
   if (f && f.phase !== 'abandoned') {
     if (f.phase === 'done') return { text: f.pr ? `Merged with PR #${f.pr.number}.` : 'Done.', tone: 'ok' };
@@ -150,7 +176,7 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
     if (f.checkpoint) return warn(`Ship it? ${f.checkpoint.reason}`);
     if (f.phase === 'framing' && !f.leadBusy) {
       if (f.sessionLead) return warn('You frame it in your Claude Code session.');
-      return warn(f.error ? `The lead stopped (${f.error}). Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
+      return warn(f.error ? `${f.error === 'the lead run stopped' ? 'The lead was stopped before it finished.' : `The lead stopped: ${f.error}.`} Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
     }
     if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
     if (f.phase === 'autopilot' && !f.driven) return warn('Nothing drives it any more. Resume it to go on.');
@@ -174,7 +200,7 @@ export function blockedBy(r: TuiRow, s: Snapshot): string[] {
   });
 }
 
-export type ActionName = 'validate' | 'reject' | 'take' | 'reply' | 'approve' | 'continue' | 'defer' | 'correct' | 'reframe' | 'abandon' | 'answer' | 'pause' | 'cancel' | 'resume' | 'merge';
+export type ActionName = 'validate' | 'reject' | 'take' | 'reply' | 'approve' | 'continue' | 'defer' | 'correct' | 'reframe' | 'abandon' | 'answer' | 'pause' | 'cancel' | 'resume' | 'merge' | 'run';
 export interface Action {
   key: string; name: ActionName; label: string;
   /** Asked before it runs: a person's decision that is hard to take back. */
@@ -203,6 +229,13 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     reply: { key: 'c', name: 'reply', label: 'reply to the lead', input: { prompt: 'Your reply to the lead', required: true } },
     resume: { key: 'o', name: 'resume', label: 'resume' },
   };
+  if (isEpic(r)) {
+    const left = childrenOf(r, s).filter((x) => groupOf(x) !== 'done');
+    if (!left.length) return [];
+    if (r.run?.running) return [r.run.paused ? A.resume : { key: 'p', name: 'pause', label: 'pause the run' }, { key: 's', name: 'cancel', label: 'stop the run', confirm: `Stop the run of ${name}? The stages in flight stop too.` }];
+    const raw = left.filter((x) => ['validate', 'discussion'].includes(x.ticket?.status || '')).length;
+    return [{ key: 'r', name: 'run', label: 'run the epic', confirm: `Run ${name}? Its ${left.length} open ticket${left.length > 1 ? 's start' : ' starts'} in order, two at a time.${raw ? ` ${raw} must be validated first.` : ' Plans, shipping and merges still wait for you.'}` }];
+  }
   if (f && live(f)) {
     const answer: Action[] = f.asks.some((a) => a.here) ? [{ key: 'a', name: 'answer', label: 'answer' }] : [];
     if (f.lost || (f.pendingStage && !f.driven)) return [A.resume];
@@ -234,8 +267,8 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
   return [];
 }
 
-/** What Enter does: the answer the flow waits for. Never a pause or a stop — nothing is expected of you while a stage runs. */
-export const expected = (actions: Action[]): Action | undefined => (actions[0] && !['pause', 'cancel'].includes(actions[0].name) ? actions[0] : undefined);
+/** What Enter does: the answer the flow waits for. Never a pause, a stop or an epic's run — nothing is expected of you there. */
+export const expected = (actions: Action[]): Action | undefined => (actions[0] && !['pause', 'cancel', 'run'].includes(actions[0].name) ? actions[0] : undefined);
 
 /** The unanswered questions a stopped stage left on the feature. */
 export const keptAsks = (qs: KeptQuestion[] | undefined): QuestionAsk[] =>
