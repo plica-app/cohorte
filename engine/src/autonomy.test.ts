@@ -32,6 +32,7 @@ describe('COH-37 — the review converges', () => {
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 2) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'verify' });
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(1, 0) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
     // the threshold is the profile's
+    expect([policyOf(null).web, policyOf({ autopilot: { web: false } }).web, policyOf({ autopilot: { web: 'x' } }).web]).toEqual([true, false, true]); // COH-60
     const critical = policyOf({ autopilot: { block_after_first_round: 'critical' } });
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(1, 0) }), mem({ rounds: 1, stages }), s, critical)).toMatchObject({ kind: 'run', stage: 'verify' });
     const medium = policyOf({ autopilot: { block_after_first_round: 'medium' } });

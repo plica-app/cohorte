@@ -73,15 +73,17 @@ export class SettingsStore {
  *                            and LOW go to the report's Deferred block (COH-37).
  *   review_budget_usd        what the fix → review loop may cost before CP2 says it is not converging (0: no cap).
  *   max_escalation           how many models above a stage's own a retry or a stuck fix round may climb (COH-39).
+ *   web                      whether the lead and the working stages may read the web (COH-60). Default: true.
  */
-export interface AutopilotPolicy { blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number }
-export const POLICY: AutopilotPolicy = { blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1 };
+export interface AutopilotPolicy { web: boolean; blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number }
+export const POLICY: AutopilotPolicy = { web: true, blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1 };
 export function policyOf(profile: unknown): AutopilotPolicy {
   const a = (profile && typeof profile === 'object' ? (profile as Record<string, any>).autopilot : null) || {};
   const t = typeof a.block_after_first_round === 'string' ? a.block_after_first_round.trim().toLowerCase() : '';
   const budget = Number(a.review_budget_usd);
   const esc = Number(a.max_escalation);
   return {
+    web: a.web !== false,
     blockAfterFirstRound: ['critical', 'high', 'medium'].includes(t) ? t as AutopilotPolicy['blockAfterFirstRound'] : POLICY.blockAfterFirstRound,
     reviewBudgetUsd: a.review_budget_usd !== undefined && Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
     maxEscalation: a.max_escalation !== undefined && Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,

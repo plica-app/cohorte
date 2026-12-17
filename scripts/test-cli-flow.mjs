@@ -164,6 +164,8 @@ try {
     check("the host can reach the lead run the CLI started", (await call(`${P}/runs/${f.leadRunId}`)).json?.meta?.role === "lead");
     check("the ticket moved to framing", (await call(`${P}/tickets/${T}`)).json.ticket.status === "framing");
     await until("the host got a change notice", async () => notices.slice(before).some((n) => n.type === "flow" && n.projectId === id));
+    const calls = () => readFileSync(join(home, "claude-calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).argv.join(" "));
+    check("the lead may read the web without asking (COH-60)", /--allowedTools WebFetch,WebSearch/.test(calls().at(-1)), calls().at(-1));
     check("taking it twice → error", cli(["take", T]).code === 1);
   }
 
@@ -220,6 +222,8 @@ try {
     check("shipping (CP3 approve) from a pipe → refused, exit 5", no.code === 5 && /person's decision/.test(no.err), `${no.code} ${no.err}`);
     const s = term(["checkpoint", T, "approve", "--json"], "yes\n");
     check("ship → PR open: exit 0", s.code === 0 && s.json?.rest.waiting === "pr" && s.json.feature.pr?.number === 7, `${s.code} ${s.err.slice(-400)}`);
+    const shipped = readFileSync(join(home, "claude-calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).argv.join(" ")).filter((l) => /git push/.test(l));
+    check("the ship, which holds the push, never reads the web (COH-60)", shipped.length > 0 && !shipped.some((l) => /WebFetch/.test(l)), shipped[0]);
     check("the host shows the PR", (await call(`${P}/features/${T}`)).json.phase === "pr" && (await call(`${P}/tickets/${T}`)).json.ticket.pr === "#7");
     check("merge from a pipe → refused", cli(["merge", T]).code === 5);
     const m = term(["merge", T, "--json"], "yes\n");

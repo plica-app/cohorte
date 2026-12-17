@@ -12,8 +12,8 @@ In a project, it shows that project. In a folder that holds projects (one or two
 all of them. Anywhere else, every project of the Claude profile.
 
 **The list** puts what waits on you first, then what runs, the open pull requests, and what is left to do, in the order
-to take it: priority, not blocked by another ticket, then the epics and tickets in your tracker's order. Under each
-ticket on its way, a bar and the name of its stage. Epics are not listed: they are followed through their tickets.
+to take it, under its epic: priority, not blocked by another ticket, then your tracker's order. Under each ticket on
+its way, a bar and the name of its stage. An epic shows its progress, and opens on all its tickets and its goal.
 
 **The details** open on why the ticket stands where it stands, under the stepper Ticket → Plan → Build → Review → Verify
 → Ship → Merge. Below: the question to answer when there is one, the activity (stages, findings, live log), the plan,
@@ -42,6 +42,7 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | --- | --- |
 | to validate (CP0) | `v` validate · `r` reject |
 | backlog | `t` take |
+| an epic | `r` run it ([`cohorte run`](/reference/commands), in the background) · `p` pause or `o` resume · `s` stop |
 | the lead waits | `c` reply |
 | CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon |
 | a question | `Enter`, then `↑` `↓` and `Enter`, or its number; the last choice is your own words |

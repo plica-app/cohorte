@@ -7,6 +7,16 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.3 — 2026-12-17
+
+- **What is left to do is under its epics (COH-60).** Each epic with its progress, its tickets below, the tickets with no
+  epic apart; bugs and tech tickets are marked. An epic opens on its tickets and its goal, a ticket names its epic.
+- **An epic runs from the screen.** `r` starts `cohorte run <epic>` in the background after a confirmation, then `p`
+  pauses it and `s` stops it. Plans, shipping and merges still wait for you. Enter never runs one.
+- **Agents may read the web.** The lead, build, review, fix and verify read pages and search (`WebFetch`, `WebSearch`)
+  without asking: in the background it was refused, as nobody could answer. Never the ship, which holds the push; a
+  deny or ask rule of your own settings still wins; `autopilot.web: false` in the profile turns it off.
+
 ## 1.6.2 — 2026-12-17
 
 - **The activity is read from its end (COH-59).** The screen's Activity tab opens on the latest line and follows it,

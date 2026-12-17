@@ -241,6 +241,7 @@ autopilot:
   block_after_first_round: high   # critical | high | medium — from the second review on, what still blocks (security always)
   review_budget_usd: 10           # the fix → review loop's cost before CP2 says "not converging" (0: no cap)
   max_escalation: 1               # models above a stage's own a retry may climb (0: never)
+  web: true                       # the lead, build, review, fix and verify may read the web (WebFetch, WebSearch) without asking
 ```
 
 Optional, every key too. Below the threshold, findings go to the report's Deferred block (listed at CP3). See

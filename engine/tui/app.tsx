@@ -158,7 +158,9 @@ function epicRows(r: TuiRow, s: Snapshot, w: number, go: (r: TuiRow) => void): R
 function prose(text: string, w: number, c: Tone): Row[] {
   return clean(text).split('\n').flatMap((line) => {
     const item = /^(\s*(?:[-*•]|\d+[.)])\s+)(.*)$/.exec(line);
-    const plain = (x: string) => x.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/, '');
+    const plain = (x: string) => x.replace(/\*\*(.+?)\*\*/g, '$1');
+    const head = /^#{1,6}\s+(.*)$/.exec(line);
+    if (head) return para(plain(head[1]), w, 'strong', { b: true });
     return item ? para(plain(item[2]), w, c, { indent: seg(item[1], 'muted') }) : para(plain(line), w, c);
   });
 }
@@ -213,7 +215,7 @@ function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number,
     rows.push(BLANK);
   });
   if (ask.advice) rows.push(...para(ask.advice, w, 'muted'), BLANK);
-  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...para(d.says, w));
+  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...prose(d.says, w, 'text'));
   return { rows, marks };
 }
 
@@ -444,7 +446,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   else {
     const others = actions.filter((a) => a.name !== 'answer');
     foot.push({ l: inQuestion
-      ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list'))]
+      ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : ask && ask.questions.length > now.at + 1 ? 'answer and go on' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list')), ...others.filter((a) => a.name === 'reply').flatMap((a) => key(a.key, 'reply in your own words', () => start(a)))]
       : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(focus === 'detail' ? [...key('↑↓', 'scroll'), ...key('←', 'back to the list', () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
     foot.push(busy ? { l: [seg(busy, 'accent')] } : note ? { l: [seg(note.text, note.ok ? 'ok' : 'bad')] }
       : { l: [seg(all ? 'g back to these projects' : 'g all projects', 'muted', false, () => setAll((x) => !x)), seg('   u pull tickets   ? help   q quit', 'muted')] });
