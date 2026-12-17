@@ -78,7 +78,7 @@ if (!argv.includes("--input-format") && argv.includes("--append-system-prompt") 
     if (process.env.JIRA_FAKE === "disconnected") t = "I have no Atlassian tools.\\n" + fence("cohorte-tracker-error", { error: "not-connected", message: "no mcp__atlassian tools in this session" });
     else if (/: pull/.test(buf)) t = "Read 3 issues.\\n" + fence("cohorte-tickets", [
       { key: "COH-3", title: "Billing", type: "epic", need: "Invoices go out by hand.", status: "backlog" },
-      { key: "COH-4", title: "Send invoices by email", type: "feature", need: "The office mails each invoice.", criteria: ["an invoice is emailed"], status: "backlog", parent: "COH-3", dependsOn: ["COH-5"] },
+      { key: "COH-4", title: "Send invoices by email", type: "feature", need: "The office mails each invoice.", criteria: ["an invoice is emailed"], status: process.env.JIRA_COH4 || "backlog", parent: "COH-3", dependsOn: ["COH-5"], comments: 2 },
       { key: "COH-5", title: "Invoice PDF", type: "tech", need: "A PDF per invoice.", status: "building", parent: "COH-3", dependsOn: ["COH-99"] },
       { key: "bad", title: "no key" }]);
     else if (/: push/.test(buf)) {

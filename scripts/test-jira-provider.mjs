@@ -8,7 +8,7 @@
 //   node scripts/test-jira-provider.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
@@ -57,7 +57,40 @@ try {
     check("the Atlassian server declared → the session loads that server only", tasks().at(-1)?.settings === '{"allowedMcpServers":[{"serverName":"atlassian"}]}', JSON.stringify(tasks().at(-1)));
     const ls = cli(["ticket", "list", "--json"]);
     check("ticket list names the Jira project", ls.json?.jira?.project === "COH", JSON.stringify(ls.json?.jira));
+    check("a commented issue is named on stderr, the others are not; --json stays valid (COH-55)", /comments are not pulled.*COH-4 \(2\)/.test(r.err) && !/COH-3 \(|COH-5 \(/.test(r.err) && r.json?.schema === "cohorte.ticket-list/1", r.err);
     check("pulling again updates by key — no duplicate", again.code === 0 && ls.json?.tickets.length === 3, JSON.stringify(ls.json?.tickets.map((x) => x.id)));
+  }
+
+  console.log("a pull never validates a ticket (COH-54)");
+  {
+    const note = cli(["ticket", "show", "send-invoices-by-email", "--json"]).json?.ticket;
+    const file = join(globalDir, "cohorte-ui", "tickets", readdirSync(join(globalDir, "cohorte-ui", "tickets"))[0], `${note.id}.md`);
+    const pulledAs = (local, jira) => {
+      writeFileSync(file, readFileSync(file, "utf8").replace(/^status: .*$/m, `status: ${local}`));
+      cli(["ticket", "pull", "--json"], { JIRA_COH4: jira });
+      return cli(["ticket", "show", note.id, "--json"]).json?.ticket.status;
+    };
+    check("validate + To Do in Jira → still validate", pulledAs("validate", "backlog") === "validate");
+    check("discussion + In Progress in Jira → still discussion", pulledAs("discussion", "building") === "discussion");
+    check("validate + Done in Jira → done", pulledAs("validate", "done") === "done");
+    check("validate + rejected in Jira → rejected", pulledAs("validate", "rejected") === "rejected");
+    check("back to backlog for what follows", pulledAs("backlog", "backlog") === "backlog");
+  }
+
+  console.log("another Claude profile (COH-56)");
+  {
+    const other = join(home, ".claude-other");
+    mkdirSync(join(other, "agents"), { recursive: true });
+    copyFileSync(join(globalDir, "agents/cohorte-tracker-jira.md"), join(other, "agents/cohorte-tracker-jira.md"));
+    const wrong = { HOME: home, CLAUDE_CONFIG_DIR: other };
+    const ls = cli(["ticket", "list"], wrong);
+    check("ticket list on the wrong profile names the right one, with the command", ls.code === 0 && ls.out.includes(`export CLAUDE_CONFIG_DIR=${globalDir}`) && !/cohorte adopt/.test(ls.out), ls.out + ls.err);
+    const js = cli(["ticket", "list", "--json"], wrong);
+    check("…--json stays valid, the note goes to stderr", js.json?.tickets.length === 0 && /another Claude profile/.test(js.err), js.err);
+    const pl = cli(["ticket", "pull", "--json"], { ...wrong, JIRA_FAKE: "disconnected" });
+    check("…a failed pull says it too", pl.code === 1 && /another Claude profile/.test(pl.err), pl.err);
+    check("the right profile says nothing", !/another Claude profile/.test(cli(["ticket", "list"], { HOME: home }).out));
+    rmSync(other, { recursive: true, force: true });
   }
 
   console.log("push");

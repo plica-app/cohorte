@@ -22,7 +22,9 @@ import type { ProviderCapabilities, TicketProvider } from '../providers';
 export const JIRA_AGENT = 'cohorte-tracker-jira';
 /** MCP server names the Atlassian server is usually registered under (`claude mcp add atlassian …`, claude.ai's connector). */
 const MCP_SERVERS = ['atlassian', 'claude_ai_Atlassian', 'atlassian-remote'];
-const IN_FLIGHT = ['framing', 'building', 'checkpoint', 'pr'];
+/** Local statuses a pull keeps: the flow is working on the ticket, or it still waits for a person's CP0 — Jira has no such
+ * status, its To Do never means "validated". */
+const KEPT = ['discussion', 'validate', 'framing', 'building', 'checkpoint', 'pr'];
 
 export interface JiraConfig { project?: string; site?: string; mcp?: string[]; model?: string }
 export interface AgentReply { text: string }
@@ -128,7 +130,10 @@ export class JiraProvider implements TicketProvider {
     const text = await this.ask(pullTask(this.cfg, scope.epic));
     const remote = remoteTicketsOf(text);
     if (!remote) throw new FlowError('the Jira session gave no ```cohorte-tickets``` block — nothing was pulled');
-    return { pulled: upsert(this.tr, remote) };
+    const pulled = upsert(this.tr, remote);
+    const commented = remote.filter((r) => r.comments > 0 && !['done', 'rejected'].includes(r.status) && pulled.some((t) => t.key === r.key));
+    if (commented.length) process.stderr.write(`cohorte: comments are not pulled — read them in Jira, and put what matters in the description: ${commented.map((r) => `${r.key} (${r.comments})`).join(', ')}\n`);
+    return { pulled };
   }
 
   async push(t: Ticket): Promise<{ key: string | null }> {
@@ -142,7 +147,7 @@ export class JiraProvider implements TicketProvider {
 
 /**
  * The tracker's tickets into the local store, matched by key: a known key updates its note (the local status is kept
- * while the flow is working on it), a new one gets a note whose id comes from its title. Parents and dependencies
+ * while the flow is working on it or it waits for its CP0), a new one gets a note whose id comes from its title. Parents and dependencies
  * arrive as keys and are written as local ids; a key the store does not hold is dropped. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
@@ -156,7 +161,7 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
     const cur = byKey.get(r.key);
     const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
-    const status = cur && IN_FLIGHT.includes(cur.status) && !['done', 'rejected'].includes(r.status) ? cur.status : r.status;
+    const status = cur && KEPT.includes(cur.status) && !['done', 'rejected'].includes(r.status) ? cur.status : r.status;
     const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key });
     if (!t) continue;
     byKey.set(r.key, t); touched.push(t);
