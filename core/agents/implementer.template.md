@@ -132,6 +132,11 @@ absent, run the plain command. Never wrap one — no `set -o pipefail`, `2>&1`, 
 commands are the ones allowed to run without a prompt, and a wrapped one is a different command that waits on a
 permission (and stops an unattended run).
 
+**Reading a result.** Never `node -e`, `python -c` or a script in `/tmp` to pick through a test report: run the one
+test file with a verbose reporter, or write the report under `specs/reports/` (`--outputFile=specs/reports/<id>.json`)
+and read it with Read, Grep or `jq`. The same for a page or a log you want to look at: `specs/reports/`, never `/tmp`
+(outside the project, each read asks the developer).
+
 **Long test runs — foreground, bounded, and nothing left behind.**
 - Run tests in the **foreground** with an explicit Bash timeout sized for the suite (up to
   600000 ms), never at the 120 s default. Never send a test run to the background, and never let

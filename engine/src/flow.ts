@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
-import { deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
+import { deniedLog, deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
@@ -366,7 +366,31 @@ export class Flow {
         kept.push({ runId: s.runId, requestId: x.requestId, stage: s.stage, at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers, answeredAt: answers ? now() : null });
       }
     }
+    // COH-58: the lead's, when its turn is stopped on them (a background drive has nobody to ask): answered as a reply
+    const lead = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    if (lead && lead.status === 'running') for (const x of lead.pending.values()) {
+      if (x.kind !== 'question' || kept.some((k) => k.runId === lead.id && k.requestId === x.requestId)) continue;
+      kept.push({ runId: lead.id, requestId: x.requestId, stage: 'lead', at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers: null, answeredAt: null });
+    }
     if (kept.length) f.questions = kept;
+  }
+
+  /**
+   * COH-58: a tool other than Bash (a Read outside the project, an MCP call) asks a permission in a background drive,
+   * where nobody can answer: it is refused with a reason the agent can follow, and the run goes on — as the gate does
+   * for Bash. Listed with what the gate denied. False: not one of those.
+   */
+  denyInBackground(r: Run, p: Pending): boolean {
+    const dir = this.runs.detached?.denyDir;
+    if (!dir || p.kind !== 'permission' || p.tool === 'Bash') return false;
+    const what = `${p.tool} ${p.summary || ''}`.trim();
+    if (!this.runs.respond(r, p.requestId, 'deny', undefined, 'decider', `Refused: this runs in the background, nobody can grant a permission here (${p.reason || 'it is outside what this project allows'}). Go on without it, with what the project holds; if you cannot, say what you need and why in your answer. Do not retry it.`)) return false;
+    try {
+      const log = deniedLog(dir, r.projectId, r.meta.featureId || r.id);
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.appendFileSync(log, `${JSON.stringify({ at: now(), command: what, stage: r.meta.stage || r.meta.role })}\n`);
+    } catch { /* the list is informative */ }
+    return true;
   }
 
   /** COH-47: a person answers a question kept on the feature (its run is gone): applied when the next stage starts. */
@@ -671,6 +695,7 @@ export class Flow {
     const err = this.runs.reply(run, text);
     if (err) throw new FlowError(err, 409);
     this.noteHuman(p, f, 'lead-reply'); // COH-38: a reply to the lead is one of the developer's decisions
+    f.questions = (f.questions || []).filter((k) => k.stage !== 'lead'); // the reply answers them
     if (f.phase === 'cp2') f.corrections.push({ at: now(), checkpoint: 'cp2', text: String(text) });
     this.own(f);
     this.features.phase(f, 'framing');
@@ -704,7 +729,8 @@ export class Flow {
       f.plan = plan;
       this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the plan is ready', openedAt: now() });
     } else if (r.status !== 'done') {
-      this.features.phase(f, 'framing', null, `the lead run ${r.status}${r.result?.text ? `: ${r.result.text.slice(0, 300)}` : ''}`);
+      const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers); // COH-58: stopped to ask you, not broken
+      this.features.phase(f, 'framing', null, asks.length ? null : `the lead run ${r.status}${r.result?.text ? `: ${r.result.text.slice(0, 300)}` : ''}`);
     }
   }
 
@@ -1111,7 +1137,7 @@ export class Flow {
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
     }
     // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
-    const kept = stage !== 'learn' ? f.questions || [] : [];
+    const kept = stage !== 'learn' ? (f.questions || []).filter((k) => k.stage !== 'lead') : [];
     if (kept.length) {
       const lines = ['Questions an earlier run of this feature asked before it was stopped. The developer\'s answers given since apply now — do not ask them again:'];
       for (const k of kept) for (const q of k.questions) {

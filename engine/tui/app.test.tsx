@@ -3,19 +3,19 @@ import { cleanup, render } from 'ink-testing-library';
 import { App, type ActionRequest, type Exit, type Host, type Outcome } from './app';
 import type { Snapshot, TuiFeature, TuiRow } from './model';
 
-const feature = (id: string, o: Partial<TuiFeature>): TuiFeature => ({ id, title: id, phase: 'autopilot', checkpoint: null, costUsd: 1.5, error: null, warning: null, stage: 'build', model: null, since: null,
+const feature = (id: string, o: Partial<TuiFeature>): TuiFeature => ({ id, title: id, phase: 'autopilot', checkpoint: null, costUsd: 1.5, error: null, warning: null, stage: 'build', lastStage: 'build', reviews: 0, model: null, since: null,
   driven: true, lost: false, pausing: null, asks: [], permission: null, pr: null, pendingStage: null, sessionLead: false, leadBusy: false, ...o });
 const row = (id: string, title: string, status: string, f: Partial<TuiFeature> | null): TuiRow => ({ projectId: 'p', project: 'app', id, feature: f && feature(id, f),
   ticket: { id, title, type: 'feature', status, requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null, conversation: null, need: `Need of ${id}`, value: '', criteria: ['it works'], outOfScope: [], notes: '', feedback: [], dependsOn: [] } as TuiRow['ticket'] });
 const question = { question: 'Which library?', header: '', multiSelect: false, options: [{ label: 'zod', description: '' }, { label: 'yup', description: '' }] };
 
 function screen(rows: TuiRow[], act: (id: string, r: ActionRequest) => Outcome = () => ({ ok: true, message: 'Done it' })) {
-  const s: Snapshot = { rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null };
+  const s: Snapshot = { rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null, scope: 'app' };
   const acts: { id: string; req: ActionRequest }[] = [];
   const exits: Exit[] = [];
   const host: Host = {
     version: '9.9.9', snapshot: vi.fn(() => ({ ...s })),
-    detail: () => ({ log: [{ kind: 'text', text: 'writing \x1b[2Jthe test' }], stages: [{ stage: 'build', status: 'running', costUsd: null, verdict: null, note: '' }], plan: null, findings: [], deferred: [], decided: [], worktree: '/wt' }),
+    detail: () => ({ log: [{ kind: 'text', text: 'writing \x1b[2Jthe test' }], stages: [{ stage: 'build', status: 'running', costUsd: null, verdict: null, note: '', startedAt: '2026-01-01T00:00:00Z', endedAt: null }], says: 'I looked at the code first.', plan: null, findings: [], deferred: [], decided: [], worktree: '/wt' }),
     act: async (_p, id, req) => { acts.push({ id, req }); return act(id, req); },
     pull: async () => ({ ok: true, message: '3 tickets pulled' }),
   };
@@ -32,8 +32,8 @@ describe('the screen', () => {
   it('shows what waits first, with its details, and draws no escape sequence of a log', async () => {
     const t = screen([row('run', 'Running one', 'building', {}), row('ship', 'Ready one', 'checkpoint', CP3)]);
     await t.tick();
-    expect(t.frame()).toMatch(/Waiting on you[\s\S]*› Ready one[\s\S]*Running[\s\S]*Running one/);
-    expect(t.frame()).toContain('CP3 · clean');
+    expect(t.frame()).toMatch(/Waiting on you[\s\S]*▌ Ready one[\s\S]*Ship · ready[\s\S]*Running[\s\S]*Running one/);
+    expect(t.frame()).toContain('Ship it? clean');
     expect(t.frame()).toContain('1 waiting on you');
     expect(t.frame()).toContain('writing the test');
     expect(t.frame()).not.toContain('\x1b[2J');
@@ -71,9 +71,10 @@ describe('the screen', () => {
     const ask = { runId: 'r', requestId: 'q', stage: 'build', kept: false, here: true, questions: [question, { ...question, question: 'And why?', options: [] }] };
     const t = screen([row('q', 'Asking one', 'building', { asks: [ask] })]);
     await t.tick(); await t.press('a');
-    expect(t.frame()).toContain('1/2 Which library?');
-    await t.press('2', '\r'); expect(t.acts).toHaveLength(0);
-    await t.press('because', '\r');
+    expect(t.frame()).toContain('Question 1 of 2'); expect(t.frame()).toContain('Which library?'); expect(t.frame()).toContain('I looked at the code first.');
+    await t.press('\x1b[B', '\r'); expect(t.acts).toHaveLength(0);
+    expect(t.frame()).toContain('Question 2 of 2');
+    await t.press('\r', 'because', '\r');
     expect(t.acts[0].req.answers).toEqual({ 'Which library?': 'yup', 'And why?': 'because' });
   });
 
@@ -81,7 +82,7 @@ describe('the screen', () => {
     const t = screen([row('n', 'New one', 'backlog', null)], () => { throw new Error('being driven by another process'); });
     await t.tick(); await t.press('t', 'y');
     expect(t.frame()).toContain('being driven by another process');
-    await t.press('3'); expect(t.frame()).toContain('Need of n');
+    expect(t.frame()).toContain('Need of n');
   });
 
   it('hands over to the plain terminal what only it can settle', async () => {
@@ -94,12 +95,87 @@ describe('the screen', () => {
     const a = row('a', 'Alpha', 'backlog', null); const b = row('b', 'Beta', 'backlog', null);
     const t = screen([a, b]);
     await t.tick(); await t.press('j');
-    expect(t.frame()).toContain('› Beta');
+    expect(t.frame()).toContain('▌ Beta');
     b.feature = feature('b', {}); await t.tick(); await t.tick();
-    expect(t.frame()).toMatch(/Running[\s\S]*› Beta[\s\S]*Alpha/);
+    expect(t.frame()).toMatch(/Running[\s\S]*▌ Beta[\s\S]*Alpha/);
     await t.press('u'); expect(t.frame()).toContain('3 tickets pulled');
-    await t.press('g'); expect(t.host.snapshot).toHaveBeenLastCalledWith(true); expect(t.frame()).toContain('all projects');
+    await t.press('g'); expect(t.host.snapshot).toHaveBeenLastCalledWith(true); expect(t.frame()).toContain('back to these projects');
     await t.press('q'); expect(t.exits).toEqual([{}]);
+  });
+
+  it('is driven with the mouse: a ticket, a tab, an action, its confirmation; the wheel moves the list', async () => {
+    const t = screen([row('a', 'Alpha', 'backlog', null), row('b', 'Beta', 'backlog', null), row('c', 'Gamma', 'backlog', null)]);
+    await t.tick();
+    /** Clicks on a text where the frame draws it (what a person does), 1-based like a terminal. */
+    const clickOn = async (text: string) => {
+      const ls = t.frame().replace(/\x1b\[[0-9;]*m/g, '').split('\n'); // eslint-disable-line no-control-regex
+      const y = ls.findIndex((l) => l.includes(text));
+      await t.press(`\x1b[<0;${ls[y].indexOf(text) + 1};${y + 1}M`, `\x1b[<0;${ls[y].indexOf(text) + 1};${y + 1}m`);
+    };
+    await clickOn('Beta'); expect(t.frame()).toContain('▌ Beta');
+    await t.press('\x1b[<65;5;5M'); expect(t.frame()).toContain('▌ Gamma');
+    await t.press('\x1b[<64;5;5M'); expect(t.frame()).toContain('▌ Beta');
+    await clickOn('2 Plan'); expect(t.frame()).toContain('No plan yet');
+    await clickOn('t take'); expect(t.frame()).toContain('Take "Beta"?');
+    await clickOn('n no'); expect(t.acts).toHaveLength(0);
+    await clickOn('t take'); await clickOn('y yes');
+    expect(t.acts).toEqual([{ id: 'b', req: { name: 'take', text: undefined } }]);
+  });
+
+  it('a click answers a question, and never types into an input', async () => {
+    const ask = { runId: 'r', requestId: 'q', stage: 'build', kept: false, here: true, questions: [question] };
+    const t = screen([row('q', 'Asking one', 'building', { asks: [ask] }), row('ship', 'Ready one', 'checkpoint', CP3)]);
+    await t.tick(); await t.press('a');
+    const ls = t.frame().split('\n'); const y = ls.findIndex((l) => l.includes('2  yup'));
+    await t.press(`\x1b[<0;${ls[y].indexOf('yup') + 1};${y + 1}M`);
+    expect(t.acts[0].req.answers).toEqual({ 'Which library?': 'yup' });
+    await t.press('\x1b[D', 'j', 'c', 'ab', '\x1b[<0;3;3M', '\r');
+    expect(t.acts[1].req).toEqual({ name: 'correct', text: 'ab' });
+  });
+
+  it('a ticket nobody took shows itself, whole', async () => {
+    const t = screen([row('n', 'New one', 'backlog', null)]); await t.tick();
+    expect(t.frame()).toContain('Need of n'); expect(t.frame()).toContain('it works');
+  });
+
+  it('the details scroll once entered, and say where they are', async () => {
+    const t = screen([row('n', 'New one', 'backlog', null), row('o', 'Other', 'backlog', null)]);
+    (t.host.snapshot(false).rows[0].ticket as { need: string }).need = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n');
+    await t.tick(); await t.tick(); expect(t.frame()).toMatch(/1–\d+ of \d+ ↓/); expect(t.frame()).toContain('line 1 ');
+    await t.press('\x1b[C', '\x1b[B', '\x1b[B', '\x1b[B');
+    expect(t.frame()).toContain('▌ New one'); expect(t.frame()).not.toMatch(/line 1 /); expect(t.frame()).toMatch(/4–\d+ of/);
+    await t.press('\x1b[<64;80;10M'); expect(t.frame()).toMatch(/1–\d+ of/);
+    await t.press('\x1b[D', '\x1b[B'); expect(t.frame()).toContain('▌ Other');
+  });
+
+  it('a question that arrives opens, whatever tab was read', async () => {
+    const r = row('q', 'Asking one', 'framing', { phase: 'framing', leadBusy: true, stage: null, lastStage: null });
+    const t = screen([r]); await t.tick(); await t.press('3'); expect(t.frame()).toContain('Need of q');
+    r.feature = feature('q', { phase: 'framing', driven: false, stage: null, lastStage: null, asks: [{ runId: 'r', requestId: 'q', stage: 'lead', kept: true, here: true, questions: [question] }] });
+    await t.tick(); await t.tick();
+    expect(t.frame()).toContain('Which library?'); expect(t.frame()).toContain('The lead needs your answer');
+  });
+
+  it('what is decided while another decision is applied is not lost, and a doubled key counts once', async () => {
+    const t = screen([row('ship', 'Ready one', 'checkpoint', CP3), row('n', 'New one', 'backlog', null)]);
+    let free = () => {}; const gate = new Promise<void>((r) => { free = r; }); const seen: string[] = [];
+    t.host.act = async (_p, id) => { seen.push(id); if (id === 'ship') await gate; return { ok: true, message: '' }; };
+    await t.tick(); await t.press('a', 'y', 'a', 'y', 'j', 't', 'y');
+    expect(seen).toEqual(['ship']); free(); await t.tick(); await t.tick();
+    expect(seen).toEqual(['ship', 'n']);
+  });
+
+  it('shows the stage of every ticket under way in the list, from the first step', async () => {
+    const t = screen([row('v', 'New idea', 'validate', null), row('b', 'Building one', 'building', {})]); await t.tick();
+    expect(t.frame()).toMatch(/━━─{12} +Ticket · to validate/); expect(t.frame()).toMatch(/━{6}─{8} +Build/);
+  });
+
+  it('several answers are picked, then sent together', async () => {
+    const ask = { runId: 'r', requestId: 'q', stage: 'lead', kept: true, here: true, questions: [{ ...question, multiSelect: true }] };
+    const t = screen([row('q', 'Asking one', 'framing', { phase: 'framing', driven: false, stage: null, lastStage: null, asks: [ask] })]);
+    await t.tick(); expect(t.frame()).toContain('Plan · 1 question');
+    await t.press('\r', ' ', '\x1b[B', ' '); expect(t.frame()).toContain('[x] yup');
+    await t.press('\r'); expect(t.acts[0].req.answers).toEqual({ 'Which library?': ['zod', 'yup'] });
   });
 
   it('an empty project says how to start', async () => {

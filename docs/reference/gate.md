@@ -423,13 +423,13 @@ must be one of:
    `sort` (no `-o`), `uniq` (one file), `cut`, `tr`, `printf`, `echo`, `shasum`, `sha256sum`,
    `md5`, `stat`, `test`/`[`, `diff`, `cmp`, `jq`, `pwd`, `cd`, `basename`, `dirname`,
    `realpath`, `date` (no `-s`), `printenv`, `env` (no arguments), `true`/`false`, `find` without
-   `-exec`/`-execdir`/`-ok`/`-delete`/`-fprint*`, and the read-only `git` subcommands (`status`,
+   `-execdir`/`-ok`/`-delete`/`-fprint*` (`-exec`: see 10), and the read-only `git` subcommands (`status`,
    `diff`, `log`, `show`, `rev-parse`, `ls-files`, `branch` listing, `blame`, `grep`,
    `merge-base`, …; no `--output`/`--ext-diff`). Locale-style prefixes (`LC_ALL=C`, `LANG=…`,
    `TZ=…`) are fine; any other `VAR=…` prefix is not.
 2. **A profile command** for test, lint, typecheck, build, format or generate (`commands.*` and
    each surface's `*_cmd`, quiet variants included), or a longer command it prefixes — never
-   install, migrate, deploy or dev.
+   install or deploy (dev and migrate: see 10).
 3. **A pipeline script** of the core, `<core>/pipeline/scripts/*.sh`, by absolute or `~` path,
    optionally behind `bash`.
 4. **A write under the temporary directory**: every redirection, `tee`, `cat > … <<'EOF'`,
@@ -480,10 +480,24 @@ must be one of:
      `stash list|show`, `worktree list`; a glob after `--` in a `git` pathspec (`git grep -n x -- 'src/*.tsx'`);
      a read-only command by its system path (`/usr/bin/grep`); `npx --prefix <path inside the project> eslint …`.
 
+10. **What checks the running app, on this machine** (1.6.1, COH-58):
+   - the profile's `commands.smoke`, its `verify.dev_server` command (with any port) and, only when `verify.db` is
+     `local`, `commands.migrate` — exactly as written, nothing appended;
+   - `commands.e2e`, also behind the variables `verify.e2e_env` declares, each with a value its template allows
+     (`{port}`: a port; `{log}`: a file under the temporary directory or `specs/reports/`);
+   - `curl` that reads from `localhost`, `127.0.0.1` or `[::1]`: nothing sent, no redirect followed, printed or thrown
+     to `/dev/null`;
+   - `sqlite3 -readonly <file of the project>` with a `SELECT`/`WITH`/`EXPLAIN`/`PRAGMA` or `.tables`/`.schema`/
+     `.indexes` — never `ATTACH`, `writefile`, `edit`, `load_extension`, `readfile`;
+   - `find … -exec` of `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `stat`, a checksum, `du`, `basename` or `dirname`;
+   - `vitest run` with `--root <path inside the project>` and an `--outputFile` under the temporary directory or
+     `specs/reports/`, when the package script the profile runs for its tests uses vitest; a reporter or formatter is
+     named, never given as a path.
+
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
 `source`, a `sh -c`/`bash -c` whose script is built at run time or not itself safe, `xargs`, an unquoted expansion or glob where it could become an
-option (`find`, `git`, `sort`, `rg`, …), network tools, `git push`/`fetch`/`pull`, and any command
+option (`find`, `git`, `sort`, `rg`, …), network tools (except a local `curl`), `git push`/`fetch`/`pull`, and any command
 a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
 (or `/cohorte-update`) copies the new gate into each project.
@@ -495,7 +509,8 @@ ticket at CP2. The engine sets `COHORTE_DETACHED=1` on its agents; the gate then
 otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with
 Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands" — the agent adapts and the
 stage continues. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
-(`COHORTE_ALLOWED`, e.g. the ship's push). Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
+(`COHORTE_ALLOWED`, e.g. the ship's push). Since 1.6.1, a permission asked by another tool than Bash (a `Read` outside the project, an MCP
+call) is refused the same way by the engine, instead of stopping the run. Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
 --status` lists them and `cohorte run --status` counts them ("denied in background").
 
 1.5.6 (COH-51): a detached `Write`/`Edit` outside the run's own worktree (a commit message in `/tmp`) is denied the

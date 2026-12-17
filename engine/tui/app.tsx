@@ -1,21 +1,24 @@
 // The TUI: one screen over the flow. It reads snapshots and asks its host (bin/tui.js) to act; it never drives a stage
-// itself, so closing it stops nothing.
+// itself, so closing it stops nothing. Every pane is a list of Rows — coloured segments that know what a click on them
+// does — so what is drawn, what scrolls and what is clickable are the same data.
+// The design: https://www.figma.com/design/R1VmidsthmmKM2xkXYjUfo
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  actionsOf, answerOf, blockedBy, clean, expected, groupOf, listOf, scrollTo, stateOf, wrap,
-  type Action, type ActionName, type Detail, type QuestionAsk, type Snapshot, type TuiRow,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, clean, cut, expected, groupOf, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
+  type Action, type ActionName, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
 export interface ActionRequest { name: ActionName; text?: string; ask?: QuestionAsk; answers?: Record<string, string | string[]> }
 export interface Outcome {
   ok: boolean; message: string;
-  /** Only the plain terminal can go on (a confirmation the gate asks, a lead that talks here): the command to hand over to. */
+  /** Only the plain terminal can go on (a confirmation the gate asks): the command to hand over to. */
   terminal?: string[];
 }
 export interface Host {
   version: string;
+  /** `all`: every project of the profile, else those the screen was opened on. */
   snapshot(all: boolean): Snapshot;
   detail(projectId: string, id: string): Detail | null;
   act(projectId: string, id: string, req: ActionRequest): Promise<Outcome>;
@@ -23,23 +26,54 @@ export interface Host {
 }
 export type Exit = { handOff?: string[]; projectId?: string };
 
-type Mode =
-  | { kind: 'list' }
-  | { kind: 'confirm'; action: Action; text?: string }
-  | { kind: 'input'; action: Action }
-  | { kind: 'question'; ask: QuestionAsk; at: number; answers: Record<string, string | string[]> }
-  | { kind: 'help' };
-const TABS = ['Activity', 'Plan', 'Ticket'] as const;
-type Line = { text: string; color?: string; dim?: boolean; bold?: boolean };
+type Tone = keyof Omit<Palette, 'sel' | 'call'>;
+interface Seg { t: string; c?: Tone; b?: boolean; run?: () => void }
+interface Row { l: Seg[]; r?: Seg[]; bg?: 'sel' | 'call'; run?: () => void }
+const seg = (t: string, c: Tone = 'text', b = false, run?: () => void): Seg => ({ t, c, b, run });
+const BLANK: Row = { l: [] };
+const segsWidth = (xs: Seg[]): number => xs.reduce((n, x) => n + widthOf(x.t), 0);
+/** A text wrapped to the pane, `indent` before its first line (its other lines align under it). */
+const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; indent?: Seg; bg?: Row['bg']; run?: () => void } = {}): Row[] => {
+  const pad = o.indent ? widthOf(o.indent.t) : 0;
+  return wrap(clean(text), width - pad).map((t, i) => ({ l: [...(o.indent ? [i ? seg(' '.repeat(pad)) : o.indent] : []), seg(t, c, o.b)], bg: o.bg, run: o.run }));
+};
+
+type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' };
+type Tab = 'Question' | 'Activity' | 'Plan' | 'Ticket';
+/** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
+interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
 const errorText = (e: unknown): string => clean(e instanceof Error ? e.message : e, true);
 
+function Line({ row, width, p }: { row: Row; width: number; p: Palette }) {
+  const r = row.r || [];
+  const room = width - segsWidth(r) - (r.length ? 1 : 0);
+  const l: Seg[] = [];
+  let left = room;
+  for (const x of row.l) { if (!x.t) continue; if (left <= 0) break; const t = cut(x.t, left); l.push({ ...x, t }); left -= widthOf(t); if (t !== x.t) break; }
+  const gap = Math.max(0, width - segsWidth(l) - segsWidth(r));
+  const bg = row.bg && p[row.bg];
+  const draw = (x: Seg, i: number) => <Text key={i} color={p[x.c || 'text']} bold={x.b}>{x.t}</Text>;
+  return <Text wrap="truncate" backgroundColor={bg} inverse={row.bg === 'sel' && !bg}>{l.map(draw)}{' '.repeat(gap)}{r.map((x, i) => draw(x, 1000 + i))}</Text>;
+}
+
+/** What a click at column `x` (0-based, in the row) does. */
+function hit(row: Row | undefined, x: number, width: number): (() => void) | undefined {
+  if (!row) return undefined;
+  let at = 0;
+  for (const s of row.l) { const w = widthOf(s.t); if (x >= at && x < at + w && s.run) return s.run; at += w; }
+  at = width - segsWidth(row.r || []);
+  for (const s of row.r || []) { const w = widthOf(s.t); if (x >= at && x < at + w && s.run) return s.run; at += w; }
+  return row.run;
+}
+
 /** A one-line editor. Pasted line breaks become spaces; nothing is sent before Enter. */
-function Input({ width, onSubmit, onCancel }: { width: number; onSubmit: (s: string) => void; onCancel: () => void }) {
+function Input({ width, p, onSubmit, onCancel }: { width: number; p: Palette; onSubmit: (s: string) => void; onCancel: () => void }) {
   const [v, setV] = useState({ text: '', at: 0 });
   const cur = useRef(v); // two keys may arrive before a render
   const set = (text: string, at: number) => { cur.current = { text, at }; setV(cur.current); };
   useInput((ch, key) => {
     const { text, at } = cur.current;
+    if (mouseOf(ch)) return undefined;
     if (key.escape) return onCancel();
     if (key.return) return onSubmit(text.trim());
     if (key.leftArrow) return set(text, Math.max(0, at - 1));
@@ -56,90 +90,139 @@ function Input({ width, onSubmit, onCancel }: { width: number; onSubmit: (s: str
   const from = Math.max(0, v.at - room + 1);
   const shown = v.text.slice(from, from + room);
   const c = v.at - from;
-  return <Text wrap="truncate">{'› '}{shown.slice(0, c)}<Text inverse>{shown[c] || ' '}</Text>{shown.slice(c + 1)}</Text>;
+  return <Text wrap="truncate" color={p.strong}><Text color={p.accent}>{'› '}</Text>{shown.slice(0, c)}<Text inverse>{shown[c] || ' '}</Text>{shown.slice(c + 1)}</Text>;
 }
 
-function detailLines(tab: number, r: TuiRow, d: Detail | null, s: Snapshot, width: number): Line[] {
-  const out: Line[] = [];
-  const add = (text: unknown, o: Omit<Line, 'text'> = {}, indent = '') => {
-    for (const [i, l] of wrap(clean(text), width - indent.length).entries()) out.push({ text: (i ? ' '.repeat(indent.length) : indent) + l, ...o });
-  };
-  const title = (t: string) => { if (out.length) out.push({ text: '' }); out.push({ text: t, bold: true }); };
-  const f = r.feature;
-  if (tab === 0) {
-    if (f?.checkpoint) add(`${f.checkpoint.kind.toUpperCase()} · ${f.checkpoint.reason}`, { color: 'yellow' });
-    if (f?.error) add(f.error, { color: 'red' });
-    if (f?.warning) add(f.warning, { color: 'yellow' });
-    if (f?.permission) add(`Asks a permission: ${f.permission} — answer it in the terminal that runs it`, { color: 'yellow' });
-    for (const a of f?.asks || []) {
-      for (const q of a.questions) add(q.question, { color: 'yellow' }, '? ');
-      if (!a.here) add('Answer it in the terminal that runs it.', { dim: true }, '  ');
-    }
-    if (d?.stages.length) {
-      title('Stages');
-      for (const x of d.stages.slice(-8)) add(`${x.stage}${x.verdict ? ` · ${x.verdict}` : ''}${x.costUsd != null ? ` · $${x.costUsd.toFixed(2)}` : ''}${x.status === 'failed' && x.note ? ` · ${x.note}` : ''}`,
-        { color: x.status === 'failed' ? 'red' : x.status === 'running' ? 'cyan' : undefined }, x.status === 'done' ? '✓ ' : x.status === 'running' ? '▶ ' : '✗ ');
-    }
-    for (const [label, list] of [['Findings', d?.findings], ['Deferred by the review', d?.deferred]] as const) {
-      if (!list?.length || !f?.checkpoint || f.checkpoint.kind === 'cp1') continue;
-      title(`${label} (${list.length})`);
-      for (const x of list) add(`${x.severity} ${x.where ? `${x.where} ` : ''}${x.problem}`, {}, '· ');
-    }
-    if (f?.checkpoint?.kind === 'cp3' && d?.decided.length) {
-      title('Decided on your behalf (shipping confirms them)');
-      for (const x of d.decided) add(`${x.question} → ${x.chosen}`, {}, '· ');
-    }
-    if (d?.log.length) {
-      title('Log');
-      for (const l of d.log) add(l.kind === 'tool' ? clean(l.text, true).slice(0, Math.max(8, width - 2)) : l.text, { dim: l.kind === 'tool' || l.kind === 'info', color: l.kind === 'error' ? 'red' : l.kind === 'you' ? 'cyan' : undefined }, l.kind === 'tool' ? '  ' : l.kind === 'you' ? '› ' : '');
-    }
-    if (!out.length) add(r.ticket?.need || 'Nothing has run on this ticket yet.', { dim: true });
-  } else if (tab === 1) {
-    const p = d?.plan;
-    if (!p) { add('No plan yet: the lead writes it once the ticket is taken.', { dim: true }); return out; }
-    add(p.summary);
-    const list = (t: string, xs: string[]) => { if (xs.length) { title(t); for (const x of xs) add(x, {}, '· '); } };
-    list('Criteria', p.criteria.map((c) => `${c.id} ${c.text}`));
-    if (p.contract) { title('Contract'); add(p.contract); }
-    for (const x of p.surfaces) list(`Surface: ${clean(x.key, true)}`, x.tasks);
-    list('Risks', p.risks); list('Assumptions', p.assumptions); list('Open questions', p.questions);
-  } else {
-    const t = r.ticket;
-    if (!t) { add('This feature has no ticket.', { dim: true }); return out; }
-    add([t.key, t.type, `priority ${t.priority}`, `size ${t.size}`, t.status].filter(Boolean).join(' · '), { dim: true });
-    const waits = blockedBy(r, s);
-    if (waits.length) add(`Waits for: ${waits.join(', ')}`, { color: 'yellow' });
-    if (d?.worktree) add(d.worktree, { dim: true });
-    if (t.need) { title('Need'); add(t.need); }
-    if (t.value) { title('Value'); add(t.value); }
-    if (t.criteria.length) { title('Acceptance criteria'); t.criteria.forEach((c, i) => add(c, {}, `${i + 1}. `)); }
-    if (t.outOfScope.length) { title('Out of scope'); for (const x of t.outOfScope) add(x, {}, '· '); }
-  }
+/** The stage bar of the list: seven segments, done, here, to come. */
+function bar(r: TuiRow, here: Tone): Seg[] {
+  const { at } = stepOf(r);
+  return [seg('━━'.repeat(Math.min(at, STEPS.length)), 'ok'), ...(at < STEPS.length ? [seg('━━', here, true), seg('──'.repeat(STEPS.length - at - 1), 'line')] : [])];
+}
+
+/** The stepper of the details, shortened to its names' initials where the pane is narrow. */
+function stepper(r: TuiRow, width: number): Row {
+  const { at, state, label } = stepOf(r);
+  const make = (full: boolean): Seg[] => STEPS.flatMap((s, i) => {
+    const sep = i ? [seg('  ')] : [];
+    if (i < at) return [...sep, seg('✓', 'ok'), ...(full ? [seg(` ${s}`)] : [])];
+    if (i > at || state === 'todo') return [...sep, seg('○', 'muted'), ...(full || i === at ? [seg(` ${s}`, 'muted')] : [])];
+    return [...sep, seg(`${state === 'you' ? '◆' : '●'} ${label}`, state === 'you' ? 'warn' : 'accent', true)];
+  });
+  const whole = make(true);
+  return { l: segsWidth(whole) <= width ? whole : make(false) };
+}
+
+function planRows(d: Detail | null, w: number): Row[] {
+  const p = d?.plan;
+  if (!p) return para('No plan yet: the lead writes it once the ticket is taken.', w, 'muted');
+  const out = para(p.summary, w);
+  const list = (t: string, xs: string[]) => { if (xs.length) { out.push(BLANK, { l: [seg(clean(t, true), 'strong', true)] }); for (const x of xs) out.push(...para(x, w, 'text', { indent: seg('·  ', 'muted') })); } };
+  if (p.criteria.length) { out.push(BLANK, { l: [seg('Criteria', 'strong', true)] }); for (const c of p.criteria) out.push(...para(c.text, w, 'text', { indent: seg(`${clean(c.id, true)}  `, 'muted') })); }
+  list('Open questions', p.questions); list('Risks', p.risks); list('Assumed without asking', p.assumptions);
+  for (const x of p.surfaces) list(x.key, x.tasks);
+  if (p.contract) out.push(BLANK, { l: [seg('Contract', 'strong', true)] }, ...para(p.contract, w));
   return out;
 }
 
+function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] {
+  const t = r.ticket;
+  if (!t) return para('This feature has no ticket.', w, 'muted');
+  const out: Row[] = [];
+  const title = (x: string) => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true)] }); };
+  const waits = blockedBy(r, s);
+  if (waits.length) out.push(...para(`Waits for ${waits.join(', ')}`, w, 'warn'));
+  if (t.need) { title('Need'); out.push(...para(t.need, w)); }
+  if (t.value) { title('Value'); out.push(...para(t.value, w)); }
+  if (t.criteria.length) { title('Acceptance criteria'); t.criteria.forEach((c, i) => out.push(...para(c, w, 'text', { indent: seg(`${i + 1}. `.padEnd(4), 'muted') }))); }
+  if (t.outOfScope.length) { title('Out of scope'); for (const x of t.outOfScope) out.push(...para(x, w, 'text', { indent: seg('·  ', 'muted') })); }
+  title('Record');
+  out.push(...para([`priority ${t.priority}`, `size ${t.size}`, t.status].join(' · '), w, 'muted'));
+  if (d?.worktree) out.push(...para(d.worktree, w, 'muted'));
+  return out;
+}
+
+function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
+  const out: Row[] = [];
+  const title = (x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
+  const f = r.feature;
+  if (!f || !d) return para('Nothing has run on this ticket yet.', w, 'muted');
+  const waits = groupOf(r) === 'you';
+  // what the lead said comes first when it waits: it is what there is to answer
+  if (waits && f.phase === 'framing' && d.says) { title('The lead says'); out.push(...para(d.says, w)); }
+  if (f.warning) out.push(...para(f.warning, w, 'warn'));
+  if (d.stages.length) {
+    if (out.length) out.push(BLANK);
+    for (const x of d.stages.slice(-10)) {
+      const c: Tone = x.status === 'done' ? 'ok' : x.status === 'running' ? 'accent' : 'bad';
+      const time = lasted(x.startedAt, x.endedAt);
+      out.push({ l: [seg(x.status === 'done' ? '✓ ' : x.status === 'running' ? '● ' : '✗ ', c, true), seg(x.stage.padEnd(10)), seg(time.padStart(8), 'muted'), seg((x.costUsd != null ? `$${x.costUsd.toFixed(2)}` : '').padStart(9), 'muted'),
+        ...(x.verdict ? [seg(`   ${clean(x.verdict, true)}`, x.verdict === 'SHIP' ? 'ok' : 'warn')] : [])] });
+      if (x.status === 'failed' && x.note) out.push(...para(x.note, w, 'bad', { indent: seg('  ') }));
+    }
+  }
+  if (f.checkpoint && f.checkpoint.kind !== 'cp1') {
+    const each = (xs: Detail['findings']) => { for (const x of xs) out.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
+    if (d.findings.length) { title('Findings', String(d.findings.length)); each(d.findings); }
+    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title('Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) out.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
+    if (d.deferred.length) { title('Deferred by the review', String(d.deferred.length)); each(d.deferred); }
+  }
+  if (d.log.length) {
+    if (waits) title('Log'); else if (out.length) out.push(BLANK);
+    for (const l of d.log) {
+      if (l.kind === 'tool') { const [name, ...rest] = clean(l.text, true).split(' '); out.push({ l: [seg(`  ${name.padEnd(6)} `, 'muted'), seg(rest.join(' '), 'muted')] }); }
+      else out.push(...para(l.text, w, l.kind === 'error' ? 'bad' : l.kind === 'you' ? 'accent' : l.kind === 'info' ? 'muted' : 'text', l.kind === 'you' ? { indent: seg('› ', 'accent') } : {}));
+    }
+  }
+  return out.length ? out : para('Nothing has run on this ticket yet.', w, 'muted');
+}
+
+/** The question, whole: every choice with what it means. `marks[i]`: the line the i-th choice starts on. */
+function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number, pick: (i: number) => void): { rows: Row[]; marks: number[] } {
+  const q = ask.questions[form.at];
+  const rows: Row[] = []; const marks: number[] = [];
+  if (!q) return { rows, marks };
+  rows.push(...para(q.question, w, 'strong', { b: true }), BLANK);
+  [...q.options, { label: 'Your own words…', description: '' }].forEach((o, i) => {
+    const on = form.cursor === i; const own = i === q.options.length;
+    const label = clean(o.label, true); const best = / \(Recommended\)$/i.test(label);
+    const bg = on ? 'sel' as const : undefined; const run = () => pick(i);
+    marks.push(rows.length);
+    rows.push({ l: [seg(on ? '▸ ' : '  ', 'accent', true), seg(`${i + 1}  `, 'accent', on), ...(q.multiSelect && !own ? [seg(form.picked.includes(i) ? '[x] ' : '[ ] ', 'accent')] : []), seg(label.replace(/ \(Recommended\)$/i, ''), on ? 'strong' : 'text', on), ...(best ? [seg('  recommended', 'ok')] : [])], bg, run });
+    if (o.description) rows.push(...para(o.description, w, on ? 'text' : 'muted', { indent: seg('     '), bg, run }));
+    rows.push(BLANK);
+  });
+  if (ask.advice) rows.push(...para(ask.advice, w, 'muted'), BLANK);
+  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...para(d.says, w));
+  return { rows, marks };
+}
+
 const HELP: [string, string][] = [
-  ['↑ ↓  j k', 'choose a ticket'], ['Enter', 'the expected action on it'], ['Tab  1 2 3', 'activity, plan, ticket'],
-  ['PgUp PgDn  [ ]', 'scroll the details'], ['g', 'this project or all of them'], ['h', 'show or hide the older done tickets'],
-  ['u', 'pull the tickets from your tracker'], ['?', 'this help'], ['q', 'quit: what runs goes on in the background'],
+  ['↑ ↓', 'choose a ticket; in the details, scroll or choose an answer'], ['→  ←', 'go into the details, back to the list'], ['Enter', 'the answer the flow waits for'],
+  ['Tab', 'next tab of the details; 1 2 3 go straight to one'], ['PgUp PgDn', 'scroll the details a page; Space does too'], ['mouse', 'click a ticket, a tab, an answer or an action; the wheel scrolls'],
+  ['g', 'what you opened it on, or every project of the profile'], ['h', 'show or hide the done tickets'], ['u', 'pull the tickets from your tracker'],
+  ['?', 'this help'], ['q', 'quit: what runs goes on in the background'],
 ];
 
-export function App({ host, onExit, everyMs = 1000 }: { host: Host; onExit: (e: Exit) => void; everyMs?: number }) {
+export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; onExit: (e: Exit) => void; everyMs?: number; bg?: Rgb | null }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
+  const p = useMemo(() => paletteOf(bg), [bg]);
   const [size, setSize] = useState({ cols: stdout.columns || 100, rows: stdout.rows || 30 });
   const [all, setAll] = useState(false);
   const [snap, setSnap] = useState<Snapshot>(() => host.snapshot(false));
   const [allDone, setAllDone] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
-  const [tab, setTab] = useState(0);
-  const [scroll, setScroll] = useState<number | null>(null); // null: the log's end, else from the top
+  const [focus, setFocus] = useState<'list' | 'detail'>('list');
+  const [picked, setPicked] = useState<Tab | null>(null); // the tab chosen by hand, for this ticket
+  const [scroll, setScroll] = useState<number | null>(null); // null: where it belongs (a live log's end, else the top)
   const [mode, setMode] = useState<Mode>({ kind: 'list' });
+  const [form, setForm] = useState<Form | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const listFrom = useRef(0);
-  const working = useRef(false);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const asked = useRef<string[]>([]);
 
   useEffect(() => {
     const f = () => setSize({ cols: stdout.columns || 100, rows: stdout.rows || 30 });
@@ -164,169 +247,276 @@ export function App({ host, onExit, everyMs = 1000 }: { host: Host; onExit: (e: 
 
   const leave = (e: Exit) => { onExit(e); exit(); };
   const work = async (label: string, projectId: string, f: () => Promise<Outcome>) => {
-    if (working.current) return;
-    working.current = true;
-    setBusy(label); setMsg(null); setMode({ kind: 'list' });
+    setMode({ kind: 'list' });
+    if (asked.current.includes(label)) return; // the same key twice
+    // one at a time, and none lost: what is decided while another decision is being applied comes after it
+    asked.current.push(label);
+    const before = queue.current;
+    let done: () => void = () => {};
+    queue.current = new Promise((r) => { done = r; });
+    await before;
+    setBusy(label); setMsg(null);
     try {
       const r = await f();
       if (r.terminal) { leave({ handOff: r.terminal, projectId }); return; }
       setMsg({ ok: r.ok, text: clean(r.message, true) });
-    } catch (e) { setMsg({ ok: false, text: errorText(e) }); } finally { working.current = false; setBusy(null); refresh(); }
+    } catch (e) { setMsg({ ok: false, text: errorText(e) }); } finally { asked.current = asked.current.filter((x) => x !== label); setBusy(null); done(); refresh(); }
   };
-  const run = (req: ActionRequest, label: string) => { if (row) void work(`${label}…`, row.projectId, () => host.act(row.projectId, row.id, req)); };
+  const run = (req: ActionRequest, label: string) => { if (row) void work(`${label} · ${clean(row.ticket?.title || row.id, true)}…`, row.projectId, () => host.act(row.projectId, row.id, req)); };
+
+  // ---- the details: what they are on ----
+  const ask = row?.feature?.asks.find((a) => a.here && a.questions.length);
+  const tabs: Tab[] = [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
+  const natural: Tab = ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
+  const tab = picked && tabs.includes(picked) ? picked : natural;
+  const askKey = ask ? `${ask.runId}/${ask.requestId}` : '';
+  const now: Form = form && form.key === askKey ? form : { key: askKey, at: 0, cursor: 0, picked: [], answers: {} };
+  // something new waits on the developer: the details go to it, whatever tab was open
+  const waitsFor = row && groupOf(row) === 'you' ? `${rowKey}|${askKey}|${row.feature?.phase || ''}|${row.feature?.checkpoint?.openedAt || ''}` : '';
+  useEffect(() => { if (waitsFor && rowKey === sel) { setPicked(null); setScroll(null); } }, [waitsFor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openTab = (t: Tab) => { setScroll(null); setPicked(t); };
+  const openQuestion = () => { openTab('Question'); setFocus('detail'); };
+
   const start = (a: Action) => {
-    if (working.current || !row) return;
+    if (!row) return;
     setMsg(null);
-    if (a.name === 'answer') {
-      const ask = row.feature?.asks.find((x) => x.here);
-      if (ask) setMode({ kind: 'question', ask, at: 0, answers: {} });
-    } else if (a.input) setMode({ kind: 'input', action: a });
+    if (a.name === 'answer') openQuestion();
+    else if (a.input) setMode({ kind: 'input', action: a });
     else if (a.confirm) setMode({ kind: 'confirm', action: a });
     else run({ name: a.name }, a.label);
   };
   const actions = row ? actionsOf(row, snap) : [];
 
-  // ---- layout ----
-  const wide = size.cols >= 90;
-  const listW = wide ? Math.min(52, Math.floor(size.cols * 0.4)) : size.cols;
-  const detailW = wide ? size.cols - listW - 1 : size.cols;
-  const bodyH = Math.max(8, size.rows - 8);
-  const listH = wide ? bodyH : Math.max(3, Math.floor(bodyH * 0.4));
-  const detailH = (wide ? bodyH : bodyH - listH) - 2;
-  const lines = row ? detailLines(tab, row, detail, snap, detailW - 4) : [];
-  const last = Math.max(0, lines.length - detailH);
-  const followsEnd = tab === 0 && !!row?.feature && groupOf(row) === 'running';
-  const top = Math.min(scroll ?? (followsEnd ? last : 0), last);
+  const settle = (value: string | string[]) => {
+    if (!ask) return;
+    const answers = { ...now.answers, [ask.questions[now.at].question]: value };
+    setMode({ kind: 'list' }); setScroll(null);
+    if (now.at + 1 < ask.questions.length) setForm({ ...now, at: now.at + 1, cursor: 0, picked: [], answers });
+    else { setForm(null); setPicked(null); setFocus('list'); run({ name: 'answer', ask, answers }, 'Sending your answer'); }
+  };
+  /** Enter on a choice, or a click on it. */
+  const choose = (i: number) => {
+    const q = ask?.questions[now.at];
+    if (!q) return;
+    if (i >= q.options.length) { setForm({ ...now, cursor: i }); setFocus('detail'); setMode({ kind: 'words' }); return; }
+    if (!q.multiSelect) { settle(q.options[i].label); return; }
+    setForm({ ...now, cursor: i, picked: now.picked.includes(i) ? now.picked.filter((x) => x !== i) : [...now.picked, i].sort((a, b) => a - b) });
+  };
 
-  useInput((ch, key) => {
-    if (key.ctrl && ch === 'c') return leave({});
-    if (mode.kind === 'help') return setMode({ kind: 'list' });
-    if (mode.kind === 'confirm') {
-      if (ch === 'y' || ch === 'Y') return run({ name: mode.action.name, text: mode.text }, mode.action.label);
-      return setMode({ kind: 'list' });
+  // ---- layout ----
+  const wide = size.cols >= 96;
+  const inner = (cols: number) => cols - 4; // borders and one column of padding each side
+  const listCols = wide ? Math.max(42, Math.min(48, Math.floor(size.cols * 0.36))) : size.cols;
+  const detailCols = wide ? size.cols - listCols - 1 : size.cols;
+  const LW = inner(listCols); const DW = inner(detailCols);
+  const footH = mode.kind === 'input' || mode.kind === 'words' ? 3 : 2;
+  const paneH = Math.max(6, size.rows - 1 - 1 - footH); // the last terminal line stays free: drawing on it scrolls
+  const bodyH = paneH - 2;
+  const tight = size.rows < 26;
+
+  // ---- the list ----
+  const move = (n: number) => { const r = rows[Math.max(0, Math.min(rows.length - 1, index + n))]; if (r && keyOf(r) !== rowKey) { setSel(keyOf(r)); setScroll(null); setPicked(null); setDetail(null); setMsg(null); } };
+  const many = snap.projects.length > 1;
+  const listRows: { row: Row; at?: number }[] = [];
+  let n = 0;
+  for (const g of groups) {
+    if (listRows.length && !tight) listRows.push({ row: BLANK });
+    const c: Tone = g.group === 'you' ? 'warn' : g.group === 'running' ? 'accent' : 'strong';
+    const done = g.group === 'done';
+    listRows.push({ row: { l: [seg(g.label, c, true)], r: [seg(done ? `${g.total} · h to ${allDone ? 'hide' : 'show'}` : String(g.total), done || g.group === 'todo' ? 'muted' : c)], run: done ? () => setAllDone((x) => !x) : undefined } });
+    let project = '';
+    for (const r of g.rows) {
+      const at = n++;
+      const on = at === index;
+      const choice = () => { if (mode.kind === 'list') { move(at - index); setFocus('list'); } };
+      const title = clean(r.ticket?.title || r.feature?.title || r.id, true);
+      const mark = seg(on ? '▌ ' : '  ', c === 'strong' ? 'accent' : c);
+      const base = { bg: on ? 'sel' as const : undefined, run: choice };
+      const name = clean(r.project, true);
+      if (g.group === 'todo' || done) {
+        if (many && name !== project) { project = name; listRows.push({ row: { l: [seg(`  ${name}`, 'muted')] } }); }
+        listRows.push({ at, row: { ...base, l: [mark, seg(title, on ? 'strong' : 'text', on)], r: [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+        continue;
+      }
+      const { label } = stepOf(r); const short = shortOf(r);
+      listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: many ? [seg(cut(name, 16), 'muted')] : [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+      listRows.push({ row: { ...base, l: [mark, ...bar(r, c), seg('  '), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
     }
+  }
+  const selAt = Math.max(0, listRows.findIndex((x) => x.at === index));
+  listFrom.current = index === 0 ? 0 : scrollTo(Math.min(listRows.length - 1, selAt + 1), scrollTo(selAt, listFrom.current, bodyH, listRows.length), bodyH, listRows.length);
+  const listShown = listRows.length ? listRows.slice(listFrom.current, listFrom.current + bodyH).map((x) => x.row)
+    : para(snap.notice || 'No tickets yet. Press u to pull them from your tracker, or run /cohorte-ticket in Claude Code.', LW, 'muted');
+
+  // ---- the details ----
+  const head: Row[] = [];
+  let body: Row[] = []; let marks: number[] = [];
+  if (row) {
+    const t = row.ticket;
+    const why = whyOf(row, snap);
+    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
+    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted')] });
+    if (!tight) head.push(BLANK);
+    head.push(stepper(row, DW));
+    if (!tight) head.push(BLANK);
+    const many_ = ask && ask.questions.length > 1 ? `Question ${now.at + 1} of ${ask.questions.length}` : '';
+    const said = para(why.text, DW - (many_ ? many_.length + 2 : 0), why.tone, { b: why.tone !== 'muted', indent: why.tone === 'warn' || why.tone === 'bad' ? seg('▌ ', why.tone) : why.tone === 'accent' ? seg('● ', why.tone) : undefined, bg: why.tone === 'warn' ? 'call' : undefined });
+    head.push(...said.slice(0, tight ? 2 : 4).map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
+    if (!tight) head.push(BLANK);
+    if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
+    else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
+  }
+  const contentH = Math.max(1, bodyH - head.length - 2);
+  const last = Math.max(0, body.length - contentH);
+  const live = tab === 'Activity' && !!row && groupOf(row) === 'running';
+  // a choice and what it means stay in view under the cursor
+  const kept = marks.length ? scrollTo(Math.min(body.length - 1, (marks[now.cursor + 1] ?? marks[now.cursor] + 2) - 1), scrollTo(marks[now.cursor], 0, contentH, body.length), contentH, body.length) : 0;
+  const top = Math.min(scroll ?? (live ? last : tab === 'Question' ? kept : 0), last);
+  const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (live ? null : last) : to); };
+  const place = body.length > contentH ? (live && scroll === null ? 'live' : `${top + 1}–${Math.min(body.length, top + contentH)} of ${body.length}${top < last ? ' ↓' : ''}`) : '';
+  const detailShown: Row[] = mode.kind === 'help'
+    ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
+    : row ? [...head,
+      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${t}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
+      { l: [seg('─'.repeat(DW), 'line')] }, ...body.slice(top, top + contentH)] : [];
+
+  // ---- the foot ----
+  const key = (k: string, t: string, f?: () => void): Seg[] => [seg(k, 'accent', true, f), seg(` ${t}   `, 'text', false, f)];
+  const inQuestion = focus === 'detail' && tab === 'Question' && !!ask;
+  const multi = !!ask?.questions[now.at]?.multiSelect;
+  const sendPicked = () => { const q = ask?.questions[now.at]; if (q && now.picked.length) settle(now.picked.map((i) => q.options[i].label)); };
+  const yes = () => { if (mode.kind === 'confirm') run({ name: mode.action.name }, mode.action.label); };
+  const no = () => setMode({ kind: 'list' });
+  const enter = () => {
+    if (inQuestion) { if (multi && now.picked.length && now.cursor < (ask?.questions[now.at].options.length || 0)) sendPicked(); else choose(now.cursor); return; }
+    if (ask) { openQuestion(); return; }
+    // a plan is read before it is approved: from the list, Enter opens it
+    if (focus === 'list' && row?.feature?.checkpoint?.kind === 'cp1') { openTab('Plan'); setFocus('detail'); return; }
+    const a = expected(actions);
+    if (a) start(a); else if (row) setFocus('detail');
+  };
+  const note = msg || (snap.errors[0] ? { ok: false, text: clean(snap.errors[0], true) } : null);
+  const foot: Row[] = [];
+  if (mode.kind === 'confirm') foot.push({ l: [seg(mode.action.confirm || '', 'warn')] }, { l: [...key('y', 'yes', yes), ...key('n', 'no', no)] });
+  else if (mode.kind === 'input') foot.push({ l: [seg(mode.action.input?.prompt || '', 'warn')] });
+  else if (mode.kind === 'words') foot.push({ l: [seg('Your answer, in your own words', 'warn')] });
+  else {
+    const others = actions.filter((a) => a.name !== 'answer');
+    foot.push({ l: inQuestion
+      ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list'))]
+      : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(focus === 'detail' ? [...key('↑↓', 'scroll'), ...key('←', 'back to the list', () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
+    foot.push(busy ? { l: [seg(busy, 'accent')] } : note ? { l: [seg(note.text, note.ok ? 'ok' : 'bad')] }
+      : { l: [seg(all ? 'g back to these projects' : 'g all projects', 'muted', false, () => setAll((x) => !x)), seg('   u pull tickets   ? help   q quit', 'muted')] });
+  }
+  const waiting = groups.find((g) => g.group === 'you')?.total || 0;
+  const running = groups.find((g) => g.group === 'running')?.total || 0;
+  const header: Row = { l: [seg('cohorte', 'strong', true), seg(` ${host.version}   `, 'muted'), seg(clean(snap.scope, true)), ...(many ? [seg(`  ${snap.projects.length} projects`, 'muted')] : [])],
+    r: [waiting ? seg(`${waiting} waiting on you`, 'warn') : seg('nothing waits on you', 'muted'), ...(running ? [seg(' · ', 'muted'), seg(`${running} running`, 'accent')] : [])] };
+
+  const showList = wide || focus === 'list'; const showDetail = wide || focus === 'detail' || mode.kind === 'help';
+  const detailX = wide ? listCols + 1 : 0;
+
+  const click = (x: number, y: number) => { // 1-based, as the terminal says it
+    if (mode.kind === 'help') { no(); return; }
+    const paneRow = y - 3; // the header, then the pane's border
+    if (y > 1 + paneH) { hit(foot[y - 2 - paneH], x - 2, size.cols - 2)?.(); return; }
+    if (mode.kind !== 'list' || paneRow < 0) return;
+    if (showDetail && x > detailX) { setFocus('detail'); hit(detailShown[paneRow], x - detailX - 3, DW)?.(); return; }
+    if (showList) hit(listShown[paneRow], x - 3, LW)?.();
+  };
+
+  useInput((ch, k) => {
+    const m = mouseOf(ch);
+    if (m) {
+      if (m.kind === 'click') return click(m.x, m.y);
+      if (m.kind === 'other') return undefined;
+      const step = m.kind === 'up' ? -1 : 1;
+      if (showDetail && m.x > detailX) return scrollBy(step * 3);
+      return mode.kind === 'list' ? move(step) : undefined;
+    }
+    if (k.ctrl && ch === 'c') return leave({});
+    if (mode.kind === 'help') return no();
+    if (mode.kind === 'confirm') return ch === 'y' || ch === 'Y' ? yes() : no();
     if (mode.kind !== 'list') return undefined;
-    const move = (n: number) => { const r = rows[Math.max(0, Math.min(rows.length - 1, index + n))]; if (r) { setSel(keyOf(r)); setScroll(null); setDetail(null); } };
-    if (key.upArrow || ch === 'k') return move(-1);
-    if (key.downArrow || ch === 'j') return move(1);
-    if (key.pageUp || ch === '[') return setScroll(Math.max(0, top - Math.max(1, detailH - 2)));
-    if (key.pageDown || ch === ']') return setScroll(top + detailH - 2 >= last ? (followsEnd ? null : last) : top + Math.max(1, detailH - 2));
-    if (key.tab) { setScroll(null); return setTab((t) => (t + 1) % TABS.length); }
-    if (['1', '2', '3'].includes(ch)) { setScroll(null); return setTab(Number(ch) - 1); }
-    if (key.return) { const a = expected(actions); return a ? start(a) : undefined; }
+    const page = Math.max(1, contentH - 2);
+    if (k.rightArrow) return row ? setFocus('detail') : undefined;
+    if (k.leftArrow || k.escape) return setFocus('list');
+    const step = k.upArrow || ch === 'k' ? -1 : k.downArrow || ch === 'j' ? 1 : 0;
+    if (step && inQuestion) { setScroll(null); return setForm({ ...now, cursor: Math.max(0, Math.min(ask.questions[now.at].options.length, now.cursor + step)) }); }
+    if (step) return focus === 'detail' ? scrollBy(step) : move(step);
+    if (k.pageUp || ch === '[') return scrollBy(-page);
+    if (ch === ' ' && inQuestion && multi) return choose(now.cursor);
+    if (k.pageDown || ch === ']' || ch === ' ') return scrollBy(page);
+    if (k.tab) return openTab(tabs[(tabs.indexOf(tab) + 1) % tabs.length]);
+    if (/^[1-9]$/.test(ch)) {
+      if (inQuestion) return Number(ch) <= ask.questions[now.at].options.length + 1 ? choose(Number(ch) - 1) : undefined;
+      return tabs[Number(ch) - 1] ? openTab(tabs[Number(ch) - 1]) : undefined;
+    }
+    if (k.return) return enter();
     if (ch === 'q') return leave({});
     if (ch === '?') return setMode({ kind: 'help' });
     if (ch === 'g') { setMsg(null); return setAll((x) => !x); }
     if (ch === 'h') return setAllDone((x) => !x);
-    if (ch === 'u') { const p = row?.projectId || snap.projects[0]?.id; return p ? void work('Pulling the tickets…', p, () => host.pull(p)) : undefined; }
+    if (ch === 'u') { const id = row?.projectId || snap.projects[0]?.id; return id ? void work('Pulling the tickets…', id, () => host.pull(id)) : undefined; }
     const a = actions.find((x) => x.key === ch);
     return a ? start(a) : undefined;
   });
 
-  // the list as drawn lines, so it scrolls with its headings
-  const listLines: { key: string; node: React.ReactNode; at?: number }[] = [];
-  let n = 0;
-  for (const g of groups) {
-    listLines.push({ key: g.group, node: <Text bold color={g.group === 'you' ? 'yellow' : undefined}>{g.label}{g.hidden ? <Text dimColor>{` (+${g.hidden})`}</Text> : null}</Text> });
-    for (const r of g.rows) {
-      const at = n++;
-      const on = at === index;
-      const name = clean(r.ticket?.title || r.feature?.title || r.id, true);
-      const st = stateOf(r);
-      const room = listW - 6;
-      const right = g.group === 'done' || g.group === 'todo' ? clean(r.ticket?.key || '', true) : st;
-      const left = `${all ? `${r.project}/` : ''}${name}`;
-      const w = Math.max(8, room - right.length - 1);
-      listLines.push({ key: keyOf(r), at, node: <Text inverse={on} wrap="truncate">{on ? '› ' : '  '}{(left.length > w ? `${left.slice(0, w - 1)}…` : left).padEnd(w)} <Text dimColor={!on} color={on ? undefined : g.group === 'you' ? 'yellow' : g.group === 'running' ? 'cyan' : undefined}>{right}</Text></Text> });
-    }
-  }
-  const listRoom = Math.max(1, listH - 2);
-  listFrom.current = scrollTo(Math.max(0, listLines.findIndex((l) => l.at === index)), listFrom.current, listRoom, listLines.length);
-  if (index === 0) listFrom.current = 0;
-
-  const waiting = groups.find((g) => g.group === 'you')?.rows.length || 0;
-  const running = groups.find((g) => g.group === 'running')?.rows.length || 0;
-  const where = all ? `all projects (${snap.projects.length})` : clean(snap.projects[0]?.name || '', true);
-
+  const pane = (shown: Row[], cols: number, on: boolean) => (
+    <Box flexDirection="column" width={cols} height={paneH} borderStyle="round" borderColor={on ? p.accent : p.line} paddingX={1} overflow="hidden" flexShrink={0}>
+      {shown.slice(0, bodyH).map((r, i) => <Box key={i} height={1} flexShrink={0}><Line row={r} width={inner(cols)} p={p} /></Box>)}
+    </Box>
+  );
   return (
     <Box flexDirection="column" width={size.cols} height={size.rows - 1}>
-      <Box paddingX={1} justifyContent="space-between">
-        <Text wrap="truncate"><Text bold>cohorte</Text> <Text dimColor>{host.version}</Text> · {where}</Text>
-        <Text>{waiting ? <Text color="yellow">{waiting} waiting on you</Text> : <Text dimColor>nothing waits on you</Text>}{running ? <Text color="cyan"> · {running} running</Text> : null}</Text>
+      <Box paddingX={1} height={1}><Line row={header} width={size.cols - 2} p={p} /></Box>
+      <Box height={paneH} columnGap={1}>
+        {showList && !(mode.kind === 'help' && !wide) ? pane(listShown, listCols, focus === 'list') : null}
+        {showDetail ? pane(detailShown, detailCols, focus === 'detail') : null}
       </Box>
-      <Box flexDirection={wide ? 'row' : 'column'} height={bodyH}>
-        <Box flexDirection="column" width={listW} height={listH} borderStyle="round" borderColor="gray" paddingX={1} overflow="hidden" flexShrink={0}>
-          {listLines.length ? listLines.slice(listFrom.current, listFrom.current + listRoom).map((l) => <Box key={l.key} height={1} flexShrink={0}>{l.node}</Box>) : <Text dimColor wrap="wrap">{clean(snap.notice || 'No tickets yet. Press u to pull them from your tracker, or run /cohorte-ticket in Claude Code.')}</Text>}
-        </Box>
-        <Box flexDirection="column" width={detailW} height={detailH + 2} borderStyle="round" borderColor="gray" paddingX={1} overflow="hidden" marginLeft={wide ? 1 : 0}>
-          {mode.kind === 'help'
-            ? HELP.slice(0, detailH).map(([k, t]) => <Text key={k} wrap="truncate"><Text bold>{k.padEnd(16)}</Text>{t}</Text>)
-            : lines.slice(top, top + detailH).map((l, i) => <Text key={i} wrap="truncate" color={l.color} dimColor={l.dim} bold={l.bold}>{l.text || ' '}</Text>)}
-        </Box>
-      </Box>
-      <Box paddingX={1} justifyContent="space-between">
-        <Text>{TABS.map((t, i) => <Text key={t} bold={i === tab} dimColor={i !== tab} underline={i === tab}>{`${i + 1} ${t}`}{i < 2 ? '   ' : ''}</Text>)}</Text>
-        <Text dimColor>{row?.feature ? `$${row.feature.costUsd.toFixed(2)}` : ''}{lines.length > detailH ? `  ${Math.min(100, Math.round(((top + detailH) / lines.length) * 100))}%` : ''}</Text>
-      </Box>
-      <Box flexDirection="column" paddingX={1} height={5} overflow="hidden">
-        <Footer mode={mode} actions={actions} busy={busy} msg={msg || (snap.errors[0] ? { ok: false, text: clean(snap.errors[0], true) } : null)} width={size.cols - 2}
-          onCancel={() => setMode({ kind: 'list' })}
-          onInput={(text) => {
-            if (mode.kind !== 'input') return;
-            if (!text && mode.action.input?.required) return;
-            run({ name: mode.action.name, text }, mode.action.label);
-          }}
-          onAnswer={(typed) => {
-            if (mode.kind !== 'question') return;
-            const q = mode.ask.questions[mode.at];
-            const a = answerOf(q, typed);
-            if (a === null) return;
-            const answers = { ...mode.answers, [q.question]: a };
-            if (mode.at + 1 < mode.ask.questions.length) setMode({ ...mode, at: mode.at + 1, answers });
-            else run({ name: 'answer', ask: mode.ask, answers }, 'Sending your answer');
-          }} />
+      <Box flexDirection="column" paddingX={1} height={footH} overflow="hidden">
+        {foot.map((r, i) => <Line key={i} row={r} width={size.cols - 2} p={p} />)}
+        {mode.kind === 'input' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { if (text || !mode.action.input?.required) run({ name: mode.action.name, text }, mode.action.label); }} /> : null}
+        {mode.kind === 'words' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { const q = ask?.questions[now.at]; const a = q ? answerOf({ ...q, options: [] }, text) : null; if (a !== null) settle(a); }} /> : null}
+        {mode.kind === 'input' || mode.kind === 'words' ? <Text color={p.muted}>Enter sends · Esc cancels</Text> : null}
       </Box>
     </Box>
   );
 }
 
-function Footer({ mode, actions, busy, msg, width, onInput, onAnswer, onCancel }: {
-  mode: Mode; actions: Action[]; busy: string | null; msg: { ok: boolean; text: string } | null; width: number;
-  onInput: (s: string) => void; onAnswer: (s: string) => void; onCancel: () => void;
-}) {
-  if (mode.kind === 'confirm') return <Text><Text color="yellow">{mode.action.confirm}</Text> <Text bold>y</Text> yes · any other key: no</Text>;
-  if (mode.kind === 'input') return <><Text color="yellow">{mode.action.input?.prompt}</Text><Input width={width} onSubmit={onInput} onCancel={onCancel} /><Text dimColor>Enter sends · Esc cancels</Text></>;
-  if (mode.kind === 'question') {
-    const q = mode.ask.questions[mode.at];
-    const n = mode.ask.questions.length;
-    return <>
-      <Text color="yellow" wrap="truncate">{n > 1 ? `${mode.at + 1}/${n} ` : ''}{clean(q.question, true)}</Text>
-      <Text wrap="truncate">{q.options.map((o, i) => `${i + 1}) ${clean(o.label, true)}`).join('   ')}</Text>
-      {mode.ask.advice ? <Text dimColor wrap="truncate">{clean(mode.ask.advice, true)}</Text> : null}
-      <Input key={mode.at} width={width} onSubmit={onAnswer} onCancel={onCancel} />
-      <Text dimColor>{q.multiSelect ? 'Numbers separated by commas' : 'A number'}, or your own words · Enter sends · Esc cancels</Text>
-    </>;
-  }
-  return <>
-    <Text wrap="truncate">{actions.length ? actions.map((a, i) => <Text key={a.key}>{i ? '   ' : ''}<Text bold color="green">{a.key}</Text> {a.label}{a === expected(actions) ? <Text dimColor> (Enter)</Text> : null}</Text>) : <Text dimColor>Nothing to do on this ticket.</Text>}</Text>
-    <Text dimColor wrap="truncate">↑↓ choose · Tab details · g projects · u pull · ? help · q quit</Text>
-    {busy ? <Text color="cyan">{busy}</Text> : msg ? <Text color={msg.ok ? 'green' : 'red'} wrap="truncate-end">{msg.text}</Text> : null}
-  </>;
+/**
+ * The terminal's background (OSC 11), asked behind a question every terminal answers (DA1), so a terminal that ignores
+ * the first one is not waited for. Null when it does not say. Keys typed meanwhile are lost.
+ */
+async function background(ms = 250): Promise<Rgb | null> {
+  const { stdin, stdout } = process;
+  let got = '';
+  // read as Ink reads (`readable`, never `data`): a stream once put in flowing mode then paused leaves Ink without a keyboard
+  const on = () => { for (let d = stdin.read(); d !== null; d = stdin.read()) got += d; };
+  stdin.setRawMode?.(true); stdin.ref(); stdin.on('readable', on);
+  stdout.write('\x1b]11;?\x07\x1b[c');
+  const end = Date.now() + ms;
+  while (Date.now() < end && !/\x1b\[\?[\d;]*c/.test(got)) await new Promise((r) => setTimeout(r, 10)); // eslint-disable-line no-control-regex
+  stdin.off('readable', on); // raw mode stays on until Ink takes over: a key typed in between would be lost
+  return backgroundOf(got);
 }
 
 /** Runs the screen until the person leaves it; what they left for (a command to hand the terminal to) comes back. */
 export async function start(host: Host): Promise<Exit> {
   let left: Exit = {};
   const out = process.stdout;
-  out.write('\x1b[?1049h\x1b[H');
-  const restore = () => { out.write('\x1b[?1049l\x1b[?25h'); };
+  const bg = await background();
+  // clicks and the wheel, in the encoding that has no column limit; most terminals still select text with Shift or Option held
+  const mouse = process.env.COHORTE_MOUSE !== '0';
+  out.write(`\x1b[?1049h\x1b[H${mouse ? '\x1b[?1000h\x1b[?1006h' : ''}`);
+  const restore = () => { out.write(`${mouse ? '\x1b[?1006l\x1b[?1000l' : ''}\x1b[?1049l\x1b[?25h`); };
   process.once('exit', restore); // a crash must not leave the terminal on the other screen
   try {
-    const app = render(<App host={host} onExit={(e) => { left = e; }} />, { exitOnCtrlC: false });
+    const app = render(<App host={host} bg={bg} onExit={(e) => { left = e; }} />, { exitOnCtrlC: false });
     const bye = () => app.unmount();
     process.once('SIGTERM', bye); process.once('SIGHUP', bye);
     await app.waitUntilExit();
     process.off('SIGTERM', bye); process.off('SIGHUP', bye);
-  } finally { process.off('exit', restore); restore(); }
+  } finally { process.off('exit', restore); process.stdin.setRawMode?.(false); restore(); }
   return left;
 }

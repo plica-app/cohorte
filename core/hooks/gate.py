@@ -4861,7 +4861,8 @@ GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--ver
                  "--color", "--format", "--sort", "--points-at"}
 # Commands whose options matter: an expansion or glob there could turn into one.
 STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir", "touch", "rm",
-               "rmdir", "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest", "sed"}
+               "rmdir", "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest", "sed",
+               "curl", "sqlite3"}
 # ── COH-45: what agents really run ──
 GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "list", "watch"},
            "repo": {"view"}}
@@ -4883,8 +4884,33 @@ CHECK_TOOLS = {
     "tsc": {"--noEmit": 0, "-p": 1, "--project": 1, "--pretty": 0, "--skipLibCheck": 0},
     "vitest": {"--reporter": 1, "--silent": 0, "--passWithNoTests": 0, "-t": 1,
                "--testNamePattern": 1, "--project": 1, "--dir": 1, "--bail": 1, "--no-color": 0,
-               "--color": 0},
+               "--color": 0,
+               # 1.6.1
+               "--root": 1, "-r": 1, "--outputFile": 1, "--hideSkippedTests": 0,
+               "--no-file-parallelism": 0, "--outputTruncateLength": 1, "--testTimeout": 1,
+               "--chaiConfig.truncateThreshold": 1},
 }
+# Options whose value is a path: inside the project (`--outputFile`: the temp dir or specs/reports/).
+CHECK_PATH_OPTS = {"--config", "-p", "--project", "--dir", "--ignore-path", "--root", "-r"}
+# Options naming a formatter or reporter: a built-in's name, never a path (which would be run).
+CHECK_NAME_OPTS = {"--format", "-f", "--reporter"}
+NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+# 1.6.1: what `find … -exec` may run — reads, with the paths find gives it
+FIND_EXEC = {"ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "stat", "shasum",
+             "sha256sum", "md5", "md5sum", "basename", "dirname", "du"}
+LOCAL_URL_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?([/?#][^\s\\{}\[\]]*)?$", re.I)
+CURL_FLAGS = {"--silent", "--show-error", "--fail", "--fail-with-body", "--include", "--head",
+              "--retry-all-errors", "--retry-connrefused", "--compressed", "--no-progress-meter",
+              "--verbose", "--globoff", "--ipv4", "--ipv6"}
+CURL_SHORT_RE = re.compile(r"^-[sSfiIvg46]+$")
+CURL_NUM = {"--retry", "--retry-delay", "--retry-max-time", "--max-time", "-m", "--connect-timeout"}
+SQLITE_FLAGS = {"-readonly", "-header", "-headers", "-noheader", "-json", "-csv", "-column", "-line",
+                "-list", "-table", "-box", "-markdown", "-tabs", "-batch", "-safe"}
+SQLITE_DOT_RE = re.compile(r"^\.(tables|schema|indexes|indices|databases|dbinfo)(\s+[\w%.*-]+)?\s*$")
+SQLITE_QUERY_RE = re.compile(r"^\s*(select|with|explain|values|pragma\s+[a-z_]+\s*(\([^()]*\))?\s*$)", re.I)
+# functions of the sqlite3 shell that write, run or load; ATTACH opens another file
+SQLITE_BAD_RE = re.compile(r"\b(writefile|edit|load_extension|readfile|fsdir|zipfile|sqlar\w*|attach|"
+                           r"insert|update|delete|replace\s+into|create|drop|alter|vacuum|fts\w*_tokenizer)\b", re.I)
 TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
 RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
 SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
@@ -4926,6 +4952,8 @@ class SafeCommands(object):
         self.writers = set()       # 1.5.4: tools a profile format command runs in writing form (prettier --write, eslint --fix)
         self.scripts = []          # literal `sh -c` scripts met, for the settings rules
         self._inside = {}
+        self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
+        self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
             prof = ctx.approvals()._load(os.path.join(r, ".claude", "profile.json"))
             if not isinstance(prof, dict):
@@ -4942,6 +4970,8 @@ class SafeCommands(object):
                         self._add(v)
                     if k == "format_cmd":
                         self._writer(v)
+            self._runtime(prof)
+            self._script_tools(r, prof)
         pats = []
         for k in ("deny", "ask", "ask_on_default_branch"):
             for p in ctx.cfg.get(k) or []:
@@ -4949,6 +4979,70 @@ class SafeCommands(object):
                 if words:
                     pats.append([w.lower() for w in words])
         self.gate_pats = pats
+
+    def _runtime(self, prof):
+        """1.6.1: what the profile declares to run the app on this machine."""
+        cmds = prof.get("commands") if isinstance(prof.get("commands"), dict) else {}
+        ver = prof.get("verify") if isinstance(prof.get("verify"), dict) else {}
+        ds = ver.get("dev_server") if isinstance(ver.get("dev_server"), dict) else {}
+        for v in (cmds.get("smoke"), ds.get("command"),
+                  cmds.get("migrate") if ver.get("db") == "local" else None):
+            if isinstance(v, str) and v.strip() and not v.strip().startswith("<"):
+                self.exact.append(norm_cmd(v))
+        e2e = cmds.get("e2e")
+        if isinstance(e2e, str) and e2e.strip() and not e2e.strip().startswith("<"):
+            env = ver.get("e2e_env") if isinstance(ver.get("e2e_env"), dict) else {}
+            self.e2e.append((norm_cmd(e2e), {k: v for k, v in env.items()
+                                            if isinstance(k, str) and isinstance(v, str)}))
+
+    def _script_tools(self, root, prof):
+        """1.6.1: the check tools behind the profile's package scripts (`npm test` → vitest): the
+        profile already lets the script run them."""
+        if not self.pkg_profile:
+            return
+        dirs = [root] + [os.path.join(root, s["path"])
+                         for s in (prof.get("surfaces") if isinstance(prof.get("surfaces"), list) else [])
+                         if isinstance(s, dict) and isinstance(s.get("path"), str)
+                         and ".." not in s["path"].split("/")]
+        for d in dirs:
+            pkg = self.ctx.approvals()._load(os.path.join(d, "package.json"))
+            scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+            for k in ("test", "lint", "typecheck"):
+                v = scripts.get(k) if isinstance(scripts, dict) else None
+                for w in v.split() if isinstance(v, str) else []:
+                    if w in CHECK_TOOLS:
+                        self.tools.add(w)
+
+    def e2e_seg(self, words):
+        """`[env] [VAR=value …] <commands.e2e> [more]` — only the variables the profile declares,
+        each with the value its template allows."""
+        if not self.e2e:
+            return False
+        ws = list(words)
+        if ws and ws[0].value == "env" and not ws[0].dynamic:
+            ws.pop(0)
+        given = []
+        while ws and ASSIGN_RE.match(ws[0].raw):
+            if ws[0].dynamic or ws[0].glob:
+                return False
+            given.append(ws.pop(0).value.split("=", 1))
+        if not ws or any(w.dynamic or w.glob for w in ws):
+            return False
+        text = norm_cmd(" ".join(w.raw for w in ws))
+        for cmd, env in self.e2e:
+            if text != cmd and not text.startswith(cmd + " "):
+                continue
+            if all(k in env and self.e2e_value(env[k], v) for k, v in given):
+                return True
+        return False
+
+    def e2e_value(self, template, value):
+        if template == "{port}":
+            return re.match(r"^\d{2,5}$", value) is not None
+        if template == "{log}":
+            w = Word(value, value)
+            return ".." not in value.split("/") and (self.is_tmp(w) or self.in_reports(value))
+        return "{" not in template and value == template
 
     def _writer(self, v):
         words = v.split() if isinstance(v, str) else []
@@ -5097,6 +5191,10 @@ class SafeCommands(object):
             for sub in w.substs:
                 self.segs(sub)
         words = list(seg.words)
+        if words and self.e2e_seg(words):
+            self.gate_patterns(words)
+            self.redirs(seg)
+            return
         while words and ASSIGN_RE.match(words[0].raw):
             if not SAFE_ASSIGN_RE.match(words[0].raw):
                 raise NotSafe()
@@ -5108,6 +5206,9 @@ class SafeCommands(object):
         self.gate_patterns(words)
         self.redirs(seg)
         if self.profile_seg(words) or self.pkg_seg(words):
+            return
+        if not any(w.dynamic or w.glob for w in words) \
+                and norm_cmd(" ".join(w.raw for w in words)) in self.exact:
             return
         head = words[0]
         if head.dynamic or head.glob or head.value in RESERVED_SKIP or head.value in RESERVED_HEADER:
@@ -5129,7 +5230,11 @@ class SafeCommands(object):
             for w in args:
                 # COH-51: a glob after `--` is a git pathspec (`git grep x -- 'src/*.ts'`, or the
                 # shell's expansion of it), never an option
-                if w.dynamic or (w.glob and not (name == "git" and after_dd)):
+                # 1.6.1: `gh … --jq .files[].path` — what a glob expands to keeps its first character,
+                # so one that starts with a dot never becomes an option
+                if w.dynamic or (w.glob and not (name == "git" and after_dd)
+                                 and not (name == "gh" and w.value.startswith("."))
+                                 and not (name == "curl" and w.value.startswith("http"))):
                     raise NotSafe()
                 if w.value == "--" and not w.dynamic:
                     after_dd = True
@@ -5143,6 +5248,12 @@ class SafeCommands(object):
             return self.cohorte(args)
         if name == "npx":
             return self.npx(args)
+        if name == "curl":
+            return self.curl(args)
+        if name == "sqlite3":
+            return self.sqlite(args)
+        if name == "find":
+            args = self.find_exec(args)
         if name in CHECK_TOOLS:
             return self.check_tool(name, args)
         if name not in READ_ONLY:
@@ -5163,6 +5274,75 @@ class SafeCommands(object):
             self.sed(args)
         if name == "git":
             self.git(args)
+
+    def find_exec(self, args):
+        """1.6.1: the arguments without their `-exec <read-only command> … {} ;|+`; NotSafe on
+        any other command. Without `-exec`: the arguments unchanged."""
+        out, i = [], 0
+        while i < len(args):
+            if args[i].value != "-exec":
+                out.append(args[i])
+                i += 1
+                continue
+            j = i + 1
+            while j < len(args) and args[j].value not in (";", "+"):
+                j += 1
+            run = args[i + 1:j]
+            if j >= len(args) or not run or run[0].value not in FIND_EXEC:
+                raise NotSafe()
+            i = j + 1
+        return out
+
+    def curl(self, args):
+        """1.6.1: a GET or HEAD to this machine, printed or thrown away."""
+        urls, i = 0, 0
+        while i < len(args):
+            v = args[i].value
+            if v in CURL_FLAGS or CURL_SHORT_RE.match(v):
+                i += 1
+                continue
+            nxt = args[i + 1].value if i + 1 < len(args) else ""
+            if v in CURL_NUM and re.match(r"^\d+(\.\d+)?$", nxt):
+                i += 2
+                continue
+            if v in ("-X", "--request") and nxt in ("GET", "HEAD"):
+                i += 2
+                continue
+            if v in ("-o", "--output") and nxt == "/dev/null":
+                i += 2
+                continue
+            # a format that only prints: `%output{…}` writes a file, `@file` reads the format from one
+            if v in ("-w", "--write-out") and nxt and not nxt.startswith("@") \
+                    and "output{" not in nxt:
+                i += 2
+                continue
+            if not LOCAL_URL_RE.match(v):
+                raise NotSafe()
+            urls += 1
+            i += 1
+        if not urls:
+            raise NotSafe()
+
+    def sqlite(self, args):
+        """1.6.1: `sqlite3 -readonly <file of the project> '<query>'|'.tables'|'.schema t'`."""
+        vals = [w.value for w in args]
+        flags = [v for v in vals if v.startswith("-")]
+        rest = [v for v in vals if not v.startswith("-")]
+        if "-readonly" not in flags or any(f not in SQLITE_FLAGS for f in flags):
+            raise NotSafe()
+        # a file by its path (never a `file:` URI, which carries its own open mode), then what to ask
+        if len(rest) < 2 or ":" in rest[0] or not self.inside(rest[0]):
+            raise NotSafe()
+        for q in rest[1:]:
+            if q.startswith("."):
+                if not SQLITE_DOT_RE.match(q):
+                    raise NotSafe()
+                continue
+            if SQLITE_BAD_RE.search(q):
+                raise NotSafe()
+            for part in q.split(";"):
+                if part.strip() and not SQLITE_QUERY_RE.match(part):
+                    raise NotSafe()
 
     def git(self, args):
         args = self.git_globals(args)
@@ -5514,13 +5694,22 @@ class SafeCommands(object):
                 flag, eq = v.split("=", 1)[0], "=" in v
                 if flag not in opts:
                     raise NotSafe()
-                if opts[flag] and not eq:
-                    i += 1
-                    if i >= len(vals):
+                if opts[flag]:
+                    if eq:
+                        val = v.split("=", 1)[1]
+                    else:
+                        i += 1
+                        if i >= len(vals):
+                            raise NotSafe()
+                        val = vals[i]
+                    if name == "vitest" and flag == "--project":
+                        pass              # a project's name there, not a path
+                    elif (flag in CHECK_PATH_OPTS or (flag == "-c" and name == "eslint")) \
+                            and not self.inside(val):
                         raise NotSafe()
-                    v = vals[i]
-                    if flag in ("--config", "-c", "-p", "--project", "--dir", "--ignore-path") \
-                            and not self.inside(v):
+                    if flag in CHECK_NAME_OPTS and not NAME_RE.match(val):
+                        raise NotSafe()
+                    if flag == "--outputFile" and not (self.is_tmp(Word(val, val)) or self.in_reports(val)):
                         raise NotSafe()
                 i += 1
                 continue

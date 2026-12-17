@@ -20,12 +20,44 @@ function here(globalDir) {
   try { return registry.resolve(globalDir, flowCli.repoOf(process.cwd())).project; } catch { return null; }
 }
 
+/** The cohorte projects under a folder that is not one itself: those known to the profile, and those found one or two
+ * folders down. A feature's worktree (its .git is a file) is its project's, not one more. */
+function under(globalDir, dir) {
+  const real = (d) => { try { return fs.realpathSync(d); } catch { return d; } };
+  const top = real(dir);
+  const found = new Map(registry.load(globalDir).filter((p) => p.root.startsWith(top + path.sep) && fs.existsSync(p.root)).map((p) => [p.root, p]));
+  const look = (d, depth) => {
+    let names = [];
+    try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of names) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const sub = path.join(d, e.name);
+      let git = null;
+      try { git = fs.statSync(path.join(sub, '.git')); } catch { /* not a repo */ }
+      if (git && !git.isDirectory()) continue;
+      if (git && fs.existsSync(path.join(sub, '.claude', 'pipeline.json'))) {
+        if (!found.has(sub)) { try { const { project } = registry.resolve(globalDir, sub); found.set(project.root, project); } catch { /* not one */ } }
+      } else if (!git && depth > 1) look(sub, depth - 1);
+    }
+  };
+  look(top, 2);
+  return [...found.values()];
+}
+
+/** What the screen opens on: the project here, else the projects under this folder, else every one the profile knows. */
+function scopeOf(globalDir) {
+  const p = here(globalDir);
+  if (p) return { name: null, projects: [p] };
+  const below = under(globalDir, process.cwd());
+  return below.length ? { name: path.basename(process.cwd()) || process.cwd(), projects: below } : { name: 'all projects', projects: registry.load(globalDir).filter((x) => fs.existsSync(x.root)) };
+}
+
 /** Why the screen cannot open here (a pipe, CI, an agent, nothing to show), or null. */
 function unavailable(globalDir) {
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.TERM === 'dumb') return 'the TUI needs a terminal';
   if (process.env.CI) return 'the TUI does not run in CI';
   if ('COHORTE_RUN_ID' in process.env) return 'the TUI is the developer\'s — not available to an agent of a cohorte run';
-  if (!here(globalDir) && !registry.load(globalDir).length) return 'no cohorte project here — run /cohorte-setup in one first';
+  if (!scopeOf(globalDir).projects.length) return 'no cohorte project here or below — run /cohorte-setup in one first';
   return null;
 }
 
@@ -56,21 +88,22 @@ function logOf(run, worktree) {
   return out.filter((l) => l.text).slice(-LOG_LINES);
 }
 
-function createHost({ globalDir, version, project }) {
+function createHost({ globalDir, version, scope }) {
   const { engine, tracker, history, runsLib } = flowCli.loadEngine();
   const dist = path.join(__dirname, '..', 'engine', 'dist');
   const { parseReviewReport } = require(path.join(dist, 'src', 'findings.js'));
   const eyes = engine.createEngine({ globalDir, by: 'cli', readOnly: true });
-  if (project && !registry.load(globalDir).some((p) => p.id === project.id)) eyes.flow.remember(project);
+  const known = new Set(registry.load(globalDir).map((p) => p.id));
+  for (const p of scope.projects) if (!known.has(p.id)) eyes.flow.remember(p);
   // the engine that writes: built at the first decision (like any verb, it then recovers what a dead driver left)
   let hands = null;
   const write = (p) => { hands = hands || engine.createEngine({ globalDir, by: 'cli' }); registry.add(globalDir, p.root); return hands; };
   const errors = [];
 
   const projectsOf = (all) => {
-    const known = registry.load(globalDir).filter((p) => fs.existsSync(p.root));
-    if (!all && project) return [project];
-    return project && !known.some((p) => p.id === project.id) ? [project, ...known] : known;
+    if (!all) return scope.projects;
+    const others = registry.load(globalDir).filter((p) => fs.existsSync(p.root) && !scope.projects.some((x) => x.id === p.id));
+    return [...scope.projects, ...others];
   };
   const find = (pid) => projectsOf(true).find((p) => p.id === pid);
   const nameOf = (p) => { try { return JSON.parse(fs.readFileSync(path.join(p.root, '.claude', 'profile.json'), 'utf8')).name || path.basename(p.root); } catch { return path.basename(p.root); } };
@@ -93,6 +126,7 @@ function createHost({ globalDir, version, project }) {
     if (!driven) for (const k of f.questions || []) if (!k.answers) asks.push({ runId: k.runId, requestId: k.requestId, stage: k.stage, questions: k.questions, kept: true, here: true });
     const control = flow.controlRequest(p.id, f.id);
     return { id: f.id, title: f.title, phase: f.phase, checkpoint: f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
+      lastStage: f.stages.length ? f.stages[f.stages.length - 1].stage : null, reviews: f.stages.filter((x) => x.stage === 'review' && x.status !== 'stopped').length,
       stage: stage ? stage.stage : null, model: stage ? stage.model : null, since: stage ? stage.startedAt : null, driven, lost: !!lost, pausing: control ? control.action : null,
       asks, permission, pr: f.pr || null, pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
   };
@@ -126,11 +160,12 @@ function createHost({ globalDir, version, project }) {
         for (const id of [...features.keys()]) add(id, null);
       }
       let notice = null;
-      if (!rows.length && project) {
-        const other = flowCli.otherProfiles(globalDir, project.id);
+      if (!rows.length && ps.length === 1) {
+        const other = flowCli.otherProfiles(globalDir, ps[0].id);
         if (other.length) notice = `This project's tickets are in another Claude profile (${other.join(', ')}). Quit, then run: export CLAUDE_CONFIG_DIR=${other[0]}`;
       }
-      return { rows, projects: ps.map((p) => ({ id: p.id, name: nameOf(p), root: p.root })), errors: errs, notice };
+      return { rows, projects: ps.map((p) => ({ id: p.id, name: nameOf(p), root: p.root })), errors: errs, notice,
+        scope: all ? 'all projects' : scope.name || (ps[0] ? nameOf(ps[0]) : '') };
     },
 
     detail(pid, id) {
@@ -141,9 +176,11 @@ function createHost({ globalDir, version, project }) {
       let rr = null;
       try { rr = f.worktree ? parseReviewReport(fs.readFileSync(path.join(f.worktree, 'specs', 'reports', `${id}.md`), 'utf8')) : null; } catch { rr = null; }
       const list = (xs) => (xs || []).slice(0, 40).map((x) => ({ severity: x.severity, where: x.file ? `${x.file}${x.line ? `:${x.line}` : ''}` : '', problem: x.problem }));
+      const said = run && run.status !== 'running' || (run && run.pending.size) ? [...run.events].reverse().find((e) => e.kind === 'text' && !e.sub) : null;
       return {
+        says: said ? String(said.text).trim() : '',
         log: logOf(run, f.worktree), plan: f.plan || null, worktree: f.worktree || null,
-        stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '' })),
+        stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '', startedAt: s.startedAt, endedAt: s.endedAt || null })),
         findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
         decided: f.decisions.filter((d) => d.by !== 'human' && !d.contested).map((d) => ({ question: d.question, chosen: d.chosen })),
       };
@@ -191,6 +228,10 @@ function createHost({ globalDir, version, project }) {
         case 'abandon': return { ok: true, message: '', terminal: ['checkpoint', id, 'abandon'] };
         case 'answer': {
           const { ask, answers } = req;
+          if (ask.stage === 'lead') { // its turn is over: the answer is the next one
+            const said = Object.entries(answers).map(([q, v]) => `You asked: ${q}\nMy answer: ${Array.isArray(v) ? v.join(', ') : v}`).join('\n\n');
+            return drive(p, id, ['lead', id, '--note', said], 'Sent to the lead');
+          }
           if (ask.kept) {
             flow.answerKept(p.id, id, ask.requestId, Object.fromEntries(Object.entries(answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])), 'typed in the TUI');
             return { ok: true, message: 'Recorded: applied when the stage resumes' };
@@ -227,7 +268,7 @@ function createHost({ globalDir, version, project }) {
 
 async function main({ globalDir, version }) {
   const { start } = await import(pathToFileURL(BUNDLE).href);
-  const host = createHost({ globalDir, version, project: here(globalDir) });
+  const host = createHost({ globalDir, version, scope: scopeOf(globalDir) });
   for (;;) {
     const left = await start(host);
     if (!left.handOff) return 0;
@@ -242,4 +283,4 @@ async function main({ globalDir, version }) {
   }
 }
 
-module.exports = { main, unavailable, createHost };
+module.exports = { main, unavailable, createHost, scopeOf };

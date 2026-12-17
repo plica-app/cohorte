@@ -96,6 +96,12 @@ const numstat = sh(`"${script("feature-diff.sh")}" --default main --numstat`, re
 check("feature-diff.sh sees the untracked file (2.x reviewed an empty diff here)",
   numstat.status === 0 && /apps\/api\/mul\.js/.test(numstat.out), numstat.out);
 check("…and leaves the real index untouched", !/mul\.js/.test(git("diff", "--cached", "--name-only").stdout));
+const outTo = sh(`"${script("feature-diff.sh")}" --default main --numstat --out specs/reports/n.txt`, repo);
+check("feature-diff.sh --out writes the same answer under specs/reports/ and prints only its path (COH-58)",
+  outTo.status === 0 && /^specs\/reports\/n\.txt · \d+ lines$/.test(outTo.out.trim()) && readFileSync(join(repo, "specs/reports/n.txt"), "utf8") === numstat.out, JSON.stringify(outTo));
+for (const bad of ["x.txt", "specs/reports/../../x.txt", "/tmp/x.txt", "specs/reports/"]) {
+  check(`…--out ${bad} is refused`, sh(`"${script("feature-diff.sh")}" --default main --numstat --out ${bad}`, repo).status === 2);
+}
 const digest1 = sh(`"${script("feature-diff.sh")}" --default main --digest`, repo).out.trim();
 check("the freshness digest is a stable hash", /^[0-9a-f]{16}$/.test(digest1)
   && sh(`"${script("feature-diff.sh")}" --default main --digest`, repo).out.trim() === digest1, digest1);

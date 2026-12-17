@@ -108,7 +108,7 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
   and relay it** (exit 3 = base unresolvable); script absent ⇒ stop (`cohorte update`). Never fall
   back to `git diff`.
 - **List the changed paths ONCE, patches only for retained surfaces.** One call:
-  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --numstat > specs/reports/$ARGUMENTS.stat.txt`
+  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --numstat --out specs/reports/$ARGUMENTS.stat.txt`
   (`added<TAB>deleted<TAB>path`, full paths), then group the paths by `surfaces[].path` prefix with
   one `awk` over that file — deterministic, never file by file. Paths under no surface (contract
   file, root config) are the **`shared` remainder**: attach them to the most relevant surface's
@@ -119,7 +119,8 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
   (unbuilt feature? wrong branch?), and stop.
 - **Stage the hunks once per touched surface** (reviewers have no Bash — the staged file is the
   only way they read hunks instead of whole files). Regenerated every round:
-  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch -- <surface.path> [<remainder paths>] > specs/reports/$ARGUMENTS.<surface.key>.diff`.
+  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch --out specs/reports/$ARGUMENTS.<surface.key>.diff -- <surface.path> [<remainder paths>]`.
+  `--out` writes the file itself: no redirection, and never a `cp` of a tool-results file (Claude Code asks for it).
   Never print a diff into your own context.
 
 ## 2. Dispatch review agents — one per touched surface, IN PARALLEL

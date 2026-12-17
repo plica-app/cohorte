@@ -304,10 +304,10 @@ const FD = `<core>/pipeline/scripts/feature-diff.sh --default ${base}`
 const staged = await agent(
   `Stage the review inputs for cohorte feature ${feature}. Surfaces: ${surfaceList}. ` +
   '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any "one Bash call" below), then write the path out literally in every command: the gate denies a command name held in a variable.) Never use a bare `git diff` — it misses untracked files.\n' +
-  `1. ONE call: ${FD} --numstat > specs/reports/${feature}.stat.txt — never print it. Non-zero exit or script ` +
+  `1. ONE call: ${FD} --numstat --out specs/reports/${feature}.stat.txt — never print it. Non-zero exit or script ` +
   'absent ⇒ return `error` with its stderr line and an empty surfaces array, and do nothing else.\n' +
   '2. Group the changed paths (3rd tab-separated column) by surface path prefix with one awk; paths under no surface are the `shared` remainder — attach them to the most relevant surface.\n' +
-  `3. Per surface that has changed paths (ONLY those): ${FD} --patch -- <surface.path> [<remainder paths>] > specs/reports/${feature}.<key>.diff\n` +
+  `3. Per surface that has changed paths (ONLY those): ${FD} --patch --out specs/reports/${feature}.<key>.diff -- <surface.path> [<remainder paths>]\n` +
   '4. Return the touched surfaces with their staged diff path and changed-file list. No changed paths at all ⇒ return an empty surfaces array.',
   { model: 'haiku', label: 'stage-diff', schema: STAGE, effort: 'low' },
 )

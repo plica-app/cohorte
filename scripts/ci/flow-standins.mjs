@@ -132,6 +132,7 @@ rl.on("line", (line) => {
       text("Revised.\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "csv", title: "Export appointments as CSV", need: "Revised need", criteria: ["C one", "C two"], priority: "high", size: "S" }) + "\\n\`\`\`\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "pdf", title: "Export as PDF", need: "Later", priority: "low" }) + "\\n\`\`\`");
       return done("revised");
     }
+    if (/My answer: /.test(prompt)) { text("Noted " + prompt.match(/My answer: (.*)/)[1] + ".\\n\`\`\`cohorte-plan\\n" + JSON.stringify({ summary: "A CSV button.", criteria: [{ id: "C1", text: "export works" }], contract: "none", surfaces: [], risks: [], assumptions: [], questions: [], size: "S" }) + "\\n\`\`\`"); return done("planned", 0.1); }
     text("ok: " + prompt.slice(0, 40)); return done("ok");
   }
   if (cmd === "cohorte-ticket" && /CALL_COHORTE/.test(prompt) && process.env.COHORTE_TEST_CLI) {   // an agent calling the CLI with its run hidden
@@ -150,6 +151,13 @@ rl.on("line", (line) => {
   }
   if (cmd === "cohorte-plan") {
     if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) return; // a lead still at work (a suite kills it)
+    if (fs.existsSync(${JSON.stringify(join(home, "lead-asks"))})) { // a lead that reads outside the project, then asks the developer
+      fs.unlinkSync(${JSON.stringify(join(home, "lead-asks"))});
+      spec(id, "draft");
+      pending = (r) => { text("read: " + r.behavior + " " + (r.message || "")); ask("contract", "One file or one per month?", ["One (Recommended)", "Per month"], () => done("asked")); };
+      out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Read", input: { file_path: "/elsewhere/paddle.ts" }, decision_reason: "Path is outside allowed working directories" } });
+      return;
+    }
     spec(id, "draft");
     text("Here is the plan.\\n\`\`\`cohorte-plan\\n" + JSON.stringify({ summary: "An export endpoint and a button.", criteria: [{ id: "C1", text: "export works" }], contract: "GET /export.csv", surfaces: [{ key: "api", tasks: ["endpoint"] }], risks: [], assumptions: ["UTF-8"], questions: [], size: "M" }) + "\\n\`\`\`");
     return done("planned", 0.2);

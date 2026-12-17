@@ -5,6 +5,9 @@
 #   feature-diff.sh --default <branch> <mode> [-- <pathspec>...]
 #   feature-diff.sh --base <sha>       <mode> [-- <pathspec>...]
 #
+#   --out <path>    write the answer to <path>, under the repo's specs/reports/ only, and print
+#                   `<path> · <n> lines` — one plain command, no redirection
+#
 #   modes:  --base-only   print the resolved base sha and nothing else
 #           --numstat     `<added>\t<deleted>\t<path>` per changed file (full paths, no
 #                         abbreviation — group by surface prefix on this, never on --stat)
@@ -40,17 +43,19 @@
 set -u
 
 usage() {
-  echo "usage: feature-diff.sh (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [-- <pathspec>...]" >&2
+  echo "usage: feature-diff.sh (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]" >&2
   exit 2
 }
 
 default=""
 base=""
 mode=""
+out_file=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --default) [ $# -ge 2 ] || usage; default=$2; shift 2 ;;
     --base)    [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
+    --out)     [ $# -ge 2 ] || usage; out_file=$2; shift 2 ;;
     --base-only|--numstat|--name-only|--patch|--digest)
       [ -z "$mode" ] || usage; mode=$1; shift ;;
     --) shift; break ;;
@@ -62,6 +67,23 @@ done
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "feature-diff: not inside a git work tree" >&2; exit 3; }
 cd "$top" || exit 3
+
+if [ -n "$out_file" ]; then
+  case "$out_file" in "$top"/*) out_file=${out_file#"$top"/} ;; esac
+  case "/$out_file/" in */../*) out_file="" ;; esac
+  case "$out_file" in
+    specs/reports/?*) ;;
+    *) echo "feature-diff: --out takes a file under specs/reports/ of this checkout" >&2; exit 2 ;;
+  esac
+  [ ! -L "$out_file" ] || { echo "feature-diff: --out is a symlink" >&2; exit 2; }
+  mkdir -p "$(dirname "$out_file")" || exit 3
+  # the report buffer itself may not lead out of the checkout
+  case "$(cd "$(dirname "$out_file")" && pwd -P)/" in
+    "$(pwd -P)"/specs/reports/*) ;;
+    *) echo "feature-diff: specs/reports leads outside this checkout" >&2; exit 2 ;;
+  esac
+  exec 3>&1 >"$out_file" || exit 3
+fi
 
 if [ -n "$default" ]; then
   mb_local=""; mb_remote=""
@@ -81,7 +103,7 @@ else
     || { echo "feature-diff: base $base is not a commit in this repo" >&2; exit 3; }
 fi
 
-if [ "$mode" = --base-only ]; then echo "$base"; exit 0; fi
+if [ "$mode" = --base-only ]; then echo "$base"; [ -z "$out_file" ] || echo "$out_file" >&3; exit 0; fi
 
 [ $# -gt 0 ] || set -- .
 set -- "$@" ':(exclude).claude' ':(exclude)specs'
@@ -116,3 +138,6 @@ case "$mode" in
     [ -n "$out" ] || exit 3
     echo "$out" ;;
 esac
+rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$out_file" ]; then echo "$out_file · $(wc -l < "$out_file" | tr -d ' ') lines" >&3; fi
+exit "$rc"
