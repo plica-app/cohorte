@@ -150,7 +150,7 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
     if (f.checkpoint) return warn(`Ship it? ${f.checkpoint.reason}`);
     if (f.phase === 'framing' && !f.leadBusy) {
       if (f.sessionLead) return warn('You frame it in your Claude Code session.');
-      return warn(f.error ? `The lead stopped (${f.error}). Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
+      return warn(f.error ? `${f.error === 'the lead run stopped' ? 'The lead was stopped before it finished.' : `The lead stopped: ${f.error}.`} Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
     }
     if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
     if (f.phase === 'autopilot' && !f.driven) return warn('Nothing drives it any more. Resume it to go on.');

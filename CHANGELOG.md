@@ -7,6 +7,14 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.2 — 2026-12-17
+
+- **The activity is read from its end (COH-59).** The screen's Activity tab opens on the latest line and follows it,
+  whether a stage runs or waits on you; scrolling up holds still, coming back down follows again. At a checkpoint, what
+  you sign off (stages, findings, decisions) is what it ends on.
+- The log says in a few words that a run was cut or refused something, instead of the message meant for the agent; list
+  items align under their text.
+
 ## 1.6.1 — 2026-12-17
 
 - **The screen says why it waits (COH-58).** Redesigned: the reason is the first thing the details show, a stepper

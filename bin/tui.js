@@ -72,6 +72,12 @@ function verb(args, root) {
   });
 }
 
+/** What Claude Code tells the agent when its run is cut, said for the person reading: it is no error of theirs. */
+const CUT = [
+  [/^The user doesn't want to proceed with this tool use|^The user declined to answer/, 'stopped here: nobody had answered'],
+  [/^Tool permission request failed/, 'stopped here: it needed a permission nobody could give'],
+  [/^Refused: this runs in the background/, 'refused: outside what this project allows — it goes on without it'],
+];
 function logOf(run, worktree) {
   const out = [];
   const home = require('os').homedir();
@@ -80,7 +86,10 @@ function logOf(run, worktree) {
   for (const e of (run ? run.events : []).slice(-LOG_LINES * 3)) {
     if (e.kind === 'text') out.push({ kind: 'text', text: String(e.text).trim() });
     else if (e.kind === 'tool') out.push({ kind: 'tool', text: short(`${e.name}${e.summary ? ` ${e.summary}` : ''}`).replace(/\s+/g, ' ').slice(0, 300) });
-    else if (e.kind === 'tool_result' && e.error) out.push({ kind: 'error', text: String(e.text).trim().slice(0, 400) });
+    else if (e.kind === 'tool_result' && e.error) {
+      const said = String(e.text).trim(); const cut = CUT.find(([re]) => re.test(said));
+      out.push(cut ? { kind: 'info', text: `  (${cut[1]})` } : { kind: 'error', text: said.slice(0, 400) });
+    }
     else if (e.kind === 'reply') out.push({ kind: 'you', text: String(e.text).trim() });
     else if (e.kind === 'stderr') out.push({ kind: 'error', text: String(e.text).trim() });
     else if (e.kind === 'system') out.push({ kind: 'info', text: String(e.text).trim() });

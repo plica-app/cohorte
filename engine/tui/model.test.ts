@@ -50,7 +50,7 @@ describe('groups and states', () => {
     const why = (f: Partial<TuiFeature>, t: Partial<Ticket> = {}) => { const r = row(feature(f), t); return whyOf(r, snap(r)).text; };
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };
     expect(why({ phase: 'framing', driven: false, asks: [ask] })).toMatch(/lead needs your answer/);
-    expect(why({ phase: 'framing', driven: false, error: 'the lead run stopped' })).toMatch(/the lead run stopped.*Reply/);
+    expect(why({ phase: 'framing', driven: false, error: 'the lead run stopped' })).toBe('The lead was stopped before it finished. Reply to it to go on.');
     expect(why({ phase: 'framing', driven: false })).toMatch(/waits for your reply/);
     expect(why(cp('cp2'))).toBe('It stopped: why');
     expect(why({ permission: 'Read /x' })).toMatch(/Read \/x.*terminal that runs it/);

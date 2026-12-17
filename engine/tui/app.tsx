@@ -141,38 +141,46 @@ function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] 
   return out;
 }
 
+/** What an agent wrote, its list items aligned under their text, its bold marks dropped. */
+function prose(text: string, w: number, c: Tone): Row[] {
+  return clean(text).split('\n').flatMap((line) => {
+    const item = /^(\s*(?:[-*•]|\d+[.)])\s+)(.*)$/.exec(line);
+    const plain = (x: string) => x.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/, '');
+    return item ? para(plain(item[2]), w, c, { indent: seg(item[1], 'muted') }) : para(plain(line), w, c);
+  });
+}
+
+/** Read from its end, like a log: the latest is last. While it runs, that is the log; once it waits, what the stages gave. */
 function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
-  const out: Row[] = [];
-  const title = (x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
   const f = r.feature;
   if (!f || !d) return para('Nothing has run on this ticket yet.', w, 'muted');
-  const waits = groupOf(r) === 'you';
-  // what the lead said comes first when it waits: it is what there is to answer
-  if (waits && f.phase === 'framing' && d.says) { title('The lead says'); out.push(...para(d.says, w)); }
-  if (f.warning) out.push(...para(f.warning, w, 'warn'));
-  if (d.stages.length) {
-    if (out.length) out.push(BLANK);
-    for (const x of d.stages.slice(-10)) {
-      const c: Tone = x.status === 'done' ? 'ok' : x.status === 'running' ? 'accent' : 'bad';
-      const time = lasted(x.startedAt, x.endedAt);
-      out.push({ l: [seg(x.status === 'done' ? '✓ ' : x.status === 'running' ? '● ' : '✗ ', c, true), seg(x.stage.padEnd(10)), seg(time.padStart(8), 'muted'), seg((x.costUsd != null ? `$${x.costUsd.toFixed(2)}` : '').padStart(9), 'muted'),
-        ...(x.verdict ? [seg(`   ${clean(x.verdict, true)}`, x.verdict === 'SHIP' ? 'ok' : 'warn')] : [])] });
-      if (x.status === 'failed' && x.note) out.push(...para(x.note, w, 'bad', { indent: seg('  ') }));
-    }
+  const title = (out: Row[], x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
+
+  const log: Row[] = [];
+  for (const l of d.log) {
+    if (l.kind === 'tool') { const [name, ...rest] = clean(l.text, true).split(' '); log.push({ l: [seg(`  ${name.padEnd(6)} `, 'muted'), seg(rest.join(' '), 'muted')] }); }
+    else if (l.kind === 'you') log.push(...para(l.text, w, 'accent', { indent: seg('› ', 'accent') }));
+    else if (l.kind === 'error') log.push(...para(l.text, w, 'bad', { indent: seg('  ✗ ', 'bad') }).slice(0, 3));
+    else log.push(...prose(l.text, w, l.kind === 'info' ? 'muted' : 'text'));
   }
+
+  const stages: Row[] = [];
+  for (const x of d.stages.slice(-10)) {
+    const c: Tone = x.status === 'done' ? 'ok' : x.status === 'running' ? 'accent' : 'bad';
+    stages.push({ l: [seg(x.status === 'done' ? '✓ ' : x.status === 'running' ? '● ' : '✗ ', c, true), seg(x.stage.padEnd(10)), seg(lasted(x.startedAt, x.endedAt).padStart(8), 'muted'), seg((x.costUsd != null ? `$${x.costUsd.toFixed(2)}` : '').padStart(9), 'muted'),
+      ...(x.verdict ? [seg(`   ${clean(x.verdict, true)}`, x.verdict === 'SHIP' ? 'ok' : 'warn')] : [])] });
+    if (x.status === 'failed' && x.note) stages.push(...para(x.note, w, 'bad', { indent: seg('  ') }));
+  }
+
+  const results: Row[] = [];
   if (f.checkpoint && f.checkpoint.kind !== 'cp1') {
-    const each = (xs: Detail['findings']) => { for (const x of xs) out.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
-    if (d.findings.length) { title('Findings', String(d.findings.length)); each(d.findings); }
-    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title('Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) out.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
-    if (d.deferred.length) { title('Deferred by the review', String(d.deferred.length)); each(d.deferred); }
+    const each = (xs: Detail['findings']) => { for (const x of xs) results.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
+    if (d.deferred.length) { title(results, 'Deferred by the review', String(d.deferred.length)); each(d.deferred); }
+    if (d.findings.length) { title(results, 'Findings', String(d.findings.length)); each(d.findings); }
+    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title(results, 'Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) results.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
   }
-  if (d.log.length) {
-    if (waits) title('Log'); else if (out.length) out.push(BLANK);
-    for (const l of d.log) {
-      if (l.kind === 'tool') { const [name, ...rest] = clean(l.text, true).split(' '); out.push({ l: [seg(`  ${name.padEnd(6)} `, 'muted'), seg(rest.join(' '), 'muted')] }); }
-      else out.push(...para(l.text, w, l.kind === 'error' ? 'bad' : l.kind === 'you' ? 'accent' : l.kind === 'info' ? 'muted' : 'text', l.kind === 'you' ? { indent: seg('› ', 'accent') } : {}));
-    }
-  }
+  const parts = [f.warning ? para(f.warning, w, 'muted') : [], ...(groupOf(r) === 'running' || f.phase === 'framing' ? [stages, log] : [log, stages, results])].filter((x) => x.length);
+  const out = parts.flatMap((x, k) => (k ? [BLANK, ...x] : x));
   return out.length ? out : para('Nothing has run on this ticket yet.', w, 'muted');
 }
 
@@ -214,7 +222,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const [sel, setSel] = useState<string | null>(null);
   const [focus, setFocus] = useState<'list' | 'detail'>('list');
   const [picked, setPicked] = useState<Tab | null>(null); // the tab chosen by hand, for this ticket
-  const [scroll, setScroll] = useState<number | null>(null); // null: where it belongs (a live log's end, else the top)
+  const [scroll, setScroll] = useState<number | null>(null); // null: where it belongs (the activity's end, else the top)
   const [mode, setMode] = useState<Mode>({ kind: 'list' });
   const [form, setForm] = useState<Form | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -354,7 +362,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   if (row) {
     const t = row.ticket;
     const why = whyOf(row, snap);
-    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
+    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature?.costUsd ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
     head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted')] });
     if (!tight) head.push(BLANK);
     head.push(stepper(row, DW));
@@ -368,11 +376,12 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   }
   const contentH = Math.max(1, bodyH - head.length - 2);
   const last = Math.max(0, body.length - contentH);
-  const live = tab === 'Activity' && !!row && groupOf(row) === 'running';
+  const follows = tab === 'Activity'; // always read from its end
+  const live = follows && !!row && groupOf(row) === 'running';
   // a choice and what it means stay in view under the cursor
   const kept = marks.length ? scrollTo(Math.min(body.length - 1, (marks[now.cursor + 1] ?? marks[now.cursor] + 2) - 1), scrollTo(marks[now.cursor], 0, contentH, body.length), contentH, body.length) : 0;
-  const top = Math.min(scroll ?? (live ? last : tab === 'Question' ? kept : 0), last);
-  const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (live ? null : last) : to); };
+  const top = Math.min(scroll ?? (follows ? last : tab === 'Question' ? kept : 0), last);
+  const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (follows ? null : last) : to); };
   const place = body.length > contentH ? (live && scroll === null ? 'live' : `${top + 1}–${Math.min(body.length, top + contentH)} of ${body.length}${top < last ? ' ↓' : ''}`) : '';
   const detailShown: Row[] = mode.kind === 'help'
     ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
