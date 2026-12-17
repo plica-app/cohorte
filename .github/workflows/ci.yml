@@ -130,6 +130,8 @@ jobs:
           npm pack --dry-run --ignore-scripts 2>&1 | tee /tmp/pack.txt
           # the engine ships BUILT, never its sources or build tooling
           grep -q 'engine/dist/src/engine.js' /tmp/pack.txt
+          grep -q 'engine/dist/tui.mjs' /tmp/pack.txt
+          grep -q 'engine/dist/tui-licenses.txt' /tmp/pack.txt
           if grep -qE 'engine/(src|shared|node_modules)/|engine/(package|tsconfig|vitest\.config)[a-z.-]*' /tmp/pack.txt; then
             echo "::error::the npm tarball ships the engine's sources or build tooling — only engine/dist ships"; exit 1
           fi

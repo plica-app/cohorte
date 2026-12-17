@@ -194,7 +194,6 @@ function providerKind(root) {
   try { const t = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets; return (t && typeof t.provider === 'string' && t.provider) || 'markdown'; } catch { return 'markdown'; }
 }
 
-/** The Jira project the tickets mirror to, when the provider is Jira: what a host checks a key against. */
 /** Other Claude config folders (~/.claude*) that hold tickets or features of this project: a terminal on the wrong profile. Read only. */
 function otherProfiles(globalDir, projectId) {
   const real = (d) => { try { return fs.realpathSync(d); } catch { return d; } };
@@ -204,6 +203,7 @@ function otherProfiles(globalDir, projectId) {
   return dirs.filter((d) => real(d) !== real(globalDir) && (holds(d, 'tickets', '.md') || holds(d, 'features', '.json')));
 }
 
+/** The Jira project the tickets mirror to, when the provider is Jira: what a host checks a key against. */
 function jiraOf(root) {
   if (providerKind(root) !== 'jira') return {};
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
@@ -1022,4 +1022,5 @@ async function main(argv, globalDir) {
   }
 }
 
-module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker }; // restOf, parked, whatOf: for the in-process run tests
+// restOf, parked, whatOf: for the in-process run tests; loadEngine, repoOf, detach, otherProfiles, providerKind: for the TUI (tui.js)
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker, loadEngine, repoOf, detach, otherProfiles, providerKind };

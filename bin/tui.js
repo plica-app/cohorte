@@ -1,0 +1,245 @@
+'use strict';
+// The host of the TUI (engine/tui, bundled in engine/dist/tui.mjs): what it reads, and how a key becomes a step of the
+// flow. It reads with an observer's engine, and acts by the same rules as the verbs (flow.js): a decision typed here is
+// the developer's, recorded in this process; every stage it starts runs in a detached drive — so closing the screen
+// stops nothing. What only the plain terminal can settle is handed back to it (`terminal`).
+
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { spawn, spawnSync } = require('child_process');
+const flowCli = require('./flow.js');
+const registry = require('../lib/registry.js');
+
+const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
+const CLI = path.join(__dirname, 'cli.js');
+const LOG_LINES = 80;
+
+/** The project of the current folder, or null when it is not one. */
+function here(globalDir) {
+  try { return registry.resolve(globalDir, flowCli.repoOf(process.cwd())).project; } catch { return null; }
+}
+
+/** Why the screen cannot open here (a pipe, CI, an agent, nothing to show), or null. */
+function unavailable(globalDir) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.TERM === 'dumb') return 'the TUI needs a terminal';
+  if (process.env.CI) return 'the TUI does not run in CI';
+  if ('COHORTE_RUN_ID' in process.env) return 'the TUI is the developer\'s — not available to an agent of a cohorte run';
+  if (!here(globalDir) && !registry.load(globalDir).length) return 'no cohorte project here — run /cohorte-setup in one first';
+  return null;
+}
+
+/** One child `cohorte` verb, its output collected. */
+function verb(args, root) {
+  return new Promise((resolve) => {
+    let text = '';
+    const c = spawn(process.execPath, [CLI, ...args, '--project', root], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    c.stdout.on('data', (d) => { text += d; }); c.stderr.on('data', (d) => { text += d; });
+    c.on('error', (e) => resolve({ code: 1, text: e.message }));
+    c.on('close', (code) => resolve({ code: code == null ? 1 : code, text: text.trim() }));
+  });
+}
+
+function logOf(run, worktree) {
+  const out = [];
+  const home = require('os').homedir();
+  // the paths every line repeats: the worktree's is dropped, cohorte's own scripts keep their name, home is ~
+  const short = (s) => { let t = s; if (worktree) t = t.split(`${worktree}/`).join(''); return t.replace(/(?:~|\/)[^\s"']*\/cohorte\/pipeline\/scripts\//g, '').split(`${home}/`).join('~/'); };
+  for (const e of (run ? run.events : []).slice(-LOG_LINES * 3)) {
+    if (e.kind === 'text') out.push({ kind: 'text', text: String(e.text).trim() });
+    else if (e.kind === 'tool') out.push({ kind: 'tool', text: short(`${e.name}${e.summary ? ` ${e.summary}` : ''}`).replace(/\s+/g, ' ').slice(0, 300) });
+    else if (e.kind === 'tool_result' && e.error) out.push({ kind: 'error', text: String(e.text).trim().slice(0, 400) });
+    else if (e.kind === 'reply') out.push({ kind: 'you', text: String(e.text).trim() });
+    else if (e.kind === 'stderr') out.push({ kind: 'error', text: String(e.text).trim() });
+    else if (e.kind === 'system') out.push({ kind: 'info', text: String(e.text).trim() });
+  }
+  return out.filter((l) => l.text).slice(-LOG_LINES);
+}
+
+function createHost({ globalDir, version, project }) {
+  const { engine, tracker, history, runsLib } = flowCli.loadEngine();
+  const dist = path.join(__dirname, '..', 'engine', 'dist');
+  const { parseReviewReport } = require(path.join(dist, 'src', 'findings.js'));
+  const eyes = engine.createEngine({ globalDir, by: 'cli', readOnly: true });
+  if (project && !registry.load(globalDir).some((p) => p.id === project.id)) eyes.flow.remember(project);
+  // the engine that writes: built at the first decision (like any verb, it then recovers what a dead driver left)
+  let hands = null;
+  const write = (p) => { hands = hands || engine.createEngine({ globalDir, by: 'cli' }); registry.add(globalDir, p.root); return hands; };
+  const errors = [];
+
+  const projectsOf = (all) => {
+    const known = registry.load(globalDir).filter((p) => fs.existsSync(p.root));
+    if (!all && project) return [project];
+    return project && !known.some((p) => p.id === project.id) ? [project, ...known] : known;
+  };
+  const find = (pid) => projectsOf(true).find((p) => p.id === pid);
+  const nameOf = (p) => { try { return JSON.parse(fs.readFileSync(path.join(p.root, '.claude', 'profile.json'), 'utf8')).name || path.basename(p.root); } catch { return path.basename(p.root); } };
+
+  const featureOf = (p, f, runs) => {
+    const { flow } = eyes;
+    const lost = flow.lostDriver(f);
+    const driven = !!f.driver && !lost;
+    const stage = [...f.stages].reverse().find((x) => x.status === 'running');
+    const asks = []; let permission = null;
+    for (const r of runs) {
+      if (r.meta.featureId !== f.id || r.status !== 'running') continue;
+      for (const x of r.pending.values()) {
+        if (x.deciding) continue;
+        if (x.kind === 'permission') { permission = permission || flowCli.whatOf(x); continue; }
+        asks.push({ runId: r.id, requestId: x.requestId, stage: r.meta.stage || r.meta.role, questions: x.questions || [], kept: false, here: runsLib.remoteAnswerable(r, x),
+          ...(x.advice ? { advice: `The decider would pick: ${x.advice.choice || '(nothing)'} — handed to you: ${x.advice.escalated}` } : {}) });
+      }
+    }
+    if (!driven) for (const k of f.questions || []) if (!k.answers) asks.push({ runId: k.runId, requestId: k.requestId, stage: k.stage, questions: k.questions, kept: true, here: true });
+    const control = flow.controlRequest(p.id, f.id);
+    return { id: f.id, title: f.title, phase: f.phase, checkpoint: f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
+      stage: stage ? stage.stage : null, model: stage ? stage.model : null, since: stage ? stage.startedAt : null, driven, lost: !!lost, pausing: control ? control.action : null,
+      asks, permission, pr: f.pr || null, pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
+  };
+
+  /** The detached drive of a verb, as an outcome. */
+  const drive = async (p, id, args, done) => {
+    const eng = write(p);
+    const lines = [];
+    const out = { line: (s) => { if (s) lines.push(s); }, result: () => {} };
+    const code = await flowCli.detach({ args, id, p, eng, out, drives: path.join(eng.dataDir, 'drives', p.id), history });
+    const last = lines.join('\n').trim().split('\n').filter((l) => l.trim()).pop() || '';
+    if (code === flowCli.EXIT.person) return { ok: false, message: last, terminal: args };
+    // it ended at once, resting on a checkpoint: nothing failed
+    return code === 0 || code === flowCli.EXIT.waiting ? { ok: true, message: done } : { ok: false, message: last || `cohorte ${args[0]} failed (exit ${code})` };
+  };
+
+  return {
+    version,
+
+    snapshot(all) {
+      const ps = projectsOf(all);
+      const rows = []; const errs = errors.slice(-1);
+      for (const p of ps) {
+        const name = nameOf(p);
+        let tickets = [];
+        try { tickets = eyes.flow.tracker(p).list(); } catch (e) { errs.push(`${name}: ${e.message}`); }
+        const runs = eyes.runs.forProject(p.id);
+        const features = new Map(eyes.flow.features.list(p.id).map((f) => [f.id, f]));
+        const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null }); };
+        for (const t of tickets) add(t.id, t);
+        for (const id of [...features.keys()]) add(id, null);
+      }
+      let notice = null;
+      if (!rows.length && project) {
+        const other = flowCli.otherProfiles(globalDir, project.id);
+        if (other.length) notice = `This project's tickets are in another Claude profile (${other.join(', ')}). Quit, then run: export CLAUDE_CONFIG_DIR=${other[0]}`;
+      }
+      return { rows, projects: ps.map((p) => ({ id: p.id, name: nameOf(p), root: p.root })), errors: errs, notice };
+    },
+
+    detail(pid, id) {
+      const f = eyes.flow.features.get(pid, id);
+      if (!f) return null;
+      const lastStage = f.stages[f.stages.length - 1];
+      const run = eyes.runs.get(f.currentRunId || '') || (lastStage && eyes.runs.get(lastStage.runId)) || (f.leadRunId && eyes.runs.get(f.leadRunId)) || null;
+      let rr = null;
+      try { rr = f.worktree ? parseReviewReport(fs.readFileSync(path.join(f.worktree, 'specs', 'reports', `${id}.md`), 'utf8')) : null; } catch { rr = null; }
+      const list = (xs) => (xs || []).slice(0, 40).map((x) => ({ severity: x.severity, where: x.file ? `${x.file}${x.line ? `:${x.line}` : ''}` : '', problem: x.problem }));
+      return {
+        log: logOf(run, f.worktree), plan: f.plan || null, worktree: f.worktree || null,
+        stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '' })),
+        findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
+        decided: f.decisions.filter((d) => d.by !== 'human' && !d.contested).map((d) => ({ question: d.question, chosen: d.chosen })),
+      };
+    },
+
+    async act(pid, id, req) {
+      const p = find(pid);
+      if (!p) throw new Error('this project is no longer registered');
+      const text = (req.text || '').trim();
+      const { flow, runs } = write(p);
+      const f = flow.features.get(p.id, id);
+      const cp = f && f.checkpoint ? f.checkpoint.kind : null;
+      // the decision is recorded here, as the person's; the stage it starts is left to the background drive
+      const decide = async (action, done) => {
+        flow.checkpoint(p.id, id, { action, text, defer: true });
+        return drive(p, id, ['autopilot', id], done);
+      };
+      switch (req.name) {
+        case 'validate': case 'reject': {
+          const t = flow.decideTicket(p.id, id, req.name);
+          await tracker.settleMoves();
+          if (flow.provider(p.id).capabilities.remote) {
+            void verb(['ticket', 'push', id], p.root).then((r) => { if (r.code !== 0) errors.push(`${id} is ${t.status} here, but your tracker was not updated: ${r.text.split('\n').pop()}`); });
+            return { ok: true, message: `${id} is now ${t.status} — your tracker follows in the background` };
+          }
+          return { ok: true, message: `${id} is now ${t.status}` };
+        }
+        case 'take': return drive(p, id, ['take', id], 'Taken: the lead frames it, its plan will wait for you here');
+        case 'reply': return drive(p, id, ['lead', id, '--note', text], 'Sent to the lead');
+        case 'reframe': return drive(p, id, ['lead', id, '--note',
+          `The autopilot paused at CP2: ${f && f.checkpoint ? f.checkpoint.reason : ''}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`], 'Sent to the lead: a new plan will wait for you here');
+        case 'approve':
+          if (cp === 'cp1') return drive(p, id, ['checkpoint', id, 'approve', '--note', `approved in the TUI${text ? `: ${text}` : ''}`], 'Approved: the lead freezes the spec, then the autopilot runs');
+          if (cp !== 'cp3') throw new Error('nothing to approve: the checkpoint has closed');
+          return decide('approve', 'Shipping: the PR opens in the background');
+        case 'continue':
+          // a close-out (journal) starts where the decision is taken: let the drive take it
+          if (f && flow.constructor.closingInterrupted(f)) return drive(p, id, ['checkpoint', id, 'continue', '--note', text || 'continue, typed in the TUI'], 'Resumed');
+          return decide('continue', 'The autopilot goes on');
+        case 'correct':
+          // at "not ready" the correction goes to the lead, which answers in the process that asks it
+          if (f && f.checkpoint && f.checkpoint.cause === 'not-ready') return drive(p, id, ['checkpoint', id, 'correct', '--note', text], 'Sent to the lead');
+          return decide('correct', 'The correction is running');
+        case 'defer': return decide('defer', 'The remaining findings are parked; verify comes next');
+        case 'abandon': return { ok: true, message: '', terminal: ['checkpoint', id, 'abandon'] };
+        case 'answer': {
+          const { ask, answers } = req;
+          if (ask.kept) {
+            flow.answerKept(p.id, id, ask.requestId, Object.fromEntries(Object.entries(answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])), 'typed in the TUI');
+            return { ok: true, message: 'Recorded: applied when the stage resumes' };
+          }
+          const r = runs.get(ask.runId);
+          if (r && runs.respond(r, ask.requestId, 'allow', answers)) return { ok: true, message: 'Answer sent' };
+          return { ok: false, message: 'Not sent: it was answered elsewhere, or only the terminal that runs it may answer' };
+        }
+        case 'pause': case 'cancel':
+          if (!flow.requestControl(p.id, id, req.name)) throw new Error('the autopilot is not running any more');
+          return { ok: true, message: req.name === 'pause' ? 'It will stop when this stage ends' : 'Stopping' };
+        case 'resume':
+          if (f && f.phase === 'autopilot' && flow.clearControl(p.id, id)) return { ok: true, message: 'The pause is withdrawn' };
+          return drive(p, id, ['autopilot', id], 'Resumed');
+        case 'merge':
+          flow.merge(p.id, id, { defer: true });
+          return drive(p, id, ['autopilot', id], 'Merging');
+        default: throw new Error(`unknown action ${req.name}`);
+      }
+    },
+
+    async pull(pid) {
+      const p = find(pid);
+      if (!p) throw new Error('this project is no longer registered');
+      const r = await verb(['ticket', 'pull'], p.root);
+      const lines = r.text.split('\n').filter(Boolean);
+      if (r.code !== 0) return { ok: false, message: lines.pop() || 'the pull failed' };
+      const warn = lines.filter((l) => l.startsWith('cohorte: '));
+      const n = lines.filter((l) => !l.startsWith('cohorte: ') && !l.startsWith('nothing to pull')).length;
+      return { ok: true, message: [`${n} ticket${n === 1 ? '' : 's'} pulled`, ...warn.map((l) => l.slice(9))].join(' — ') };
+    },
+  };
+}
+
+async function main({ globalDir, version }) {
+  const { start } = await import(pathToFileURL(BUNDLE).href);
+  const host = createHost({ globalDir, version, project: here(globalDir) });
+  for (;;) {
+    const left = await start(host);
+    if (!left.handOff) return 0;
+    // the plain terminal finishes it, then the screen comes back
+    const p = registry.load(globalDir).find((x) => x.id === left.projectId) || here(globalDir);
+    console.log(`$ cohorte ${left.handOff.join(' ')}\n`);
+    spawnSync(process.execPath, [CLI, ...left.handOff, '--project', p.root], { stdio: 'inherit', cwd: p.root });
+    // asked by a child: a reader on this process's stdin would leave the next screen without a keyboard
+    const ask = "const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout }); let q = 1; rl.question('\\nEnter: back to the screen · q: quit ', (a) => { q = a.trim().toLowerCase() === 'q' ? 1 : 0; rl.close(); }); rl.on('close', () => process.exit(q));";
+    const go = spawnSync(process.execPath, ['-e', ask], { stdio: 'inherit' }).status === 0;
+    if (!go) return 0;
+  }
+}
+
+module.exports = { main, unavailable, createHost };

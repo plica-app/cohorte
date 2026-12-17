@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+// The TUI end to end: the published bundle (engine/dist/tui.mjs) on a pseudo-terminal, driven by keys, against the
+// stand-ins for `claude` and `gh` — a ticket from CP0 to merged without leaving the screen. Each step is checked on
+// what the CLI reads back from disk, never on what the screen claims.
+//
+//   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
+
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { standIns } from "./ci/flow-standins.mjs";
+
+if (process.platform === "win32") { console.log("tui: skipped on Windows (shebang stand-ins)"); process.exit(0); }
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const cliPath = join(root, "bin", "cli.js");
+const PTY = join(root, "scripts", "ci", "pty-run.py");
+let failures = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) console.log(`  ✓ ${name}`);
+  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${String(detail).slice(-1500)}` : ""}`); }
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const { home, globalDir, proj } = standIns("cohorte-tui-");
+// Ink draws only its last frame under CI, and the screen does not open there
+const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color" })
+  .filter(([k]) => k !== "CI" && k !== "CONTINUOUS_INTEGRATION" && !k.startsWith("CI_")));
+const cli = (args, extra = {}) => {
+  const r = spawnSync(process.execPath, [cliPath, ...args], { cwd: proj, env: { ...env, ...extra }, input: "", encoding: "utf8", timeout: 60000 });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { /* not --json */ }
+  return { code: r.status, out: r.stdout, err: r.stderr, json };
+};
+const onTerminal = (cwd, args = [], extra = {}) => {
+  const c = spawn("python3", [PTY, process.execPath, cliPath, ...args], { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+  const t = { raw: "", code: null, at: 0 };
+  c.stdout.on("data", (d) => { t.raw += d; });
+  c.on("close", (code) => { t.code = code; });
+  // eslint-disable-next-line no-control-regex
+  t.text = () => t.raw.slice(t.at).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  t.press = async (keys) => { t.at = t.raw.length; c.stdin.write(keys); await sleep(150); };
+  t.sees = async (re, ms = 20000) => { const end = Date.now() + ms; while (Date.now() < end) { if (re.test(t.text())) return true; await sleep(60); } return false; };
+  t.ends = async (ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end && t.code === null) await sleep(50); return t.code; };
+  t.kill = () => c.kill();
+  return t;
+};
+
+const ID = "export-appointments-as-csv";
+const feature = () => cli(["autopilot", ID, "--status", "--json"]).json?.feature || null;
+const ticket = () => cli(["ticket", "show", ID, "--json"]).json?.ticket || null;
+const until = async (what, fn, ms = 40000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { v = fn(); if (v) return v; await sleep(250); } check(`(timeout) ${what}`, false, JSON.stringify(feature())); return null; };
+let t = null;
+
+try {
+  console.log("where it opens");
+  {
+    const p = cli([]);
+    check("`cohorte` in a pipe prints the usage, as before", p.code === 0 && /Usage:/.test(p.out) && !p.out.includes("\x1b[?1049h"), p.out.slice(0, 200));
+    check("`cohorte tui` in a pipe is refused", cli(["tui"]).code === 1);
+    const ag = onTerminal(proj, [], { COHORTE_RUN_ID: "x" });
+    check("an agent of a run never gets it, even with a terminal", (await ag.ends()) === 0 && /Usage:/.test(ag.raw) && !ag.raw.includes("\x1b[?1049h"), ag.raw.slice(0, 200));
+    const nowhere = join(home, "nowhere"); mkdirSync(nowhere);
+    const no = onTerminal(nowhere);
+    check("outside any project, with none known: the usage", (await no.ends()) === 0 && /Usage:/.test(no.raw), no.raw.slice(0, 200));
+  }
+
+  console.log("a ticket, from CP0 to merged, by keys");
+  {
+    cli(["ticket", "create", "--title", "Export appointments as CSV", "--need", "The office exports by hand \x1b]0;owned\x07", "--criteria", "a CSV downloads", "--status", "validate"]);
+    t = onTerminal(proj);
+    check("the bundle starts and shows what waits", await t.sees(/Waiting on you[\s\S]*Export appointm[\s\S]*to validate/), t.raw);
+    check("it took the alternate screen", t.raw.includes("\x1b[?1049h"));
+    await t.press("3"); await t.sees(/The office exports by hand/);
+    check("an escape sequence in a ticket never reaches the terminal", !t.raw.includes("\x1b]0;owned"));
+
+    await t.press("v"); check("CP0 is confirmed", await t.sees(/Validate "Export appointments as CSV"\?/));
+    await t.press("n"); await sleep(300); check("…n does nothing", ticket()?.status === "validate");
+    await t.press("v"); await t.press("y");
+    check("validated", !!(await until("backlog", () => ticket()?.status === "backlog")));
+
+    await t.sees(/take/); await t.press("t"); await t.sees(/Take "Export/); await t.press("y");
+    const f1 = await until("CP1", () => { const f = feature(); return f?.phase === "cp1" && !f.driver && f; });
+    check("taken: the lead ran in the background, its plan waits", !!f1?.plan);
+    check("…the screen shows it", await t.sees(/plan to approve/));
+    await t.press("2"); check("…the plan is on its tab", await t.sees(/export endpoint/i));
+
+    await t.press("a"); await t.sees(/Anything to add/); await t.press("keep it small"); await t.press("\r");
+    const f2 = await until("the fix stage's security question", () => { const f = feature(); return f?.phase === "cp2" && !f.driver && f; });
+    check("approved, with the note on the record", f2?.decisions.some((d) => d.chosen === "approve" && /keep it small/.test(d.rationale)), JSON.stringify(f2?.decisions));
+    check("a security question stops the background drive at CP2, kept for the developer", f2?.questions?.some((q) => /admin role/.test(q.questions[0].question) && !q.answers), JSON.stringify(f2?.questions));
+
+    check("the screen offers to answer it", await t.sees(/asks a question/));
+    await t.press("a"); check("…with its options", await t.sees(/admin role[\s\S]*1\) Yes/), t.text());
+    await t.press("1"); await t.press("\r");
+    const f3 = await until("the answer on file", () => { const f = feature(); return f?.decisions.some((d) => d.by === "human" && /admin role/.test(d.question)) && f; });
+    check("answered as the developer's own decision", f3?.decisions.find((d) => /admin role/.test(d.question))?.chosen === "Yes (Recommended)", JSON.stringify(f3?.decisions));
+    await t.sees(/continue/); await t.press("o"); await t.sees(/note for the next stage/); await t.press("\r");
+    const f4 = await until("CP3", () => { const f = feature(); return f?.phase === "cp3" && !f.driver && f; }, 60000);
+    check("continued in the background to CP3, nothing asked again", !!f4 && !(f4.questions || []).length, JSON.stringify(f4?.questions));
+    check("…the screen says it is ready", await t.sees(/ready to ship/));
+
+    console.log("closing the screen stops nothing");
+    await t.press("q");
+    check("q quits, exit 0, the terminal is given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l"), t.code);
+    check("the feature is where it was", feature()?.phase === "cp3");
+    t = onTerminal(proj);
+    await t.sees(/ready to ship/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
+    await t.press("q"); await t.ends();
+    check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && f.pr?.number === 7; })));
+
+    t = onTerminal(proj);
+    await t.sees(/PR #7/); await t.press("m"); check("a merge is confirmed, with the state of its checks", await t.sees(/Merge PR #7 \(open, checks success\)\?/i), t.text());
+    await t.press("y");
+    const f6 = await until("done", () => { const f = feature(); return f?.phase === "done" && f; });
+    check("merged, journal written, ticket done", !!f6 && ticket()?.status === "done" && f6.stages.some((s) => s.stage === "learn" && s.status === "done"));
+    check("nothing was recorded as changed outside cohorte", !f6?.integrity, JSON.stringify(f6?.integrity));
+    await t.press("q"); await t.ends();
+  }
+
+  console.log("what only the plain terminal settles");
+  {
+    cli(["ticket", "create", "--title", "Second one", "--need", "Another need", "--criteria", "it works", "--status", "validate"]);
+    t = onTerminal(proj);
+    await t.sees(/Second one/); await t.press("v"); await t.press("y");
+    await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
+    await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
+    await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
+    await t.sees(/plan to approve/); await t.press("x"); await t.sees(/Abandon "Second one"\?/); await t.press("y");
+    check("abandon goes to the plain terminal, which asks for yes", await t.sees(/type yes to confirm/), t.text());
+    await t.press("yes\n"); await t.sees(/Enter: back to the screen/, 40000);
+    check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");
+    await t.press("\n"); check("…and the screen comes back", await t.sees(/To do[\s\S]*Second one/), t.text());
+    await t.press("?"); check("…with its keyboard", await t.sees(/this help/), t.text()); await t.press("?");
+    await t.press("\x03"); check("Ctrl-C quits cleanly", (await t.ends()) === 0 && t.raw.endsWith("\x1b[?25h"), JSON.stringify(t.raw.slice(-60)));
+  }
+} catch (e) {
+  failures++;
+  console.error(e);
+} finally {
+  if (t && t.code === null) t.kill();
+  try { rmSync(home, { recursive: true, force: true }); } catch { /* temp */ }
+}
+
+if (failures) { console.error(`\ntui: ${failures} check(s) failed`); process.exit(1); }
+console.log("\ntui: all checks passed");
