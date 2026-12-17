@@ -7,6 +7,19 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.0 — 2026-12-17
+
+- **`cohorte` opens a screen over the flow (COH-57).** Typed alone at a terminal (or `cohorte tui`), it shows every
+  ticket of the project with what waits on you first, the stages, cost and live log of the one you choose, its plan and
+  its ticket. From it: validate or reject (CP0), take, reply to the lead, approve, correct, continue, reframe, answer a
+  question, pause, stop, resume, ship and merge. `g` shows every project of the profile, `u` pulls the tickets, `?`
+  lists the keys.
+- It follows the rules of the verbs: a decision typed there is recorded as yours, shipping and merging ask to confirm,
+  and every stage runs in the background — closing the screen stops nothing. Abandoning, and a gate that asks before a
+  worktree, are finished in the plain terminal, which then gives the screen back.
+- In a pipe, in CI or for an agent of a run, `cohorte` alone prints the usage as before. Nothing more is installed: the
+  screen ships as one built file (Ink and React embedded, their licences beside it).
+
 ## 1.5.7 — 2026-12-17
 
 - **`ticket pull` never validates a ticket for you (COH-54).** A ticket waiting for its CP0 (`validate`) or still in

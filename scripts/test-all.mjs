@@ -43,6 +43,7 @@ const SUITE = [
   ["cli-flow", ["scripts/test-cli-flow.mjs"]],
   ["jira-provider", ["scripts/test-jira-provider.mjs"]],
   ["cli-run", ["scripts/test-cli-run.mjs"]],
+  ["tui", ["scripts/test-tui.mjs"]],
   ["json", ["scripts/test-json.mjs"]],
 ];
 // Later lots add their scripts here; a script listed above that does not exist is a failure, not a skip.

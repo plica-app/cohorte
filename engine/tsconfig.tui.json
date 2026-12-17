@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "module": "ESNext", "moduleResolution": "bundler", "jsx": "react-jsx", "noEmit": true },
+  "include": ["tui/**/*.ts", "tui/**/*.tsx", "shared/**/*.ts"],
+  "exclude": []
+}

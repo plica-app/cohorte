@@ -39,6 +39,9 @@ Usage:
   cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
   cohorte version
 
+The company flow on one screen
+  cohorte           (or cohorte tui)        every ticket, what waits on you, the live log; answer, approve, ship from it
+
 The company flow from a terminal
 (each takes --project PATH, default the current repo, and --json):
   cohorte ticket list|show <id>|create --title T [--body-file F]|move <id> <status>|pull [--epic KEY]|push <id>
@@ -84,6 +87,14 @@ function displayHome(p) {
 
 // --- the company flow: its own verbs and flags ------------------------------------
 const flowCli = require('./flow.js');
+// `cohorte` alone at a terminal (or `cohorte tui`): the screen over the flow. Anywhere else, the usage as before.
+const wantsTui = process.argv[2] === 'tui' && process.argv.length === 3;
+if (wantsTui || process.argv.length === 2) {
+  const tui = require('./tui.js');
+  const why = tui.unavailable(globalDir);
+  if (!why) { tui.main({ globalDir, version: VERSION }).then((code) => process.exit(code), (e) => { console.error(`error: ${e && e.message ? e.message : e}`); process.exit(1); }); return; }
+  if (wantsTui) { console.error(`error: ${why}`); process.exit(1); }
+}
 if (flowCli.VERBS.includes(process.argv[2])) {
   flowCli.main(process.argv.slice(2), globalDir).then((code) => process.exit(code));
   return;
