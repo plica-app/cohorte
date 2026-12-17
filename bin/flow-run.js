@@ -525,4 +525,7 @@ function runsOf(eng, p, history) {
   return outv;
 }
 
-module.exports = { runVerb, runsOf, resolve, keyOf, oneLine, human };
+/** Whether a run of this project is paused (its marker). */
+const pausedRun = (eng, p, key) => isPaused(path.join(dirOf(eng, p), `${key}.json`));
+
+module.exports = { runVerb, runsOf, pausedRun, resolve, keyOf, oneLine, human };

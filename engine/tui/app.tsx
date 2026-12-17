@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, clean, cut, expected, groupOf, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
   type Action, type ActionName, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
@@ -39,7 +39,7 @@ const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; 
 };
 
 type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' };
-type Tab = 'Question' | 'Activity' | 'Plan' | 'Ticket';
+type Tab = 'Tickets' | 'Question' | 'Activity' | 'Plan' | 'Ticket';
 /** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
 interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
 const errorText = (e: unknown): string => clean(e instanceof Error ? e.message : e, true);
@@ -139,6 +139,19 @@ function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] 
   out.push(...para([`priority ${t.priority}`, `size ${t.size}`, t.status].join(' · '), w, 'muted'));
   if (d?.worktree) out.push(...para(d.worktree, w, 'muted'));
   return out;
+}
+
+/** An epic's tickets, each where it stands; a click goes to it. */
+function epicRows(r: TuiRow, s: Snapshot, w: number, go: (r: TuiRow) => void): Row[] {
+  const kids = childrenOf(r, s);
+  if (!kids.length) return para('No ticket yet: /cohorte-ticket in Claude Code writes them with you.', w, 'muted');
+  return kids.map((x) => {
+    const g = groupOf(x); const { label } = stepOf(x); const short = shortOf(x);
+    const waits = g === 'todo' ? blockedBy(x, s) : [];
+    const [mark, c]: [string, Tone] = g === 'done' ? ['✓', 'ok'] : g === 'you' || g === 'pr' ? ['◆', 'warn'] : g === 'running' ? ['●', 'accent'] : ['○', 'muted'];
+    const state = g === 'done' ? 'merged' : g === 'todo' ? (waits.length ? `waits for ${waits.length}` : 'to do') : `${label}${short ? ` · ${short}` : ''}`;
+    return { l: [seg(`${mark} `, c, true), seg(clean(x.ticket?.title || x.id, true), g === 'done' ? 'muted' : 'text')], r: [seg(state, c), seg(`  ${clean(x.ticket?.key || '', true)}`, 'muted')], run: () => go(x) };
+  });
 }
 
 /** What an agent wrote, its list items aligned under their text, its bold marks dropped. */
@@ -274,8 +287,10 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
 
   // ---- the details: what they are on ----
   const ask = row?.feature?.asks.find((a) => a.here && a.questions.length);
-  const tabs: Tab[] = [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
-  const natural: Tab = ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
+  const epic = !!row && isEpic(row);
+  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
+  const nameOfTab = (t: Tab) => (epic && t === 'Ticket' ? 'Goal' : t);
+  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
   const tab = picked && tabs.includes(picked) ? picked : natural;
   const askKey = ask ? `${ask.runId}/${ask.requestId}` : '';
   const now: Form = form && form.key === askKey ? form : { key: askKey, at: 0, cursor: 0, picked: [], answers: {} };
@@ -324,6 +339,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
 
   // ---- the list ----
   const move = (n: number) => { const r = rows[Math.max(0, Math.min(rows.length - 1, index + n))]; if (r && keyOf(r) !== rowKey) { setSel(keyOf(r)); setScroll(null); setPicked(null); setDetail(null); setMsg(null); } };
+  /** Goes to a ticket from elsewhere than the list: a done one is made to show. */
+  const goTo = (r: TuiRow) => { if (groupOf(r) === 'done') setAllDone(true); setSel(keyOf(r)); setScroll(null); setPicked(null); setDetail(null); setMsg(null); };
   const many = snap.projects.length > 1;
   const listRows: { row: Row; at?: number }[] = [];
   let n = 0;
@@ -332,7 +349,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     const c: Tone = g.group === 'you' ? 'warn' : g.group === 'running' ? 'accent' : 'strong';
     const done = g.group === 'done';
     listRows.push({ row: { l: [seg(g.label, c, true)], r: [seg(done ? `${g.total} · h to ${allDone ? 'hide' : 'show'}` : String(g.total), done || g.group === 'todo' ? 'muted' : c)], run: done ? () => setAllDone((x) => !x) : undefined } });
-    let project = '';
+    let project = ''; let inEpic = '';
     for (const r of g.rows) {
       const at = n++;
       const on = at === index;
@@ -341,13 +358,23 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       const mark = seg(on ? '▌ ' : '  ', c === 'strong' ? 'accent' : c);
       const base = { bg: on ? 'sel' as const : undefined, run: choice };
       const name = clean(r.project, true);
+      const kind: Seg[] = r.ticket?.type === 'bug' ? [seg('bug  ', 'bad')] : r.ticket?.type === 'tech' ? [seg('tech  ', 'muted')] : [];
+      if (isEpic(r)) {
+        const kids = childrenOf(r, snap);
+        const run = r.run?.running ? [seg(r.run.paused ? 'paused  ' : '● running  ', r.run.paused ? 'warn' : 'accent')] : [];
+        listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...run, seg(`${doneIn(kids)}/${kids.length}`, 'muted'), ...(many ? [seg(` ${cut(name, 14)}`, 'muted')] : [])] } });
+        inEpic = r.id; project = name;
+        continue;
+      }
       if (g.group === 'todo' || done) {
-        if (many && name !== project) { project = name; listRows.push({ row: { l: [seg(`  ${name}`, 'muted')] } }); }
-        listRows.push({ at, row: { ...base, l: [mark, seg(title, on ? 'strong' : 'text', on)], r: [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+        const under = g.group === 'todo' && !!r.ticket?.parent && r.ticket.parent === inEpic && name === project;
+        if (g.group === 'todo' && !under && inEpic) { inEpic = ''; project = name; listRows.push({ row: { l: [seg(`  No epic${many ? ` · ${name}` : ''}`, 'muted')] } }); }
+        else if (!under && many && name !== project) { project = name; listRows.push({ row: { l: [seg(`  ${name}`, 'muted')] } }); }
+        listRows.push({ at, row: { ...base, l: [mark, ...(under ? [seg('  ')] : []), seg(title, on ? 'strong' : 'text', on)], r: [...kind, seg(clean(r.ticket?.key || '', true), 'muted')] } });
         continue;
       }
       const { label } = stepOf(r); const short = shortOf(r);
-      listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: many ? [seg(cut(name, 16), 'muted')] : [seg(clean(r.ticket?.key || '', true), 'muted')] } });
+      listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...kind, many ? seg(cut(name, 16), 'muted') : seg(clean(r.ticket?.key || '', true), 'muted')] } });
       listRows.push({ row: { ...base, l: [mark, ...bar(r, c), seg('  '), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
     }
   }
@@ -363,15 +390,20 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     const t = row.ticket;
     const why = whyOf(row, snap);
     head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature?.costUsd ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
-    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted')] });
+    const of = epicOf(row, snap);
+    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted'), ...(of ? [seg(' · ', 'muted'), seg(clean(of.ticket?.title || of.id, true), 'accent', false, () => goTo(of))] : [])] });
     if (!tight) head.push(BLANK);
-    head.push(stepper(row, DW));
+    if (epic) { // how far it is, in as many columns as fit
+      const kids = childrenOf(row, snap); const full = Math.min(DW - 8, 42); const n_ = doneIn(kids); const filled = kids.length ? Math.round((n_ / kids.length) * full) : 0;
+      head.push({ l: [seg('━'.repeat(filled), 'ok'), seg('─'.repeat(full - filled), 'line'), seg(`  ${n_}/${kids.length}`, 'muted')] });
+    } else head.push(stepper(row, DW));
     if (!tight) head.push(BLANK);
     const many_ = ask && ask.questions.length > 1 ? `Question ${now.at + 1} of ${ask.questions.length}` : '';
     const said = para(why.text, DW - (many_ ? many_.length + 2 : 0), why.tone, { b: why.tone !== 'muted', indent: why.tone === 'warn' || why.tone === 'bad' ? seg('▌ ', why.tone) : why.tone === 'accent' ? seg('● ', why.tone) : undefined, bg: why.tone === 'warn' ? 'call' : undefined });
     head.push(...said.slice(0, tight ? 2 : 4).map((x, i) => (i === 0 && many_ ? { ...x, r: [seg(many_, 'warn')] } : x)));
     if (!tight) head.push(BLANK);
-    if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
+    if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
+    else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
   }
   const contentH = Math.max(1, bodyH - head.length - 2);
@@ -386,7 +418,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const detailShown: Row[] = mode.kind === 'help'
     ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
     : row ? [...head,
-      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${t}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
+      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${nameOfTab(t)}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
       { l: [seg('─'.repeat(DW), 'line')] }, ...body.slice(top, top + contentH)] : [];
 
   // ---- the foot ----
