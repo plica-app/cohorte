@@ -201,7 +201,7 @@ describe('alerts', () => {
   it('a PR whose checks ended, a merge, an epic finished', () => {
     const pr = (checks: string | null) => at({ phase: 'pr', driven: true, pr: { number: 11, url: '', state: 'OPEN', checks } as TuiFeature['pr'] });
     expect(alertsOf(snap(pr('pending')), snap(pr('success')))[0].body).toContain('PR #11');
-    const kid = (f: Partial<TuiFeature>) => at(f, { parent: 'e', status: 'in-progress' });
+    const kid = (f: Partial<TuiFeature>) => at(f, { parent: 'e' });
     const epic = at(null, { type: 'epic', title: 'Pilot' }, 'e');
     const out = alertsOf(snap(epic, kid({ phase: 'pr', driven: true })), snap(epic, kid({ phase: 'done' })));
     expect(out.map((x) => [x.title, x.sound])).toEqual([['Pilot', 'done'], ['a', 'done']]);
