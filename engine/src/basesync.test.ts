@@ -183,6 +183,24 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('COH-64: approved again at CP3 with its PR open, the branch is pushed to it — never a second ship', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = pr(r, flow, project.id, 'q', 'q.txt', 'q\n');
+      write(path.join(wt, 'q.txt'), 'q resolved\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'resolved');
+      const f = flow.features.get(project.id, 'q')!;
+      flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      flow.checkpoint(project.id, 'q', { action: 'approve', text: '' });
+      const g = flow.features.get(project.id, 'q')!;
+      expect(started.map((x) => x.stage)).not.toContain('ship');
+      expect(g.phase).toBe('pr');
+      expect(g.pr?.checks).toBe('pending');
+      expect(git(r.origin, 'rev-parse', 'feature/q')).toBe(git(wt, 'rev-parse', 'HEAD'));
+      expect(g.stages.at(-1)?.note).toMatch(/pushed to PR #13/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
