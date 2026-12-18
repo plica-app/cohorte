@@ -132,6 +132,8 @@ rl.on("line", (line) => {
       text("Revised.\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "csv", title: "Export appointments as CSV", need: "Revised need", criteria: ["C one", "C two"], priority: "high", size: "S" }) + "\\n\`\`\`\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "pdf", title: "Export as PDF", need: "Later", priority: "low" }) + "\\n\`\`\`");
       return done("revised");
     }
+    if (/Who may export/.test(prompt)) { text("Clear.\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "clients", title: "Export clients as CSV", type: "feature", need: "The manager exports the clients for the accountant.", value: "an hour a month", criteria: ["Given the clients, when the manager exports, then a CSV downloads"], outOfScope: ["imports"], priority: "medium", size: "S" }) + "\\n\`\`\`"); return done("proposed"); }
+    if (/PO_CHANGE/.test(prompt)) { text("Changed.\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "clients", title: "Export clients and cards as CSV", type: "feature", need: "The manager exports clients and their cards.", value: "an hour a month", criteria: ["Given the clients, when the manager exports, then a CSV downloads"], priority: "medium", size: "S" }) + "\\n\`\`\`"); return done("changed"); }
     if (/My answer: /.test(prompt)) { text("Noted " + prompt.match(/My answer: (.*)/)[1] + ".\\n\`\`\`cohorte-plan\\n" + JSON.stringify({ summary: "A CSV button.", criteria: [{ id: "C1", text: "export works" }], contract: "none", surfaces: [], risks: [], assumptions: [], questions: [], size: "S" }) + "\\n\`\`\`"); return done("planned", 0.1); }
     text("ok: " + prompt.slice(0, 40)); return done("ok");
   }
@@ -145,6 +147,11 @@ rl.on("line", (line) => {
     return;
   }
   if (cmd === "cohorte-ticket") {
+    if (fs.existsSync(${JSON.stringify(join(home, "po-asks"))})) { // the PO asks one thing first (COH-65)
+      fs.unlinkSync(${JSON.stringify(join(home, "po-asks"))});
+      text("Good idea. One point before I write it.");
+      return ask("who", "Who may export?", ["The manager only (Recommended)", "The whole team"], () => done("asked"));
+    }
     if (/Feedback on the delivered/.test(prompt)) { text("Let us look at what is missing."); return done("follow-up"); }
     text("I understand you export by hand.\\n\`\`\`cohorte-ticket\\n" + JSON.stringify({ ref: "csv", title: "Export appointments as CSV", type: "feature", need: "The office exports by hand every week.", value: "2 hours a week", criteria: ["Given the list, when I export, then I get a CSV"], outOfScope: ["PDF"], priority: "medium", size: "M" }) + "\\n\`\`\`");
     return done("proposed");

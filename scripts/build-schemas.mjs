@@ -105,6 +105,13 @@ const SCHEMAS = {
     title: "cohorte ticket create|move --json — the ticket as it is now",
     ...obj({ schema: tag("ticket"), ticket: ref("ticket") }),
   },
+  talk: {
+    title: "cohorte ticket ask --json — a conversation with the product owner after its turn: what it asks, the tickets it filed",
+    ...obj({ schema: tag("talk"),
+      talk: nullable(obj({ runId: str, projectId: str, need: str, at: str, dropped: bool,
+        questions: arr(obj({ requestId: str, at: str, questions: arr(obj({ question: str }, ["question"])) })) })),
+      tickets: arr(ref("ticket")) }),
+  },
   "flow-step": {
     title: "take | lead | checkpoint | autopilot | merge | adopt --json (and autopilot --follow) — where the flow rests",
     ...obj({ schema: tag("flow-step"), rest: ref("rest"), next: strOrNull, ticket: nullable(ref("ticket")), feature: nullable(ref("feature")) },

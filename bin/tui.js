@@ -191,6 +191,19 @@ function createHost({ globalDir, version, scope }) {
         const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null, run: epics.get(id) || null }); };
         for (const t of tickets) add(t.id, t);
         for (const id of [...features.keys()]) add(id, null);
+        // COH-65: the conversations with the PO started here — until the tickets it wrote are rows of their own
+        for (const t of eyes.flow.talks(p.id)) {
+          if (t.dropped) continue;
+          const r = eyes.runs.get(t.runId);
+          if (!r) continue;
+          const writing = r.status === 'running';
+          const asks = writing ? [] : t.questions.map((q) => ({ runId: r.id, requestId: q.requestId, stage: 'po', questions: q.questions, kept: true, here: true }));
+          if (!writing && !asks.length && Object.keys(r.tickets || {}).length) continue;
+          const words = t.need.replace(/\s+/g, ' ').trim();
+          rows.push({ projectId: p.id, project: name, id: `talk-${r.id}`, ticket: null, feature: null, run: null,
+            talk: { runId: r.id, title: words.length > 48 ? `${words.slice(0, 47)}…` : words, need: t.need, writing, asks,
+              error: r.status === 'failed' ? String((r.result && r.result.text) || 'its run failed').slice(0, 300) : null, costUsd: (r.result && r.result.costUsd) || 0 } });
+        }
       }
       let notice = null;
       if (!rows.length && ps.length === 1) {
@@ -202,6 +215,12 @@ function createHost({ globalDir, version, scope }) {
     },
 
     detail(pid, id) {
+      if (id.startsWith('talk-')) { // COH-65: a conversation with the PO: what was said
+        const run = eyes.runs.get(id.slice(5));
+        if (!run) return null;
+        const said = [...run.events].reverse().find((e) => e.kind === 'text' && !e.sub);
+        return { says: said ? String(said.text).trim() : '', log: logOf(run, null), plan: null, worktree: null, stages: [], findings: [], deferred: [], decided: [] };
+      }
       const f = eyes.flow.features.get(pid, id);
       if (!f) return null;
       const lastStage = f.stages[f.stages.length - 1];
@@ -224,6 +243,29 @@ function createHost({ globalDir, version, scope }) {
       if (!p) throw new Error('this project is no longer registered');
       const text = (req.text || '').trim();
       const { flow, runs } = write(p);
+      // COH-65: a conversation with the PO — each answer, reply or change is its next turn, in the background
+      const toPO = async (runId, note, done) => {
+        const r = await verb(['ticket', 'ask', '--to', runId, '--note', note, '--detach'], p.root);
+        return r.code === 0 ? { ok: true, message: done } : { ok: false, message: r.text.split('\n').filter((l) => l.trim()).pop() || 'the product owner did not answer' };
+      };
+      if (id.startsWith('talk-')) {
+        const runId = id.slice(5);
+        if (req.name === 'drop') {
+          const r = await verb(['ticket', 'ask', '--drop', runId], p.root);
+          return r.code === 0 ? { ok: true, message: 'Dropped: no ticket is filed' } : { ok: false, message: r.text.split('\n').pop() || 'not dropped' };
+        }
+        if (req.name === 'reply') return toPO(runId, text, 'Sent to the product owner');
+        if (req.name === 'answer') {
+          const said = Object.entries(req.answers || {}).map(([q, v]) => `You asked: ${q}\nMy answer: ${Array.isArray(v) ? v.join(', ') : v}`).join('\n\n');
+          return toPO(runId, said, 'Sent to the product owner');
+        }
+        throw new Error(`${req.name} is not for a conversation`);
+      }
+      if (req.name === 'change') {
+        const t = flow.tracker(p).get(id);
+        if (!t || !t.conversation) throw new Error('this ticket was not written with the product owner here');
+        return toPO(t.conversation, `A change to the ticket "${t.title}" (${t.id}): ${text}`, 'Sent to the product owner: the ticket is written again');
+      }
       const f = flow.features.get(p.id, id);
       const cp = f && f.checkpoint ? f.checkpoint.kind : null;
       const asked = f ? null : flow.tracker(p).get(id);
@@ -293,6 +335,16 @@ function createHost({ globalDir, version, scope }) {
           return drive(p, id, ['autopilot', id], 'Merging');
         default: throw new Error(`unknown action ${req.name}`);
       }
+    },
+
+    /** COH-65: a need, in the developer's words: the PO writes the ticket with them, in the background. */
+    async ask(pid, text) {
+      const p = find(pid);
+      if (!p) throw new Error('this project is no longer registered');
+      const r = await verb(['ticket', 'ask', text, '--detach'], p.root);
+      if (r.code !== 0) return { ok: false, message: r.text.split('\n').filter((l) => l.trim()).pop() || 'the product owner could not start' };
+      const runId = (/conversation (\S+)/.exec(r.text) || [])[1];
+      return { ok: true, message: 'The product owner is on it: its questions come up here', ...(runId ? { select: `talk-${runId}` } : {}) };
     },
 
     async pull(pid) {
