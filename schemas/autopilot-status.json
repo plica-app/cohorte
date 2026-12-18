@@ -58,6 +58,27 @@
         ]
       }
     },
+    "denied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "command"
+        ]
+      }
+    },
     "drive": {
       "type": [
         "object",

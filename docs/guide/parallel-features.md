@@ -81,6 +81,9 @@ them current (COH-48):
   (`NNNN_*.sql`), and CP3 checks again before the push — a clash is renamed, recorded, verified again.
 - **Never ship a stale branch**: at CP3 approve, a branch that does not contain the default branch's head takes
   it first, verify runs again on the merged tree, and the ship starts on that same approval once it passes.
+- **Never merge a PR behind main** (1.6.5): `cohorte merge` takes main into the branch first — clean, it is pushed
+  and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the review,
+  the verify and your CP3. A ticket merged while another was opening its PR is caught the same way.
 
 ## The real multiplier: one session per feature
 

@@ -23,11 +23,11 @@ the ticket.
 
 | Key | Does |
 | --- | --- |
-| `↑` `↓` | choose a ticket; in the details, scroll or choose an answer |
+| `↑` `↓` (or `k` `j`) | choose a ticket; in the details, scroll or choose an answer |
 | `→` `←` | go into the details, back to the list |
 | `Enter` | the answer the flow waits for; a plan is opened before it is approved; nothing while a stage runs |
 | `Tab`, or `1` `2` `3` | the tabs of the details |
-| `PgUp` `PgDn`, `Space` | scroll the details a page |
+| `PgUp` `PgDn` (or `[` `]`), `Space` | scroll the details a page |
 | `g` | what you opened it on, or every project of the Claude profile |
 | `h` | show or hide the done tickets |
 | `u` | pull the tickets from your tracker |
@@ -44,9 +44,10 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | backlog | `t` take |
 | an epic | `r` run it ([`cohorte run`](/reference/commands), in the background) · `p` pause or `o` resume · `s` stop |
 | the lead waits | `c` reply |
-| CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon |
-| a question | `Enter`, then `↑` `↓` and `Enter`, or its number; the last choice is your own words |
+| CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon (only `x` when your Claude Code session is the lead) |
+| a question | `a` or `Enter`, then `↑` `↓` and `Enter`, or its number; the last choice is your own words |
 | a stage running | `p` pause after it · `s` stop now |
+| a pause asked, not applied yet | `o` withdraw it |
 | CP2 | `o` continue · `c` correct · `f` reframe · `d` defer (when the review does not converge) · `x` abandon |
 | CP3 | `a` ship · `c` correct · `x` abandon |
 | an open PR | `m` merge |

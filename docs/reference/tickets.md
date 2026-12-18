@@ -1,7 +1,7 @@
 # Tickets — the canonical format
 
 Cohorte owns one format for epics and tickets, whatever tracker the project uses. A provider maps it to its
-platform (today: Obsidian or local Markdown notes); the product owner's proposals, `cohorte ticket create` and the
+platform (today: Obsidian or local Markdown notes, or Jira); the product owner's proposals, `cohorte ticket create` and the
 orchestrator all check it with the same rules (`engine/shared/ticket-format.ts`).
 
 ## The fields
@@ -122,7 +122,7 @@ tickets:
   jira:
     project: COH                 # required
     site: acme                   # acme.atlassian.net — told to the agent
-    mcp: [atlassian]             # optional: the MCP server name(s) to allow (default atlassian, claude_ai_Atlassian)
+    mcp: [atlassian]             # optional: the MCP server name(s) to allow (default atlassian, claude_ai_Atlassian, atlassian-remote)
     model: sonnet                # optional
 ```
 

@@ -127,7 +127,7 @@ commands:
   make_migration: "cd apps/api && node ace make:migration"
 ```
 
-### Runtime verification, security scans, ownership (3.1)
+### Runtime verification, security scans, ownership
 
 ```yaml
 commands:
@@ -240,12 +240,27 @@ See [Gate & permissions](/reference/gate) for how the project gate (`.claude/hoo
 autopilot:
   block_after_first_round: high   # critical | high | medium — from the second review on, what still blocks (security always)
   review_budget_usd: 10           # the fix → review loop's cost before CP2 says "not converging" (0: no cap)
-  max_escalation: 1               # models above a stage's own a retry may climb (0: never)
+  max_escalation: 1               # models above a stage's own a retry may climb (0–3; 0: never)
   web: true                       # the lead, build, review, fix and verify may read the web (WebFetch, WebSearch) without asking
 ```
 
 Optional, every key too. Below the threshold, findings go to the report's Deferred block (listed at CP3). See
-[the company flow](/guide/company-flow).
+[the company flow](/guide/company-flow). The per-machine dials — the model of each role, the merge method
+(`squash` | `merge` | `rebase`), the review rounds, the decider's votes — are not in the profile: they live in
+`~/.claude/cohorte-ui/settings/<project>.json`.
+
+### Tickets
+
+```yaml
+tickets:
+  provider: jira                  # markdown (Obsidian or local notes, the default) | jira
+  jira:
+    project: COH                  # the Jira project key
+    site: acme                    # acme.atlassian.net
+```
+
+Where the team's epics and tickets live; Jira is reached through your own Atlassian MCP server. See
+[Tickets](tickets.md).
 
 ### Migrations numbering (1.5.4)
 

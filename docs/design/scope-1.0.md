@@ -1,3 +1,5 @@
+> The Dec 11 plan for 1.0, kept as a record — not a description of current behaviour.
+
 # Plan — Cohorte 1.0 (`@plica/cohorte`)
 
 > Status: **decided by Enzo, 11 December 2026.** Replaces `split-plan.md` (three packages, 5.0) and

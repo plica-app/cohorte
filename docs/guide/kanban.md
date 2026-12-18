@@ -66,6 +66,26 @@ as a clickable link with live open/merged/closed status.
 | `/cohorte-ship` starts | `ship` |
 | PR opened | `shipped` (+ `PR #<num>`) |
 
+## The company board
+
+The company flow moves its tickets on a board laid out the way it runs: **Ideas · Discussion · To validate ·
+business · Backlog · Framing · In progress · To validate · dev · PR open · Acceptance · Done** (create it by hand).
+A ticket's status picks its column:
+
+| Ticket status | Column |
+| --- | --- |
+| `discussion` | Discussion |
+| `validate` (CP0) | To validate · business |
+| `backlog` | Backlog |
+| `framing` (the lead, CP1) | Framing |
+| `building` | In progress |
+| `checkpoint` (CP2, CP3) | To validate · dev |
+| `pr` | PR open |
+| `done`, `rejected` | Done |
+
+On an older pipeline board these keys land on the closest column. The `markdown` provider keeps each ticket as a
+note too — see [Tickets](/reference/tickets).
+
 ## The move script
 
 Commands move cards through the shipped script — the whole operation happens outside the agent's

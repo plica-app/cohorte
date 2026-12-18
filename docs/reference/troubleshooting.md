@@ -8,8 +8,8 @@ failures with a story behind them.
 
 **`cohorte install` stops with "settings.json is not valid JSON".**
 By design: Cohorte never rewrites a file it cannot parse (that would lose your model, env and
-permissions). Nothing was changed. Fix the file — usually a trailing comma
-or a stray BOM — and re-run. `cohorte sync` does the same for the project's `.claude/settings.json`
+permissions). Nothing was changed. Fix the file — usually a trailing comma —
+and re-run. `cohorte sync` does the same for the project's `.claude/settings.json`
 and `.claude/pipeline.json`.
 
 **`cohorte install <path>` is refused.**
@@ -107,7 +107,7 @@ invalidates it.
 By design: in `bypassPermissions` there's nobody to answer an "ask", so the gate escalates it to
 a clear deny. Run that operation interactively instead.
 
-**Under `claude -p` (CI, francois, a script), every pipeline script asks for permission.**
+**Under `claude -p` (CI, a script, another agent), every pipeline script asks for permission.**
 Claude Code ignores a project's `permissions.allow` until its folder has been trusted — the dialog
 an interactive `claude` shows the first time — and a headless run never shows it (it prints
 `Ignoring N permissions.allow entries … this workspace has not been trusted`). Open `claude` once in
@@ -133,12 +133,36 @@ The spec's `## Remediation` checkboxes are the state. If a prior round's fixes w
 §3 reconciles the boxes from the handoffs.
 
 **A worktree's review diffs against ancient code.**
-The worktree is behind main. `/cohorte-check` check 6 shows "behind by N commits" per live worktree;
-`git rebase main` in the worktree before the next review.
+The worktree is behind main. `/cohorte-check` check 6 shows "behind by N commits" per live worktree. For a feature
+the flow drives, cohorte merges main in itself before its next stage, and before its merge (1.6.5) — never rebase it
+by hand (a rebase also voids the reviewed digest). For a worktree you drive yourself, `/cohorte-fleet sync`, then
+review again.
 
 **A workflow run died mid-flight (session killed, headless audit interrupted).**
 Disk state is safe by design: reports staged, remediation appended, backlog written — relaunch the
 workflow (or continue conversationally) and it picks up from the files.
+
+## The company flow and the screen
+
+**A verb exits 4: "another process is driving this feature".** A drive or another terminal holds it. `cohorte
+autopilot <id> --follow` attaches to it. If that process hung or vanished, `cohorte take-over <id>` (typed at a
+terminal) clears the lease.
+
+**The screen says "The process driving it has stopped".** Its drive died (a reboot, a kill). `o` on the screen, or
+`cohorte autopilot <id>`, resumes it where it stood.
+
+**A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
+take-over…): type it at a terminal. What a session may relay (CP1 approve, CP2 continue/correct, a reply to the
+lead) passes from a pipe with `--note "<your words>"`.
+
+**`cohorte ticket list` is empty, yet the project has tickets.** They are in another Claude profile. The command
+names it: `export CLAUDE_CONFIG_DIR=<that folder>` (or the shell function that picks it), then run it again.
+
+**`cohorte` prints the usage instead of the screen.** The screen needs a terminal (not a pipe), does not run in CI
+nor for an agent of a cohorte run (`COHORTE_RUN_ID`), and needs a cohorte project in the folder or below.
+
+**The screen's mouse or its notifications get in the way.** `COHORTE_MOUSE=0` leaves the mouse to the terminal
+(text selection), `COHORTE_NOTIFY=off` turns the notifications off.
 
 ## Starting over
 

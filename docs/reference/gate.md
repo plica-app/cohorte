@@ -107,7 +107,7 @@ The default branch is the profile's (`default_branch` in `gate-config.json`), el
 
 ### A feature branch is pushed once ship-check passed
 
-`/cohorte-ship`'s conditions are checked by [`ship-check.sh`](scripts.md#ship-checksh--the-ship-conditions-in-code),
+`/cohorte-ship`'s conditions are checked by [`ship-check.sh`](scripts.md#ship-check),
 and the gate holds the result: a `git push` of a branch — or `gh pr create` for it (`--head`, else
 the current branch) — whose last path segment is the id of a spec (`specs/<id>.md`, status past
 `draft` and before `merged`/`abandoned`) needs the `.claude/ship.ok` stamp ship-check wrote for
@@ -174,8 +174,12 @@ The agent must not be able to switch the gate off. In a Cohorte project, a Bash 
 writes, moves, truncates or deletes one of these files is **denied**:
 
 - `.claude/gate-config.json`, `.claude/preflight.ok`, `.claude/ship.ok`, `.claude/settings.json`,
-  `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`
-- `~/.claude/settings.json`, `~/.claude/settings.local.json`
+  `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`, `.claude/profile.json` (it drives ownership)
+- the `settings.json` and `settings.local.json` of every Claude config folder: `$CLAUDE_CONFIG_DIR`, `~/.claude`, and any
+  `~/.claude*` that holds a cohorte install
+
+A write of any kind (Bash, Write, Edit) inside the machine-wide install — `<cfg>/cohorte/`, `<cfg>/cohorte-ui/`, and the
+`cohorte-*` commands, agents and workflows — is **denied**: only `cohorte install`/`update`, run by you, writes there.
 
 The same goes for deleting `.claude/pipeline.json`, or any directory that contains one of
 these files (`rm -r .claude`, `find . -delete`, `rm -rf ~`).
@@ -335,12 +339,12 @@ The gate follows indirection when the inner text is static:
 - `$(…)` and backticks, judged on their own
 - `find -exec`, `xargs`, `watch`, `timeout`, `env -S`
 - `alias x='…'`
-- `preflight.sh`'s check commands, which it runs through `sh -c`, and `verify-run.sh`'s
+- `preflight.sh`'s check commands, which it runs through `bash -o pipefail -c`, and `verify-run.sh`'s
   `--dev` / `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below)
 
 ### Commands handed to pipeline scripts
 
-`cohorte sync` allowlists `<core>/pipeline/scripts/` in `.claude/settings.json`, so Claude Code
+`cohorte sync` allowlists each `<core>/pipeline/scripts/*.sh` (one rule per script) in `.claude/settings.json`, so Claude Code
 approves a `preflight.sh …` or `verify-run.sh …` call without a prompt, and the commands those
 scripts run get no prompt of their own. So each handed command is judged like any command (deny,
 ask, floor, self-protection) and then, when nothing denied or asked, it runs unprompted only if:
@@ -520,6 +524,10 @@ checkout as an added directory (`--add-dir`, `COHORTE_ADD_DIRS`): readable (veri
 **only under `specs/`** (ship appends `specs/_product-updates.md`, the closing reconciles `specs/<id>.md`) — any other
 edit there is denied, whatever the permission mode.
 
+1.6.3 (COH-60): the engine lets the lead, build, review, fix and verify read the web (`WebFetch`, `WebSearch`) without
+asking; the ship never gets it, as it holds the push. This grant comes from the engine, not from the gate. A deny or
+ask rule of your own settings still wins, and `autopilot.web: false` in the profile turns it off.
+
 ### Conflict markers never get committed (1.5.6, COH-53)
 
 In any Cohorte project, a `git commit` whose index (and work tree, with `-a`) holds a leftover conflict marker
@@ -667,7 +675,9 @@ block skips the phase gate.
 
 ## `settings.json` permissions
 
-`/cohorte-setup` writes the repo's `.claude/settings.json`:
+`cohorte sync` writes the pipeline's own allow rules into the repo's `.claude/settings.json` — each shipped
+`pipeline/scripts/*.sh`, read-only git and shell commands (`git status`, `cat`, `ls`, `grep`, `jq`…), `Read` of the
+core and of tool-results files, and the format commands. `/cohorte-setup` adds the rest:
 
 - **`ask`/`deny` rules** mirroring the gate patterns. This is defense in depth: the hook
   catches the chained and obfuscated forms the rules miss, and the rules still apply if the
@@ -676,8 +686,6 @@ block skips the phase gate.
   even mid-workflow where nobody is watching. It covers:
   - the per-surface `test/lint/typecheck/build` commands and their quiet variants, and
     repo-wide equivalents
-  - read-only git (`status`, `diff`, `log`, `rev-parse`)
-  - the shipped `pipeline/scripts/*.sh`
   - the retrieval provider's MCP tools
 
   Nothing matching a `gate.ask`/`gate.deny` pattern is ever allowlisted.

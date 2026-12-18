@@ -28,7 +28,7 @@ not in the registry is read as it is, not added:
 | `cohorte specs [project] --json` | `cohorte.specs/1` |
 | `cohorte doctor [project] --json` | `cohorte.doctor/1` (exit 1 when a check is `bad`; the JSON is printed either way) |
 | `cohorte metrics [project] --json [--runs] [--days=N]` | `cohorte.metrics/1` |
-| `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`), `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
+| `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`) | `cohorte.ticket-list/1` |
 | `cohorte ticket show <id> --json` | `cohorte.ticket-show/1` |
 | `cohorte autopilot <id> --status --json` | `cohorte.autopilot-status/1` |
 | `<core>/pipeline/scripts/ship-check.sh <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
@@ -45,6 +45,7 @@ driver starting — but no read does.
 | Command | Schema |
 |---|---|
 | `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json`, `cohorte ticket push <id> --json` | `cohorte.ticket/1` |
+| `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
 | `cohorte take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` `--json` — and `autopilot <id> --follow --json` | `cohorte.flow-step/1` |
 | any of the driving verbs with `--detach --json` | `cohorte.detached/1` |
 | `cohorte take-over <id> --json` | `cohorte.take-over/1` |
@@ -52,8 +53,9 @@ driver starting — but no read does.
 | `cohorte autopilot <id> --pause\|--cancel --json`, and `--resume` when it withdraws a pause | `cohorte.autopilot-control/1` |
 | any flow verb that fails, under `--json` | `cohorte.error/1` |
 
-`cohorte.flow-step/1` says where the flow rests: `rest.waiting` (`cp1`, `cp2`, `cp3`, `lead`, `pr`, `lost` — the process driving it died,
-`nothing`, a phase…), `rest.code` (the exit code), `rest.reason`, and `next` — the command to type next, or null.
+`cohorte.flow-step/1` says where the flow rests: `rest.waiting` (`cp1`, `cp2`, `cp3`, `lead`, `question` — a detached drive's question,
+`framing` — a Claude Code session is the lead, `pr`, `lost` — the process driving it died, `elsewhere` — another
+process drives it (exit 4), `failed` (exit 1), `nothing`, a phase…), `rest.code` (the exit code), `rest.reason`, and `next` — the command to type next, or null.
 `rest.answerAt: "terminal"` (also on the feature's `checkpoint`) marks a CP2 opened for a question or permission
 that only a terminal running the feature may answer (a security, irreversible, cost or ship question, a
 permission): continuing from a pipe or a page would only ask it again — show the person
@@ -77,7 +79,7 @@ and prints one JSON line per change, flushed as it goes:
 | `type` | When | Fields |
 |---|---|---|
 | `hello` | first line: the whole state | `projects[]`, `features[]`, `tickets[]`, `waiting[]`, `runs[]`, `interval` |
-| `feature` | a feature appears, changes phase or stage, gets a PR, loses its driver | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`, `lost`, `control`), `previous` |
+| `feature` | a feature appears, changes phase or stage, gets a PR, loses its driver (`phase: removed` when it disappears) | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`, `lost`, `control`), `previous` |
 | `checkpoint` | a checkpoint opens or closes | `feature` (its id), `state`: `opened` \| `closed`, `checkpoint` (`kind`, `reason`, `openedAt`) |
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
 | `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
@@ -101,7 +103,7 @@ says where things are now, and `hello` / `ticket show --json` give the whole sta
 
 A request filed and not applied yet shows as `control: {action, at, by}` on `autopilot <id> --status --json` (null
 otherwise) and on the feature of `watch` events (a change of it is a `feature` event). The requests are files under
-`<data>/cohorte-ui/control/` that only the feature's driver consumes — read them through these, not on disk; a checkpoint
+`<data>/control/` (`<data>` = `~/.claude/cohorte-ui`) that only the feature's driver consumes — read them through these, not on disk; a checkpoint
 decision clears a stale one. An agent of a cohorte run cannot pause, cancel or resume (exit 5), as it cannot move
 the flow. These are not a person's decisions: stopping is always safe, and going on is CP2's continue.
 
@@ -127,14 +129,15 @@ The schema files are the reference; in short:
   `worktree`, `branch`, `ticket`).
 - **A ticket** — `id`, `title`, `type` (`epic` | `feature` | `bug` | `tech`), `status` (`discussion`, `validate`,
   `backlog`, `framing`, `building`, `checkpoint`, `pr`, `done`, `rejected`), `requester`, `priority`, `size`, `created`,
-  `updated`, `need`, `value`, `criteria[]`, `outOfScope[]`, `pr`, `parent` (its epic), `dependsOn[]`, `key` (its key on
-  the team's tracker, e.g. `COH-12`).
+  `updated`, `need`, `value`, `criteria[]`, `outOfScope[]`, `notes`, `feedback[]`, `conversation`, `pr`, `parent` (its
+  epic), `dependsOn[]`, `key` (its key on the team's tracker, e.g. `COH-12`).
 - **A feature** — `id`, `ticketId`, `title`, `phase` (`provisioning` … `done`, `abandoned`, `failed`), `checkpoint`
   (`kind`, `reason`, `openedAt`) or null, `stages[]` (`stage`, `model`, `status`, `costUsd`, `startedAt`, `endedAt`),
   `decisions[]`, `corrections[]`, `pr`, `worktree`, `branch`, `driver` (the process driving it, or absent), `costUsd`.
 - **`cohorte.ticket-show/1`** — `ticket`, `feature`.
 - **`cohorte.autopilot-status/1`** — `ticket`, `feature`, `waiting[]` (`run`, `stage`, `requestId`, `kind`: `question`
-  | `permission`, `what`, `questions`), `drive` (a detached drive: `pid`, `log`, `running`, `tail[]`) or null, `rest`.
+  | `permission`, `what`, `questions`), `denied[]` (`at`, `command`, `stage`: what was refused in a detached drive), `drive` (a detached
+  drive: `pid`, `log`, `running`, `tail[]`) or null, `rest`, `control` (a pause or cancel filed, not applied yet) or null.
 - **`cohorte.run/1`** — `run`: `key` (the epic id, or the ticket ids), `project`, `epic` or null, `order[]` (the
   dependency order), `parallel`, `state` (`running` | `waiting` — only the developer can move it | `done` |
   `stopped`), `running` and `pid` (a live orchestrator), `paused` (no other ticket starts until `--resume`), `tickets[]` (`id`, `title`, `dependsOn`, `state`:

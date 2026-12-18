@@ -166,9 +166,10 @@ re-verdict. Kanban → **Fix**, then back to **Review**.
 ## 5b. `/cohorte-verify` — does it actually work
 
 After the `SHIP` verdict, when the profile has runtime commands (`commands.smoke`, `commands.e2e`,
-or `commands.dev` with a `commands.dev_ready` probe). One script run: the spec's migrations applied
+or `commands.dev` with a `commands.dev_ready` probe, or `verify.dev_server` with its `ready`), or the spec has
+migrations and the profile a `commands.migrate`. One script run: the spec's migrations applied
 and rolled back down-then-up on the **dev** database (never a shared one), the app started, probed,
-smoke- and e2e-tested, screenshotted when Playwright is installed, and **always stopped**. It ticks
+smoke- and e2e-tested, screenshotted when Playwright is installed (the routes the diff touched, at 360 px and desktop), and **always stopped**. It ticks
 only the DoD lines tagged `· runtime: <check>` whose check passed, and writes
 `specs/reports/<id>.verify.json`, which `/cohorte-ship` reads: `FAIL` blocks, no run asks you.
 See [`profile/schema/verify.md`](https://github.com/plica-app/cohorte/blob/main/profile/schema/verify.md).

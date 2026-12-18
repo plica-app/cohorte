@@ -40,7 +40,7 @@ generic pipeline uses it, so a stateless agent can read/regenerate the profile c
 | `ownership.shared_writable`          | list         | hooks/gate.py                     | Root-relative paths every surface agent may write, typically lockfiles (`pnpm-lock.yaml`). Same forms as `owns_also`. Default `[]`. |
 | `tickets.provider`                   | enum         | ticket, plan, run                 | `markdown` (default: Obsidian or local notes) / `jira` (mirrored through the Atlassian MCP server). |
 | `tickets.jira.project` `.site`       | string       | ticket, run                       | The Jira project key (required) and Atlassian site, with `provider: jira`. |
-| `tickets.jira.mcp`                   | list         | ticket                            | Optional: the name(s) the Atlassian MCP server is registered under in Claude Code (default `atlassian`, `claude_ai_Atlassian`). |
+| `tickets.jira.mcp`                   | list         | ticket                            | Optional: the name(s) the Atlassian MCP server is registered under in Claude Code (default `atlassian`, `claude_ai_Atlassian`, `atlassian-remote`). |
 | `release_notes.enabled`              | bool         | ship                              | `false` ⇒ skip note authoring (§2b of /cohorte-ship). See §Release notes (`<core>/pipeline/schema/release-notes.md`). |
 | `release_notes.tool`                 | enum         | ship                              | `changesets`/`none` — what consumes the file.                 |
 | `release_notes.dir` `.filename`      | string       | ship                              | Where the per-feature note is authored, e.g. `.changeset/<feature_id>.md`. |

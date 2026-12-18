@@ -2,8 +2,8 @@
 
 The [feature cycle](/guide/feature-cycle) is a developer typing commands: `/cohorte-spec`, `/clear`,
 `/cohorte-build`, `/clear`, `/cohorte-review`… The company flow is the same pipeline run the way a
-company runs work: **the business asks, the developers build, the code host merges**. It runs from the terminal and from Claude Code sessions ([From the terminal](#from-the-terminal)), with
-no `/clear` to type.
+company runs work: **the business asks, the developers build, the code host merges**. It runs on one screen (`cohorte`, see [The screen](/guide/tui)), from the terminal and from Claude Code sessions
+([From the terminal](#from-the-terminal)), with no `/clear` to type.
 
 ```
 BUSINESS        │ DEVELOPER (with the lead)                                   │ BUSINESS
@@ -64,6 +64,10 @@ work files (the commit message, the PR body) go under the worktree's `specs/repo
 checkout is added to the stage, writable only under `specs/` (the product updates queue, the reconciled spec); and
 the read-only commands the review and fix really run — `git grep --untracked`, `git check-ignore`, `sed -n` or `grep`
 on cohorte's own installed files, cohorte's pipeline scripts under any `CLAUDE_CONFIG_DIR` — are allowed by the gate.
+
+**Agents may read the web (1.6.3).** The lead, build, review, fix and verify read pages and search (`WebFetch`,
+`WebSearch`) without asking; ship and the closing never can. A deny or ask rule of your own settings still wins;
+`autopilot.web: false` in the profile turns it off.
 
 **Verify proves the flow (1.5.6, COH-52).** The profile's `local_env` writes the local dev env files a dev server
 needs (no `.dev.vars` to copy any more), `verify.dev_server` and `verify.e2e_env` give the e2e its port and the dev
@@ -168,6 +172,9 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 | CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note` |
 | Watch the autopilot, answer its questions | `cohorte autopilot <id>` (in the foreground), or `--follow` a detached one, `--status` | — |
 | CP3 Ship / Correct | `cohorte checkpoint <id> approve` (you type `yes`) / `correct --note …` | — |
+| Merge | `cohorte merge <id>` (you type `yes`); a PR behind main takes main first (1.6.5) — see below | — |
+| A spec written outside the flow → **Adopt** | `cohorte adopt <id>` (also listed by `cohorte ticket list`) | `/cohorte-spec <ticket id>` reuses the ticket id and adopts the spec once frozen |
+| A feature stuck on a vanished driver | `cohorte take-over <id>` (you type `yes`) | — |
 
 **A ship outlives its terminal** (1.5.1). Once CP3 is approved the approval stands: if the process running ship
 dies (the terminal closed, a crash), the next `cohorte autopilot <id>` resumes ship directly — no CP2, no second
@@ -176,9 +183,6 @@ background drive and waits for `cohorte autopilot <id> --follow` (exit 3), excep
 cost one, which only the terminal running it answers. A ship that ends without a PR on the branch (`gh pr create`
 refused) is not a PR: the feature rests at CP3 with the cause, the tracker does not move. The release agent writes
 the PR body to `specs/reports/<id>.pr.md` and passes it with `gh pr create --body-file`.
-| Merge | `cohorte merge <id>` (you type `yes`) | — |
-| A spec written outside the flow → **Adopt** | `cohorte adopt <id>` (also listed by `cohorte ticket list`) | `/cohorte-spec <ticket id>` reuses the ticket id and adopts the spec once frozen |
-| A feature stuck on a vanished driver | `cohorte take-over <id>` (you type `yes`) | — |
 
 **Who may decide.** A person's decisions — CP0, a ticket straight to the backlog, shipping at CP3,
 merging, abandoning, taking over — are typed at a terminal (`yes`).
@@ -195,9 +199,10 @@ it — never from elsewhere. A terminal that cannot ask (a script, a pipe) stops
 feature at CP2 with the question in the reason (exit code 3); `cohorte autopilot <id>` in a terminal
 resumes it.
 
-**`--detach`** sends `take`, `lead`, `checkpoint`, `autopilot`, `merge` or `adopt` to a background
+**`--detach`** sends `take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` or `run` to a background
 process of its own and returns at once: it holds the feature until its next checkpoint, logs under
-`~/.claude/cohorte-ui/drives/`, and waits for answers from `cohorte autopilot <id> --follow`; a permission ask parks it at CP2 instead. That is how `/cohorte-plan` starts the autopilot
+`~/.claude/cohorte-ui/drives/`, and waits for answers from `cohorte autopilot <id> --follow`; a permission a background stage would ask is refused
+with its reason and the run goes on without it (listed as denied in the background by `autopilot <id> --status`). That is how `/cohorte-plan` starts the autopilot
 from a Claude Code session.
 A decision you type with `--detach` (CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
 in your terminal and what it starts runs in the background drive; a question a stopped drive left unanswered
@@ -252,6 +257,10 @@ app), and closes a ticket within about a minute of its PR being merged on the fo
 Merging (cohorte opens the PR; you merge on the host, or with `cohorte merge <id>`), every
 permission the project's gate asks, every `behavior`/`contract`/`security`/`cost`/`irreversible`
 decision, and every rule that enters `PIPELINE.md`.
+
+**A PR behind main is never merged as it is (1.6.5).** `cohorte merge` takes main into the branch first: clean, it
+is pushed and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the
+review, the verify and your CP3. A merge the host refuses for a conflict does the same.
 
 ## Seen in Hameau (optional)
 

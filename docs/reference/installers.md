@@ -53,11 +53,13 @@ network call (see [The version check](#the-version-check)).
   pipeline/      PIPELINE.template.md · SCHEMA.md · cohorte.config.template.yaml ·
                  implementer.template.md · CHANGELOG.md · VERSION
     schema/      the rulebook, one file per topic (SCHEMA.md is its index)
-    scripts/     preflight.sh · kanban-move.sh · new-feature.sh.template · remove-feature.sh.template
-  templates/     handoff, review-feedback, spec, patch, design-brief, pr-body, brainstorm-return,
-                 decisions + steps/setup/ (the router's step files)
+    scripts/     preflight.sh · feature-diff.sh · ship-check.sh · verify-run.sh · kanban-move.sh ·
+                 phase-clock.sh · journal-count.sh · new-feature.sh.template · remove-feature.sh.template
+  templates/     decisions, design-brief, patch, pr-body, review-feedback, spec
+                 + steps/setup/ and steps/review-pr/ (the routers' step files)
   hooks/gate.py  the gate's source — copied into each project by `cohorte sync`
-  lib/project.js the self-contained `sync` (runs without the binary on PATH) + lib/yaml.js, its parser
+  lib/project.js the self-contained `sync` (runs without the binary on PATH) + lib/yaml.js, its parser,
+                 and lib/package.json (`{"type":"commonjs"}`)
   manifest.json  every file above, with the hash it was written with
 ~/.claude/cohorte.config.yaml            YOUR config — seeded once (a TTY install asks for the vault
                                          path), never overwritten, never in the manifest
@@ -112,8 +114,9 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
    `onFailure: block` makes it fail-closed (honoured from Claude Code 2.1.295): if `python3` or the
    hook file is missing, the call is refused rather than let through;
 3. writes the **`.claude/pipeline.json`** pointer (below);
-4. adds `.claude/preflight.ok`, `.claude/pipeline-metrics.jsonl` and `specs/reports/` to
-   **`.gitignore`**;
+4. adds the local-only artifacts to **`.gitignore`**: `.claude/preflight.ok`, `.claude/ship.ok`,
+   `.claude/pipeline-metrics.jsonl`, `.claude/journal/`, `specs/journal/`, `.claude/product-updates.md`,
+   `specs/_product-updates.md`, `specs/reports/`;
 5. seeds **`specs/_template.md`** if absent;
 6. writes **`.claude/profile.json`** — the `yaml pipeline-profile` block of `PIPELINE.md` parsed to
    JSON, which the implementers, the reviewer, the release agent and the workflows' profile-reader
@@ -124,8 +127,9 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
 Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json`,
 `.claude/profile.json` and `.gitignore` — a teammate who clones is protected before installing anything.
 
-`sync` never writes `PIPELINE.md`, the surface agents, `gate-config.json` or the permission rules;
-those are `/cohorte-setup`'s and `/cohorte-update`'s job.
+`sync` never writes `PIPELINE.md`, the surface agents or `gate-config.json`, and of the permission rules only the
+pipeline's own allow rules (its scripts, read-only commands, format commands); the gate's ask/deny rules and the
+project's command allowlist are `/cohorte-setup`'s and `/cohorte-update`'s job.
 
 ### The pointer — `.claude/pipeline.json`
 
@@ -161,7 +165,7 @@ makes — there is no telemetry.
 
 `npm i -g` installs the package and leaves a **`cohorte` binary on your `PATH`**, pinned to the
 version you installed; `npx` fetches it into a cache, runs it once, and leaves nothing behind. The
-docs use the first form because tools that drive cohorte (Francois, CI scripts) spawn a bare `cohorte` resolved on
+docs use the first form because tools that drive cohorte (another agent, CI scripts) spawn a bare `cohorte` resolved on
 `PATH`. `npx @plica/cohorte@latest <verb>` remains the right call for a one-off on
 a machine you do not own.
 
@@ -203,8 +207,8 @@ What a healthy report shows, and what to do when a line is not `ok`:
 | Profile cache (.claude/profile.json) | `matches PIPELINE.md` | missing, stale (PIPELINE.md edited since the last sync) or differing ⇒ `cohorte sync` and commit; not committed ⇒ `git add .claude/profile.json` |
 | Surfaces ↔ agents | every surface has its `.claude/agents/<agent>.md`, no orphans | `/cohorte-update` re-renders |
 | Gate config | `gate-config.json` mirrors the profile | missing or drifted ⇒ regenerate it from the profile's `gate` block (doctor prints the command) |
-| Gate hook | `registered once (Bash\|Task\|Agent + Write\|Edit\|MultiEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/settings.json`; missing ⇒ `cohorte sync` |
-| Folder trust | `trusted` (or `trusted through <parent>`) | not trusted ⇒ open `claude` once in the repo (or a parent folder) and accept the trust dialog — until then `claude -p` (CI, francois) ignores the project's `permissions.allow` |
+| Gate hook | `registered once (Bash\|Task\|Agent + Write\|Edit\|MultiEdit\|NotebookEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/settings.json`; missing ⇒ `cohorte sync` |
+| Folder trust | `trusted` (or `trusted through <parent>`) | not trusted ⇒ open `claude` once in the repo (or a parent folder) and accept the trust dialog — until then `claude -p` (CI, a script, another agent) ignores the project's `permissions.allow` |
 | Local artifacts | all gitignored | a tracked `preflight.ok` ⇒ `git rm --cached .claude/preflight.ok` |
 | Workflows | scripts + `cohorte-profile-reader` installed | `cohorte update` |
 
@@ -225,14 +229,14 @@ boundary for the remote.
 `specs` and `doctor` are the read-only half of the pipeline, in the shell. `specs` prints the
 board (`id`, `status`, `branch`, `title`) from the frontmatter of `specs/*.md`; `doctor` runs the
 checks above and **exits 1 when any check is bad**, so it drops into CI unchanged. Both read
-through `lib/`, so every consumer — the CLI, a Francois panel — answers from one implementation.
+through `lib/`, so every consumer — the CLI, another agent's panel — answers from one implementation.
 
 | Flag | Shape |
 | --- | --- |
 | `--porcelain` | one record per line, fields separated by `U+001F` — a spec title with a space in it never misaligns a field |
 | `--json` | the native document (the full doctor state, the spec list) |
 
-Tools read `--json` ([JSON outputs](json.md)); Francois does so natively.
+Tools read `--json` ([JSON outputs](json.md)); another agent does so natively.
 
 ## Releases (maintainers)
 
