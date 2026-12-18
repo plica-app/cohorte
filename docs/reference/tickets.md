@@ -27,6 +27,9 @@ orchestrator all check it with the same rules (`engine/shared/ticket-format.ts`)
 | `bug` | a title; for CP0: the symptom (`need`) and what "fixed" looks like (criteria) |
 | `tech` | a title |
 
+An epic's status follows its tickets: done once every ticket of it is done (a rejected one does not count), back to
+the backlog when a ticket that is not done joins it or moves back. The flow sends that change to your tracker.
+
 A developer's own backlog ticket (`cohorte ticket create` without `--status validate`) may be terse. A proposal on
 its way to the requester must be complete: `cohorte ticket create --status validate` refuses an incomplete one, and
 a product-owner proposal that misses something is filed with a note saying what to complete.
@@ -104,9 +107,10 @@ engine parses: ` ```cohorte-tickets ` (pull: the issues in the canonical format,
 | Jira | Cohorte |
 | --- | --- |
 | Epic · Story · Bug · Task | `epic` · `feature` · `bug` · `tech` |
-| description sections Need / Value / Acceptance criteria / Out of scope | `need` · `value` · `criteria` · `outOfScope` |
+| description sections Need / Value / Acceptance criteria / Out of scope / Notes | `need` · `value` · `criteria` · `outOfScope` · `notes` |
 | parent epic · "is blocked by" links | `parent` · `dependsOn` (local ids; a key not in the local store is dropped) |
-| To Do · In Progress · In Review · Done · Won't Do | `backlog` · `building` · `pr` · `done` · `rejected` |
+| To Do · In Progress · In Review · Done · Won't Do (or Rejected, Abandonné, Annulé, Cancelled) | `backlog` · `building` · `pr` · `done` · `rejected` |
+| Done with the label `cohorte-rejected` (a project with no Won't Do) | `rejected` |
 
 A pulled issue updates the local ticket with the same `key`, or creates one whose id comes from its title. While the
 flow works on a ticket (framing → pr), or while it waits for a person (discussion, validate — a To Do in Jira never

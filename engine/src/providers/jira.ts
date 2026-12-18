@@ -93,7 +93,7 @@ export const markerOf = (id: string): string => `cohorte-${id}`;
 
 export function pushTask(cfg: JiraConfig, t: Ticket, keys: { parent: string | null; blockedBy: string[] }): string {
   const label = markerOf(t.id);
-  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
+  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, notes: t.notes || '', priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
   return [
     `${JIRA_AGENT}: push`,
     `Jira site: ${cfg.site || '(the one the Atlassian MCP server is connected to)'} · project: ${cfg.project}`,
@@ -157,12 +157,13 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
   const touched: Ticket[] = [];
   // epics first, so their tickets' parents resolve
   for (const r of [...remote].sort((a, b) => Number(b.type === 'epic') - Number(a.type === 'epic'))) {
-    const fields = { title: r.title, type: r.type, need: r.need, value: r.value, criteria: r.criteria, outOfScope: r.outOfScope, priority: r.priority };
+    // a "Notes" section the issue has replaces the local notes; none keeps them (COH-66)
+    const fields = { title: r.title, type: r.type, need: r.need, value: r.value, criteria: r.criteria, outOfScope: r.outOfScope, priority: r.priority, ...(r.notes ? { notes: r.notes } : {}) };
     const cur = byKey.get(r.key);
     const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
     const status = cur && KEPT.includes(cur.status) && !['done', 'rejected'].includes(r.status) ? cur.status : r.status;
-    const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key });
+    const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key, ...(r.notes ? { notes: r.notes } : {}) });
     if (!t) continue;
     byKey.set(r.key, t); touched.push(t);
   }

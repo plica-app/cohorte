@@ -479,20 +479,27 @@ export class Flow {
   }
   private ticketOf(p: Project, id: string): Ticket | null { return this.tracker(p).get(id); }
   /**
-   * COH-63: an epic whose tickets are all done is done too (a rejected one does not count; an epic with no ticket stays
-   * open). Every epic of the project is looked at, so one left open before this release closes at the next merge.
+   * COH-63, COH-66: an epic's status follows its tickets. Done when every ticket of it is done (a rejected one does not
+   * count; an epic with no ticket stays open); back to the backlog when it is done and gets a ticket that is not (a new
+   * one filed under it, one moved back). Every epic of the project is looked at, so one left behind catches up at the
+   * next change. Returns the epics whose status moved — the caller sends them to a remote tracker.
    */
-  closeEpics(p: Project): string[] {
+  syncEpics(p: Project): { closed: string[]; reopened: string[] } {
     const all = this.tracker(p).list();
-    const closed: string[] = [];
+    const out = { closed: [] as string[], reopened: [] as string[] };
     for (const e of all) {
-      if (e.type !== 'epic' || ['done', 'rejected'].includes(e.status)) continue;
+      if (e.type !== 'epic' || e.status === 'rejected') continue;
       const kids = all.filter((t) => t.parent === e.id && t.type !== 'epic' && t.status !== 'rejected');
-      if (!kids.length || kids.some((t) => t.status !== 'done')) continue;
-      this.setTicket(p, e.id, { status: 'done' });
-      closed.push(e.id);
+      if (!kids.length) continue;
+      const finished = kids.every((t) => t.status === 'done');
+      if (finished && e.status !== 'done') { this.setTicket(p, e.id, { status: 'done' }); out.closed.push(e.id); }
+      else if (!finished && e.status === 'done') { this.setTicket(p, e.id, { status: 'backlog' }); out.reopened.push(e.id); }
     }
-    return closed;
+    return out;
+  }
+  /** `syncEpics`, never in the way of what called it (a tracker it cannot write is said elsewhere). */
+  private epicsFollow(p: Project): void {
+    try { this.syncEpics(p); } catch (e) { process.stderr.write(`cohorte: the epics were not updated: ${String((e as Error).message || e)}\n`); }
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -518,6 +525,7 @@ export class Flow {
       '', 'Existing tickets (never duplicate one — say it exists, or propose a follow-up with "parent"):',
       ...(tickets.length ? tickets.map((t) => `- ${t.id} · ${t.status} · ${t.type} · ${t.title}`) : ['(none)']),
       ...(parentTicket ? ['', 'This conversation follows up a delivered ticket — the person is giving feedback on it:', ticketBrief(parentTicket)] : []),
+      '', Flow.PO_ASKS,
     ]);
     const run = this.runs.start({ ...mcp(p.root), projectId: p.id, cwd: p.root, command: '/cohorte-ticket', prompt, model: s.models.po, disallowedTools: READ_ONLY, echo: text,
       meta: { role: 'po', title: text.slice(0, 80), ticketId: parent || undefined } });
@@ -555,12 +563,26 @@ export class Flow {
     this.saveTalk({ runId: run.id, projectId: run.projectId, need: String(text).trim(), at: now(), questions: [], dropped: false });
     return run;
   }
+  /** COH-66: run by the flow, the PO's questions must be questions the screen can show. */
+  static readonly PO_ASKS = 'You run in the background, from the developer\'s screen: every question and every decision you leave to the person goes through AskUserQuestion (one call, up to four questions, your recommendation first) — never as numbered questions in your text, which the screen never shows as questions.';
+  /**
+   * COH-66: what the PO's next turn must know — the tickets this conversation filed, by `ref`, so a correction updates
+   * the same ticket instead of filing a second one (TEP-19 → TEP-21), and how to ask.
+   */
+  private poReplyContext(p: Project, run: Run): string {
+    const tr = this.tracker(p);
+    const filed = Object.entries(run.tickets || {}).map(([ref, id]) => { const t = tr.get(id); return t ? `- ${ref} → ${t.id}${t.key ? ` (${t.key})` : ''} · ${t.title} · ${t.status}` : null; }).filter(Boolean) as string[];
+    return contextBlock([
+      ...(filed.length ? ['Tickets this conversation already filed — to correct one, post its block again with exactly the same "ref" (even if its title changes); a new "ref" files a second ticket:', ...filed.slice(0, 20), ''] : []),
+      Flow.PO_ASKS,
+    ]);
+  }
   /** The developer's reply (an answer to its questions, or a change to the tickets it wrote): the PO's next turn. */
   replyPO(projectId: string, runId: string, text: unknown): Run {
     const p = this.project(projectId);
     const run = this.runs.get(runId);
     if (!run || run.meta.role !== 'po' || run.projectId !== p.id) throw new FlowError('no such conversation with the product owner', 404);
-    const err = this.runs.reply(run, text);
+    const err = this.runs.reply(run, text, this.poReplyContext(p, run));
     if (err) throw new FlowError(err, 409);
     const t = this.talk(p.id, runId);
     this.saveTalk({ runId, projectId: p.id, need: t?.need || run.meta.title || '', at: t?.at || now(), questions: [], dropped: false });
@@ -604,6 +626,7 @@ export class Flow {
       r.tickets[prop.ref] = t.id;
       if (!existing) await tr.move(t);
     }
+    if (props.length) this.epicsFollow(p); // a ticket filed under an epic that was done reopens it
     this.runs.store?.schedule(r, true);
   }
 
@@ -620,10 +643,14 @@ export class Flow {
     const t = tr.get(id);
     if (!t) throw new FlowError('unknown ticket', 404);
     if (action !== 'validate' && action !== 'reject') throw new FlowError('action must be validate or reject');
-    if (!['discussion', 'validate'].includes(t.status)) throw new FlowError(`this ticket is already ${t.status}`, 409);
+    // COH-66: a ticket of the backlog nobody works on may still be rejected (a duplicate found after its validation)
+    const f = this.features.get(p.id, id);
+    const backlogReject = action === 'reject' && t.status === 'backlog' && (!f || ['abandoned', 'failed'].includes(f.phase));
+    if (!['discussion', 'validate'].includes(t.status) && !backlogReject) throw new FlowError(`this ticket is already ${t.status}`, 409);
     this.noteHuman(p, { id }, action === 'validate' ? 'cp0-validate' : 'cp0-reject');
     const next = tr.update(id, { status: action === 'validate' ? 'backlog' : 'rejected' }) as Ticket;
     void tr.move(next);
+    this.epicsFollow(p); // a rejected ticket may have been the last open one of its epic
     this.changed(p.id);
     return next;
   }
@@ -661,6 +688,7 @@ export class Flow {
       priority: pick(body.priority, ['high', 'medium', 'low'] as const, 'medium'), size: pick(body.size, ['S', 'M', 'L', '?'] as const, '?'), parent, dependsOn } as TicketProposal,
     { status, requester: str(body.requester, 80) || this.settings.get(p.id).requester, parent });
     void tr.move(t);
+    if (parent) this.epicsFollow(p);
     this.changed(p.id);
     return t;
   }
@@ -1777,7 +1805,7 @@ export class Flow {
    *  worktree teardown proposal, report buffer cleared. */
   private close(p: Project, f: Feature): void {
     if (this.ticketOf(p, f.id)) this.setTicket(p, f.id, { status: 'done' });
-    try { this.closeEpics(p); } catch (e) { f.warning = `the epics were not closed: ${String((e as Error).message || e)}`; }
+    try { this.syncEpics(p); } catch (e) { f.warning = `the epics were not updated: ${String((e as Error).message || e)}`; }
     this.features.phase(f, 'done');
     if (f.worktree && fs.existsSync(f.worktree)) {
       try {

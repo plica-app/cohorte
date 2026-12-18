@@ -42,7 +42,9 @@ the project's issues not in a Done category. For each, one object in the canonic
 | `value` | the description's "Value" section, else `""` |
 | `criteria` | the items of an "Acceptance criteria" section (one string each), else `[]` |
 | `outOfScope` | the items of an "Out of scope" section, else `[]` |
-| `status` | To Do / Open / Backlog → `backlog`; In Progress → `building`; In Review → `pr`; Done / Closed / Resolved → `done`; Won't Do / Rejected → `rejected`; anything else → `backlog` |
+| `notes` | the text of a "Notes" section (plain text), else `""` |
+| `status` | To Do / Open / Backlog → `backlog`; In Progress → `building`; In Review → `pr`; Done / Closed / Resolved / Terminé → `done`; a rejected status — Won't Do, Rejected, Abandonné, Annulé, Cancelled (or the same in another language) → `rejected`, by its NAME even when Jira files it in the Done category; anything else → `backlog`. An issue labelled `cohorte-rejected` → `rejected`, whatever its status |
+| `labels` | the issue's labels (strings) |
 | `priority` | Highest/High → `high`, Low/Lowest → `low`, else `medium` |
 | `parent` | the parent epic's key, else `null` |
 | `dependsOn` | the keys of its "is blocked by" links |
@@ -51,7 +53,7 @@ the project's issues not in a Done category. For each, one object in the canonic
 Reply with ONE block holding the JSON array (nothing outside it matters):
 
 ```cohorte-tickets
-[{ "key": "COH-3", "title": "…", "type": "epic", "need": "…", "value": "", "criteria": [], "outOfScope": [],
+[{ "key": "COH-3", "title": "…", "type": "epic", "need": "…", "value": "", "criteria": [], "outOfScope": [], "notes": "", "labels": [],
    "status": "backlog", "priority": "medium", "parent": null, "dependsOn": [], "comments": 0 }]
 ```
 
@@ -71,11 +73,16 @@ A create must never make a second issue — an earlier attempt may have created 
   project has).
 - description, in this order, a section only when it has content, with these headings in English whatever the
   ticket's language (a pull matches them): **Need** (`need`), **Value** (`value`),
-  **Acceptance criteria** (`criteria`, a numbered list), **Out of scope** (`outOfScope`, a list).
+  **Acceptance criteria** (`criteria`, a numbered list), **Out of scope** (`outOfScope`, a list), **Notes** (`notes`,
+  its text as written).
 - parent = `parent` (an epic key) when set; for each key in `blockedBy`, an issue link "is blocked by" that key (keep
   the existing ones, add the missing ones).
 - status: transition toward `status` (backlog → To Do, building → In Progress, pr → In Review, done → Done,
-  rejected → Won't Do) when such a transition exists; if none does, leave it — never fail for a status.
+  rejected → its rejected status: Won't Do, Rejected, Abandonné, Annulé, Cancelled, or the same in the project's
+  language — never plain Done when such a status exists) when such a transition exists; if none does, leave it — never fail for a status. Except `rejected` in a
+  project with no rejected status at all: transition it to Done and add the label
+  `cohorte-rejected` (keep its other labels), so a pull still reads it as rejected. A status other than `rejected`
+  removes that label.
 
 Reply with ONE block holding the issue's key:
 

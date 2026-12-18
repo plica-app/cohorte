@@ -242,7 +242,8 @@ export class Runs {
 
   // Answers the command's free-text question (or steers it) in the SAME session. Only a Cohorte run
   // that has ended its turn: there is no free-standing conversation here.
-  reply(run: Run, text: unknown): string | null {
+  /** `context`: appended to what the agent receives, never shown as the person's words (COH-66). */
+  reply(run: Run, text: unknown, context = ''): string | null {
     if (!/^\/cohorte-/.test(run.command)) return 'not a cohorte run';
     if (run.status === 'running') return 'the command is still running — answer its gates first, or wait for it to finish';
     if (!run.sessionId) return 'this run has no session to continue';
@@ -250,7 +251,7 @@ export class Runs {
     run.status = 'running'; run.endedAt = null; run.result = null; run.stopping = false;
     this.#push(run, { kind: 'reply', text: text.trim() });
     this.#spawn(run, run.sessionId);
-    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: text.trim() }] } });
+    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: context ? `${text.trim()}\n\n${context}` : text.trim() }] } });
     return null;
   }
 

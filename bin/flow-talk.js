@@ -35,7 +35,7 @@ async function converse({ eng, p, run, out, whatOf }) {
 }
 
 /** The tickets the conversation filed, sent to the team's tracker (created there, or updated after a change). */
-async function mirror({ eng, p, run, out, trackerMirror }) {
+async function mirror({ eng, p, run, out, trackerMirror, history }) {
   const { flow } = eng;
   const pv = flow.provider(p.id);
   const tr = flow.tracker(flow.project(p.id));
@@ -52,6 +52,8 @@ async function mirror({ eng, p, run, out, trackerMirror }) {
     }
     filed.push(t);
   }
+  // COH-66: an epic these tickets reopened (it was done) or closed goes to the tracker too
+  if (pv.capabilities.remote) for (const e of await trackerMirror.syncEpicsOf(eng, p, filed.map((t) => t.id), history)) if (e.pushed) out.line(`  ${e.id} → ${e.pushed}`);
   return filed;
 }
 
@@ -102,7 +104,7 @@ async function talkVerb({ pos, o, eng, p, out, driven, drives, history, UsageErr
   await converse({ eng, p, run, out, whatOf });
   const talk = flow.talk(p.id, run.id);
   const asks = (talk && talk.questions) || [];
-  const tickets = await mirror({ eng, p, run, out, trackerMirror });
+  const tickets = await mirror({ eng, p, run, out, trackerMirror, history });
   const lines = [];
   if (asks.length) lines.push(`→ the product owner asks you: ${asks.flatMap((k) => k.questions.map((q) => q.question)).join(' · ')}`, `  answer: cohorte ticket ask --to ${run.id} --note "…"`);
   else if (tickets.length) lines.push(...tickets.map((t) => `→ ${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (to validate)`), `  next: validate it (cohorte ticket move <id> backlog), or ask for a change: cohorte ticket ask --to ${run.id} --note "…"`);

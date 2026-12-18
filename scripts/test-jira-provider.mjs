@@ -49,6 +49,7 @@ try {
     check("ids come from the titles, keys are kept", by("COH-3")?.id === "billing" && by("COH-4")?.id === "send-invoices-by-email" && by("COH-5")?.id === "invoice-pdf", JSON.stringify(ts.map((t) => [t.id, t.key])));
     check("the parent epic key becomes the epic's local id", by("COH-4")?.parent === "billing" && by("COH-5")?.parent === "billing" && by("COH-3")?.parent === null);
     check("'is blocked by' COH-5 → dependsOn invoice-pdf; an unknown key (COH-99) is dropped", JSON.stringify(by("COH-4")?.dependsOn) === '["invoice-pdf"]' && JSON.stringify(by("COH-5")?.dependsOn) === "[]");
+    check("COH-66: a pulled \"Notes\" section lands in notes", by("COH-5")?.notes === "Ask the accountant for the PDF layout.", JSON.stringify(by("COH-5")));
     check("criteria and status mapped", by("COH-4")?.criteria[0] === "an invoice is emailed" && by("COH-5")?.status === "building" && by("COH-3")?.type === "epic");
     const t = tasks()[0] || {};
     check("the session asked for the epic, with the project, the MCP server allowed and the user's MCP config loaded", /pull/.test(t.task) && /COH-3/.test(t.task) && /project: COH/.test(t.task) && /mcp__atlassian/.test(t.allowed || "") && t.strict === false, JSON.stringify(t));
@@ -105,6 +106,8 @@ try {
     check("…looking first for the issue labelled cohorte-<id>, and creating it with that label", /labels = "cohorte-export-appointments-as-csv"/.test(last.task) && /"label": "cohorte-export-appointments-as-csv"/.test(last.task), last.task);
     const p = cli(["ticket", "push", "send-invoices-by-email", "--json"]);
     const pt = tasks().at(-1) || {};
+    const withNotes = cli(["ticket", "push", "invoice-pdf", "--json"]);
+    check("COH-66: a push carries the ticket's notes", withNotes.code === 0 && /"notes": "Ask the accountant for the PDF layout."/.test(tasks().at(-1)?.task || ""), tasks().at(-1)?.task);
     check("ticket push of a keyed ticket UPDATES it, with its parent and blockers as keys", p.code === 0 && p.json?.ticket.key === "COH-4" && /UPDATE the issue COH-4/.test(pt.task) && /"parent": "COH-3"/.test(pt.task) && /"COH-5"/.test(pt.task), pt.task);
   }
 
@@ -148,6 +151,13 @@ try {
     check("the autopilot goes on (framing → building → a checkpoint): no other session", [2, 3].includes(a.code) && sent().length === 1, `${a.code} ${sent().length} ${a.err.slice(-300)}`);
   }
 
+  console.log("rejected in a project with no Won't Do status (COH-66)");
+  {
+    const r = cli(["ticket", "pull", "--epic", "COH-3", "--json"], { JIRA_REJECTED: "1" });
+    const dup = (r.json?.tickets || []).find((t) => t.key === "COH-6");
+    check("an issue Done but labelled cohorte-rejected is pulled as rejected", dup?.status === "rejected", JSON.stringify(dup));
+  }
+
   console.log("an epic closed with its last ticket is pushed (COH-63)");
   {
     const { follow } = createRequire(import.meta.url)("../bin/tracker-mirror.js");
@@ -162,6 +172,13 @@ try {
     };
     check("its last ticket done and the epic closed: both are pushed", JSON.stringify(await run("done")) === '["t done","e done"]', JSON.stringify(await run("done")));
     check("an epic still open is never pushed (each push is a session)", JSON.stringify(await run("backlog")) === '["t done"]');
+    const { epicDue } = createRequire(import.meta.url)("../bin/tracker-mirror.js");
+    const dir = mkdtempSync(join(home, "mirror-")); const eng2 = { dataDir: dir };
+    const recorded = (status) => { mkdirSync(join(dir, "tracker-mirror", "p"), { recursive: true }); writeFileSync(join(dir, "tracker-mirror", "p", "e.json"), JSON.stringify({ status })); };
+    check("COH-66: an epic never moved by the flow and open: not pushed", !epicDue(eng2, { id: "p" }, { id: "e", type: "epic", status: "backlog" }));
+    recorded("done");
+    check("COH-66: an epic the tracker shows done, reopened here: pushed", epicDue(eng2, { id: "p" }, { id: "e", type: "epic", status: "backlog" }));
+    check("…and not again once the tracker shows it open", (recorded("backlog"), !epicDue(eng2, { id: "p" }, { id: "e", type: "epic", status: "backlog" })));
   }
 
   console.log("not connected");

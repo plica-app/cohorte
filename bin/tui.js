@@ -10,6 +10,7 @@ const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 const flowCli = require('./flow.js');
 const registry = require('../lib/registry.js');
+const trackerMirror = require('./tracker-mirror.js');
 const { runsOf, pausedRun } = require('./flow-run.js');
 
 const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
@@ -288,6 +289,9 @@ function createHost({ globalDir, version, scope }) {
           await tracker.settleMoves();
           if (flow.provider(p.id).capabilities.remote) {
             void verb(['ticket', 'push', id], p.root).then((r) => { if (r.code !== 0) errors.push(`${id} is ${t.status} here, but your tracker was not updated: ${r.text.split('\n').pop()}`); });
+            // COH-66: its epic, when this closed or reopened it
+            const epic = t.parent ? flow.tracker(p).get(t.parent) : null;
+            if (epic && trackerMirror.epicDue(write(p), p, epic)) void verb(['ticket', 'push', epic.id], p.root).then((r) => { if (r.code !== 0) errors.push(`${epic.id} is ${epic.status} here, but your tracker was not updated: ${r.text.split('\n').pop()}`); });
             return { ok: true, message: `${id} is now ${t.status} — your tracker follows in the background` };
           }
           return { ok: true, message: `${id} is now ${t.status}` };
