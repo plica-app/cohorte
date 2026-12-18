@@ -142,6 +142,60 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
   });
 });
 
+describe('COH-62 — a PR behind the default branch is never merged as it is', () => {
+  const pr = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, file: string, body: string) => {
+    const wt = r.worktree(id);
+    write(path.join(wt, file), body); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', id); git(wt, 'push', '-q', 'origin', `feature/${id}`);
+    const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`;
+    f.pr = { number: 13, url: '', state: 'OPEN', checks: 'success' };
+    flow.features.phase(f, 'pr');
+    return wt;
+  };
+
+  it('a sibling merged while it shipped: it is marked, and takes the default branch before its merge', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('s'); const before = git(wt, 'rev-parse', 'HEAD');
+      const a = flow.features.create(project.id, 'a', 'A');
+      const sh = flow.features.create(project.id, 's', 'S'); sh.worktree = wt; sh.branch = 'feature/s';
+      flow.features.phase(sh, 'shipping');
+      r.landOnMain({ 'a.txt': 'a\n' });
+      flow.syncSiblings(project, a);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
+      expect(flow.features.get(project.id, 's')!.baseStale).toMatchObject({ after: 'a' });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('clean: the default branch is merged in and pushed, and the PR waits for its checks instead of merging', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = pr(r, flow, project.id, 'm', 'm.txt', 'm\n');
+      r.landOnMain({ 'z.txt': 'z\n' });
+      expect(flow.merge(project.id, 'm')).toBeNull();
+      const g = flow.features.get(project.id, 'm')!;
+      expect(g.phase).toBe('pr');
+      expect(g.pr?.checks).toBe('pending');
+      expect(g.warning).toMatch(/merged into the PR first/);
+      expect(git(r.origin, 'rev-parse', 'feature/m')).toBe(git(wt, 'rev-parse', 'HEAD'));
+      expect(started).toHaveLength(0);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a conflict: no merge is tried, a fix stage resolves it', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      pr(r, flow, project.id, 'k', 'app.txt', 'one\nTWO from k\nthree\n');
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' });
+      expect(flow.merge(project.id, 'k')).toBeNull();
+      expect(started.map((x) => x.stage)).toEqual(['fix']);
+      expect(flow.features.get(project.id, 'k')!.phase).toBe('autopilot');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-48 — duplicate migration numbers are renumbered after the merge', () => {
   it('the feature\'s own 0002/0003 move past main\'s 0002/0003, references fixed, main\'s untouched', () => {
     const r = repos();
