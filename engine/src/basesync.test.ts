@@ -227,11 +227,51 @@ describe('COH-63 — an epic closes with its last ticket', () => {
       tr.create({ title: 'Two', parent: pilot.id }, { status: 'rejected' });
       tr.create({ title: 'Three', parent: sale.id }, { status: 'done' });
       tr.create({ title: 'Four', parent: sale.id }, { status: 'pr' });
-      expect(flow.closeEpics(project)).toEqual([pilot.id]);
+      expect(flow.syncEpics(project)).toEqual({ closed: [pilot.id], reopened: [] });
       expect(tr.get(pilot.id)!.status).toBe('done');
       expect(tr.get(sale.id)!.status).toBe('backlog');
       expect(tr.get(empty.id)!.status).toBe('backlog');
-      expect(flow.closeEpics(project)).toEqual([]);
+      expect(flow.syncEpics(project)).toEqual({ closed: [], reopened: [] });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('COH-66: a done epic reopens when a ticket is filed under it, and closes again when its last one is rejected', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const tr = flow.tracker(project);
+      const demo = tr.create({ title: 'Demo', type: 'epic' }, { status: 'done' });
+      tr.create({ title: 'Old', parent: demo.id }, { status: 'done' });
+      const t = flow.createTicket(project.id, { title: 'Put the demo online', need: 'The demo must be reachable by prospects on a clean address.', criteria: ['it is online'], parent: demo.id, status: 'validate' });
+      expect(tr.get(demo.id)!.status).toBe('backlog');
+      flow.decideTicket(project.id, t.id, 'reject');
+      expect(tr.get(demo.id)!.status).toBe('done');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('COH-66: a backlog ticket nobody works on may be rejected; one in progress may not', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const tr = flow.tracker(project);
+      const dup = tr.create({ title: 'Duplicate' }, { status: 'backlog' });
+      expect(flow.decideTicket(project.id, dup.id, 'reject').status).toBe('rejected');
+      const busy = tr.create({ title: 'In progress' }, { status: 'backlog' });
+      flow.features.create(project.id, busy.id, 'In progress');
+      expect(() => flow.decideTicket(project.id, busy.id, 'reject')).toThrow(/already backlog/);
+      expect(() => flow.decideTicket(project.id, dup.id, 'validate')).toThrow(/already rejected/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('COH-66: the PO\'s next turn is told the refs it filed, and to ask through AskUserQuestion', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const t = flow.tracker(project).create({ title: 'Demo venue, reset before each show' }, { status: 'validate', key: 'TEP-19' });
+      const ctx = (flow as unknown as { poReplyContext: (p: unknown, run: unknown) => string }).poReplyContext(project, { tickets: { 'demo-venue': t.id } });
+      expect(ctx).toMatch(/- demo-venue → .* \(TEP-19\) · Demo venue, reset before each show · validate/);
+      expect(ctx).toMatch(/exactly the same "ref"/);
+      expect(ctx).toMatch(/AskUserQuestion/);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });

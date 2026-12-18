@@ -96,6 +96,16 @@ describe('the screen', () => {
     expect(t.frame()).toContain('Need of n');
   });
 
+  it('rejects a backlog ticket after y; Enter never answers', async () => {
+    const t = screen([row('dup', 'A duplicate', 'backlog', null)]);
+    await t.tick(); await t.press('r');
+    expect(t.frame()).toContain('Reject "A duplicate"? It leaves the backlog.');
+    await t.press('\r'); expect(t.acts).toHaveLength(0);
+    await t.press('n'); expect(t.acts).toHaveLength(0);
+    await t.press('r', 'y');
+    expect(t.acts).toEqual([{ id: 'dup', req: { name: 'reject', text: undefined } }]);
+  });
+
   it('hands over to the plain terminal what only it can settle', async () => {
     const t = screen([row('n', 'New one', 'backlog', null)], () => ({ ok: false, message: '', terminal: ['take', 'n'] }));
     await t.tick(); await t.press('t', 'y');

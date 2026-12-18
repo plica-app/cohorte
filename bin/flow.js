@@ -633,6 +633,7 @@ async function run(argv, globalDir) {
         try { ({ key } = await pv.push(t)); } catch (e) { throw new Error(`${t.id} is filed locally but not in ${pv.kind}: ${String((e && e.message) || e)} — retry with \`cohorte ticket push ${t.id}\` (never create it again: that would make a second ticket)`); }
         if (key) t = tr.update(t.id, { key });
         trackerMirror.pushed(eng, p, t);
+        await trackerMirror.syncEpicsOf(eng, p, [t.id], history); // COH-66: an epic it reopened
       }
       out.result('ticket', { ticket: t }, `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (${t.status})\n  next: ${t.status === 'validate' ? `the requester validates it (cohorte ticket move ${t.id} backlog)` : `cohorte take ${t.id}`}`);
       return finish(EXIT.ok);
@@ -651,9 +652,10 @@ async function run(argv, globalDir) {
         if (f && flow.drivenElsewhere(f)) throw new Error(`${t.id} is being driven by another process — not moved`);
         next = tr.update(t.id, { status: to });
         await tr.move(next);
+        flow.syncEpics(flow.project(p.id)); // COH-66: its epic follows (closed by its last ticket, reopened by one moved back)
       }
       const pv = flow.provider(p.id);
-      if (pv.capabilities.remote) { await pv.push(next); trackerMirror.pushed(eng, p, next); }
+      if (pv.capabilities.remote) { await pv.push(next); trackerMirror.pushed(eng, p, next); await trackerMirror.syncEpicsOf(eng, p, [next.id], history); }
       out.result('ticket', { ticket: next }, `${next.id}: ${t.status} → ${next.status}`);
       return finish(EXIT.ok);
     }
@@ -661,6 +663,12 @@ async function run(argv, globalDir) {
       // the team's tracker into the local store: an epic and its tickets (--epic KEY), or every open ticket
       const pv = flow.provider(p.id);
       const { pulled } = await pv.pull({ epic: typeof o.epic === 'string' ? o.epic : undefined });
+      if (pv.capabilities.remote) {
+        // COH-66: what was pulled is what the tracker shows; an epic it shows done with a ticket still open is reopened
+        for (const t of pulled) trackerMirror.pushed(eng, p, t);
+        flow.syncEpics(flow.project(p.id));
+        await trackerMirror.syncEpicsOf(eng, p, pulled.map((t) => t.id), history);
+      }
       out.result('ticket-list', { project: p.root, tracker: tr.info, provider: pv.kind, tickets: pulled.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable: [] },
         pulled.length ? pulled.map((t) => `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} · ${t.status} · ${t.type} · ${t.title}`).join('\n') : `nothing to pull (${pv.kind})`);
       return finish(EXIT.ok);
