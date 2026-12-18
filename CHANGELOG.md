@@ -12,6 +12,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **An epic closes with its last ticket (COH-63).** When the last open ticket of an epic is merged, the epic is done
   too (a rejected ticket does not count; an epic with no ticket stays open), and Jira shows it. An epic left open
   before this release closes at the project's next merge.
+- A notification is no longer lost when what waits changes its words within a second (a question asked live, then
+  kept for you).
 
 ## 1.6.5 — 2026-12-18
 
