@@ -151,6 +151,12 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   return true;
 }
 
+/** COH-64: the feature's branch pushed to its open PR as it is now (never forced). */
+export function pushBranch(wt: string, branch: string): { ok: boolean; detail: string } {
+  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], 60000);
+  return { ok: p.code === 0, detail: p.code === 0 ? (p.err || p.out).trim().split('\n').slice(-1)[0] || 'pushed' : (p.err || '').trim().split('\n').slice(-2).join(' ') };
+}
+
 function pushTo(wt: string, o: SyncOpts, res: SyncResult): void {
   if (!o.push) return;
   const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${o.push}`], 60000);
