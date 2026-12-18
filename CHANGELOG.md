@@ -7,6 +7,21 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.9 — 2026-12-18
+
+- **An epic reopens when it gets a new ticket (COH-66).** A ticket filed under an epic that was done (by the product
+  owner, `ticket create`, a pull) puts it back in the backlog, and your tracker shows it; it closes again with its
+  last ticket.
+- **The product owner corrects the ticket it wrote, instead of filing a second one.** Its next turn knows the tickets
+  the conversation filed; and its questions always come to the screen as questions, never buried in its text.
+- **`r` rejects a backlog ticket from the screen** (nobody works on it: a duplicate, a ticket no longer wanted), after
+  a confirmation; your tracker and its epic follow.
+- **A ticket's notes reach Jira**: `ticket push` sends them (a "Notes" section), and a pull brings them back.
+- A rejected ticket goes to the project's rejected status in Jira — "Won't Do", "Rejected", "Abandonné", "Annulé",
+  "Cancelled" — and a pull reads those as rejected. A project with none moves it to Done with the label
+  `cohorte-rejected`, read back as rejected (it was left "To Do").
+- `--json` into a pipe is never cut short (it stopped at 64 KB on a large `ticket list`).
+
 ## 1.6.8 — 2026-12-18
 
 - **A new ticket from the screen (COH-65).** `n`, then your need in your words: the product owner writes the ticket

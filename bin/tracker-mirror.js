@@ -72,13 +72,35 @@ async function sync(eng, p, id, history) {
   } catch (e) { return { remote: true, error: String((e && e.message) || e) }; } finally { if (unlock) unlock(); }
 }
 
+/**
+ * COH-66: an epic is pushed when the flow moved it — closed with its last ticket, or reopened by a new one. Its status
+ * differs from what was last pushed (or pulled); never on record, only once it is done: an epic the flow never moved
+ * keeps the status the team gave it (each push is a session).
+ */
+function epicDue(eng, p, e) {
+  if (!e || e.type !== 'epic') return false;
+  const r = read(fileOf(eng, p, e.id));
+  return r ? r.status !== shown(e.status) : e.status === 'done';
+}
+
+/** The epics of these tickets that the flow moved, pushed. Never throws. */
+async function syncEpicsOf(eng, p, ids, history) {
+  const out = [];
+  try {
+    const tr = eng.flow.tracker(eng.flow.project(p.id));
+    const parents = [...new Set(ids.map((id) => { const t = tr.get(id); return t && t.parent; }).filter(Boolean))];
+    for (const e of parents) if (epicDue(eng, p, tr.get(e))) out.push({ id: e, ...(await sync(eng, p, e, history)) });
+  } catch { /* a mirror */ }
+  return out;
+}
+
 /** Follows a ticket while a drive runs; `stop()` pushes what is left and resolves once the tracker is up to date. */
 function follow(eng, p, id, history, say) {
   if (!remoteOf(eng.flow, p).provider) return { stop: async () => {} };
   let busy = null;
   const one = (x) => sync(eng, p, x, history).then((r) => { if (r.pushed) say(`tracker: ${x} → ${r.pushed}`); else if (r.error && r.error !== step.said) { step.said = r.error; say(`tracker: ${x} not updated — ${r.error}`); } });
-  // COH-63: its epic, once the flow closed it with its last ticket (never an open epic: a push is a session)
-  const epic = () => { try { const tr = eng.flow.tracker(eng.flow.project(p.id)); const t = tr.get(id); const e = t && t.parent ? tr.get(t.parent) : null; return e && e.type === 'epic' && e.status === 'done' ? e.id : null; } catch { return null; } };
+  // COH-63, COH-66: its epic, once the flow closed or reopened it (see epicDue)
+  const epic = () => { try { const tr = eng.flow.tracker(eng.flow.project(p.id)); const t = tr.get(id); return t && t.parent && epicDue(eng, p, tr.get(t.parent)) ? t.parent : null; } catch { return null; } };
   const step = () => {
     if (!busy) busy = one(id).then(() => { const e = epic(); return e ? one(e) : undefined; }).finally(() => { busy = null; });
     return busy;
@@ -88,4 +110,4 @@ function follow(eng, p, id, history, say) {
   return { stop: async () => { clearInterval(timer); if (busy) await busy; await step(); } };
 }
 
-module.exports = { sync, follow, pushed, shown };
+module.exports = { sync, follow, pushed, shown, epicDue, syncEpicsOf };

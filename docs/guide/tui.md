@@ -29,7 +29,8 @@ The conversation is a row of the list: *Ticket · the PO is writing* while it th
 **Waiting on you** when it asks something. Answer as you answer the lead (a number, a click, or your own words), `c`
 replies freely, `x` drops it. Once it has what it needs, it writes the ticket: it waits for your validation (CP0, `v`
 or `r`) like a ticket from your tracker, and is sent to your tracker (Jira) at once. `c` on it asks the product owner
-for a change, in the same conversation.
+for a change, in the same conversation: it updates that ticket, never files a second one. Its questions always come
+as questions you answer here, never buried in its text. A ticket filed under an epic that was done reopens it.
 
 ## One project at a time
 
@@ -62,7 +63,7 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | It stands at | Keys |
 | --- | --- |
 | to validate (CP0) | `v` validate · `r` reject |
-| backlog | `t` take |
+| backlog | `t` take · `r` reject (nobody works on it: a duplicate, a ticket no longer wanted) |
 | an epic | `r` run it ([`cohorte run`](/reference/commands), in the background) · `p` pause or `o` resume · `s` stop |
 | the lead waits | `c` reply |
 | CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon |

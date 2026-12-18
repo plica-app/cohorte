@@ -104,6 +104,8 @@ export type RemoteStatus = (typeof STATUS_NAMES)[number];
 export interface RemoteTicket {
   key: string; title: string; type: TicketType; status: RemoteStatus; need: string; value: string; criteria: string[];
   outOfScope: string[]; priority: Priority; parent: string | null; dependsOn: string[];
+  /** The description's "Notes" section (COH-66); empty when it has none. */
+  notes: string;
   /** How many comments the issue has: they are not pulled, only counted. */
   comments: number;
 }
@@ -126,9 +128,11 @@ export function toRemoteTicket(v: unknown): RemoteTicket | null {
   const deps = (Array.isArray(o.dependsOn ?? o.depends_on) ? (o.dependsOn ?? o.depends_on) as unknown[] : []).map(keyOf).filter((k): k is string => !!k && k !== key);
   const parent = keyOf(o.parent);
   return {
-    key, title, type: oneOf(o.type, TYPES, 'feature'), status: oneOf(o.status, STATUS_NAMES, 'backlog'),
+    // COH-66: a project with no Won't Do status keeps a rejected ticket Done, labelled cohorte-rejected
+    key, title, type: oneOf(o.type, TYPES, 'feature'), status: list(o.labels).includes('cohorte-rejected') ? 'rejected' : oneOf(o.status, STATUS_NAMES, 'backlog'),
     need: str(o.need), value: str(o.value), criteria: list(o.criteria), outOfScope: list(o.outOfScope ?? o.out_of_scope),
     priority: oneOf(o.priority, PRIORITIES, 'medium'), parent: parent && parent !== key ? parent : null, dependsOn: [...new Set(deps)].slice(0, 40),
+    notes: str(o.notes),
     comments: Number.isInteger(o.comments) && (o.comments as number) > 0 ? (o.comments as number) : 0,
   };
 }

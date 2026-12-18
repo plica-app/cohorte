@@ -150,6 +150,16 @@ try {
   check("a writing verb runs", w.code === 0, w.err);
   check("…and the fingerprint moved", fingerprint(globalDir, app, other) !== before);
   check("…and a writing verb's engine still recovers the stranded feature (CP2), as before", JSON.parse(readFileSync(featFile, "utf8")).phase === "cp2");
+
+  console.log("a large --json into a pipe arrives whole (COH-66)");
+  {
+    const one = readdirSync(join(globalDir, "cohorte-ui", "tickets")).map((d) => join(globalDir, "cohorte-ui", "tickets", d)).find((d) => existsSync(join(d, `${w.json.ticket.id}.md`)));
+    const body = readFileSync(join(one, `${w.json.ticket.id}.md`), "utf8");
+    const long = "x".repeat(4000);
+    for (let i = 0; i < 400; i++) writeFileSync(join(one, `bulk-${i}.md`), body.replace(/^id: .*$/m, `id: bulk-${i}`).replace(/^title: .*$/m, `title: "Bulk ${i} ${"y".repeat(300)}"`).replace(/^## Need\n\n/m, `## Need\n\n${long}\n`));
+    const big = run(["ticket", "list", "--json"], app);
+    check("ticket list --json of over 200 KB, read through a pipe, parses", big.out.length > 200000 && !!big.json && big.json.tickets.length >= 80, `${big.out.length} bytes, parsed: ${!!big.json}`);
+  }
 } catch (e) {
   failures++;
   console.error(e);

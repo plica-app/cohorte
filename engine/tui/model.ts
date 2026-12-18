@@ -285,7 +285,9 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
   }
   if ((status === 'backlog' || f?.phase === 'failed') && r.ticket?.type !== 'epic') {
     const waits = blockedBy(r, s);
-    return [{ key: 't', name: 'take', label: 'take', confirm: waits.length ? `${name} waits for ${waits.join(', ')}. Take it anyway?` : `Take ${name}? The lead starts framing it.` }];
+    return [{ key: 't', name: 'take', label: 'take', confirm: waits.length ? `${name} waits for ${waits.join(', ')}. Take it anyway?` : `Take ${name}? The lead starts framing it.` },
+      // COH-66: a duplicate or a ticket no longer wanted leaves the backlog from here (nobody works on it)
+      ...(status === 'backlog' && (!f || f.phase === 'abandoned') ? [{ key: 'r', name: 'reject' as const, label: 'reject', confirm: `Reject ${name}? It leaves the backlog.` }] : [])];
   }
   return [];
 }

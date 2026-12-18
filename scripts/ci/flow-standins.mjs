@@ -79,7 +79,8 @@ if (!argv.includes("--input-format") && argv.includes("--append-system-prompt") 
     else if (/: pull/.test(buf)) t = "Read 3 issues.\\n" + fence("cohorte-tickets", [
       { key: "COH-3", title: "Billing", type: "epic", need: "Invoices go out by hand.", status: "backlog" },
       { key: "COH-4", title: "Send invoices by email", type: "feature", need: "The office mails each invoice.", criteria: ["an invoice is emailed"], status: process.env.JIRA_COH4 || "backlog", parent: "COH-3", dependsOn: ["COH-5"], comments: 2 },
-      { key: "COH-5", title: "Invoice PDF", type: "tech", need: "A PDF per invoice.", status: "building", parent: "COH-3", dependsOn: ["COH-99"] },
+      { key: "COH-5", title: "Invoice PDF", type: "tech", need: "A PDF per invoice.", status: "building", parent: "COH-3", dependsOn: ["COH-99"], notes: "Ask the accountant for the PDF layout." },
+      ...(process.env.JIRA_REJECTED ? [{ key: "COH-6", title: "Duplicate of COH-4", type: "feature", need: "Same as COH-4.", status: "done", labels: ["cohorte-rejected", "x"], parent: "COH-3" }] : []),
       { key: "bad", title: "no key" }]);
     else if (/: push/.test(buf)) {
       // as the sheet says: a create first looks for the issue labelled cohorte-<id>; JIRA_FAKE=nokey creates and then

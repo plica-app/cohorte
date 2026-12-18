@@ -93,7 +93,9 @@ describe('actions', () => {
   });
   it('each state offers what the CLI accepts there', () => {
     expect(names(row(null, { status: 'validate' }))).toEqual(['validate', 'reject']);
-    expect(names(row(null))).toEqual(['take']);
+    expect(names(row(null))).toEqual(['take', 'reject']); // COH-66: a duplicate leaves the backlog from the screen
+    expect(actionsOf(row(null), snap(row(null))).find((x) => x.name === 'reject')?.confirm).toBe('Reject "a"? It leaves the backlog.');
+    expect(names(row(feature({ phase: 'framing', leadBusy: true, driven: true }), { status: 'framing' }))).not.toContain('reject');
     expect(names(row(feature(cp('cp1'))))).toEqual(['approve', 'reply', 'abandon']);
     expect(names(row(feature(cp('cp2'))))).toEqual(['continue', 'correct', 'reframe', 'abandon']);
     expect(names(row(feature(cp('cp3'))))).toEqual(['approve', 'correct', 'abandon']);
