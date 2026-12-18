@@ -6,7 +6,7 @@
 //   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
@@ -164,6 +164,28 @@ try {
     check("…the screen says so", await t.sees(/running +0\/1/), t.text());
     await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop the run of/); await t.press("y");
     check("stopped from the screen", !!(await until("the run stopped", () => state()?.running === false)));
+    await t.press("q"); await t.ends();
+  }
+
+  console.log("a new ticket, written with the product owner (COH-65)");
+  {
+    writeFileSync(join(home, "po-asks"), "");
+    const clients = () => cli(["ticket", "list", "--json"]).json?.tickets.find((x) => /^Export clients/.test(x.title));
+    t = onTerminal(proj);
+    await t.sees(/new ticket/); await t.press("n");
+    check("n asks for the need, in your words", await t.sees(/Your need/) && /with the product owner/.test(t.text()), t.text());
+    await t.press("the manager exports the clients"); await t.press("\r");
+    const talkLogs = () => { const d = join(globalDir, "cohorte-ui", "drives"); try { return readdirSync(d).flatMap((p) => readdirSync(join(d, p)).filter((f) => f.startsWith("talk-")).map((f) => readFileSync(join(d, p, f), "utf8"))).join("\n---\n"); } catch (e) { return String(e); } };
+    check("the product owner asks, in the background, and the screen offers to answer", await t.sees(/✎ Ticket · 1 question/) && await t.sees(/Who may export\?/), `${talkLogs()}\n${t.text()}`);
+    await t.press("1");
+    const filed = await until("the ticket it wrote", () => { const x = clients(); return x?.status === "validate" && x; });
+    check("…answered: it writes the ticket, filed for your validation, from that conversation", filed?.title === "Export clients as CSV" && !!filed.conversation, JSON.stringify(filed));
+    check("…the screen goes to it, to validate", await t.sees(/▌ Export clients as CSV[\s\S]*Ticket · to validate/), t.text());
+    await t.sees(/ask the PO for a change/); await t.press("c"); await t.sees(/What should the product owner change\?/);
+    await t.press("PO_CHANGE add their cards"); await t.press("\r");
+    check("a change goes back to the product owner, which writes it again", !!(await until("the changed ticket", () => clients()?.title === "Export clients and cards as CSV")), JSON.stringify(clients()));
+    await t.sees(/Export clients and cards/); await t.press("r"); await t.sees(/Reject "/); await t.press("y");
+    await until("rejected", () => clients()?.status === "rejected");
     await t.press("q"); await t.ends();
   }
 

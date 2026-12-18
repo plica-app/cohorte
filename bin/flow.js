@@ -78,6 +78,10 @@ function usage() {
 
   cohorte ticket list [--status S]            the project's tickets
   cohorte ticket show <id>                    a ticket and its feature (phase, checkpoint, stages)
+  cohorte ticket ask "<need>" [--detach]      the product owner writes the ticket with you: it asks what it must know,
+                                              then files it for CP0 (validate) — and in your tracker
+  cohorte ticket ask --to RUN --note TEXT     your answer, or a change to the tickets it wrote: its next turn
+  cohorte ticket ask --drop RUN               drop the conversation
   cohorte ticket create --title T [--body-file F | --need TEXT] [--type epic|feature|bug|tech] [--criteria C]…
         [--value V] [--out-of-scope X]… [--priority high|medium|low] [--size S|M|L|?] [--parent ID] [--depends-on ID]…
         [--requester NAME] [--key KEY] [--status validate]
@@ -660,6 +664,10 @@ async function run(argv, globalDir) {
       out.result('ticket-list', { project: p.root, tracker: tr.info, provider: pv.kind, tickets: pulled.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable: [] },
         pulled.length ? pulled.map((t) => `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} · ${t.status} · ${t.type} · ${t.title}`).join('\n') : `nothing to pull (${pv.kind})`);
       return finish(EXIT.ok);
+    }
+    if (sub === 'ask') {
+      return finish(await require('./flow-talk.js').talkVerb({ pos, o, eng, p, out, driven, drives, history, UsageError, whatOf, trackerMirror,
+        argv: ['ticket', 'ask', ...argv.slice(argv.indexOf('ask') + 1)] }));
     }
     if (sub === 'push') {
       const t = mustTicket(pos[0]);

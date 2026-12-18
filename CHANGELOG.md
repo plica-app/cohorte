@@ -7,6 +7,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.8 — 2026-12-18
+
+- **A new ticket from the screen (COH-65).** `n`, then your need in your words: the product owner writes the ticket
+  with you, in the background. Its questions come up in **Waiting on you**, answered like the lead's; the ticket it
+  writes waits for your validation and goes to Jira. `c` on it asks for a change. In a terminal:
+  `cohorte ticket ask "<need>"`.
+- **One project at a time.** `g` narrows the screen to the selected ticket's project and back; there, `Tab` and
+  `Shift-Tab` go to the next and previous project. `G` shows every project of the profile, as `g` did.
+
 ## 1.6.7 — 2026-12-18
 
 - **A conflict resolved on an open PR reaches it (COH-64).** After the merge took main in and a fix resolved the

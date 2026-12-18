@@ -65,6 +65,9 @@ developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only 
 | `cohorte ticket move <id> <status>` | `validate` → `backlog`/`rejected` is CP0; any other move edits the note and the card |
 | `cohorte ticket pull [--epic KEY]` | the team's tracker into the local store (an epic and its tickets; keys kept) — see [Tickets](tickets.md) |
 | `cohorte ticket push <id>` | one ticket to the team's tracker (its key is kept) |
+| `cohorte ticket ask "<need>" [--detach]` | the product owner writes the ticket with you: its question stops its turn (`--detach`: it runs in the background), the tickets it writes are filed `validate` (CP0) and sent to your tracker — what `n` does in [the screen](/guide/tui) |
+| `cohorte ticket ask --to RUN --note TEXT [--detach]` | your answer to its question, or a change to the tickets it wrote: its next turn |
+| `cohorte ticket ask --drop RUN` | drop the conversation (no ticket is filed) |
 | `cohorte take <id> [--no-lead]` | worktree + feature record (id = ticket id), then the lead frames it → CP1. `--no-lead`: the calling session is the lead |
 | `cohorte lead <id> --note TEXT` | reply to the lead, print its next turn |
 | `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
