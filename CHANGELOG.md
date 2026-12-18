@@ -7,6 +7,21 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.7 — 2026-12-18
+
+- **A conflict resolved on an open PR reaches it (COH-64).** After the merge took main in and a fix resolved the
+  conflict, the release agent was asked to ship again, refused (the PR exists) and pushed nothing: the PR stayed in
+  conflict. Now that code is reviewed and verified again, waits for your CP3, then is pushed to the open PR, whose
+  checks run again before you merge.
+
+## 1.6.6 — 2026-12-18
+
+- **An epic closes with its last ticket (COH-63).** When the last open ticket of an epic is merged, the epic is done
+  too (a rejected ticket does not count; an epic with no ticket stays open), and Jira shows it. An epic left open
+  before this release closes at the project's next merge.
+- A notification is no longer lost when what waits changes its words within a second (a question asked live, then
+  kept for you).
+
 ## 1.6.5 — 2026-12-18
 
 - **A PR behind main is never merged as it is (COH-62).** A ticket merged while another was opening its PR left that

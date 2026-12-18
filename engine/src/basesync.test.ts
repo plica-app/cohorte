@@ -183,6 +183,24 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('COH-64: approved again at CP3 with its PR open, the branch is pushed to it — never a second ship', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = pr(r, flow, project.id, 'q', 'q.txt', 'q\n');
+      write(path.join(wt, 'q.txt'), 'q resolved\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'resolved');
+      const f = flow.features.get(project.id, 'q')!;
+      flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      flow.checkpoint(project.id, 'q', { action: 'approve', text: '' });
+      const g = flow.features.get(project.id, 'q')!;
+      expect(started.map((x) => x.stage)).not.toContain('ship');
+      expect(g.phase).toBe('pr');
+      expect(g.pr?.checks).toBe('pending');
+      expect(git(r.origin, 'rev-parse', 'feature/q')).toBe(git(wt, 'rev-parse', 'HEAD'));
+      expect(g.stages.at(-1)?.note).toMatch(/pushed to PR #13/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
@@ -192,6 +210,28 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
       expect(flow.merge(project.id, 'k')).toBeNull();
       expect(started.map((x) => x.stage)).toEqual(['fix']);
       expect(flow.features.get(project.id, 'k')!.phase).toBe('autopilot');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('COH-63 — an epic closes with its last ticket', () => {
+  it('all its tickets done (a rejected one aside): the epic is done; one open ticket, or none at all: it stays open', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const tr = flow.tracker(project);
+      const pilot = tr.create({ title: 'Pilot', type: 'epic' });
+      const sale = tr.create({ title: 'Sale', type: 'epic' });
+      const empty = tr.create({ title: 'Empty', type: 'epic' });
+      tr.create({ title: 'One', parent: pilot.id }, { status: 'done' });
+      tr.create({ title: 'Two', parent: pilot.id }, { status: 'rejected' });
+      tr.create({ title: 'Three', parent: sale.id }, { status: 'done' });
+      tr.create({ title: 'Four', parent: sale.id }, { status: 'pr' });
+      expect(flow.closeEpics(project)).toEqual([pilot.id]);
+      expect(tr.get(pilot.id)!.status).toBe('done');
+      expect(tr.get(sale.id)!.status).toBe('backlog');
+      expect(tr.get(empty.id)!.status).toBe('backlog');
+      expect(flow.closeEpics(project)).toEqual([]);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });

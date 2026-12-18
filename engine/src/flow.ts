@@ -45,7 +45,7 @@ import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
-import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
@@ -472,6 +472,22 @@ export class Flow {
     if (t && patch.status) void tr.move(t);
   }
   private ticketOf(p: Project, id: string): Ticket | null { return this.tracker(p).get(id); }
+  /**
+   * COH-63: an epic whose tickets are all done is done too (a rejected one does not count; an epic with no ticket stays
+   * open). Every epic of the project is looked at, so one left open before this release closes at the next merge.
+   */
+  closeEpics(p: Project): string[] {
+    const all = this.tracker(p).list();
+    const closed: string[] = [];
+    for (const e of all) {
+      if (e.type !== 'epic' || ['done', 'rejected'].includes(e.status)) continue;
+      const kids = all.filter((t) => t.parent === e.id && t.type !== 'epic' && t.status !== 'rejected');
+      if (!kids.length || kids.some((t) => t.status !== 'done')) continue;
+      this.setTicket(p, e.id, { status: 'done' });
+      closed.push(e.id);
+    }
+    return closed;
+  }
 
   // -------------------------------------------------------------------------------------------------------------
   // PO — the business conversation (CP0)
@@ -1080,6 +1096,7 @@ export class Flow {
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
         f.shipOnClean = null;
+        if (this.repush(p, f, 'approved at CP3 — pushed after merging the default branch and verifying again')) return;
         this.startStage(p, f, 'ship', s.models.ship, f.id, 'approved at CP3 — shipped after merging the default branch and verifying again');
         this.features.phase(f, 'shipping');
         this.setTicket(p, f.id, { status: 'checkpoint' });
@@ -1430,6 +1447,8 @@ export class Flow {
       f.warning = `${why}: ${r.detail}`;
       const phase = f.phase;
       if (phase !== 'pr') { Flow.staleReview(f); Flow.staleVerify(f); }
+      // COH-64: an open PR whose conflict a fix resolves: that code is reviewed, verified and approved again (CP3)
+      if (phase === 'pr') { Flow.staleReview(f); f.shipOnClean = null; }
       if (onConflict === 'cp2') {
         this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why), openedAt: now(), cause: 'conflict' });
         this.setTicket(p, f.id, { status: 'building' });
@@ -1599,7 +1618,29 @@ export class Flow {
    * COH-48: CP3 approved — never ship a stale branch. Current: the ship starts. Behind: the default branch is merged in,
    * verify runs again, and the ship starts on this approval once it is clean (`shipOnClean`); conflicts: a fix first.
    */
+  /**
+   * COH-64: the PR is open already (a conflict with the default branch was resolved since): the ship is the push of the
+   * branch to it — the release agent would refuse to ship twice. Back to `pr`, its checks run again. False: no open PR.
+   */
+  private repush(p: Project, f: Feature, why: string): boolean {
+    if (!f.pr || f.pr.state !== 'OPEN' || !f.worktree || !f.branch) return false;
+    const r = pushBranch(f.worktree, f.branch);
+    const at = now();
+    f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at, note: `${why} — ${r.ok ? `pushed to PR #${f.pr.number}` : `the push failed: ${r.detail}`}`.slice(0, 200) });
+    if (!r.ok) {
+      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `not pushed to PR #${f.pr.number}: ${r.detail}`, openedAt: at });
+      return true;
+    }
+    f.pr = { ...f.pr, checks: 'pending' };
+    f.error = null;
+    this.features.phase(f, 'pr');
+    this.setTicket(p, f.id, { status: 'pr' });
+    this.changed(p.id);
+    return true;
+  }
+
   private shipFresh(p: Project, f: Feature, input: string, why: string): void {
+    if (this.repush(p, f, why)) return;
     const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
     // COH-50: current, but a migration of the ticket may share its number with one on the default branch — renamed
     // before the push (recorded as a sync), and verified again since the migrations' order changed
@@ -1670,6 +1711,7 @@ export class Flow {
    *  worktree teardown proposal, report buffer cleared. */
   private close(p: Project, f: Feature): void {
     if (this.ticketOf(p, f.id)) this.setTicket(p, f.id, { status: 'done' });
+    try { this.closeEpics(p); } catch (e) { f.warning = `the epics were not closed: ${String((e as Error).message || e)}`; }
     this.features.phase(f, 'done');
     if (f.worktree && fs.existsSync(f.worktree)) {
       try {
