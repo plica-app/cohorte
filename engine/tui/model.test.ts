@@ -193,7 +193,7 @@ describe('alerts', () => {
   });
   it('a plan to approve, a new question, a stop: each once, with the sound of a request', () => {
     const [a] = alertsOf(snap(at({ phase: 'framing', leadBusy: true, driven: true })), snap(at(cp('cp1'))));
-    expect(a).toEqual({ title: 'a', body: 'app · TEP-1 — About the plan: why', sound: 'request' });
+    expect(a).toEqual({ title: 'a', body: 'app · TEP-1 — About the plan: why', sound: 'request', key: 'p/a' });
     expect(alertsOf(snap(at(cp('cp1'))), snap(at(cp('cp1'))))).toEqual([]);
     expect(alertsOf(snap(at({ asks: [ask('1')] })), snap(at({ asks: [ask('1'), ask('2')] })))).toHaveLength(1);
     expect(alertsOf(snap(at({ asks: [ask('1'), ask('2')] })), snap(at({ asks: [ask('2')] })))).toEqual([]); // the one you answered
@@ -208,12 +208,16 @@ describe('alerts', () => {
   });
   it('a pull of many tickets to validate makes one alert', () => {
     const many = ['a', 'b', 'c', 'd'].map((id) => at(null, { status: 'validate' }, id));
-    expect(alertsOf(snap(), snap(...many))).toEqual([{ title: '4 tickets wait on you', body: 'a, b, c, d', sound: 'request' }]);
+    expect(alertsOf(snap(), snap(...many))).toEqual([{ title: '4 tickets wait on you', body: 'a, b, c, d', sound: 'request', key: 'many' }]);
   });
   it('a state that lasts less than a refresh is never told, a lasting one once', () => {
     const run = snap(at({})); const stop = snap(at({ driven: false, pendingStage: 'build' }));
     expect(settledAlerts(run, stop, run)).toEqual([]);
     expect(settledAlerts(run, stop, stop)).toHaveLength(1);
     expect(settledAlerts(stop, stop, stop)).toEqual([]);
+    // its words changed within a refresh (a question asked live, then kept for you): told once, as it now reads
+    const live = snap(at({ asks: [{ ...ask('1'), here: false }] })); const kept = snap(at({ asks: [ask('1')] }));
+    expect(settledAlerts(run, live, kept).map((x) => x.body)).toEqual(['app · TEP-1 — The lead needs your answer to write the plan.']);
+    expect(settledAlerts(live, kept, kept)).toEqual([]);
   });
 });

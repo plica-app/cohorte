@@ -344,7 +344,7 @@ export function scrollTo(at: number, from: number, size: number, total: number):
 }
 
 /** A notification: what the developer is told outside the screen (herdr, the terminal, the desktop). */
-export interface Alert { title: string; body: string; sound: 'request' | 'done' }
+export interface Alert { title: string; body: string; sound: 'request' | 'done'; /** What it is about (a row, or several at once): its words may change within a refresh. */ key: string }
 
 /** What waits on the developer in a row, as a comparable shape: a new question, a new stop, a new checkpoint is a new wait. */
 function waitOf(r: TuiRow): { kind: string; at: string; asks: string[] } | null {
@@ -372,19 +372,19 @@ export function alertsOf(before: Snapshot | null, after: Snapshot): Alert[] {
     const was = old.get(`${r.projectId}/${r.id}`);
     if (isEpic(r)) {
       const kids = childrenOf(r, after);
-      if (was && kids.length && doneIn(kids) === kids.length && doneIn(childrenOf(was, before)) !== childrenOf(was, before).length) out.push({ title: name(r), body: `${where(r)} — every ticket of this epic is merged`, sound: 'done' });
+      if (was && kids.length && doneIn(kids) === kids.length && doneIn(childrenOf(was, before)) !== childrenOf(was, before).length) out.push({ title: name(r), body: `${where(r)} — every ticket of this epic is merged`, sound: 'done', key: `${r.projectId}/${r.id}` });
       continue;
     }
-    if (was && groupOf(was) !== 'done' && groupOf(r) === 'done' && r.feature?.phase === 'done') { out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'done' }); continue; }
+    if (was && groupOf(was) !== 'done' && groupOf(r) === 'done' && r.feature?.phase === 'done') { out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'done', key: `${r.projectId}/${r.id}` }); continue; }
     const now = waitOf(r);
     if (!now) continue;
     const then = was ? waitOf(was) : null;
     const fresh = !then || then.kind !== now.kind || then.at !== now.at || now.asks.some((a) => !then.asks.includes(a));
-    if (fresh) out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'request' });
+    if (fresh) out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'request', key: `${r.projectId}/${r.id}` });
   }
   const asks = out.filter((a) => a.sound === 'request');
   if (asks.length <= 3) return out;
-  return [{ title: `${asks.length} tickets wait on you`, body: asks.map((a) => a.title).join(', '), sound: 'request' }, ...out.filter((a) => a.sound === 'done')];
+  return [{ title: `${asks.length} tickets wait on you`, body: asks.map((a) => a.title).join(', '), sound: 'request', key: 'many' }, ...out.filter((a) => a.sound === 'done')];
 }
 
 /**
@@ -393,6 +393,7 @@ export function alertsOf(before: Snapshot | null, after: Snapshot): Alert[] {
  */
 export function settledAlerts(older: Snapshot | null, last: Snapshot | null, now: Snapshot): Alert[] {
   if (!older || !last) return [];
-  const seen = new Set(alertsOf(older, last).map((a) => `${a.title}\n${a.body}`));
-  return alertsOf(older, now).filter((a) => seen.has(`${a.title}\n${a.body}`));
+  // by what it is about, not its words: a question asked live, then kept for you a moment later, is told once, as it now reads
+  const seen = new Set(alertsOf(older, last).map((a) => a.key));
+  return alertsOf(older, now).filter((a) => seen.has(a.key));
 }
