@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, answerOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { actionsOf, alertsOf, answerOf, settledAlerts, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -181,5 +181,39 @@ describe('answers and layout', () => {
   });
   it('keeps the selection in view', () => {
     expect(scrollTo(0, 5, 10, 30)).toBe(0); expect(scrollTo(12, 0, 10, 30)).toBe(3); expect(scrollTo(29, 0, 10, 30)).toBe(20); expect(scrollTo(2, 0, 10, 3)).toBe(0);
+  });
+});
+
+describe('alerts', () => {
+  const ask = (requestId: string) => ({ runId: 'r', requestId, stage: 'lead', questions: [{ question: 'q?', header: '', options: [], multiSelect: false }], kept: false, here: true });
+  const at = (f: Partial<TuiFeature> | null, t: Partial<Ticket> = {}, id = 'a') => row(f ? feature(f) : null, { key: 'TEP-1', ...t }, id);
+  it('nothing on the first snapshot, nothing while it runs', () => {
+    expect(alertsOf(null, snap(at(cp('cp1'))))).toEqual([]);
+    expect(alertsOf(snap(at(null)), snap(at({})))).toEqual([]);
+  });
+  it('a plan to approve, a new question, a stop: each once, with the sound of a request', () => {
+    const [a] = alertsOf(snap(at({ phase: 'framing', leadBusy: true, driven: true })), snap(at(cp('cp1'))));
+    expect(a).toEqual({ title: 'a', body: 'app · TEP-1 — About the plan: why', sound: 'request' });
+    expect(alertsOf(snap(at(cp('cp1'))), snap(at(cp('cp1'))))).toEqual([]);
+    expect(alertsOf(snap(at({ asks: [ask('1')] })), snap(at({ asks: [ask('1'), ask('2')] })))).toHaveLength(1);
+    expect(alertsOf(snap(at({ asks: [ask('1'), ask('2')] })), snap(at({ asks: [ask('2')] })))).toEqual([]); // the one you answered
+  });
+  it('a PR whose checks ended, a merge, an epic finished', () => {
+    const pr = (checks: string | null) => at({ phase: 'pr', driven: true, pr: { number: 11, url: '', state: 'OPEN', checks } as TuiFeature['pr'] });
+    expect(alertsOf(snap(pr('pending')), snap(pr('success')))[0].body).toContain('PR #11');
+    const kid = (f: Partial<TuiFeature>) => at(f, { parent: 'e', status: 'in-progress' });
+    const epic = at(null, { type: 'epic', title: 'Pilot' }, 'e');
+    const out = alertsOf(snap(epic, kid({ phase: 'pr', driven: true })), snap(epic, kid({ phase: 'done' })));
+    expect(out.map((x) => [x.title, x.sound])).toEqual([['Pilot', 'done'], ['a', 'done']]);
+  });
+  it('a pull of many tickets to validate makes one alert', () => {
+    const many = ['a', 'b', 'c', 'd'].map((id) => at(null, { status: 'validate' }, id));
+    expect(alertsOf(snap(), snap(...many))).toEqual([{ title: '4 tickets wait on you', body: 'a, b, c, d', sound: 'request' }]);
+  });
+  it('a state that lasts less than a refresh is never told, a lasting one once', () => {
+    const run = snap(at({})); const stop = snap(at({ driven: false, pendingStage: 'build' }));
+    expect(settledAlerts(run, stop, run)).toEqual([]);
+    expect(settledAlerts(run, stop, stop)).toHaveLength(1);
+    expect(settledAlerts(stop, stop, stop)).toEqual([]);
   });
 });

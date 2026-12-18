@@ -342,3 +342,57 @@ export function scrollTo(at: number, from: number, size: number, total: number):
   if (at >= f + size) f = at - size + 1;
   return Math.max(0, Math.min(f, Math.max(0, total - size)));
 }
+
+/** A notification: what the developer is told outside the screen (herdr, the terminal, the desktop). */
+export interface Alert { title: string; body: string; sound: 'request' | 'done' }
+
+/** What waits on the developer in a row, as a comparable shape: a new question, a new stop, a new checkpoint is a new wait. */
+function waitOf(r: TuiRow): { kind: string; at: string; asks: string[] } | null {
+  const g = groupOf(r);
+  const f = r.feature;
+  if (g === 'pr') return f?.pr?.checks === 'success' || f?.pr?.checks === 'failure' ? { kind: `pr ${f.pr.checks}`, at: String(f.pr.number), asks: [] } : null;
+  if (g !== 'you') return null;
+  const asks = (f?.asks || []).map((a) => a.requestId);
+  return { kind: asks.length ? 'questions' : shortOf(r), at: f?.checkpoint?.openedAt || f?.error || '', asks };
+}
+
+/**
+ * What to tell the developer between two snapshots of the same scope: a ticket that starts waiting on them, or waits for
+ * something new (a question, a stop, a PR whose checks ended); a ticket merged; an epic whose last ticket is merged.
+ * Nothing on the first snapshot (what already waited is on the screen), nothing while it runs, nothing for an answer
+ * they gave. More than three at once (a pull) make one.
+ */
+export function alertsOf(before: Snapshot | null, after: Snapshot): Alert[] {
+  if (!before) return [];
+  const old = new Map(before.rows.map((r) => [`${r.projectId}/${r.id}`, r]));
+  const name = (r: TuiRow) => clean(r.ticket?.title || r.feature?.title || r.id, true);
+  const where = (r: TuiRow) => [r.project, r.ticket?.key].filter(Boolean).map((x) => clean(x, true)).join(' · ');
+  const out: Alert[] = [];
+  for (const r of after.rows) {
+    const was = old.get(`${r.projectId}/${r.id}`);
+    if (isEpic(r)) {
+      const kids = childrenOf(r, after);
+      if (was && kids.length && doneIn(kids) === kids.length && doneIn(childrenOf(was, before)) !== childrenOf(was, before).length) out.push({ title: name(r), body: `${where(r)} — every ticket of this epic is merged`, sound: 'done' });
+      continue;
+    }
+    if (was && groupOf(was) !== 'done' && groupOf(r) === 'done' && r.feature?.phase === 'done') { out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'done' }); continue; }
+    const now = waitOf(r);
+    if (!now) continue;
+    const then = was ? waitOf(was) : null;
+    const fresh = !then || then.kind !== now.kind || then.at !== now.at || now.asks.some((a) => !then.asks.includes(a));
+    if (fresh) out.push({ title: name(r), body: `${where(r)} — ${whyOf(r, after).text}`, sound: 'request' });
+  }
+  const asks = out.filter((a) => a.sound === 'request');
+  if (asks.length <= 3) return out;
+  return [{ title: `${asks.length} tickets wait on you`, body: asks.map((a) => a.title).join(', '), sound: 'request' }, ...out.filter((a) => a.sound === 'done')];
+}
+
+/**
+ * The alerts of the latest snapshot that held for a refresh: what changed between `older` and `last` and still stands in
+ * `now`. A state that lasts less than a refresh (a drive between two steps) is never announced, and none twice.
+ */
+export function settledAlerts(older: Snapshot | null, last: Snapshot | null, now: Snapshot): Alert[] {
+  if (!older || !last) return [];
+  const seen = new Set(alertsOf(older, last).map((a) => `${a.title}\n${a.body}`));
+  return alertsOf(older, now).filter((a) => seen.has(`${a.title}\n${a.body}`));
+}

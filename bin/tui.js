@@ -16,6 +16,26 @@ const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
 const CLI = path.join(__dirname, 'cli.js');
 const LOG_LINES = 80;
 
+/**
+ * How the developer is told outside the screen, or null (COHORTE_NOTIFY=off): herdr's own notifications inside herdr,
+ * else what the terminal knows (OSC 9 in iTerm2, OSC 777 in Ghostty and WezTerm), else the macOS notification centre,
+ * else the bell. The text is the model's, already cleaned; nothing it holds may end the sequence it travels in.
+ */
+function notifierOf(env = process.env, { run = spawn, write = (t) => process.stdout.write(t), platform = process.platform } = {}) {
+  if (/^(0|off|false|no)$/i.test(env.COHORTE_NOTIFY || '')) return null;
+  // eslint-disable-next-line no-control-regex
+  const flat = (t, n) => String(t).replace(/[\x00-\x1f\x7f-\x9f;]/g, ' ').slice(0, n);
+  const quiet = (cmd, args) => { try { const c = run(cmd, args, { stdio: 'ignore' }); c.on('error', () => {}); c.unref(); } catch { /* never stops the screen */ } };
+  if (env.HERDR_ENV) return (a) => quiet(env.HERDR_BIN_PATH || 'herdr', ['notification', 'show', flat(a.title, 120), '--body', flat(a.body, 300), '--sound', a.sound]);
+  const term = env.TERM_PROGRAM || '';
+  if (term === 'iTerm.app') return (a) => write(`\x1b]9;${flat(a.title, 120)} — ${flat(a.body, 300)}\x07`);
+  if (/^(ghostty|WezTerm)$/i.test(term)) return (a) => write(`\x1b]777;notify;${flat(a.title, 120)};${flat(a.body, 300)}\x07`);
+  if (platform === 'darwin') {
+    return (a) => quiet('osascript', ['-e', 'on run argv', '-e', `display notification (item 2 of argv) with title (item 1 of argv) sound name "${a.sound === 'done' ? 'Glass' : 'Ping'}"`, '-e', 'end run', flat(a.title, 120), flat(a.body, 300)]);
+  }
+  return () => write('\x07');
+}
+
 /** The project of the current folder, or null when it is not one. */
 function here(globalDir) {
   try { return registry.resolve(globalDir, flowCli.repoOf(process.cwd())).project; } catch { return null; }
@@ -153,8 +173,10 @@ function createHost({ globalDir, version, scope }) {
     return code === 0 || code === flowCli.EXIT.waiting ? { ok: true, message: done } : { ok: false, message: last || `cohorte ${args[0]} failed (exit ${code})` };
   };
 
+  const notify = notifierOf();
   return {
     version,
+    ...(notify ? { notify } : {}),
 
     snapshot(all) {
       const ps = projectsOf(all);
@@ -303,4 +325,4 @@ async function main({ globalDir, version }) {
   }
 }
 
-module.exports = { main, unavailable, createHost, scopeOf };
+module.exports = { main, unavailable, createHost, scopeOf, notifierOf };

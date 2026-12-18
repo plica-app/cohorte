@@ -6,7 +6,7 @@
 //   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
@@ -25,8 +25,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const { home, globalDir, proj } = standIns("cohorte-tui-");
 // Ink draws only its last frame under CI, and the screen does not open there
-const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color" })
-  .filter(([k]) => k !== "CI" && k !== "CONTINUOUS_INTEGRATION" && !k.startsWith("CI_")));
+// the developer's own terminal never gets a notification of the test: only the stand-in herdr below, when asked for
+const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
+  .filter(([k]) => k !== "CI" && k !== "CONTINUOUS_INTEGRATION" && !k.startsWith("CI_") && !k.startsWith("HERDR_") && k !== "TERM_PROGRAM"));
+const told = join(home, "herdr-told");
+const herdr = join(home, "herdr"); writeFileSync(herdr, `#!/bin/sh\nprintf '%s|' "$@" >> "${told}"; echo >> "${told}"\n`); chmodSync(herdr, 0o755);
+const toldLines = (n) => { try { const l = readFileSync(told, "utf8").split("\n").filter(Boolean); return l.length >= n && l; } catch { return null; } };
+const inHerdr = { COHORTE_NOTIFY: "", HERDR_ENV: "1", HERDR_BIN_PATH: herdr };
 const cli = (args, extra = {}) => {
   const r = spawnSync(process.execPath, [cliPath, ...args], { cwd: proj, env: { ...env, ...extra }, input: "", encoding: "utf8", timeout: 60000 });
   let json = null;
@@ -70,7 +75,7 @@ try {
   {
     cli(["ticket", "create", "--title", "Export appointments as CSV", "--need", "The office exports by hand \x1b]0;owned\x07", "--criteria", "a CSV downloads", "--status", "validate"]);
     writeFileSync(join(home, "lead-asks"), "");
-    t = onTerminal(proj);
+    t = onTerminal(proj, [], inHerdr);
     check("the bundle starts and shows what waits", await t.sees(/Waiting on you[\s\S]*Export appointm[\s\S]*to validate/), t.raw);
     check("it took the alternate screen and the mouse", t.raw.includes("\x1b[?1049h") && t.raw.includes("\x1b[?1006h"));
     await t.press("3"); await t.sees(/The office exports by hand/);
@@ -88,10 +93,15 @@ try {
     check("…the refusal is listed", cli(["autopilot", ID, "--status", "--json"]).json?.denied.some((d) => /Read .*paddle/.test(d.command)), cli(["autopilot", ID, "--status"]).out);
     check("the list says a question waits", await t.sees(/Plan · 1 question/), t.text());
     check("…the details ask it, and say who waits for it", await t.sees(/One file or one per month/) && await t.sees(/The lead needs your answer/), t.text());
+    const first = await until("herdr told of the question", () => toldLines(1));
+    check("herdr is told the lead asks, and only that: what waited when it opened is on the screen", first?.length === 1
+      && /^notification\|show\|Export appointments as CSV\|--body\|app — The lead needs your answer.*\|--sound\|request\|$/.test(first[0]), JSON.stringify(first));
     await t.press("a"); await t.sees(/2\s+Per month/); await t.press("2");
     const f1 = await until("CP1", () => { const f = feature(); return f?.phase === "cp1" && !f.driver && f; });
     check("taken: the lead ran in the background, its plan waits", !!f1?.plan);
     check("…the screen shows it", await t.sees(/Plan · to approve/));
+    const second = await until("herdr told of the plan", () => toldLines(2));
+    check("…then that the plan waits, once", second?.length === 2 && /The plan is ready/.test(second[1]), JSON.stringify(second));
     await t.press("2"); check("…the plan is on its tab, made with the answer", await t.sees(/A CSV button/), t.text());
     check("…the question is settled", !(feature()?.questions || []).length);
 

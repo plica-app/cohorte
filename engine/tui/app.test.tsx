@@ -39,6 +39,17 @@ describe('the screen', () => {
     expect(t.frame()).not.toContain('\x1b[2J');
   });
 
+  it('tells, outside the screen, what starts waiting on you: once, and never what waited when it opened', async () => {
+    const t = screen([row('run', 'Running one', 'building', {}), row('ship', 'Ready one', 'checkpoint', CP3)]);
+    const told: string[] = []; t.host.notify = (a) => told.push(`${a.sound} ${a.title}: ${a.body}`);
+    let rows = [row('run', 'Running one', 'building', {}), row('ship', 'Ready one', 'checkpoint', CP3)];
+    vi.mocked(t.host.snapshot).mockImplementation(() => ({ rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null, scope: 'app' }));
+    await t.tick(); await t.tick();
+    rows = [row('run', 'Running one', 'checkpoint', { phase: 'cp1', driven: false, stage: null, checkpoint: { kind: 'cp1', reason: 'the plan is ready', openedAt: 'x' } }), rows[1]];
+    for (let i = 0; i < 5; i++) await t.tick();
+    expect(told).toEqual(['request Running one: app — The plan is ready. Read it, then approve it or reply.']);
+  });
+
   it('ships only after y', async () => {
     const t = screen([row('ship', 'Ready one', 'checkpoint', CP3)]);
     await t.tick(); await t.press('a');

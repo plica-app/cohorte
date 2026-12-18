@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap,
-  type Action, type ActionName, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap,
+  type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
 export interface ActionRequest { name: ActionName; text?: string; ask?: QuestionAsk; answers?: Record<string, string | string[]> }
@@ -23,6 +23,8 @@ export interface Host {
   detail(projectId: string, id: string): Detail | null;
   act(projectId: string, id: string, req: ActionRequest): Promise<Outcome>;
   pull(projectId: string): Promise<Outcome>;
+  /** Tells the developer outside the screen (herdr, the terminal, the desktop); absent: nothing is sent. */
+  notify?(alert: Alert): void;
 }
 export type Exit = { handOff?: string[]; projectId?: string };
 
@@ -260,8 +262,16 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const row: TuiRow | undefined = rows[index];
   const rowKey = row ? keyOf(row) : null;
 
+  const ticks = useRef<{ all: boolean; older: Snapshot | null; last: Snapshot | null }>({ all, older: null, last: null });
   const refresh = useCallback(() => {
-    try { setSnap(host.snapshot(all)); } catch (e) { setMsg({ ok: false, text: errorText(e) }); }
+    try {
+      const next = host.snapshot(all);
+      setSnap(next);
+      // what starts waiting on you is told outside the screen too; the scope switched: nothing to compare with
+      const t = ticks.current.all === all ? ticks.current : { all, older: null, last: null };
+      if (host.notify) for (const a of settledAlerts(t.older, t.last, next)) { try { host.notify(a); } catch { /* a notification never stops the screen */ } }
+      ticks.current = { all, older: t.last, last: next };
+    } catch (e) { setMsg({ ok: false, text: errorText(e) }); }
     if (row) { try { setDetail(host.detail(row.projectId, row.id)); } catch { setDetail(null); } } else setDetail(null);
   }, [host, all, rowKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); const t = setInterval(refresh, everyMs); return () => clearInterval(t); }, [refresh, everyMs]);
