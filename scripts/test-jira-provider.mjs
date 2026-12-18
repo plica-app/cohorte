@@ -8,9 +8,10 @@
 //   node scripts/test-jira-provider.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { standIns } from "./ci/flow-standins.mjs";
 
 if (process.platform === "win32") { console.log("jira provider: skipped on Windows (shebang stand-ins)"); process.exit(0); }
@@ -145,6 +146,22 @@ try {
     check("take → CP1; the issue moves once, to building (in progress)", k.code === 2 && sent().length === 1 && /UPDATE the issue COH-4/.test(sent()[0].task) && /"status": "building"/.test(sent()[0].task), `${k.code} ${k.err} ${JSON.stringify(sent())}`);
     const a = cli(["checkpoint", "send-invoices-by-email", "approve", "--note", "go", "--json"]);
     check("the autopilot goes on (framing → building → a checkpoint): no other session", [2, 3].includes(a.code) && sent().length === 1, `${a.code} ${sent().length} ${a.err.slice(-300)}`);
+  }
+
+  console.log("an epic closed with its last ticket is pushed (COH-63)");
+  {
+    const { follow } = createRequire(import.meta.url)("../bin/tracker-mirror.js");
+    const run = async (epicStatus) => {
+      const store = { t: { id: "t", type: "feature", status: "done", parent: "e" }, e: { id: "e", type: "epic", status: epicStatus, parent: null } };
+      const pushed = [];
+      const eng = { dataDir: mkdtempSync(join(home, "mirror-")), flow: {
+        provider: () => ({ capabilities: { remote: true }, push: async (t) => { pushed.push(`${t.id} ${t.status}`); return { key: null }; } }),
+        project: (id) => ({ id }), tracker: () => ({ get: (id) => store[id] || null, update: () => null }) } };
+      await follow(eng, { id: "p" }, "t", { startOf: () => 0, alive: () => false }, () => {}).stop();
+      return pushed;
+    };
+    check("its last ticket done and the epic closed: both are pushed", JSON.stringify(await run("done")) === '["t done","e done"]', JSON.stringify(await run("done")));
+    check("an epic still open is never pushed (each push is a session)", JSON.stringify(await run("backlog")) === '["t done"]');
   }
 
   console.log("not connected");

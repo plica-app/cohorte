@@ -196,6 +196,28 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
   });
 });
 
+describe('COH-63 — an epic closes with its last ticket', () => {
+  it('all its tickets done (a rejected one aside): the epic is done; one open ticket, or none at all: it stays open', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const tr = flow.tracker(project);
+      const pilot = tr.create({ title: 'Pilot', type: 'epic' });
+      const sale = tr.create({ title: 'Sale', type: 'epic' });
+      const empty = tr.create({ title: 'Empty', type: 'epic' });
+      tr.create({ title: 'One', parent: pilot.id }, { status: 'done' });
+      tr.create({ title: 'Two', parent: pilot.id }, { status: 'rejected' });
+      tr.create({ title: 'Three', parent: sale.id }, { status: 'done' });
+      tr.create({ title: 'Four', parent: sale.id }, { status: 'pr' });
+      expect(flow.closeEpics(project)).toEqual([pilot.id]);
+      expect(tr.get(pilot.id)!.status).toBe('done');
+      expect(tr.get(sale.id)!.status).toBe('backlog');
+      expect(tr.get(empty.id)!.status).toBe('backlog');
+      expect(flow.closeEpics(project)).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-48 — duplicate migration numbers are renumbered after the merge', () => {
   it('the feature\'s own 0002/0003 move past main\'s 0002/0003, references fixed, main\'s untouched', () => {
     const r = repos();
