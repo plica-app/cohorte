@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.5 — 2026-12-18
+
+- **A PR behind main is never merged as it is (COH-62).** A ticket merged while another was opening its PR left that
+  PR behind main, and its merge was refused for a conflict with nothing to fix it. Now a merge takes main first: clean,
+  it is pushed and the PR merges once its checks are green again; a conflict starts the fix stage that resolves it, then
+  the review, the verify and your CP3 as usual. A merge refused for a conflict does the same.
+
 ## 1.6.4 — 2026-12-18
 
 - **The screen notifies you (COH-61).** While `cohorte` is open, even in a tab you are not looking at, what starts

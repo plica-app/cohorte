@@ -1251,8 +1251,21 @@ export class Flow {
     return this.mergeStart(p, f);
   }
 
-  private mergeStart(p: Project, f: Feature): Job {
+  private mergeStart(p: Project, f: Feature): Job | null {
     if (!f.pr) throw new FlowError('there is no open PR for this feature', 409);
+    // COH-62: a sibling merged since this PR opened (or while it shipped): the default branch first. A conflict starts the
+    // fix stage that resolves it; a clean merge is pushed, and the PR waits for its checks on that tree before it merges
+    if (f.worktree && fs.existsSync(f.worktree) && (f.baseStale || containsDefault(f.worktree, this.defaultBranch(p)) === false)) {
+      const r = this.syncBase(p, f, f.baseStale ? `${f.baseStale.after} merged` : 'before the merge');
+      if (r.status === 'conflict') { this.changed(p.id); return null; }
+      if (r.status === 'merged') {
+        f.pr = { ...f.pr, checks: r.pushed ? 'pending' : f.pr.checks };
+        f.warning = `${this.defaultBranch(p)} was merged into the PR first${r.pushed ? '' : ' (not pushed)'}: merge it once its checks are green`;
+        this.features.phase(f, 'pr');
+        this.changed(p.id);
+        return null;
+      }
+    }
     const method = this.settings.get(p.id).mergeMethod;
     const job = this.jobs.start({ projectId: p.id, kind: 'merge', tag: f.id, label: `merge · PR #${f.pr.number}`, cwd: p.root, file: process.env.COHORTE_GH_BIN || 'gh',
       args: ['pr', 'merge', String(f.pr.number), `--${method}`] });
@@ -1268,7 +1281,15 @@ export class Flow {
     if (!f || f.phase !== 'merging') return;
     let p: Project;
     try { p = this.project(job.projectId); } catch { return; }
-    if (job.status !== 'done') { this.features.phase(f, 'pr', null, `the merge failed:\n${job.lines.slice(-8).join('\n')}`); this.release(p.id, f.id); this.changed(p.id); return; }
+    if (job.status !== 'done') {
+      const said = job.lines.slice(-8).join('\n');
+      this.features.phase(f, 'pr', null, `the merge failed:\n${said}`);
+      // COH-62: refused for a conflict with the default branch: take it in now (a fix stage resolves the conflict)
+      if (/not mergeable|merge conflict|cannot be cleanly created/i.test(said) && f.worktree && fs.existsSync(f.worktree)) {
+        try { this.syncBase(p, f, 'the merge was refused for a conflict'); } catch (e) { f.warning = `the default branch could not be merged in: ${String((e as Error).message || e)}`; this.features.save(f); }
+      }
+      this.release(p.id, f.id); this.changed(p.id); return;
+    }
     void this.track(this.onMerged(p, f), f);
   }
 
@@ -1361,7 +1382,10 @@ export class Flow {
    */
   syncSiblings(p: Project, merged: Feature): void {
     for (const g of this.features.list(p.id)) {
-      if (g.id === merged.id || !Flow.SYNCED.includes(g.phase) || !g.worktree || !fs.existsSync(g.worktree) || g.integrity) continue;
+      if (g.id === merged.id || !g.worktree || !fs.existsSync(g.worktree) || g.integrity) continue;
+      // COH-62: shipping or merging, its PR is being opened or merged: the default branch is taken before its merge
+      if (['shipping', 'merging'].includes(g.phase)) { g.baseStale = { at: now(), after: merged.id }; this.features.save(g); continue; }
+      if (!Flow.SYNCED.includes(g.phase)) continue;
       const running = g.currentRunId ? this.runs.get(g.currentRunId)?.status === 'running' : false;
       if (running || this.drivenElsewhere(g) || this.leases.acquire(p.id, g.id, this.by)) {
         g.baseStale = { at: now(), after: merged.id };
