@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, alertsOf, answerOf, settledAlerts, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -219,5 +219,48 @@ describe('alerts', () => {
     const live = snap(at({ asks: [{ ...ask('1'), here: false }] })); const kept = snap(at({ asks: [ask('1')] }));
     expect(settledAlerts(run, live, kept).map((x) => x.body)).toEqual(['app · TEP-1 — The lead needs your answer to write the plan.']);
     expect(settledAlerts(live, kept, kept)).toEqual([]);
+  });
+});
+
+describe('a conversation with the product owner (COH-65)', () => {
+  const q = { runId: 'r1', requestId: 'q1', stage: 'po', questions: [{ question: 'Who may export?', header: '', options: [], multiSelect: false }], kept: true, here: true };
+  const talk = (o: Partial<NonNullable<TuiRow['talk']>> = {}): TuiRow => ({ projectId: 'p', project: 'app', id: 'talk-r1', ticket: null, feature: null,
+    talk: { runId: 'r1', title: 'Export the clients', need: 'Export the clients', writing: false, asks: [], error: null, costUsd: 0, ...o } });
+  it('writing: running, nothing expected of you but dropping it', () => {
+    const r = talk({ writing: true });
+    expect([groupOf(r), shortOf(r), whyOf(r, snap(r)).text, titleOf(r)]).toEqual(['running', 'the PO is writing', 'The product owner is writing the ticket.', 'Export the clients']);
+    expect(names(r)).toEqual(['drop']);
+    expect(expected(actionsOf(r, snap(r)))).toBeUndefined();
+  });
+  it('its questions wait on you: answer first, reply or drop', () => {
+    const r = talk({ asks: [q] });
+    expect([groupOf(r), stepOf(r).label, shortOf(r)]).toEqual(['you', 'Ticket', '1 question']);
+    expect(names(r)).toEqual(['answer', 'reply', 'drop']);
+    expect(whyOf(r, snap(r)).text).toBe('The product owner needs your answers to write the ticket.');
+  });
+  it('it waits for your reply', () => {
+    const r = talk();
+    expect(names(r)).toEqual(['reply', 'drop']);
+    expect(expected(actionsOf(r, snap(r)))?.name).toBe('reply');
+  });
+  it('a ticket it wrote, to validate: the PO changes it on request', () => {
+    expect(names(row(null, { status: 'validate', conversation: 'r1' }))).toEqual(['validate', 'reject', 'change']);
+    expect(names(row(null, { status: 'validate' }))).toEqual(['validate', 'reject']);
+  });
+  it('a question it asks is told outside the screen', () => {
+    expect(alertsOf(snap(talk({ writing: true })), snap(talk({ asks: [q] })))[0]).toMatchObject({ title: 'Export the clients', sound: 'request' });
+  });
+});
+
+describe('one project at a time (COH-65)', () => {
+  const three: Snapshot = { ...snap(row(null, {}, 'a'), { ...row(null, {}, 'b'), projectId: 'q', project: 'other' }), projects: [{ id: 'p', name: 'app', root: '/a' }, { id: 'q', name: 'other', root: '/b' }, { id: 'z', name: 'zed', root: '/z' }], scope: 'dev' };
+  it('narrows to one project, and says which', () => {
+    const v = focusOn(three, 'q');
+    expect([v.rows.map((r) => r.id), v.projects.map((x) => x.name), v.focus, v.scope]).toEqual([['b'], ['other'], 'other', 'dev']);
+    expect(focusOn(three, null).rows).toHaveLength(2);
+    expect(focusOn(three, 'gone').focus).toBeNull();
+  });
+  it('Tab and Shift-Tab go round the projects', () => {
+    expect([nextProject(three, 'p', 1), nextProject(three, 'z', 1), nextProject(three, 'p', -1)]).toEqual(['q', 'p', 'z']);
   });
 });

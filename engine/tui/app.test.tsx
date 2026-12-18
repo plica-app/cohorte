@@ -114,6 +114,75 @@ describe('the screen', () => {
     await t.press('q'); expect(t.exits).toEqual([{}]);
   });
 
+  it('n: the need goes to the product owner of the project in view (COH-65)', async () => {
+    const t = screen([row('a', 'Alpha', 'backlog', null)]);
+    const asked: string[] = []; t.host.ask = async (pid, text) => { asked.push(`${pid}: ${text}`); return { ok: true, message: 'The product owner is on it' }; };
+    await t.tick(); await t.press('n');
+    expect(t.frame()).toMatch(/New ticket[\s\S]*with the product owner[\s\S]*Your need/);
+    expect(t.frame()).toContain('send to the product owner');
+    await t.press('Export the clients', '\r');
+    expect(asked).toEqual(['p: Export the clients']);
+    expect(t.frame()).toContain('The product owner is on it');
+  });
+
+  it('the conversation started is selected, then the ticket it wrote (COH-65)', async () => {
+    const a = row('a', 'Alpha', 'validate', null);
+    const talk: TuiRow = { projectId: 'p', project: 'app', id: 'talk-r9', ticket: null, feature: null,
+      talk: { runId: 'r9', title: 'Export the clients', need: 'Export the clients', writing: true, asks: [], error: null, costUsd: 0 } };
+    let rows: TuiRow[] = [a];
+    const t = screen([a]);
+    vi.mocked(t.host.snapshot).mockImplementation(() => ({ rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null, scope: 'app' }));
+    t.host.ask = async () => ({ ok: true, message: 'on it', select: 'talk-r9' });
+    await t.tick(); await t.press('n', 'Export the clients', '\r'); await t.tick();
+    rows = [a, talk]; await t.tick(); await t.tick();
+    expect(t.frame()).toContain('▌ Export the clients');
+    const wrote = row('w', 'Export clients as CSV', 'validate', null); wrote.ticket!.conversation = 'r9';
+    rows = [a, wrote]; await t.tick(); await t.tick();
+    expect(t.frame()).toContain('▌ Export clients as CSV');
+    expect(t.frame()).toContain('ask the PO for a change');
+  });
+
+  it('n with several projects asks which first; Esc cancels (COH-65)', async () => {
+    const t = screen([row('a', 'Alpha', 'backlog', null)]);
+    vi.mocked(t.host.snapshot).mockImplementation(() => ({ rows: [row('a', 'Alpha', 'backlog', null)], projects: [{ id: 'p', name: 'app', root: '/app' }, { id: 'q', name: 'other', root: '/o' }], errors: [], notice: null, scope: 'dev' }));
+    const asked: string[] = []; t.host.ask = async (pid, text) => { asked.push(`${pid}: ${text}`); return { ok: true, message: 'ok' }; };
+    await t.tick(); await t.press('n');
+    expect(t.frame()).toContain('For which project?');
+    await t.press('2'); expect(t.frame()).toMatch(/other · with the product owner/);
+    await t.press('\x1b'); await t.tick(); expect(t.frame()).not.toContain('Your need');
+    await t.press('n', '2', 'Export', '\r'); expect(asked).toEqual(['q: Export']);
+  });
+
+  it('g narrows to the selected ticket\'s project and back; Tab goes to the next one there (COH-65)', async () => {
+    const other = { ...row('b', 'Beta', 'backlog', null), projectId: 'q', project: 'other' };
+    const t = screen([row('a', 'Alpha', 'backlog', null)]);
+    vi.mocked(t.host.snapshot).mockImplementation(() => ({ rows: [row('a', 'Alpha', 'backlog', null), other], projects: [{ id: 'p', name: 'app', root: '/app' }, { id: 'q', name: 'other', root: '/o' }], errors: [], notice: null, scope: 'dev' }));
+    await t.tick(); await t.tick();
+    expect(t.frame()).toMatch(/Alpha[\s\S]*Beta/);
+    await t.press('g');
+    expect(t.frame()).toMatch(/dev › app\s+g back to dev/);
+    expect(t.frame()).not.toContain('Beta');
+    expect(t.frame()).toContain('Tab next project (other)');
+    await t.press('\t'); expect(t.frame()).toMatch(/dev › other/); expect(t.frame()).toContain('Beta'); expect(t.frame()).not.toContain('Alpha');
+    await t.press('\x1b[Z'); expect(t.frame()).toMatch(/dev › app/);
+    await t.press('g'); expect(t.frame()).toMatch(/Alpha[\s\S]*Beta/);
+    await t.press('G'); expect(t.host.snapshot).toHaveBeenLastCalledWith(true);
+  });
+
+  it('a conversation: its question is answered here, its turns read as said (COH-65)', async () => {
+    const q = { question: 'Who may export?', header: '', multiSelect: false, options: [{ label: 'The manager only', description: '' }, { label: 'Everyone', description: '' }] };
+    const talk: TuiRow = { projectId: 'p', project: 'app', id: 'talk-r1', ticket: null, feature: null,
+      talk: { runId: 'r1', title: 'Export the clients', need: 'Export the clients', writing: false, asks: [{ runId: 'r1', requestId: 'q1', stage: 'po', questions: [q], kept: true, here: true }], error: null, costUsd: 0.04 } };
+    const t = screen([talk]);
+    t.host.detail = () => ({ log: [{ kind: 'you', text: 'Export the clients' }, { kind: 'text', text: 'One point first.' }], stages: [], says: 'One point first.', plan: null, findings: [], deferred: [], decided: [], worktree: null });
+    await t.tick();
+    expect(t.frame()).toMatch(/Waiting on you[\s\S]*Export the clients[\s\S]*✎ Ticket · 1 question/);
+    expect(t.frame()).toMatch(/The product owner needs your answers to write the[\s│]*ticket\./);
+    expect(t.frame()).toContain('What the product owner said');
+    await t.press('\r', '1');
+    expect(t.acts).toEqual([{ id: 'talk-r1', req: { name: 'answer', ask: talk.talk!.asks[0], answers: { 'Who may export?': 'The manager only' } } }]);
+  });
+
   it('is driven with the mouse: a ticket, a tab, an action, its confirmation; the wheel moves the list', async () => {
     const t = screen([row('a', 'Alpha', 'backlog', null), row('b', 'Beta', 'backlog', null), row('c', 'Gamma', 'backlog', null)]);
     await t.tick();

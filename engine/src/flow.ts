@@ -82,6 +82,9 @@ interface FlowOpts {
 /** The stages that may read the web: never ship nor the closing, which hold the push. */
 const WEB_STAGES = ['build', 'review', 'fix', 'verify'];
 
+/** COH-65: a conversation with the PO started from the screen (`cohorte ticket ask`). */
+export interface Talk { runId: string; projectId: string; need: string; at: string; questions: { requestId: string; at: string; questions: NonNullable<Pending['questions']> }[]; dropped: boolean }
+
 export class Flow {
   globalDir: string; runs: Runs; jobs: Jobs; features: FeatureStore; settings: SettingsStore; prefs: Preferences; decider: Decider;
   changed: (projectId: string) => void;
@@ -102,6 +105,8 @@ export class Flow {
   /** COH-42: where a failed command's full output goes — a feature's error is one line naming this file. */
   private logDir = '';
   private controlTimer: NodeJS.Timeout | null = null;
+  /** COH-65: the conversations with the PO started from the screen. */
+  private talksDir = '';
   /** Projects a read-only engine was shown without registering them (registry.resolve): read, never added. */
   private transient = new Map<string, Project>();
 
@@ -114,6 +119,7 @@ export class Flow {
     this.changed = o.changed || (() => {});
     this.by = o.by || 'ui';
     this.leases = new Leases(path.join(o.dataDir, 'leases'));
+    this.talksDir = path.join(o.dataDir, 'talks');
     this.human = new HumanLog(path.join(o.dataDir, 'human'));
     this.features.onExternal = (before, f) => this.checkIntegrity(before, f);
     this.runs.hooks = {
@@ -517,6 +523,66 @@ export class Flow {
       meta: { role: 'po', title: text.slice(0, 80), ticketId: parent || undefined } });
     this.changed(p.id);
     return run;
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // COH-65: a conversation with the PO from the screen — its run is driven in the background, its questions are kept
+  // here when it stops on them (nobody answers in a background drive), and the developer's answer is its next turn
+
+  private talkFile(projectId: string, runId: string): string { return path.join(this.talksDir, projectId, `${runId}.json`); }
+  /** The conversations of a project, newest first. */
+  talks(projectId: string): Talk[] {
+    const dir = path.join(this.talksDir, projectId);
+    let names: string[] = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return []; }
+    const out: Talk[] = [];
+    for (const n of names) { try { const t = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as Talk; if (t && t.runId) out.push(t); } catch { /* a torn file */ } }
+    return out.sort((a, b) => b.at.localeCompare(a.at));
+  }
+  talk(projectId: string, runId: string): Talk | null {
+    try { return JSON.parse(fs.readFileSync(this.talkFile(projectId, runId), 'utf8')) as Talk; } catch { return null; }
+  }
+  private saveTalk(t: Talk): void {
+    const f = this.talkFile(t.projectId, t.runId);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    const tmp = `${f}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(t, null, 2));
+    fs.renameSync(tmp, f);
+  }
+  /** A need, in the developer's words: the PO's first turn. */
+  askPO(projectId: string, text: unknown): Run {
+    const run = this.startPO(projectId, { text });
+    this.saveTalk({ runId: run.id, projectId: run.projectId, need: String(text).trim(), at: now(), questions: [], dropped: false });
+    return run;
+  }
+  /** The developer's reply (an answer to its questions, or a change to the tickets it wrote): the PO's next turn. */
+  replyPO(projectId: string, runId: string, text: unknown): Run {
+    const p = this.project(projectId);
+    const run = this.runs.get(runId);
+    if (!run || run.meta.role !== 'po' || run.projectId !== p.id) throw new FlowError('no such conversation with the product owner', 404);
+    const err = this.runs.reply(run, text);
+    if (err) throw new FlowError(err, 409);
+    const t = this.talk(p.id, runId);
+    this.saveTalk({ runId, projectId: p.id, need: t?.need || run.meta.title || '', at: t?.at || now(), questions: [], dropped: false });
+    this.changed(p.id);
+    return run;
+  }
+  /** Its run asked a question in a background drive: kept for the developer, whose answer is the next turn. */
+  keepPOQuestion(run: Run, x: Pending): void {
+    const t = this.talk(run.projectId, run.id) || { runId: run.id, projectId: run.projectId, need: run.meta.title || '', at: now(), questions: [], dropped: false };
+    if (!t.questions.some((q) => q.requestId === x.requestId)) t.questions.push({ requestId: x.requestId, at: now(), questions: x.questions || [] });
+    this.saveTalk(t);
+    this.changed(run.projectId);
+  }
+  /** Dropped by the developer: no longer shown; a turn in flight in this process is stopped (its driver stops its own). */
+  dropPO(projectId: string, runId: string): void {
+    const p = this.project(projectId);
+    const t = this.talk(p.id, runId);
+    if (!t) throw new FlowError('no such conversation with the product owner', 404);
+    this.saveTalk({ ...t, dropped: true });
+    const run = this.runs.get(runId);
+    if (run && run.status === 'running' && run.child) this.runs.stop(run);
+    this.changed(p.id);
   }
 
   /** Upserts the draft tickets a PO turn proposed (status `validate` until the requester validates them: CP0). */

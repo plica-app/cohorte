@@ -13,8 +13,12 @@ export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' |
 }
 /** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. */
 export interface EpicRun { state: string; running: boolean; paused: boolean }
-export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null }
-export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null; /** What the screen looks at: a project's name, or a folder's. */ scope: string }
+/** COH-65: a conversation with the product owner, started from the screen: the ticket it is writing with you. */
+export interface TuiTalk { runId: string; title: string; need: string; writing: boolean; asks: QuestionAsk[]; error: string | null; costUsd: number }
+export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null; talk?: TuiTalk | null }
+/** What a row is called. */
+export const titleOf = (r: TuiRow): string => clean(r.ticket?.title || r.feature?.title || r.talk?.title || r.id, true);
+export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null; /** What the screen looks at: a project's name, or a folder's. */ scope: string; /** The one project the screen is narrowed to (COH-65). */ focus?: string | null }
 
 export type LogKind = 'text' | 'tool' | 'error' | 'you' | 'info';
 export interface LogLine { kind: LogKind; text: string }
@@ -49,6 +53,7 @@ const OVER = ['done', 'abandoned'];
 const live = (f: TuiFeature): boolean => !OVER.includes(f.phase) && f.phase !== 'failed';
 
 export function groupOf(r: TuiRow): Group {
+  if (r.talk) return r.talk.writing ? 'running' : 'you';
   const f = r.feature;
   if (f && f.phase === 'done') return 'done';
   if (f && live(f)) {
@@ -105,6 +110,7 @@ export function listOf(s: Snapshot, o: { allDone: boolean }): { group: Group; la
 export const STEPS = ['Ticket', 'Plan', 'Build', 'Review', 'Verify', 'Ship', 'Merge'] as const;
 /** Where the ticket is on its way: the step, how it stands there, and its name (a fix and a later review say so). `at` past the last step: merged. */
 export function stepOf(r: TuiRow): { at: number; state: 'you' | 'run' | 'todo' | 'done'; label: string } {
+  if (r.talk) return { at: 0, state: r.talk.writing ? 'run' : 'you', label: STEPS[0] };
   const f = r.feature;
   const g = groupOf(r);
   const state = g === 'running' ? 'run' : g === 'todo' ? 'todo' : g === 'done' ? 'done' : 'you';
@@ -135,6 +141,10 @@ export function lasted(from: string | null | undefined, to: string | null | unde
 
 /** What is said beside the stage in the list. */
 export function shortOf(r: TuiRow, now = Date.now()): string {
+  if (r.talk) {
+    const n = r.talk.asks.reduce((k, a) => k + a.questions.length, 0);
+    return n ? `${n} question${n > 1 ? 's' : ''}` : r.talk.writing ? 'the PO is writing' : 'waits for you';
+  }
   const f = r.feature;
   if (!f || f.phase === 'abandoned') return r.ticket?.status === 'validate' ? 'to validate' : '';
   if (f.phase === 'failed') return 'failed';
@@ -152,6 +162,11 @@ export function shortOf(r: TuiRow, now = Date.now()): string {
 
 /** Why it stands where it stands, in a sentence: what the details open on. */
 export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string; tone: 'warn' | 'accent' | 'bad' | 'ok' | 'muted' } {
+  if (r.talk) {
+    if (r.talk.writing) return { text: 'The product owner is writing the ticket.', tone: 'accent' };
+    if (r.talk.asks.length) return { text: 'The product owner needs your answers to write the ticket.', tone: 'warn' };
+    return { text: r.talk.error ? `The product owner stopped: ${r.talk.error}. Reply to go on.` : 'The product owner waits for your reply.', tone: 'warn' };
+  }
   const f = r.feature;
   if (isEpic(r)) {
     const kids = childrenOf(r, s); const done = doneIn(kids);
@@ -200,7 +215,7 @@ export function blockedBy(r: TuiRow, s: Snapshot): string[] {
   });
 }
 
-export type ActionName = 'validate' | 'reject' | 'take' | 'reply' | 'approve' | 'continue' | 'defer' | 'correct' | 'reframe' | 'abandon' | 'answer' | 'pause' | 'cancel' | 'resume' | 'merge' | 'run';
+export type ActionName = 'validate' | 'reject' | 'take' | 'reply' | 'approve' | 'continue' | 'defer' | 'correct' | 'reframe' | 'abandon' | 'answer' | 'pause' | 'cancel' | 'resume' | 'merge' | 'run' | 'drop' | 'change';
 export interface Action {
   key: string; name: ActionName; label: string;
   /** Asked before it runs: a person's decision that is hard to take back. */
@@ -219,7 +234,7 @@ function cp2(cp: Checkpoint): ActionName[] {
 /** What the developer may do on this row now. The first one is the expected answer (Enter). */
 export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
   const f = r.feature;
-  const name = `"${clean(r.ticket?.title || f?.title || r.id, true)}"`;
+  const name = `"${titleOf(r)}"`;
   const A: Record<string, Action> = {
     abandon: { key: 'x', name: 'abandon', label: 'abandon', confirm: `Abandon ${name}? You will type yes in the terminal.` },
     correct: { key: 'c', name: 'correct', label: 'correct', input: { prompt: 'What must change?', required: true } },
@@ -229,6 +244,12 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     reply: { key: 'c', name: 'reply', label: 'reply to the lead', input: { prompt: 'Your reply to the lead', required: true } },
     resume: { key: 'o', name: 'resume', label: 'resume' },
   };
+  if (r.talk) {
+    const drop: Action = { key: 'x', name: 'drop', label: 'drop it', confirm: `Drop this conversation with the product owner? No ticket is filed.` };
+    if (r.talk.writing) return [drop];
+    const toPO: Action = { key: 'c', name: 'reply', label: 'reply to the PO', input: { prompt: 'Your reply to the product owner', required: true } };
+    return [...(r.talk.asks.length ? [{ key: 'a', name: 'answer' as const, label: 'answer' }] : []), toPO, drop];
+  }
   if (isEpic(r)) {
     const left = childrenOf(r, s).filter((x) => groupOf(x) !== 'done');
     if (!left.length) return [];
@@ -258,7 +279,9 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
   const status = r.ticket?.status;
   if (status === 'validate' || status === 'discussion') {
     return [{ key: 'v', name: 'validate', label: 'validate', confirm: `Validate ${name}? A developer can then take it.` },
-      { key: 'r', name: 'reject', label: 'reject', confirm: `Reject ${name}?` }];
+      { key: 'r', name: 'reject', label: 'reject', confirm: `Reject ${name}?` },
+      // COH-65: written with the product owner: it changes it, in the same conversation
+      ...(r.ticket?.conversation ? [{ key: 'c', name: 'change' as const, label: 'ask the PO for a change', input: { prompt: 'What should the product owner change?', required: true } }] : [])];
   }
   if ((status === 'backlog' || f?.phase === 'failed') && r.ticket?.type !== 'epic') {
     const waits = blockedBy(r, s);
@@ -268,7 +291,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
 }
 
 /** What Enter does: the answer the flow waits for. Never a pause, a stop or an epic's run — nothing is expected of you there. */
-export const expected = (actions: Action[]): Action | undefined => (actions[0] && !['pause', 'cancel', 'run'].includes(actions[0].name) ? actions[0] : undefined);
+export const expected = (actions: Action[]): Action | undefined => (actions[0] && !['pause', 'cancel', 'run', 'drop'].includes(actions[0].name) ? actions[0] : undefined);
 
 /** The unanswered questions a stopped stage left on the feature. */
 export const keptAsks = (qs: KeptQuestion[] | undefined): QuestionAsk[] =>
@@ -352,7 +375,7 @@ function waitOf(r: TuiRow): { kind: string; at: string; asks: string[] } | null 
   const f = r.feature;
   if (g === 'pr') return f?.pr?.checks === 'success' || f?.pr?.checks === 'failure' ? { kind: `pr ${f.pr.checks}`, at: String(f.pr.number), asks: [] } : null;
   if (g !== 'you') return null;
-  const asks = (f?.asks || []).map((a) => a.requestId);
+  const asks = (f?.asks || r.talk?.asks || []).map((a) => a.requestId);
   return { kind: asks.length ? 'questions' : shortOf(r), at: f?.checkpoint?.openedAt || f?.error || '', asks };
 }
 
@@ -365,7 +388,7 @@ function waitOf(r: TuiRow): { kind: string; at: string; asks: string[] } | null 
 export function alertsOf(before: Snapshot | null, after: Snapshot): Alert[] {
   if (!before) return [];
   const old = new Map(before.rows.map((r) => [`${r.projectId}/${r.id}`, r]));
-  const name = (r: TuiRow) => clean(r.ticket?.title || r.feature?.title || r.id, true);
+  const name = titleOf;
   const where = (r: TuiRow) => [r.project, r.ticket?.key].filter(Boolean).map((x) => clean(x, true)).join(' · ');
   const out: Alert[] = [];
   for (const r of after.rows) {
@@ -396,4 +419,18 @@ export function settledAlerts(older: Snapshot | null, last: Snapshot | null, now
   // by what it is about, not its words: a question asked live, then kept for you a moment later, is told once, as it now reads
   const seen = new Set(alertsOf(older, last).map((a) => a.key));
   return alertsOf(older, now).filter((a) => seen.has(a.key));
+}
+
+/** COH-65: the screen narrowed to one project of what it looks at (null, or a project it does not show: all of it). */
+export function focusOn(s: Snapshot, projectId: string | null): Snapshot {
+  const p = projectId ? s.projects.find((x) => x.id === projectId) : null;
+  if (!p || s.projects.length < 2) return { ...s, focus: null };
+  return { ...s, rows: s.rows.filter((r) => r.projectId === p.id), projects: [p], focus: p.name };
+}
+
+/** COH-65: the project after (`step` 1) or before (-1) this one, round the projects of the scope. */
+export function nextProject(s: Snapshot, projectId: string, step: 1 | -1): string {
+  const i = s.projects.findIndex((x) => x.id === projectId);
+  if (!s.projects.length) return projectId;
+  return s.projects[((i < 0 ? 0 : i + step) + s.projects.length) % s.projects.length].id;
 }

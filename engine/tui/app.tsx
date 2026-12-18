@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
   type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
@@ -15,6 +15,8 @@ export interface Outcome {
   ok: boolean; message: string;
   /** Only the plain terminal can go on (a confirmation the gate asks): the command to hand over to. */
   terminal?: string[];
+  /** The row to go to now (a conversation just started). */
+  select?: string;
 }
 export interface Host {
   version: string;
@@ -23,6 +25,8 @@ export interface Host {
   detail(projectId: string, id: string): Detail | null;
   act(projectId: string, id: string, req: ActionRequest): Promise<Outcome>;
   pull(projectId: string): Promise<Outcome>;
+  /** COH-65: a need, in the developer's words: the product owner writes the ticket with them. */
+  ask?(projectId: string, text: string): Promise<Outcome>;
   /** Tells the developer outside the screen (herdr, the terminal, the desktop); absent: nothing is sent. */
   notify?(alert: Alert): void;
 }
@@ -40,7 +44,7 @@ const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; 
   return wrap(clean(text), width - pad).map((t, i) => ({ l: [...(o.indent ? [i ? seg(' '.repeat(pad)) : o.indent] : []), seg(t, c, o.b)], bg: o.bg, run: o.run }));
 };
 
-type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' };
+type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' } | { kind: 'pick' } | { kind: 'need'; projectId: string };
 type Tab = 'Tickets' | 'Question' | 'Activity' | 'Plan' | 'Ticket';
 /** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
 interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
@@ -128,6 +132,7 @@ function planRows(d: Detail | null, w: number): Row[] {
 
 function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] {
   const t = r.ticket;
+  if (r.talk) return [{ l: [seg('Your need', 'strong', true)] }, ...para(r.talk.need, w), BLANK, ...para('The product owner writes the ticket from it. Once written, it waits here for your validation.', w, 'muted')];
   if (!t) return para('This feature has no ticket.', w, 'muted');
   const out: Row[] = [];
   const title = (x: string) => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true)] }); };
@@ -169,6 +174,7 @@ function prose(text: string, w: number, c: Tone): Row[] {
 
 /** Read from its end, like a log: the latest is last. While it runs, that is the log; once it waits, what the stages gave. */
 function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
+  if (r.talk) return talkRows(d, w);
   const f = r.feature;
   if (!f || !d) return para('Nothing has run on this ticket yet.', w, 'muted');
   const title = (out: Row[], x: string, more = '') => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true), ...(more ? [seg(`  ${more}`, 'muted')] : [])] }); };
@@ -201,6 +207,22 @@ function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
   return out.length ? out : para('Nothing has run on this ticket yet.', w, 'muted');
 }
 
+/** The ticket blocks an agent wrote are what the Ticket tab shows: in the conversation, a line says it. */
+const unblock = (text: string): string => text.replace(/```cohorte-[a-z-]+[\s\S]*?(```|$)/g, '(the ticket is written: see it once filed)').trim();
+
+/** COH-65: a conversation with the product owner, turn by turn. */
+function talkRows(d: Detail | null, w: number): Row[] {
+  const out: Row[] = [];
+  for (const l of d?.log || []) {
+    if (l.kind === 'tool' || l.kind === 'info') continue;
+    if (out.length) out.push(BLANK);
+    if (l.kind === 'you') out.push(...para(l.text, w, 'text', { indent: seg('You: ', 'accent', true) }));
+    else if (l.kind === 'error') out.push(...para(l.text, w, 'bad', { indent: seg('  ✗ ', 'bad') }).slice(0, 3));
+    else { out.push({ l: [seg('Product owner', 'strong', true)] }); out.push(...prose(unblock(l.text), w, 'text')); }
+  }
+  return out.length ? out : para('The product owner has not said anything yet.', w, 'muted');
+}
+
 /** The question, whole: every choice with what it means. `marks[i]`: the line the i-th choice starts on. */
 function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number, pick: (i: number) => void): { rows: Row[]; marks: number[] } {
   const q = ask.questions[form.at];
@@ -217,14 +239,15 @@ function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number,
     rows.push(BLANK);
   });
   if (ask.advice) rows.push(...para(ask.advice, w, 'muted'), BLANK);
-  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : 'What it said before asking', 'muted')] }, ...prose(d.says, w, 'text'));
+  if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : ask.stage === 'po' ? 'What the product owner said' : 'What it said before asking', 'muted')] }, ...prose(unblock(d.says), w, 'text'));
   return { rows, marks };
 }
 
 const HELP: [string, string][] = [
   ['↑ ↓', 'choose a ticket; in the details, scroll or choose an answer'], ['→  ←', 'go into the details, back to the list'], ['Enter', 'the answer the flow waits for'],
-  ['Tab', 'next tab of the details; 1 2 3 go straight to one'], ['PgUp PgDn', 'scroll the details a page; Space does too'], ['mouse', 'click a ticket, a tab, an answer or an action; the wheel scrolls'],
-  ['g', 'what you opened it on, or every project of the profile'], ['h', 'show or hide the done tickets'], ['u', 'pull the tickets from your tracker'],
+  ['1 2 3', 'a tab of the details; Tab does too, outside one project'], ['PgUp PgDn', 'scroll the details a page; Space does too'], ['mouse', 'click a ticket, a tab, an answer or an action; the wheel scrolls'],
+  ['n', 'a new ticket: the product owner writes it with you'], ['g', 'the project of the selected ticket, or back to them all'], ['Tab', 'in one project: the next one (Shift-Tab: the one before)'],
+  ['G', 'every project of the profile, or back to what you opened'], ['h', 'show or hide the done tickets'], ['u', 'pull the tickets from your tracker'],
   ['?', 'this help'], ['q', 'quit: what runs goes on in the background'],
 ];
 
@@ -234,7 +257,9 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const p = useMemo(() => paletteOf(bg), [bg]);
   const [size, setSize] = useState({ cols: stdout.columns || 100, rows: stdout.rows || 30 });
   const [all, setAll] = useState(false);
-  const [snap, setSnap] = useState<Snapshot>(() => host.snapshot(false));
+  const [raw, setSnap] = useState<Snapshot>(() => host.snapshot(false));
+  const [focusP, setFocusP] = useState<string | null>(null); // COH-65: the one project the screen is narrowed to
+  const snap = useMemo(() => focusOn(raw, focusP), [raw, focusP]);
   const [allDone, setAllDone] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
   const [focus, setFocus] = useState<'list' | 'detail'>('list');
@@ -248,6 +273,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const listFrom = useRef(0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const asked = useRef<string[]>([]);
+  const awaited = useRef<string | null>(null); // a row asked for that the next snapshots will bring (COH-65)
 
   useEffect(() => {
     const f = () => setSize({ cols: stdout.columns || 100, rows: stdout.rows || 30 });
@@ -261,6 +287,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const index = Math.max(0, rows.findIndex((r) => keyOf(r) === sel));
   const row: TuiRow | undefined = rows[index];
   const rowKey = row ? keyOf(row) : null;
+  if (awaited.current && rows.some((r) => keyOf(r) === awaited.current)) awaited.current = null;
 
   const ticks = useRef<{ all: boolean; older: Snapshot | null; last: Snapshot | null }>({ all, older: null, last: null });
   const refresh = useCallback(() => {
@@ -276,7 +303,15 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   }, [host, all, rowKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); const t = setInterval(refresh, everyMs); return () => clearInterval(t); }, [refresh, everyMs]);
   // the selection follows the ticket, not its place: a ticket that changes group stays selected
-  useEffect(() => { if (row && sel !== rowKey) setSel(rowKey); }, [rowKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (row && sel !== rowKey && (!awaited.current || sel !== awaited.current)) setSel(rowKey); }, [rowKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // …and a conversation with the PO that ends, to the ticket it wrote (COH-65)
+  const talkGone = !!sel && /\/talk-/.test(sel) && !raw.rows.some((r) => keyOf(r) === sel);
+  useEffect(() => {
+    if (!talkGone || !sel) return;
+    const runId = sel.slice(sel.indexOf('/talk-') + 6);
+    const wrote = raw.rows.find((r) => r.ticket?.conversation === runId);
+    if (wrote) setSel(keyOf(wrote));
+  }, [talkGone, raw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const leave = (e: Exit) => { onExit(e); exit(); };
   const work = async (label: string, projectId: string, f: () => Promise<Outcome>) => {
@@ -293,16 +328,17 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       const r = await f();
       if (r.terminal) { leave({ handOff: r.terminal, projectId }); return; }
       setMsg({ ok: r.ok, text: clean(r.message, true) });
+      if (r.select) { awaited.current = `${projectId}/${r.select}`; setSel(awaited.current); setPicked(null); setScroll(null); }
     } catch (e) { setMsg({ ok: false, text: errorText(e) }); } finally { asked.current = asked.current.filter((x) => x !== label); setBusy(null); done(); refresh(); }
   };
-  const run = (req: ActionRequest, label: string) => { if (row) void work(`${label} · ${clean(row.ticket?.title || row.id, true)}…`, row.projectId, () => host.act(row.projectId, row.id, req)); };
+  const run = (req: ActionRequest, label: string) => { if (row) void work(`${label} · ${titleOf(row)}…`, row.projectId, () => host.act(row.projectId, row.id, req)); };
 
   // ---- the details: what they are on ----
-  const ask = row?.feature?.asks.find((a) => a.here && a.questions.length);
+  const ask = (row?.feature?.asks || row?.talk?.asks || []).find((a) => a.here && a.questions.length);
   const epic = !!row && isEpic(row);
-  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), 'Activity', 'Plan', 'Ticket'];
+  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), 'Activity', ...(row?.talk ? [] : ['Plan' as const]), 'Ticket'];
   const nameOfTab = (t: Tab) => (epic && t === 'Ticket' ? 'Goal' : t);
-  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
+  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : row?.talk ? 'Activity' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
   const tab = picked && tabs.includes(picked) ? picked : natural;
   const askKey = ask ? `${ask.runId}/${ask.requestId}` : '';
   const now: Form = form && form.key === askKey ? form : { key: askKey, at: 0, cursor: 0, picked: [], answers: {} };
@@ -338,13 +374,25 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     setForm({ ...now, cursor: i, picked: now.picked.includes(i) ? now.picked.filter((x) => x !== i) : [...now.picked, i].sort((a, b) => a - b) });
   };
 
+  /** COH-65: the project a new ticket goes to — the one in view, else the one asked. */
+  const newTicket = () => {
+    const one = focusP || (raw.projects.length === 1 ? raw.projects[0].id : null);
+    setFocus('detail');
+    setMode(one ? { kind: 'need', projectId: one } : { kind: 'pick' });
+  };
+  const sendNeed = (projectId: string, text: string) => {
+    if (!text || !host.ask) return;
+    const ask_ = host.ask.bind(host);
+    void work('Sending your need to the product owner…', projectId, () => ask_(projectId, text));
+  };
+
   // ---- layout ----
   const wide = size.cols >= 96;
   const inner = (cols: number) => cols - 4; // borders and one column of padding each side
   const listCols = wide ? Math.max(42, Math.min(48, Math.floor(size.cols * 0.36))) : size.cols;
   const detailCols = wide ? size.cols - listCols - 1 : size.cols;
   const LW = inner(listCols); const DW = inner(detailCols);
-  const footH = mode.kind === 'input' || mode.kind === 'words' ? 3 : 2;
+  const footH = mode.kind === 'input' || mode.kind === 'words' || mode.kind === 'need' ? 3 : 2;
   const paneH = Math.max(6, size.rows - 1 - 1 - footH); // the last terminal line stays free: drawing on it scrolls
   const bodyH = paneH - 2;
   const tight = size.rows < 26;
@@ -366,7 +414,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       const at = n++;
       const on = at === index;
       const choice = () => { if (mode.kind === 'list') { move(at - index); setFocus('list'); } };
-      const title = clean(r.ticket?.title || r.feature?.title || r.id, true);
+      const title = titleOf(r);
       const mark = seg(on ? '▌ ' : '  ', c === 'strong' ? 'accent' : c);
       const base = { bg: on ? 'sel' as const : undefined, run: choice };
       const name = clean(r.project, true);
@@ -387,7 +435,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       }
       const { label } = stepOf(r); const short = shortOf(r);
       listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...kind, many ? seg(cut(name, 16), 'muted') : seg(clean(r.ticket?.key || '', true), 'muted')] } });
-      listRows.push({ row: { ...base, l: [mark, ...bar(r, c), seg('  '), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
+      listRows.push({ row: { ...base, l: [mark, ...(r.talk ? [seg('✎ ', c)] : [...bar(r, c), seg('  ')]), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
     }
   }
   const selAt = Math.max(0, listRows.findIndex((x) => x.at === index));
@@ -401,9 +449,10 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   if (row) {
     const t = row.ticket;
     const why = whyOf(row, snap);
-    head.push({ l: [seg(clean(t?.title || row.feature?.title || row.id, true), 'strong', true)], r: row.feature?.costUsd ? [seg(`$${row.feature.costUsd.toFixed(2)}`, 'muted')] : [] });
+    const cost = row.feature?.costUsd || row.talk?.costUsd || 0;
+    head.push({ l: [seg(titleOf(row), 'strong', true)], r: cost ? [seg(`$${cost.toFixed(2)}`, 'muted')] : [] });
     const of = epicOf(row, snap);
-    head.push({ l: [seg([row.project, t?.key, t?.type].filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted'), ...(of ? [seg(' · ', 'muted'), seg(clean(of.ticket?.title || of.id, true), 'accent', false, () => goTo(of))] : [])] });
+    head.push({ l: [seg((row.talk ? [row.project, 'new ticket', 'with the product owner'] : [row.project, t?.key, t?.type]).filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted'), ...(of ? [seg(' · ', 'muted'), seg(clean(of.ticket?.title || of.id, true), 'accent', false, () => goTo(of))] : [])] });
     if (!tight) head.push(BLANK);
     if (epic) { // how far it is, in as many columns as fit
       const kids = childrenOf(row, snap); const full = Math.min(DW - 8, 42); const n_ = doneIn(kids); const filled = kids.length ? Math.round((n_ / kids.length) * full) : 0;
@@ -431,7 +480,13 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const top = Math.min(scroll ?? (follows ? last : tab === 'Question' ? kept : 0), last);
   const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (follows ? null : last) : to); };
   const place = body.length > contentH ? (live && scroll === null ? 'live' : `${top + 1}–${Math.min(body.length, top + contentH)} of ${body.length}${top < last ? ' ↓' : ''}`) : '';
-  const detailShown: Row[] = mode.kind === 'help'
+  const needIn = mode.kind === 'need' ? raw.projects.find((x) => x.id === mode.projectId) : undefined;
+  const needRows: Row[] = [{ l: [seg('New ticket', 'strong', true)] }, { l: [seg(`${clean(needIn?.name || '', true)} · with the product owner`, 'muted')] }, BLANK,
+    ...para('Say what you need, in your words. The product owner asks what it must know, then writes the ticket for you to validate. It never talks about code.', DW, 'text', { indent: seg('▌ ', 'accent') }),
+    BLANK, { l: [seg('Your need', 'strong', true)] }];
+  const pickRows: Row[] = [{ l: [seg('New ticket', 'strong', true)] }, BLANK, { l: [seg('For which project?', 'warn', true)] }, BLANK,
+    ...raw.projects.map((x, i) => ({ l: [seg(`  ${i + 1}  `, 'accent', true), seg(clean(x.name, true))], run: () => setMode({ kind: 'need', projectId: x.id }) }))];
+  const detailShown: Row[] = mode.kind === 'need' ? needRows : mode.kind === 'pick' ? pickRows : mode.kind === 'help'
     ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
     : row ? [...head,
       { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${nameOfTab(t)}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
@@ -457,20 +512,26 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   if (mode.kind === 'confirm') foot.push({ l: [seg(mode.action.confirm || '', 'warn')] }, { l: [...key('y', 'yes', yes), ...key('n', 'no', no)] });
   else if (mode.kind === 'input') foot.push({ l: [seg(mode.action.input?.prompt || '', 'warn')] });
   else if (mode.kind === 'words') foot.push({ l: [seg('Your answer, in your own words', 'warn')] });
+  else if (mode.kind === 'need') foot.push({ l: [...key('Enter', 'send to the product owner'), ...key('Esc', 'cancel', no)] });
+  else if (mode.kind === 'pick') foot.push({ l: [seg('A new ticket — for which project?', 'warn')] }, { l: [...raw.projects.slice(0, 9).flatMap((x, i) => key(String(i + 1), clean(x.name, true), () => setMode({ kind: 'need', projectId: x.id }))), ...key('Esc', 'cancel', no)] });
   else {
     const others = actions.filter((a) => a.name !== 'answer');
     foot.push({ l: inQuestion
       ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : ask && ask.questions.length > now.at + 1 ? 'answer and go on' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list')), ...others.filter((a) => a.name === 'reply').flatMap((a) => key(a.key, 'reply in your own words', () => start(a)))]
       : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(focus === 'detail' ? [...key('↑↓', 'scroll'), ...key('←', 'back to the list', () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
     foot.push(busy ? { l: [seg(busy, 'accent')] } : note ? { l: [seg(note.text, note.ok ? 'ok' : 'bad')] }
-      : { l: [seg(all ? 'g back to these projects' : 'g all projects', 'muted', false, () => setAll((x) => !x)), seg('   u pull tickets   ? help   q quit', 'muted')] });
+      : { l: focusP
+        ? [...key('g', `back to ${clean(raw.scope, true)}`, () => setFocusP(null)), ...(raw.projects.length > 1 ? key('Tab', `next project (${clean(raw.projects.find((x) => x.id === nextProject(raw, focusP, 1))?.name || '', true)})`, () => setFocusP(nextProject(raw, focusP, 1))) : []), ...(host.ask ? key('n', `new ticket in ${clean(snap.focus || '', true)}`, newTicket) : []), ...key('u', 'pull tickets'), ...key('?', 'help'), ...key('q', 'quit')]
+        : [...(raw.projects.length > 1 ? key('g', 'project', () => { if (row) setFocusP(row.projectId); }) : key('g', all ? 'back to these projects' : 'all projects', () => setAll((x) => !x))), ...(host.ask ? key('n', 'new ticket', newTicket) : []), ...key('u', 'pull tickets'), ...key('?', 'help'), ...key('q', 'quit')] });
   }
   const waiting = groups.find((g) => g.group === 'you')?.total || 0;
   const running = groups.find((g) => g.group === 'running')?.total || 0;
-  const header: Row = { l: [seg('cohorte', 'strong', true), seg(` ${host.version}   `, 'muted'), seg(clean(snap.scope, true)), ...(many ? [seg(`  ${snap.projects.length} projects`, 'muted')] : [])],
+  const header: Row = { l: [seg('cohorte', 'strong', true), seg(` ${host.version}   `, 'muted'), ...(snap.focus
+    ? [seg(clean(raw.scope, true), 'muted'), seg(' › ', 'muted'), seg(clean(snap.focus, true), 'accent', true), seg(`   g back to ${clean(raw.scope, true)}`, 'muted')]
+    : [seg(clean(snap.scope, true)), ...(many ? [seg(`  ${snap.projects.length} projects`, 'muted')] : [])])],
     r: [waiting ? seg(`${waiting} waiting on you`, 'warn') : seg('nothing waits on you', 'muted'), ...(running ? [seg(' · ', 'muted'), seg(`${running} running`, 'accent')] : [])] };
 
-  const showList = wide || focus === 'list'; const showDetail = wide || focus === 'detail' || mode.kind === 'help';
+  const showList = wide || focus === 'list'; const showDetail = wide || focus === 'detail' || ['help', 'need', 'pick'].includes(mode.kind);
   const detailX = wide ? listCols + 1 : 0;
 
   const click = (x: number, y: number) => { // 1-based, as the terminal says it
@@ -494,6 +555,11 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (k.ctrl && ch === 'c') return leave({});
     if (mode.kind === 'help') return no();
     if (mode.kind === 'confirm') return ch === 'y' || ch === 'Y' ? yes() : no();
+    if (mode.kind === 'pick') {
+      if (k.escape) return no();
+      const pr = /^[1-9]$/.test(ch) ? raw.projects[Number(ch) - 1] : undefined;
+      return pr ? setMode({ kind: 'need', projectId: pr.id }) : undefined;
+    }
     if (mode.kind !== 'list') return undefined;
     const page = Math.max(1, contentH - 2);
     if (k.rightArrow) return row ? setFocus('detail') : undefined;
@@ -504,6 +570,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (k.pageUp || ch === '[') return scrollBy(-page);
     if (ch === ' ' && inQuestion && multi) return choose(now.cursor);
     if (k.pageDown || ch === ']' || ch === ' ') return scrollBy(page);
+    if (k.tab && focusP) { setMsg(null); setSel(null); return setFocusP(nextProject(raw, focusP, k.shift ? -1 : 1)); }
     if (k.tab) return openTab(tabs[(tabs.indexOf(tab) + 1) % tabs.length]);
     if (/^[1-9]$/.test(ch)) {
       if (inQuestion) return Number(ch) <= ask.questions[now.at].options.length + 1 ? choose(Number(ch) - 1) : undefined;
@@ -512,16 +579,24 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (k.return) return enter();
     if (ch === 'q') return leave({});
     if (ch === '?') return setMode({ kind: 'help' });
-    if (ch === 'g') { setMsg(null); return setAll((x) => !x); }
+    if (ch === 'G') { setMsg(null); setFocusP(null); return setAll((x) => !x); }
+    if (ch === 'g') { // COH-65: one project ⇄ them all; with one project only, every project of the profile
+      setMsg(null);
+      if (focusP) return setFocusP(null);
+      if (raw.projects.length > 1) return row ? setFocusP(row.projectId) : setFocusP(raw.projects[0].id);
+      return setAll((x) => !x);
+    }
+    if (ch === 'n' && host.ask) { setMsg(null); return newTicket(); }
     if (ch === 'h') return setAllDone((x) => !x);
     if (ch === 'u') { const id = row?.projectId || snap.projects[0]?.id; return id ? void work('Pulling the tickets…', id, () => host.pull(id)) : undefined; }
     const a = actions.find((x) => x.key === ch);
     return a ? start(a) : undefined;
   });
 
-  const pane = (shown: Row[], cols: number, on: boolean) => (
+  const pane = (shown: Row[], cols: number, on: boolean, extra: React.ReactNode = null) => (
     <Box flexDirection="column" width={cols} height={paneH} borderStyle="round" borderColor={on ? p.accent : p.line} paddingX={1} overflow="hidden" flexShrink={0}>
       {shown.slice(0, bodyH).map((r, i) => <Box key={i} height={1} flexShrink={0}><Line row={r} width={inner(cols)} p={p} /></Box>)}
+      {extra}
     </Box>
   );
   return (
@@ -529,7 +604,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       <Box paddingX={1} height={1}><Line row={header} width={size.cols - 2} p={p} /></Box>
       <Box height={paneH} columnGap={1}>
         {showList && !(mode.kind === 'help' && !wide) ? pane(listShown, listCols, focus === 'list') : null}
-        {showDetail ? pane(detailShown, detailCols, focus === 'detail') : null}
+        {showDetail ? pane(detailShown, detailCols, focus === 'detail', mode.kind === 'need'
+          ? <Box height={1} flexShrink={0}><Input width={DW} p={p} onCancel={no} onSubmit={(text) => { if (text) sendNeed(mode.projectId, text); }} /></Box> : null) : null}
       </Box>
       <Box flexDirection="column" paddingX={1} height={footH} overflow="hidden">
         {foot.map((r, i) => <Line key={i} row={r} width={size.cols - 2} p={p} />)}

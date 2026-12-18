@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/plica-app/cohorte/blob/main/schemas/talk.json",
+  "title": "cohorte ticket ask --json — a conversation with the product owner after its turn: what it asks, the tickets it filed",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "cohorte.talk/1"
+    },
+    "talk": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "need": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "dropped": {
+          "type": "boolean"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "question": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "question"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "requestId",
+              "at",
+              "questions"
+            ]
+          }
+        }
+      },
+      "required": [
+        "runId",
+        "projectId",
+        "need",
+        "at",
+        "dropped",
+        "questions"
+      ]
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ticket"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "talk",
+    "tickets"
+  ],
+  "$defs": {
+    "ticket": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "epic",
+            "feature",
+            "bug",
+            "tech"
+          ]
+        },
+        "status": {
+          "enum": [
+            "discussion",
+            "validate",
+            "backlog",
+            "framing",
+            "building",
+            "checkpoint",
+            "pr",
+            "done",
+            "rejected"
+          ]
+        },
+        "requester": {
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "size": {
+          "enum": [
+            "S",
+            "M",
+            "L",
+            "?"
+          ]
+        },
+        "created": {
+          "type": "string"
+        },
+        "updated": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "need": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outOfScope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "type",
+        "status",
+        "created",
+        "updated"
+      ]
+    }
+  }
+}

@@ -46,6 +46,7 @@ driver starting — but no read does.
 |---|---|
 | `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json`, `cohorte ticket push <id> --json` | `cohorte.ticket/1` |
 | `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
+| `cohorte ticket ask … --json` | `cohorte.talk/1` (with `--detach`: `cohorte.detached/1`) |
 | `cohorte take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` `--json` — and `autopilot <id> --follow --json` | `cohorte.flow-step/1` |
 | any of the driving verbs with `--detach --json` | `cohorte.detached/1` |
 | `cohorte take-over <id> --json` | `cohorte.take-over/1` |
@@ -135,6 +136,7 @@ The schema files are the reference; in short:
   (`kind`, `reason`, `openedAt`) or null, `stages[]` (`stage`, `model`, `status`, `costUsd`, `startedAt`, `endedAt`),
   `decisions[]`, `corrections[]`, `pr`, `worktree`, `branch`, `driver` (the process driving it, or absent), `costUsd`.
 - **`cohorte.ticket-show/1`** — `ticket`, `feature`.
+- **`cohorte.talk/1`** — `talk` (`runId`, `need`, `questions[]` it asked, `dropped`), `tickets[]` it filed.
 - **`cohorte.autopilot-status/1`** — `ticket`, `feature`, `waiting[]` (`run`, `stage`, `requestId`, `kind`: `question`
   | `permission`, `what`, `questions`), `denied[]` (`at`, `command`, `stage`: what was refused in a detached drive), `drive` (a detached
   drive: `pid`, `log`, `running`, `tail[]`) or null, `rest`, `control` (a pause or cancel filed, not applied yet) or null.

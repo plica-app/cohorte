@@ -19,6 +19,24 @@ its way, a bar and the name of its stage. An epic shows its progress, and opens 
 → Ship → Merge. Below: the question to answer when there is one, the activity (stages, findings, live log), the plan,
 the ticket.
 
+## A new ticket
+
+`n` opens a new ticket in the project you are looking at (with several projects shown, it asks which first: `1` `2`
+`3`). Say what you need in your words, then `Enter`: the product owner — the agent of `/cohorte-ticket` — takes it in
+the background, as `cohorte ticket ask "<need>" --detach` would. Closing the screen stops nothing.
+
+The conversation is a row of the list: *Ticket · the PO is writing* while it thinks, then *Ticket · 2 questions* in
+**Waiting on you** when it asks something. Answer as you answer the lead (a number, a click, or your own words), `c`
+replies freely, `x` drops it. Once it has what it needs, it writes the ticket: it waits for your validation (CP0, `v`
+or `r`) like a ticket from your tracker, and is sent to your tracker (Jira) at once. `c` on it asks the product owner
+for a change, in the same conversation.
+
+## One project at a time
+
+With several projects on the screen, `g` narrows it to the project of the selected ticket — its name is in the header —
+and `g` again goes back to all of them. There, `Tab` and `Shift-Tab` go round the projects, and `n` creates the ticket
+in the one shown.
+
 ## Keys
 
 | Key | Does |
@@ -26,9 +44,12 @@ the ticket.
 | `↑` `↓` (or `k` `j`) | choose a ticket; in the details, scroll or choose an answer |
 | `→` `←` | go into the details, back to the list |
 | `Enter` | the answer the flow waits for; a plan is opened before it is approved; nothing while a stage runs |
-| `Tab`, or `1` `2` `3` | the tabs of the details |
+| `1` `2` `3`, or `Tab` | the tabs of the details (`Tab` goes to the next project when the screen shows one) |
 | `PgUp` `PgDn` (or `[` `]`), `Space` | scroll the details a page |
-| `g` | what you opened it on, or every project of the Claude profile |
+| `n` | a new ticket: the product owner writes it with you (see below) |
+| `g` | the project of the selected ticket only, or back to all of them |
+| `Tab` · `Shift-Tab` | with one project shown: the next one, the one before |
+| `G` | every project of the Claude profile, or back to what you opened |
 | `h` | show or hide the done tickets |
 | `u` | pull the tickets from your tracker |
 | `?` · `q` | the keys · quit |
