@@ -76,8 +76,11 @@ async function sync(eng, p, id, history) {
 function follow(eng, p, id, history, say) {
   if (!remoteOf(eng.flow, p).provider) return { stop: async () => {} };
   let busy = null;
+  const one = (x) => sync(eng, p, x, history).then((r) => { if (r.pushed) say(`tracker: ${x} → ${r.pushed}`); else if (r.error && r.error !== step.said) { step.said = r.error; say(`tracker: ${x} not updated — ${r.error}`); } });
+  // COH-63: its epic, once the flow closed it with its last ticket (never an open epic: a push is a session)
+  const epic = () => { try { const tr = eng.flow.tracker(eng.flow.project(p.id)); const t = tr.get(id); const e = t && t.parent ? tr.get(t.parent) : null; return e && e.type === 'epic' && e.status === 'done' ? e.id : null; } catch { return null; } };
   const step = () => {
-    if (!busy) busy = sync(eng, p, id, history).then((r) => { if (r.pushed) say(`tracker: ${id} → ${r.pushed}`); else if (r.error && r.error !== step.said) { step.said = r.error; say(`tracker: ${id} not updated — ${r.error}`); } }).finally(() => { busy = null; });
+    if (!busy) busy = one(id).then(() => { const e = epic(); return e ? one(e) : undefined; }).finally(() => { busy = null; });
     return busy;
   };
   const timer = setInterval(() => { void step(); }, 1000);

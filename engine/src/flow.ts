@@ -472,6 +472,22 @@ export class Flow {
     if (t && patch.status) void tr.move(t);
   }
   private ticketOf(p: Project, id: string): Ticket | null { return this.tracker(p).get(id); }
+  /**
+   * COH-63: an epic whose tickets are all done is done too (a rejected one does not count; an epic with no ticket stays
+   * open). Every epic of the project is looked at, so one left open before this release closes at the next merge.
+   */
+  closeEpics(p: Project): string[] {
+    const all = this.tracker(p).list();
+    const closed: string[] = [];
+    for (const e of all) {
+      if (e.type !== 'epic' || ['done', 'rejected'].includes(e.status)) continue;
+      const kids = all.filter((t) => t.parent === e.id && t.type !== 'epic' && t.status !== 'rejected');
+      if (!kids.length || kids.some((t) => t.status !== 'done')) continue;
+      this.setTicket(p, e.id, { status: 'done' });
+      closed.push(e.id);
+    }
+    return closed;
+  }
 
   // -------------------------------------------------------------------------------------------------------------
   // PO — the business conversation (CP0)
@@ -1670,6 +1686,7 @@ export class Flow {
    *  worktree teardown proposal, report buffer cleared. */
   private close(p: Project, f: Feature): void {
     if (this.ticketOf(p, f.id)) this.setTicket(p, f.id, { status: 'done' });
+    try { this.closeEpics(p); } catch (e) { f.warning = `the epics were not closed: ${String((e as Error).message || e)}`; }
     this.features.phase(f, 'done');
     if (f.worktree && fs.existsSync(f.worktree)) {
       try {
