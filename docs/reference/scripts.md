@@ -2,8 +2,8 @@
 
 Installed to `<core>/pipeline/scripts/`, i.e. `~/.claude/cohorte/pipeline/scripts/`. Two families:
 **shipped executables** used as-is by the commands, and **templates** rendered per project by
-`/cohorte-setup`. Every call site chains them with `|| true`, so a missing script is a *silent*
-no-op — `/cohorte-check` check 1 is what catches a half-copied core.
+`/cohorte-setup`. Callers act on each script's exit code; `/cohorte-check` check 1 is what catches a
+half-copied core.
 
 ## `preflight.sh` — the deterministic phase gate
 
@@ -11,7 +11,7 @@ no-op — `/cohorte-check` check 1 is what catches a half-copied core.
 preflight.sh <report-file> "<cmd>" ["<cmd>"...]
 ```
 
-Runs each command through `sh -c`, all output appended to `<report-file>` (the bulk never enters
+Runs each command through `bash -o pipefail -c` (`sh` with pipefail when bash is absent), all output appended to `<report-file>` (the bulk never enters
 any agent's context). First failure ⇒ prints the last 40 lines of the report raw to stderr, exit
 1 — the caller (**`/cohorte-review` §0, the workflow preflight phases**) must stop there
 and spawn no agents. All green ⇒ writes `<state>/preflight.ok` (`<epoch> <HEAD sha> <tree digest>`), the stamp
@@ -36,7 +36,7 @@ branch (local or `origin/`, whichever is newer), so commits landing on `main` me
 as deletions. `.claude/` and `specs/` are excluded. Exit 3 means the base could not be resolved;
 callers stop rather than fall back to a plain `git diff`.
 
-## `ship-check.sh` — the ship conditions, in code
+## `ship-check.sh` — the ship conditions, in code {#ship-check}
 
 ```sh
 <core>/pipeline/scripts/ship-check.sh <id> [--json] [--confirmed verify,dod] [--no-stamp]
@@ -93,6 +93,30 @@ value; `--env KEY=value` (repeatable) is exported to the dev server and the chec
 server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. Screenshots are taken at
 360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
 
+Exit: `0` PASS · `1` FAIL · `2` usage · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
+
+## `phase-clock.sh` — a phase's start and its metrics line
+
+```sh
+phase-clock.sh start   <feature-id> <phase>
+phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
+```
+
+`start` writes the current epoch to `specs/reports/<feature-id>.<phase>.start` and prints it; `metrics` appends one
+line to the main checkout's `.claude/pipeline-metrics.jsonl` — one plain command each, so no agent improvises the
+clock arithmetic.
+
+## `journal-count.sh` — the journal's motifs, for `/cohorte-learn`
+
+```sh
+journal-count.sh <file-or-dir>...
+```
+
+Counts the learning journal's entries in the files given and the `*.md` directly inside each directory
+(`specs/journal/`, `.claude/journal/` before 1.5.2, and the committed `specs/_journal/`); a missing path is skipped.
+Prints one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candidate=yes|no`, `violated=<ids>`) and one
+`rule` line per convention cited as violated despite existing.
+
 ## `kanban-move.sh` — board updates outside agent context
 
 ```sh
@@ -133,7 +157,9 @@ prefix, install/dev/migrate commands, per-surface env stanzas).
 
 ## Repo-side helpers (not installed)
 
-`npm test` runs every suite below, in this order; CI runs them on Linux, macOS and Windows across
+`npm test` runs the suites below (`scripts/test-all.mjs` lists all seventeen, in order: `validate-core`, `install`,
+`gate`, `ship-check`, `lib`, `workflows`, `kanban`, `journal-count`, `metrics`, `e2e`, `verify`, `engine-unit`,
+`cli-flow`, `jira-provider`, `cli-run`, `tui`, `json`); CI runs them on Linux, macOS and Windows across
 Node 20–24 and Python 3.9–3.13.
 
 - `scripts/validate-core.mjs` — the structural validator for the core itself: command/agent
@@ -149,8 +175,8 @@ Node 20–24 and Python 3.9–3.13.
 - `scripts/test-gate.mjs` — **behavioural** tests for `hooks/gate.py`, driving its real
   stdin→stdout contract with PreToolUse payloads: the deny/ask tiers, chained-command splitting
   (`&&`, `;`, `|`, `||`, newlines), branch-conditional gating resolved at the *payload's* cwd,
-  the `bypassPermissions` ask⇒deny escalation, config robustness (missing/unparseable ⇒ silent),
-  the preflight phase gate (missing/stale/HEAD-moved/unreadable stamp), and worktree-aware HEAD
+  the `bypassPermissions` ask⇒deny escalation, config robustness (an invalid config ⇒ every command asks, the floor still denies),
+  the preflight phase gate (missing/stale/digest-mismatch/unreadable stamp), and worktree-aware HEAD
   matching. The gate is the only component that can block a user's command; `py_compile` proves
   only that it parses.
 - `scripts/test-lib.mjs` — tests for `lib/*.js`, the shipped code behind `cohorte doctor` and
@@ -193,8 +219,10 @@ Its source is split into modules under `core/hooks/gate/` — `runtime` (time bu
 the profile's own and `permissions.allow`), `context` (`Ctx`), then the Bash analyzer: `findings` (the deny/ask list,
 hidden-text judgement), `rules` (the push floor, config rules, branch awareness), `protect`
 (self-protection, Bash-side ownership), `indirect` (`sh -c`, `eval`, inline code, xargs, …) —
-mixins that `analyze` composes into `Analyzer` with the command walk and chain state —
-`preflight` (the stamp/digest phase gate), `evaluate` (one payload's decision), `main` (output
+`defaultbranch` (the default branch moves only through a PR), `scriptfile` (a script the agent may have written is
+read before it runs), `shipgate` (a feature branch leaves only once ship-check passed) —
+mixins that `analyze` composes into `Analyzer` with the command walk and chain state — `safe` (the commands allowed
+outright, once nothing was found), `preflight` (the stamp/digest phase gate), `evaluate` (one payload's decision), `main` (output
 envelope, hook and `--check` entry points); `__init__.py` holds the gate's docstring. The builder concatenates them in that fixed order: each module's
 `import <stdlib>` lines are hoisted to the top (deduplicated, sorted), its `from .<module> import …`
 lines are stripped (they may only name a module built earlier), and the rest is copied

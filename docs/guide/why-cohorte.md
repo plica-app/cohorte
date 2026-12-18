@@ -101,9 +101,9 @@ See [Token economy](/guide/token-economy).
 The reviewer flags the same class of mistake on the same surface, feature after feature. You fix it
 every time. Nothing upstream ever changes.
 
-**What Cohorte does instead:** `/cohorte-learn` mines the accumulated findings — verdicts, the
-specs' Remediation history, the deferred backlog — for repeating patterns, and turns the ones **you
-ratify** into `§Conventions` rules. Adopted rules re-render the affected surface agents, so the
+**What Cohorte does instead:** `/cohorte-learn` counts the motifs every feature's journal recorded —
+review findings, red checks, the corrections you asked for — and the deferred backlog, and turns the
+repeating ones **you ratify** into `§Conventions` rules. Adopted rules re-render the affected surface agents, so the
 convention is baked into the implementer *before* it writes. A rule the reviewer enforces but the
 implementer never saw is worth nothing; catching a finding is strictly more expensive than not
 producing it.
@@ -115,7 +115,7 @@ decisions an agent is bad at making under context pressure, and puts them in fil
 ownership boundaries — where they are cheap, inspectable, and don't degrade with conversation
 length.
 
-Which is also why it's **markdown, shell, and one Python hook**. Your app code never imports
+Which is also why it's **markdown, shell, one Python hook, and a CLI** (its flow engine and screen included). Your app code never imports
 anything from Cohorte. `cohorte uninstall --project` removes the gate wiring, and what remains
 (`PIPELINE.md`, the agent files, `specs/`) is plain text your code never reads.
 
@@ -131,7 +131,7 @@ anything from Cohorte. `cohorte uninstall --project` removes the gate wiring, an
 - **A coding agent other than Claude Code.** Cohorte targets Claude Code only: its hook,
   permission and subagent model are what the guarantees above are built on.
 
-Cohorte automates everything between the brainstorm, the spec freeze, and the ship confirmation —
+Cohorte automates everything between CP0 (the ticket), CP1 (the plan) and CP3 (the ship) —
 and deliberately not those three.
 
 Next: [What is Cohorte?](/guide/what-is-cohorte) for the architecture, or

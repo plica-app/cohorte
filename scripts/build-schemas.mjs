@@ -121,6 +121,7 @@ const SCHEMAS = {
     title: "cohorte autopilot <id> --status --json — where a feature stands and what it waits for",
     ...obj({ schema: tag("autopilot-status"), ticket: ref("ticket"), feature: nullable(ref("feature")),
       waiting: arr(obj({ run: str, stage: str, requestId: str, kind: { enum: ["question", "permission"] }, what: str, questions: { type: ["array", "null"] } }, ["run", "requestId", "kind", "what"])),
+      denied: arr(obj({ at: str, command: str, stage: str }, ["at", "command"])),
       drive: nullable(obj({ pid: int, log: str, running: bool, tail: arr(str) }, ["pid", "log", "running"])),
       rest: ref("rest"),
       control: nullable(obj({ action: { enum: ["pause", "cancel"] }, at: str, by: { enum: ["ui", "cli"] } })) },

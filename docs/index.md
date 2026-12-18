@@ -32,6 +32,9 @@ features:
   - icon: 🛡️
     title: Guard-railed autonomy
     details: A profile-driven PreToolUse gate, committed in the repo, hard-denies destructive commands, confirm-gates the risky ones (branch-aware), and enforces a preflight phase gate — for every agent, including workflow subagents. A strong guard against agent mistakes, not a sandbox — keep branch protection on the remote.
+  - icon: 📺
+    title: One screen over the flow
+    details: Type cohorte in a project or a folder of projects — every ticket under its epic, what waits on you first, the keys (or the mouse) to validate, take, approve, ship and merge, and a notification when something starts waiting on you.
   - icon: 🖥️
     title: Readable without an agent
     details: cohorte doctor, specs and metrics report a project's health, board and cost straight from the shell — doctor exits 1 on any bad check, so it drops into CI as-is.
@@ -58,17 +61,21 @@ cases where you shouldn't use it.
 ## The loop, end to end
 
 ```
-/cohorte-ticket   →  a persona panel pressure-tests the idea
-/cohorte-spec         →  the frozen spec + contract — the single source of truth
-/cohorte-build <id>   →  one implementer per surface, in parallel
-/cohorte-review <id>  →  one reviewer per touched surface, adversarially cross-checked
-/cohorte-fix <id>     →  the findings applied, surface by surface
-/cohorte-ship <id>    →  commit, push, PR, CI watch — the one human-confirmed gate
+/cohorte-ticket   →  the PO turns a need into a ticket; the requester validates it (CP0)
+/cohorte-plan     →  the lead frames it with you and posts the plan you approve (CP1)
+/cohorte-spec     →  the frozen spec + contract — the single source of truth
+/cohorte-build    →  one implementer per surface, in parallel
+/cohorte-review   →  one reviewer per touched surface, adversarially cross-checked
+/cohorte-fix      →  the findings applied, surface by surface
+/cohorte-verify   →  the app run: migrations, smoke, e2e, screenshots
+/cohorte-ship     →  commit, push, PR — once you approve the ship (CP3)
+/cohorte-journal  →  what the feature taught, for /cohorte-learn
 ```
 
-Three moments of human attention per feature: the brainstorm, the spec freeze, and the ship
-confirmation. Everything in between runs itself — and every stage hands off through files on disk,
-so `/clear` between commands is always safe.
+Three human checkpoints per feature: the requester validates the ticket (CP0), you approve the plan
+(CP1) and the ship (CP3). Everything in between runs itself — `cohorte autopilot <id>` for one
+ticket, `cohorte run <epic>` for an epic, and `cohorte` opens one screen over all of it. Every stage
+hands off through files on disk, so `/clear` between commands is always safe.
 
 ## Install
 

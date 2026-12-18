@@ -49,9 +49,10 @@ irm https://raw.githubusercontent.com/plica-app/cohorte/main/install.ps1 | iex
 ::: tip What lands where
 ```
 ~/.claude/commands/cohorte-*.md        the 16 slash commands
-~/.claude/agents/cohorte-review.md     the three fixed agents
+~/.claude/agents/cohorte-review.md     the four fixed agents
                  cohorte-release.md
                  cohorte-profile-reader.md
+                 cohorte-tracker-jira.md
 ~/.claude/workflows/cohorte-*.js       review · audit
 ~/.claude/cohorte/                     the generic core: pipeline/ (SCHEMA.md + schema/, templates,
                                        implementer.template.md, scripts/, VERSION, CHANGELOG.md),
@@ -136,8 +137,9 @@ A product owner (or you) writes it:
 ```
 
 Then hand it to the orchestrator from a terminal — `cohorte run <epic|ticket…>` (or `cohorte take <id>`
-and `cohorte autopilot <id>` for one) — see [The company flow](/guide/company-flow). Or drive it
-yourself, step by step:
+and `cohorte autopilot <id>` for one) — see [The company flow](/guide/company-flow). Or type `cohorte` in the
+project: one screen with every ticket, what waits on you first, and the keys to validate, take, approve, ship and
+merge ([The screen](/guide/tui)). Or drive it yourself, step by step:
 
 ```
 /cohorte-plan <ticket>       ← the lead frames it with you; you approve the plan (CP1)

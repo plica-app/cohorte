@@ -2,7 +2,7 @@
 
 Every slash command the core installs, in pipeline order. **Model pins:** mechanical commands pin
 `model: sonnet` in their frontmatter so orchestration turns never bill at the session model;
-interactive commands (`/cohorte-ticket`, `/cohorte-spec`, `/cohorte-setup`) deliberately inherit the session
+interactive commands (`/cohorte-ticket`, `/cohorte-plan`, `/cohorte-spec`, `/cohorte-setup`, `/cohorte-learn`) deliberately inherit the session
 model — their value is the conversation.
 
 | Command | Model | Role |
@@ -52,9 +52,9 @@ The company flow from the terminal — on the flow's state (`~/.claude/cohorte-u
 tracker), the same state the Claude Code commands drive. Every verb takes `--project <path>` (default: the repo of the
 current folder; a feature worktree counts as its repo), `--json` (the result on stdout, progress on
 stderr) and `--no-interactive` (never ask, even at a terminal). A person's decisions — `ticket move`, `ticket
-create` to the backlog, CP3 `approve`, `abandon`, `merge`, `take-over` — need a terminal (stdin a TTY)
-and a typed `yes`; CP1 `approve`, CP2 `continue`/`correct` and `lead` may come from a pipe with `--note "<the
-developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only read.
+create` to the backlog, CP3 `approve`/`correct`, CP2 `reframe`/`defer`, `abandon`, `merge`, `take-over` — need a
+terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`correct`, CP2 `continue`/`correct` and
+`lead` may come from a pipe with `--note "<the developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only read.
 
 | Verb | Does |
 | --- | --- |
@@ -73,10 +73,12 @@ developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only 
 | `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
 | `cohorte autopilot <id>` | build → review → fix → verify in the terminal: a line per stage, the decider's decisions, CP2/CP3 and handed-over questions asked here |
 | `cohorte autopilot <id> --follow` / `--status` | attach to a detached drive (its log, its questions asked here) / where it stands |
-| `cohorte merge <id>` | `gh pr merge`, then the journal; the feature is done |
+| `cohorte autopilot <id> --pause` / `--cancel` / `--resume` | stop at CP2 when the stage in flight ends / stop it now / go on from that CP2 (CP2 `continue`; from a pipe, with `--note`), or withdraw a pause not applied yet — see [JSON](json.md) |
+| `cohorte merge <id>` | `gh pr merge --squash` (the project's merge method), then the journal; the feature is done. A PR behind main takes main first (1.6.5): clean, it is pushed and merges once its checks are green again; a conflict starts a fix stage, then review → verify → CP3 |
 | `cohorte adopt <id>` | a frozen (or further) spec in a feature worktree, with no feature record, joins the flow at the phase its files say — CP2, CP3, PR — its ticket linked or created (one only in the main checkout is refused) |
 | `cohorte take-over <id>` | clear a stuck lease (a driver that hung, or a pid the OS reused); a feature left mid-run opens CP2 |
 | `cohorte run <epic\|id…> [--parallel N] [--detach]` | the orchestrator: an epic's tickets (those whose `parent` is it), or the ids given, in dependency order (a loop is refused, named); each taken in a detached drive (the lead frames it → CP1), at most N in flight (default 2); a dependent starts once what it depends on is **merged**: its branch starts from the default branch. What waits on you (CP1–CP3, a handed-over question, a reply to the lead, a merge) is asked here, grouped; with no terminal nothing is asked and it exits 2 once its drives rest. Re-running it resumes |
+| `cohorte watch [--all] [--interval MS] [--once] --json` | one NDJSON line per change — features, stages, checkpoints, tickets, what waits on a person — until stopped; writes nothing — see [JSON](json.md) |
 | `cohorte run [<epic\|id…>] --status` / `--pause` \| `--cancel` \| `--resume` | the run's plan and where each ticket stands (the latest run with no ids), with each ticket's autonomy — decisions by type, permission asks, rounds, cost, time waiting on you — and a run line against the target of 4 decisions, 0 permissions / applied to every ticket of the run; after `--pause` or `--cancel` no other ticket starts until `--resume` (`--resume` leaves a security CP2 alone) |
 
 `cohorte run … --detach` runs the orchestrator itself in the background. It stays until every ticket has ended: it
@@ -227,7 +229,7 @@ engine ticks the main-flow and mobile-first items itself under the autopilot. Se
 
 ## `/cohorte-ship <id>`
 
-Pre-flight: one call to [`ship-check.sh <id> --json`](scripts.md#ship-checksh--the-ship-conditions-in-code)
+Pre-flight: one call to [`ship-check.sh <id> --json`](scripts.md#ship-check)
 checks every condition below from the files (exit 1 refuses, exit 3 asks the human, who may confirm the
 runtime and DoD questions) and stamps `.claude/ship.ok` for the gate. 1.5.6: a merge in progress or a conflict marker
 in a changed file is refused (`conflicts`).

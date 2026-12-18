@@ -94,11 +94,12 @@ stage — and your session stays small.
 
 - Mechanical **commands** pin `model: sonnet` in their frontmatter, so the lead's orchestration
   turns never bill at the session model (often Opus). Interactive commands (`/cohorte-ticket`,
-  `/cohorte-spec`, `/cohorte-setup`) deliberately inherit.
+  `/cohorte-plan`, `/cohorte-spec`, `/cohorte-setup`, `/cohorte-learn`) deliberately inherit.
 - **Surface agents** pin their profile tier: `sonnet` by default (implementers mostly apply a
   frozen contract), `haiku` for purely mechanical surfaces, `inherit` only when a surface makes
   real design decisions worth the lead's model.
-- **Fixed agents**: `cohorte-review` sonnet · `cohorte-release` haiku · `cohorte-profile-reader` haiku.
+- **Fixed agents**: `cohorte-review` sonnet · `cohorte-release` haiku · `cohorte-profile-reader` haiku ·
+  `cohorte-tracker-jira` sonnet.
 - **Workflows** route every mechanical phase (profile read, preflight, staging, verify, report
   writing) to haiku explicitly.
 

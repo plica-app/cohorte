@@ -36,6 +36,10 @@ the autopilot builds, reviews, fixes and verifies it, you sign off the result (C
 merged in dependency order. It asks you only what waits on you, grouped. One ticket alone:
 `cohorte take <id>` then `cohorte autopilot <id>`.
 
+**Or watch it all on one screen**: type `cohorte` in a project (or a folder of projects). Every ticket under
+its epic, what waits on you first, the keys or the mouse to validate, take, approve, ship and merge, and a
+notification when something starts waiting on you.
+
 **Drive it yourself**, one command per step, in Claude Code:
 
 ```
@@ -108,19 +112,20 @@ cohorte version
 
 cohorte                        one screen over the flow: tickets, what waits on you, live log, approve, ship (cohorte tui)
 cohorte ticket list|show <id>|create --title T …|move <id> <status>|pull [--epic KEY]|push <id>
-cohorte run <epic|ticket…> [--parallel N] [--detach]the orchestrator; --status | --pause | --cancel | --resume
+cohorte run <epic|ticket…> [--parallel N] [--detach]   the orchestrator; --status | --pause | --cancel | --resume
 cohorte take <ticket> [--no-lead]                  worktree + feature record, the lead frames it → CP1
 cohorte lead <ticket> --note TEXT                  reply to the lead
-cohorte checkpoint <ticket> <action> [--note TEXT] CP1/CP2/CP3: approve | correct | continue | reframe | abandon
+cohorte checkpoint <ticket> <action> [--note TEXT] CP1 approve|correct|abandon · CP2 continue|correct|reframe|abandon (+defer) · CP3 approve|correct|abandon
 cohorte autopilot <ticket>                         build → review → fix → verify; --follow | --status | --pause | --cancel | --resume
-cohorte merge <ticket>                             merge the PR → journal → done
+cohorte merge <ticket>                             merge the PR (main taken in first) → journal → done
 cohorte adopt <spec-id>                            a spec from a plain session joins the flow
 cohorte take-over <ticket>                         clear a stuck lease
 cohorte watch [--all] [--interval MS] [--once] --json   one NDJSON line per change
 ```
 
 Every flow verb takes `--project PATH`, `--json` (versioned, `schemas/`) and `--no-interactive`. A person's
-decisions (CP0, CP3 ship, merge, abandon, take-over) need a `yes` typed at a terminal — an agent cannot make
+decisions (CP0, a ticket created straight to the backlog, CP3 ship or correct, CP2 reframe or defer, merge,
+abandon, take-over) need a `yes` typed at a terminal — an agent cannot make
 them. `cohorte --help` and `cohorte ticket --help` give the details.
 
 ## Privacy
