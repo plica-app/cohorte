@@ -7,6 +7,14 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.6.4 — 2026-12-18
+
+- **The screen notifies you (COH-61).** While `cohorte` is open, even in a tab you are not looking at, what starts
+  waiting on you (a plan, a question, a stop, a ticket ready to ship, a PR whose checks ended) is told outside it, and so
+  are a merge and an epic finished. In herdr it is herdr's own notification; elsewhere the terminal's, the macOS
+  notification centre, or the bell. Nothing while a stage runs, nothing of what waited when it opened.
+  `COHORTE_NOTIFY=off` turns it off.
+
 ## 1.6.3 — 2026-12-17
 
 - **What is left to do is under its epics (COH-60).** Each epic with its progress, its tickets below, the tickets with no

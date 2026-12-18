@@ -52,6 +52,23 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | an open PR | `m` merge |
 | stopped | `o` resume |
 
+## Notifications
+
+While the screen is open, even in a tab you are not looking at, it tells you outside it when something starts waiting
+on you: a plan to approve, a question, a stop, a ticket ready to ship, a PR whose checks are green or red. A merge and
+an epic finished are told too, with another sound. Nothing is told while a stage runs, nor what already waited when
+you opened it; a pull that brings many tickets to validate makes one notification.
+
+| Where it runs | How you are told |
+| --- | --- |
+| [herdr](https://herdr.dev) | herdr's own notification, with its sound |
+| iTerm2 | the terminal's notification (OSC 9) |
+| Ghostty, WezTerm | the terminal's notification (OSC 777) |
+| any other terminal, on macOS | the macOS notification centre |
+| elsewhere | the bell |
+
+`COHORTE_NOTIFY=off` turns them off. The screen closed, nothing is told.
+
 ## What it does not change
 
 - **The rules are the verbs'.** A decision typed here is recorded as yours. Validating, taking, shipping, merging and
