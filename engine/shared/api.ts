@@ -91,6 +91,9 @@ export interface ConversationView {
 export interface Plan {
   summary: string; criteria: { id: string; text: string }[]; contract: string;
   surfaces: { key: string; tasks: string[] }[]; risks: string[]; assumptions: string[]; questions: string[]; size: Size;
+  /** COH-69: what the lead's consistency check before CP1 found and could not settle itself — `[]` checked, nothing
+   *  left; absent: no check reported (a lead before 1.7.1). */
+  coherence?: string[];
 }
 
 export type FeaturePhase =

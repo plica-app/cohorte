@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.7.1 — 2026-12-21
+
+- **The lead checks its plan holds together before asking for your approval (COH-69).** Every criterion has a task,
+  no task goes beyond the scope, nothing contradicts the project's conventions, standing decisions or `PRODUCT.md`.
+  It fixes what it can on its own; what needs you shows at CP1 under "To look at before approving", one line per
+  point. A consistent plan adds a single line, "consistency checked". It never blocks CP1.
+
 ## 1.7.0 — 2026-12-21
 
 - **`PRODUCT.md` stays true after every merge (COH-68).** The lead writes, in the spec, what the feature changes for
