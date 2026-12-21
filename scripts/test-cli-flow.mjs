@@ -158,6 +158,7 @@ try {
     check("take → exit 2: CP1 waits for the developer", t.code === 2 && t.json.rest.waiting === "cp1", `${t.code} ${t.err}`);
     check("the worktree is a sibling on feature/<id>, the feature id is the ticket id", f && f.id === T && f.worktree === join(home, `app-${T}`) && f.branch === `feature/${T}` && existsSync(f.worktree), JSON.stringify(f && { id: f.id, w: f.worktree }));
     check("the lead's plan is on the record, and its words were printed", f && f.plan && f.plan.summary.includes("export endpoint") && /lead: Here is the plan/.test(t.err), t.err.slice(0, 400));
+    check("the lead's consistency check is on the plan (COH-69)", f && f.plan && Array.isArray(f.plan.coherence) && f.plan.coherence.length === 1 && /audit line/.test(f.plan.coherence[0]), JSON.stringify(f && f.plan && f.plan.coherence));
     check("nothing in flight: the lease is released", f && !f.driver);
     const seen = (await call(`${P}/features/${T}`)).json;
     check("the host shows the feature at CP1", seen && seen.phase === "cp1" && seen.checkpoint.kind === "cp1", JSON.stringify(seen && seen.phase));

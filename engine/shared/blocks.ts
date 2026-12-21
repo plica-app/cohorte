@@ -66,7 +66,8 @@ export function toPlan(v: unknown): Plan | null {
     const r = (x || {}) as Record<string, unknown>;
     return { key: str(r.key, 60), tasks: list(r.tasks) };
   }).filter((x) => x.key).slice(0, 20);
-  return { summary, criteria, contract: str(o.contract), surfaces, risks: list(o.risks), assumptions: list(o.assumptions), questions: list(o.questions), size: oneOf(o.size, SIZES, '?') };
+  return { summary, criteria, contract: str(o.contract), surfaces, risks: list(o.risks), assumptions: list(o.assumptions), questions: list(o.questions), size: oneOf(o.size, SIZES, '?'),
+    ...(Array.isArray(o.coherence) ? { coherence: list(o.coherence) } : {}) };
 }
 
 /** The last parseable block of `kind` across a run's text events, in order. */

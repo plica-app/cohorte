@@ -122,9 +122,10 @@ function planRows(d: Detail | null, w: number): Row[] {
   const p = d?.plan;
   if (!p) return para('No plan yet: the lead writes it once the ticket is taken.', w, 'muted');
   const out = para(p.summary, w);
+  if (p.coherence && !p.coherence.length) out.push(BLANK, ...para('Consistency checked: every criterion has a task, nothing outside the scope, no clash with the conventions or the product map.', w, 'muted'));
   const list = (t: string, xs: string[]) => { if (xs.length) { out.push(BLANK, { l: [seg(clean(t, true), 'strong', true)] }); for (const x of xs) out.push(...para(x, w, 'text', { indent: seg('·  ', 'muted') })); } };
   if (p.criteria.length) { out.push(BLANK, { l: [seg('Criteria', 'strong', true)] }); for (const c of p.criteria) out.push(...para(c.text, w, 'text', { indent: seg(`${clean(c.id, true)}  `, 'muted') })); }
-  list('Open questions', p.questions); list('Risks', p.risks); list('Assumed without asking', p.assumptions);
+  list('To look at before approving', p.coherence || []); list('Open questions', p.questions); list('Risks', p.risks); list('Assumed without asking', p.assumptions);
   for (const x of p.surfaces) list(x.key, x.tasks);
   if (p.contract) out.push(BLANK, { l: [seg('Contract', 'strong', true)] }, ...para(p.contract, w));
   return out;

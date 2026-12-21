@@ -73,7 +73,21 @@ or technical line there becomes a wrong product map. A purely technical ticket s
 
 ## 3. Post the plan — CP1
 
-When nothing the autopilot would have to ask remains open, end your turn with a short summary and
+**First, check that the spec holds together** — read-only, from the files you wrote (the spec, `PIPELINE.md`
+§Conventions, `specs/_decisions.md` §Live, `PRODUCT.md`); no build, no agent:
+
+1. every §9 criterion is covered by at least one §6 task (or the contract that a task implements);
+2. no task does something §2 leaves out — nothing in **Out (non-goals)**, nothing no criterion asks for;
+3. nothing contradicts a §Conventions rule or a standing decision;
+4. nothing contradicts `PRODUCT.md`, and §2's **Effect on the product** matches what the tasks deliver.
+
+Fix in the spec what you can settle alone (a missing task, a stray one, a wording). What needs the developer —
+a conflict with a rule or a decision, a criterion that cannot be met as written — goes in the block's
+`coherence` list: one line per point, in their language, in plain words, saying what clashes and what you
+recommend. Nothing left ⇒ `"coherence": []`, which the flow shows as one line. This never blocks CP1: the
+developer judges.
+
+Then, when nothing the autopilot would have to ask remains open, end your turn with a short summary and
 exactly one block — the flow shows it as the plan the developer approves:
 
 ```cohorte-plan
@@ -82,7 +96,7 @@ exactly one block — the flow shows it as the plan the developer approves:
  "contract": "The contract in one paragraph (endpoints/types), or 'none'",
  "surfaces": [{"key": "backend", "tasks": ["…", "…"]}],
  "risks": ["…"], "assumptions": ["What you assumed without asking, so they can veto it"],
- "questions": [], "size": "S | M | L"}
+ "coherence": [], "questions": [], "size": "S | M | L"}
 ```
 
 `questions` must be empty when you post it for approval — a non-empty list means you are still asking.

@@ -47,6 +47,11 @@ describe('blocks', () => {
     expect(p?.size).toBe('?');
     expect(toPlan({ criteria: [] })).toBeNull();
   });
+  it('keeps the lead\'s consistency check: [] checked, points listed, absent when not reported (COH-69)', () => {
+    expect(toPlan({ summary: 's', coherence: [] })?.coherence).toEqual([]);
+    expect(toPlan({ summary: 's', coherence: ['C3 has no task', ''] })?.coherence).toEqual(['C3 has no task']);
+    expect(toPlan({ summary: 's' })).not.toHaveProperty('coherence');
+  });
   it('slugs titles into ids', () => { expect(slug('Exporter les rendez-vous en CSV !')).toBe('exporter-les-rendez-vous-en-csv'); expect(slug('***')).toBe('ticket'); });
 });
 

@@ -417,7 +417,13 @@ function asker(reader, out, interactive, flow, p) {
       if (cp.kind === 'cp2' && cp.cause === 'not-converging') lines.push('  defer: the open findings are parked (Deferred), then verify and CP3 — where each may become a ticket');
       if (cp.kind === 'cp2' && cp.cause === 'not-ready') lines.push('  correct: the lead completes the spec with your note · continue: the readiness check runs again');
       if (cp.kind === 'cp2' && cp.cause === 'conflict') lines.push('  correct: a fix stage resolves the conflict markers (your note joins its brief) · continue: once you resolved them yourself');
-      if (cp.kind === 'cp1' && f.plan) lines.push(`  plan: ${f.plan.summary}`, ...f.plan.criteria.map((c) => `    ${c.id} ${c.text}`));
+      if (cp.kind === 'cp1' && f.plan) {
+        lines.push(`  plan: ${f.plan.summary}`, ...f.plan.criteria.map((c) => `    ${c.id} ${c.text}`));
+        // COH-69: the lead's consistency check — what it could not settle, or one line saying it held
+        const co = f.plan.coherence;
+        if (co && co.length) lines.push('  to look at before approving:', ...co.map((x) => `    · ${x}`));
+        else if (co) lines.push('  consistency checked');
+      }
       if (cp.kind === 'cp3') {
         const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);
         if (by.length) lines.push('  decided on your behalf (shipping confirms them):', ...by.map((d) => `    ${d.question} → ${d.chosen}${d.by === 'remote' ? ' (answered from elsewhere)' : ''}`));
