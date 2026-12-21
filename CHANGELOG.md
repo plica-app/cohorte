@@ -7,6 +7,16 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.7.0 — 2026-12-21
+
+- **`PRODUCT.md` stays true after every merge (COH-68).** The lead writes, in the spec, what the feature changes for
+  the product's users (§2 "Effect on the product": added, changed, removed — or `none` for a technical change), and
+  the build folds those lines into `PRODUCT.md` in the feature's own diff: the review and the PR show them. The
+  product owner always proposes from the current product. A project with no `PRODUCT.md` yet is not blocked: the
+  lines are queued as before, for `/cohorte-product` to create the map.
+- Your `specs/_template.md` is yours and is not rewritten: the lead adds the new block to each spec even when the
+  template predates it (`<core>/templates/spec.template.md` shows it).
+
 ## 1.6.9 — 2026-12-18
 
 - **An epic reopens when it gets a new ticket (COH-66).** A ticket filed under an epic that was done (by the product
