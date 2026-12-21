@@ -178,8 +178,11 @@ under the `shipped` heading — never re-read the whole board into context.
   itself when the feature is already journaled — the autopilot journals before it starts this command.
 - **Propose the product and profile updates** — what shipped changes what the product does, and sometimes
   how the repo is built; nobody should have to remember either:
-  - **Product** — draft, in business language (`PRODUCT.md`'s own register: no paths, no technology), the
-    lines this feature adds or changes in `PRODUCT.md` — read from the spec §1/§2 and its DoD.
+  - **Product** — `/cohorte-build` folds the spec's §2 **Effect on the product** into `PRODUCT.md` in the
+    feature's own diff (1.7.0+). When the merged diff touched `PRODUCT.md`, or the effect is `none`, there is
+    nothing to queue for the product: say so in one line. Otherwise (no `PRODUCT.md` yet, a feature built
+    before 1.7.0) draft, in business language (`PRODUCT.md`'s own register: no paths, no technology), the
+    lines this feature adds or changes in `PRODUCT.md` — read from the spec §2 effect, else §1/§2 and its DoD.
   - **Profile** — if the merged diff touched a manifest, a lockfile's dependency set, a workspace or CI
     config, a Dockerfile/compose file, or added a top-level source folder, say which and that the technical
     profile (stack, surfaces, commands) may be stale.
@@ -188,8 +191,9 @@ under the `shipped` heading — never re-read the whole board into context.
   every write, and never through a temporary file (`<main>` = the main checkout,
   `$(dirname "$(git rev-parse --git-common-dir)")`; gitignored; create it with a `# Pending product and
   profile updates` heading): one `## $ARGUMENTS — <title> (<date>)` section with the drafted lines and, when
-  relevant, a `- profile: <what changed> → /cohorte-update` line. It is a **proposal**: never edit
-  `PRODUCT.md` or `PIPELINE.md` from here. A person in this session ⇒ ask once (AskUserQuestion: **Update
+  relevant, a `- profile: <what changed> → /cohorte-update` line. Nothing to queue (no product lines, no profile drift) ⇒ write
+  nothing. It is a **proposal**: never edit
+  `PRODUCT.md` or `PIPELINE.md` from here. Something queued and a person in this session ⇒ ask once (AskUserQuestion: **Update
   now** runs `/cohorte-product`, which applies the queue with their review · **Later** leaves it queued, and
   the product owner and the next `/cohorte-product` see it). Under the autopilot ⇒ only queue it.
 - **Clear the report buffer** once the merge is confirmed and the journal is written (never before —

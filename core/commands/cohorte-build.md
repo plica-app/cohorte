@@ -236,6 +236,24 @@ to report". Silence is not a green light; treat it as the failure it is (`<core>
   three results plus which of the spec's tasks for that surface actually landed, checked against the
   tree, not against a handoff you never got. Say plainly that the surface is **unverified**.
 
+## 3.6 Fold the feature into the product map (lead-only)
+
+`PRODUCT.md` says what the product does; the product owner proposes from it. It stays true only if each
+feature updates it in its own diff — so the reviewer and the PR show the change, and nothing is left for
+someone to remember after the merge.
+
+- Read §2's **Effect on the product** (`kind: patch`: the line under §2 Impact). Absent (a spec frozen before
+  1.7.0) ⇒ draft it yourself from §1, §2 and the DoD, in the same register.
+- `none` (a technical change, a fix restoring documented behaviour) ⇒ leave `PRODUCT.md` untouched and say
+  so in one line.
+- No `PRODUCT.md` at the root of this checkout ⇒ skip, with one line: `/cohorte-product` would create the
+  map (`/cohorte-ship` queues this feature's lines for it meanwhile). Never create the map here.
+- Otherwise edit `PRODUCT.md` in this feature's checkout with the Edit tool: add, change or remove the lines
+  in the sections they belong to — business language, no paths, no technology, the map's own language —
+  and touch nothing else. Never rewrite a section wholesale, never reorder the file (two features in flight
+  edit it too, and a small, local change is what merges cleanly). Already reflected (a re-run, a fix round)
+  ⇒ leave it. Print one line: `PRODUCT.md · <n> line(s) added/changed/removed` (or why it was skipped).
+
 ## 4. Integrate
 
 When all return, flag any contract mismatch or failing test from the handoffs; otherwise print one

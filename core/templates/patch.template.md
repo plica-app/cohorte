@@ -29,6 +29,9 @@ design_files: [] # omit unless the fix is itself visual
 > Who is affected, how often, and whether there is a workaround. This is what justifies the patch
 > jumping the feature queue — one or two lines.
 
+**Effect on the product:** `none — restores the documented behaviour` (the usual case), or the line of
+`PRODUCT.md` this fix changes, in business language — `/cohorte-build` folds it in.
+
 ## 3. Cause
 
 > Confirmed or hypothesis — label which. Name the `file:line` if you have it. If the cause is

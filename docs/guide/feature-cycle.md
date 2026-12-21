@@ -194,9 +194,10 @@ each finding, red check, correction and contested decision becomes a journal ent
 **motif**, kept locally and in the committed `specs/_journal/`. From time to time, `/cohorte-learn` counts
 the motifs across features (`journal-count.sh`): a motif seen in two features, or one blocking entry, is
 a candidate rule; you ratify each one, and it lands in `PIPELINE.md` §Conventions and the re-rendered
-agents. A rule violated despite existing is flagged ineffective. `/cohorte-ship` also queues the
-`PRODUCT.md` update and any profile drift in `specs/_product-updates.md`, proposed by `/cohorte-product`
-and `/cohorte-update`.
+agents. A rule violated despite existing is flagged ineffective. `PRODUCT.md` follows each feature in
+its own diff: `/cohorte-build` folds the spec's §2 **Effect on the product** into it. With no map yet,
+`/cohorte-ship` queues the lines, and any profile drift, in `specs/_product-updates.md`, proposed by
+`/cohorte-product` and `/cohorte-update`.
 
 ## The short way in — `/cohorte-spec` on a bug
 

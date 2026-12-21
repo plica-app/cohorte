@@ -66,6 +66,10 @@ have run it): the **size budget** (≤ ~300 lines — propose a split into two t
 freeze — when the flow runs you, the engine runs that check again after your freeze and sends you back once to
 fill `## Rollback` if it fails; a check you skipped is never a reason to flag the spec), DoD lines tagged `· runtime: <check>` only where a running app proves them. Carry the ticket's
 business criteria into §9 as DoD lines, worded as checks.
+Fill §2's **Effect on the product** from what the ticket changes for its users, in `PRODUCT.md`'s words and
+sections (read it first when it exists): `/cohorte-build` folds those lines into `PRODUCT.md`, so a vague
+or technical line there becomes a wrong product map. A purely technical ticket says `none — technical change`. A project's `specs/_template.md` older than
+1.7.0 lacks the block: add it at the end of §2 anyway (`<core>/templates/spec.template.md` shows it).
 
 ## 3. Post the plan — CP1
 

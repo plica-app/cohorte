@@ -11,7 +11,7 @@ model — their value is the conversation.
 | `/cohorte-ticket [request \| paste]` | inherit | The product owner: triages raw material (email, trace, thread), challenges the idea, proposes epics and tickets as `cohorte-ticket` blocks — never about code. |
 | `/cohorte-plan <ticket>` | inherit | The lead: frames a validated ticket with the developer, writes the spec, posts the CP1 plan, freezes on approval. Company flow. |
 | `/cohorte-spec` | inherit | Freeze the spec + contract; a bug ⇒ a short patch spec (`kind: patch`, Mode P); also applies review returns (Mode B). |
-| `/cohorte-build <id> [--readiness-only]` | sonnet | Readiness verdict, then author the contract and dispatch one implementer per surface, parallel. `--readiness-only` stops after the verdict. |
+| `/cohorte-build <id> [--readiness-only]` | sonnet | Readiness verdict, then author the contract and dispatch one implementer per surface, parallel; folds the spec's effect on the product into `PRODUCT.md`. `--readiness-only` stops after the verdict. |
 | `/cohorte-review <id>` | sonnet | Preflight, staged diff, one reviewer per touched surface, merged verdict. |
 | `/cohorte-fix <id>` | sonnet | Apply a report; re-dispatch only the surfaces with findings. |
 | `/cohorte-fleet plan\|status\|sync` | sonnet | Several features in parallel: overlap matrix, merge order, one worktree each, post-merge rebase sweep. |
@@ -280,7 +280,9 @@ motif (existing motifs reused), at most once per feature.
 ## `/cohorte-product`
 
 Writes `PRODUCT.md` — what the product does, in business language, discovered from the code — so
-`/cohorte-ticket` knows what exists. After each merge `/cohorte-ship` queues the update in
+`/cohorte-ticket` knows what exists. Once it exists, each feature keeps it true in its own diff: the spec's
+§2 **Effect on the product** (written by the lead) is folded into `PRODUCT.md` by `/cohorte-build`, so the
+reviewer and the PR show it. Until the map exists, `/cohorte-ship` queues each merge's lines in
 `specs/_product-updates.md`; `/cohorte-product` proposes those, nothing is rewritten unconfirmed.
 
 ## `/cohorte-plan <ticket>`

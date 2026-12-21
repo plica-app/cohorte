@@ -56,8 +56,9 @@ Every ticket ends with `/cohorte-journal` (run automatically by the flow and by 
 finding, red check and correction is written with a stable motif. `/cohorte-learn` counts the motifs across
 features and the team's committed history, proposes a rule for each repeating one, and you ratify them one
 by one; adopted rules land in `PIPELINE.md` and the implementers' agents, and a rule that keeps being
-violated is flagged ineffective. After each merge, the `PRODUCT.md` update and any drift of the project
-profile are queued in `specs/_product-updates.md`, proposed by `/cohorte-product` and `/cohorte-update`.
+violated is flagged ineffective. Each feature updates `PRODUCT.md` in its own diff (the spec's effect on
+the product, folded in at build); a merge with no map yet, and any drift of the project profile, are queued
+in `specs/_product-updates.md`, proposed by `/cohorte-product` and `/cohorte-update`.
 
 ## Install
 
