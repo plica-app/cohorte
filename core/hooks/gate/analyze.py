@@ -13,7 +13,7 @@ import shlex
 
 from .runtime import expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_flag_word, parse_command,
+    ASSIGN_RE, assigned_word, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_flag_word, parse_command,
     ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
     static_word,
 )
@@ -76,6 +76,8 @@ class State(object):
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
+        self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
+        #                               a glob)}), or None once one of them is not a literal
 
     @property
     def written(self):
@@ -91,7 +93,19 @@ class State(object):
         s.git_aliases = dict(self.git_aliases)
         s.rebound = set(self.rebound)
         s.scan = self.scan
+        s.vars = {} if elsewhere else {k: (None if v is None else set(v)) for k, v in self.vars.items()}
         return s
+
+    def assign(self, name, words, lost=False):
+        """`name` is given the value of one of `words` (static words), or — `lost` — a value
+        the gate cannot read. Every literal it was given in the call stays a candidate: a loop
+        or a branch may run in an order the walk does not follow."""
+        if name in KNOWN_VARS:
+            return                    # (those are the lexer's, see rebound_vars)
+        if lost or any(w is None or w.dynamic for w in words):
+            self.vars[name] = None
+        elif self.vars.get(name, set()) is not None:
+            self.vars.setdefault(name, set()).update((w.value, bool(w.glob)) for w in words)
 
 
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
@@ -195,6 +209,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             while words and not words[0].quoted and words[0].value in RESERVED_SKIP - {"time"}:
                 words.pop(0)
         if words and not words[0].quoted and words[0].value in RESERVED_HEADER:
+            if words[0].value in ("for", "select") and len(words) > 1 and not words[1].dynamic:
+                # `for f in a b c`: `$f` is one of them (no list: the positional parameters)
+                listed = len(words) > 2 and words[2].value == "in" and not words[2].quoted
+                state.assign(words[1].value, words[3:], lost=not listed or seg.subshell)
             return None
         if words and words[-1].value == "}" and not words[-1].quoted:
             words.pop()
@@ -206,6 +224,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             seg_unknown = True
             if not argv:
                 state.git_env = True     # `GIT_DIR=…; git …`: set for what follows
+        if not argv and not pre.names:
+            # `F=value` alone: the variable keeps it for the commands that follow — when this
+            # shell is the one that goes on (not a subshell, not one side of a pipe)
+            apart = seg.subshell or seg.sep in ("|", "|&", "&") or (prev is not None and prev.sep in ("|", "|&"))
+            for name in assigns:
+                state.assign(name, [pre.values.get(name)], lost=apart)
         if pre.env_s is not None:
             # `env -S 'cmd args' more…`: env splits the string and appends the other words
             if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
@@ -446,7 +470,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.cwd_known = False
             state.sticky = True
             return
+        if name in ("read", "readarray", "mapfile", "getopts", "unset", "printf"):
+            for a in args:            # the names they assign: a value the gate cannot read
+                if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
+                    state.assign(a.value, [], lost=True)
+            return
         if name in ("export", "declare", "typeset", "readonly", "local"):
+            for a in args:
+                if ASSIGN_RE.match(a.raw):
+                    state.assign(ASSIGN_RE.match(a.raw).group(1), [assigned_word(a)], lost=seg.subshell)
             for a in args:
                 m = ASSIGN_RE.match(a.raw) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", a.raw)
                 if m and m.group(1) in GIT_ENV_VARS:

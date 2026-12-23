@@ -3741,6 +3741,8 @@ FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
 GIT_RM_SPEC = OptSpec("r f|force n|dry-run q|quiet k cached ignore-unmatch sparse v|verbose "
                       "pathspec-from-file= pathspec-file-nul")
 
+VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR")
@@ -3832,12 +3834,17 @@ class SelfProtection(object):
         if not w.dynamic:
             state.written.add(self.path_key(w, state))
 
-    def known_text(self, w, state):
-        """A run-time word with only the variables the gate can resolve itself
-        ($CLAUDE_PROJECT_DIR, $HOME, $PWD) substituted, or None if anything else is left."""
+    def known_texts(self, w, state):
+        """What a run-time word may expand to, when every variable in it is one the gate can
+        resolve: $CLAUDE_PROJECT_DIR, $HOME, $PWD, and a NAME the call itself gave literal
+        values (`F=.claude/x; … "$F"`, `for f in a b; do … "$f"`). A list of (text, is a
+        glob) — empty when anything else is left."""
+        if w.substs or re.search(r"[<>=]\(", w.raw):
+            return []                 # `<(cmd)`: a pipe the shell makes, not a path it names
         t = w.raw
         if len(t) >= 2 and t[0] == t[-1] == '"':
             t = t[1:-1]
+        fixed = {}
         for var, val in (("CLAUDE_PROJECT_DIR", os.environ.get("CLAUDE_PROJECT_DIR")),
                          ("CLAUDE_CONFIG_DIR", os.environ.get("CLAUDE_CONFIG_DIR")),
                          ("HOME", home_dir()),
@@ -3845,19 +3852,58 @@ class SelfProtection(object):
             if val and var not in state.rebound:
                 # Forward slashes: a Windows value (C:\\Users\\…) would otherwise read as
                 # shell escapes below and every expanded path would look suspect.
-                val = val.replace("\\", "/")
-                t = t.replace("${%s}" % var, val).replace("$" + var, val)
-        if "$" in t or "`" in t or "'" in t or '"' in t or "\\" in t:
+                fixed[var] = val.replace("\\", "/")
+        outs = [("", w.glob)]
+        at = 0
+        for m in VAR_RE.finditer(t):
+            name = m.group(1) or m.group(2)
+            if name in fixed:
+                alts = [(fixed[name], False)]
+            else:
+                vals = state.vars.get(name)
+                if not vals:
+                    return []
+                # unquoted, a value is split into words and expanded as a pattern
+                if w.split and any(re.search(r"\s", v) for v, _ in vals):
+                    return []
+                alts = [(v, g or (w.split and any(c in v for c in "*?["))) for v, g in sorted(vals)]
+            lit = t[at:m.start()]
+            outs = [(o + lit + v, og or g) for o, og in outs for v, g in alts]
+            if len(outs) > 64:
+                return []
+            at = m.end()
+        outs = [(o + t[at:], g) for o, g in outs]
+        if any("$" in o or "`" in o or "'" in o or '"' in o or "\\" in o for o, _ in outs):
+            return []
+        return outs
+
+    def known_text(self, w, state):
+        """The one text a run-time word expands to (see known_texts), else None."""
+        outs = self.known_texts(w, state)
+        return outs[0][0] if len(outs) == 1 else None
+
+    def known_words(self, w, state):
+        """The static words a run-time word may be, or None when the gate cannot tell."""
+        outs = self.known_texts(w, state)
+        if not outs:
             return None
-        return t
+        words = []
+        for t, g in outs:
+            nw = static_word(t)
+            nw.glob = bool(g)
+            words.append(nw)
+        return words
 
     def classify_path(self, w, state, mode, relocated=False):
         ctx = self.ctx
         if w.dynamic:
-            t = self.known_text(w, state)
-            if t is None:
+            known = self.known_words(w, state)
+            if known is None:
                 return "suspect" if suspicious(w.value.split(DYN)[-1], w.raw) else None
-            w = static_word(t)
+            if len(known) > 1:
+                kinds = [self.classify_path(k, state, mode, relocated) for k in known]
+                return next((k for k in ("core", "protected", "suspect") if k in kinds), None)
+            w = known[0]
         v = expand_home(w.value)
         if not v:
             return None
@@ -3940,6 +3986,12 @@ class SelfProtection(object):
     def check_path(self, w, state, mode, via, relocated=False, existing=False, owner=True):
         """`owner=False`: `w` is only a guess at a file name (the text after an option letter,
         a download's name) — judged against the protected files, not against ownership."""
+        if w.dynamic:
+            known = self.known_words(w, state)
+            if known is not None and len(known) > 1:
+                for k in known:       # `for f in a b; do rm "$f"`: each one
+                    self.check_path(k, state, mode, via, relocated, existing, owner)
+                return
         if self.ctx.owner is not None and not state.scan and owner:
             # (not for words follow_words picked after an unknown program — `pip install a b`
             # is no `install`: ownership is best effort and must not refuse on a guess)
@@ -6063,6 +6115,8 @@ class State(object):
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
+        self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
+        #                               a glob)}), or None once one of them is not a literal
 
     @property
     def written(self):
@@ -6078,7 +6132,19 @@ class State(object):
         s.git_aliases = dict(self.git_aliases)
         s.rebound = set(self.rebound)
         s.scan = self.scan
+        s.vars = {} if elsewhere else {k: (None if v is None else set(v)) for k, v in self.vars.items()}
         return s
+
+    def assign(self, name, words, lost=False):
+        """`name` is given the value of one of `words` (static words), or — `lost` — a value
+        the gate cannot read. Every literal it was given in the call stays a candidate: a loop
+        or a branch may run in an order the walk does not follow."""
+        if name in KNOWN_VARS:
+            return                    # (those are the lexer's, see rebound_vars)
+        if lost or any(w is None or w.dynamic for w in words):
+            self.vars[name] = None
+        elif self.vars.get(name, set()) is not None:
+            self.vars.setdefault(name, set()).update((w.value, bool(w.glob)) for w in words)
 
 
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
@@ -6182,6 +6248,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             while words and not words[0].quoted and words[0].value in RESERVED_SKIP - {"time"}:
                 words.pop(0)
         if words and not words[0].quoted and words[0].value in RESERVED_HEADER:
+            if words[0].value in ("for", "select") and len(words) > 1 and not words[1].dynamic:
+                # `for f in a b c`: `$f` is one of them (no list: the positional parameters)
+                listed = len(words) > 2 and words[2].value == "in" and not words[2].quoted
+                state.assign(words[1].value, words[3:], lost=not listed or seg.subshell)
             return None
         if words and words[-1].value == "}" and not words[-1].quoted:
             words.pop()
@@ -6193,6 +6263,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             seg_unknown = True
             if not argv:
                 state.git_env = True     # `GIT_DIR=…; git …`: set for what follows
+        if not argv and not pre.names:
+            # `F=value` alone: the variable keeps it for the commands that follow — when this
+            # shell is the one that goes on (not a subshell, not one side of a pipe)
+            apart = seg.subshell or seg.sep in ("|", "|&", "&") or (prev is not None and prev.sep in ("|", "|&"))
+            for name in assigns:
+                state.assign(name, [pre.values.get(name)], lost=apart)
         if pre.env_s is not None:
             # `env -S 'cmd args' more…`: env splits the string and appends the other words
             if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
@@ -6433,7 +6509,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.cwd_known = False
             state.sticky = True
             return
+        if name in ("read", "readarray", "mapfile", "getopts", "unset", "printf"):
+            for a in args:            # the names they assign: a value the gate cannot read
+                if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
+                    state.assign(a.value, [], lost=True)
+            return
         if name in ("export", "declare", "typeset", "readonly", "local"):
+            for a in args:
+                if ASSIGN_RE.match(a.raw):
+                    state.assign(ASSIGN_RE.match(a.raw).group(1), [assigned_word(a)], lost=seg.subshell)
             for a in args:
                 m = ASSIGN_RE.match(a.raw) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", a.raw)
                 if m and m.group(1) in GIT_ENV_VARS:
