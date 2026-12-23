@@ -17,7 +17,7 @@ from .shell import (
     ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
     static_word,
 )
-from .git import GIT_BUILTINS, GIT_SPECS, parse_git, PUSH_CONFIG_RE
+from .git import GIT_BUILTINS, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE
 from .options import read_options
 from .patterns import READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
 from .findings import Findings, norm_lower, short
@@ -485,6 +485,14 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.sticky = True
             chain.moved = True
             return
+        if sub == "symbolic-ref":
+            o = read_options(g.args, GIT_SPECS[sub])
+            pos = o.positionals
+            if len(pos) >= 2 and not pos[0].dynamic and pos[0].value == "HEAD":
+                # `git symbolic-ref HEAD refs/heads/x` puts HEAD on x, like a switch
+                target = "?" if pos[1].dynamic else (normalize_ref(pos[1].value) or "?")
+                self.note_switch(inv, seg, state, prev, target)
+            return
         if sub not in ("switch", "checkout"):
             return
         o = read_options(g.args, GIT_SPECS[sub])
@@ -496,7 +504,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             if target is not False:
                 self.note_switch(inv, seg, state, prev, target, place)
         elif made[0].dynamic:
-            pass
+            if made[2]:
+                self.note_switch(inv, seg, state, prev, "?", place)   # `-B "$B"`: maybe the default
         elif key is None:
             chain.lost = True
         elif seg.sep == "&&" and (prev is None or prev.sep != "||"):

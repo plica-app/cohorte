@@ -84,6 +84,9 @@ GIT_SPECS = {sub: OptSpec(text) for sub, text in {
               "progress m|merge conflict= d|detach t|track? f|force orphan= overwrite-ignore "
               "ignore-other-worktrees",
     "update-ref": "m= d no-deref deref z stdin create-reflog 0|batch-updates",
+    "symbolic-ref": "q|quiet d|delete short recurse m=",
+    "worktree add": "b= B= f|force d|detach checkout lock reason= orphan guess-remote track "
+                    "q|quiet relative-paths",
 }.items()}
 # `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
 PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)

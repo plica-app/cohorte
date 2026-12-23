@@ -5,8 +5,9 @@ Cohorte project, for the default branch(es) of the profile (gate-config.json `de
 else `origin/HEAD`, `main`, `master`):
 
 - local ref moves: `git branch -f|-m|-M|-C|-d|-D` or a creation naming it (a start point is not
-  a move: `git branch feat2 main`), `git update-ref` of `refs/heads/<default>` (or of `HEAD`
-  while on it), `git checkout -b|-B` / `git switch -c|-C` of it, a `git push` to this project's own repository (`.`, a path or
+  a move: `git branch feat2 main`), `git update-ref` / `git symbolic-ref` of
+  `refs/heads/<default>` (or of `HEAD` while on it), `git checkout -b|-B` / `git switch -c|-C` /
+  `git worktree add -b|-B` of it, a `git push` to this project's own repository (`.`, a path or
   `file://` URL of any of its worktrees, a remote whose URL is one) and a `git fetch` / `git pull`
   with a refspec landing on it;
 - bringing other work into it while it is checked out (on disk, or after a `git checkout <default>`
@@ -272,6 +273,20 @@ class DefaultBranch(object):
             return
         sub, args = g.sub, g.args
         is_def = self.ctx.is_default
+        if sub == "worktree":
+            if args and not args[0].dynamic and args[0].value == "add":
+                o = read_options(args[1:], GIT_SPECS["worktree add"])
+                for canon in ("-b", "-B"):
+                    w = o.value(canon)
+                    if w is None:
+                        continue
+                    if w.dynamic:
+                        if canon == "-B":
+                            self.run_time("the branch `git worktree add -B %s` resets" % w.raw)
+                    elif is_def(w.value):
+                        self.deny(self.default_message("`git worktree add %s` would (re)create "
+                                                       "the default branch `%s`" % (canon, w.value)))
+            return
         spec = GIT_SPECS.get(sub)
         if spec is None:
             if sub == "push":
@@ -329,9 +344,24 @@ class DefaultBranch(object):
             if n and is_def(n):
                 self.deny(self.default_message("`git update-ref` would move `%s`" % v))
             return
+        if sub == "symbolic-ref":
+            if not pos or (len(pos) < 2 and not o.has("--delete")):
+                return                          # reads a ref
+            w = pos[0]
+            if w.dynamic:
+                self.run_time("the ref `git symbolic-ref` rewrites (`%s`)" % w.raw)
+                return
+            n = normalize_ref(w.value) if w.value != "HEAD" else None
+            if n and is_def(n):
+                self.deny(self.default_message("`git symbolic-ref` would repoint or delete `%s`"
+                                               % w.value))
+            return
         if sub in ("checkout", "switch"):
             made = created_branch(g, o)
-            if made and not made[0].dynamic and is_def(made[0].value):
+            if made and made[0].dynamic:
+                if made[2]:
+                    self.run_time("the branch `git %s` resets (`%s`)" % (sub, made[0].raw))
+            elif made and is_def(made[0].value):
                 self.deny(self.default_message("`git %s` would (re)create the default branch `%s`"
                                                % (sub, made[0].value)))
             return
@@ -349,7 +379,10 @@ class DefaultBranch(object):
         if sub == "rebase":
             root = o.has("--root")
             branch = pos[0] if root and pos else (pos[1] if len(pos) >= 2 else None)
-            if branch is not None and not branch.dynamic:
+            if branch is not None:
+                if branch.dynamic:
+                    self.run_time("the branch `git rebase` checks out and rewrites (`%s`)" % branch.raw)
+                    return
                 here = {branch.value}           # `git rebase <upstream> <branch>` checks <branch> out
             revs = o.values.get("--onto", []) + ([] if root else pos[:1])
         elif sub == "merge":
@@ -430,7 +463,8 @@ class DefaultBranch(object):
                 continue
             src, dst = v.split(":", 1)
             if DYN in dst:
-                continue
+                self.run_time("the branch `git %s` writes (`%s`)" % (sub, w.raw))
+                return True
             n = normalize_ref(dst)
             srcn = None if DYN in src else normalize_ref(src)
             if n and is_def(n) and not (srcn == n and not same):
@@ -495,12 +529,15 @@ class DefaultBranch(object):
         repo = pi.repo if pi.repo is not None else (pi.positionals[0] if pi.positionals else None)
         if repo is None:
             return
-        if not inv.push_touches:
+        refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
+        if not (inv.push_touches or any(r.dynamic for r in refs)):
             return
         own = self.own_repository(repo, inv, state)
         v = repo.raw if repo.dynamic else (repo.value.rstrip("/") or "/")
         if own and inv.push_touches:
             self.deny(self.default_message("`git push %s` moves the local default branch" % v))
+        elif own and any(r.dynamic for r in refs):
+            self.run_time("the local branch `git push %s` moves" % v)
         elif inv.push_touches and not pi.force_like and (own is None or (not own and inv.git.push_config)):
             self.unsure("`git push %s` reaches the default branch of a repository the gate can't "
                         "identify (computed at run time, or set with `-c`): if it is this "

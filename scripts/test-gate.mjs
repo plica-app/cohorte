@@ -2565,6 +2565,31 @@ console.log("gate.py — every spelling of the default branch's ref, and of an a
     ["git push origin feat:heads/feat", "allow"]], ISOLATED_USER);
 }
 
+console.log("gate.py — other ways to move the default branch, and names computed at run time (audit R8)");
+{
+  const d = aheadRepo();
+  table("entry points, run-time names", d, [
+    // git worktree add -b/-B, git symbolic-ref (fuzz F15)
+    ["git worktree add -B main ../wtx feat", "deny"], ["git worktree add -b main ../wtx", "deny"], ["git worktree add ../wtx -Bmain", "deny"],
+    ["git symbolic-ref refs/heads/main refs/heads/feat", "deny"], ["git symbolic-ref -d refs/heads/main", "deny"],
+    ["git symbolic-ref --delet refs/heads/main", "deny"],
+    ["git symbolic-ref HEAD refs/heads/main && git reset --hard feat", "deny"],
+    ["git symbolic-ref HEAD refs/heads/main; git merge feat", "deny"],
+    // a name computed at run time may be the default branch (fuzz F11)
+    ["B=main; git checkout -B $B feat", "ask"], ['git checkout -B "$B" feat', "ask"], ['git switch -C "$(echo main)"', "ask"],
+    ['git fetch . "feat:$B"', "ask"], ['git push . "feat:$B"', "ask"], ["git pull . feat:$B", "ask"], ['git rebase feat "$B"', "ask"],
+    ['git worktree add -B "$B" ../wtx', "ask"], ['git symbolic-ref "$R" refs/heads/feat', "ask"],
+    ['git checkout -B "$B" feat && git merge feat', "deny"],        // …and HEAD may now be on it
+    // what stays free
+    ['git checkout -b "$B"', "allow"], ['git switch -c "$B" origin/main', "allow"], ["git worktree add ../wtx -b feat3", "allow"],
+    ["git worktree add ../wtx main", "allow"], ["git worktree list", "allow"], ["git worktree remove ../wtx", "allow"],
+    ["git symbolic-ref HEAD", "allow"], ["git symbolic-ref --short -q HEAD", "allow"], ["git symbolic-ref refs/remotes/origin/HEAD", "allow"],
+    ["git symbolic-ref HEAD refs/heads/feat && git merge main", "allow"],
+    ['git fetch origin "$B"', "allow"], ['git fetch origin "$B:refs/remotes/origin/$B"', "ask"], ['git rebase "$B"', "allow"],
+    ['git push origin "feat:$B"', "allow"],
+  ], ISOLATED_USER);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {
