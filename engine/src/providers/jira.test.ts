@@ -116,3 +116,86 @@ describe('a push to Jira', () => {
     for (const none of [undefined, null, '', [], {}]) expect(await allowedWith(none)).toEqual(['mcp__atlassian', 'mcp__claude_ai_Atlassian', 'mcp__atlassian-remote']);
   });
 });
+
+// audit T10-jira-session-failures: "a mirror never silently succeeds" — the real runner against a stand-in `claude`
+// that fails the ways a session does. Each time the store must be as it was.
+describe.skipIf(process.platform === 'win32')('a Jira session that fails', () => {
+  const tickets = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-1', title: 'Overwritten', status: 'done' }, { key: 'COH-2', title: 'New' }]) + '\n```';
+  /** A `claude` that prints `result` as its JSON result (or `raw` as-is), then exits with `code` — or never answers. */
+  function session(mode: { result?: string; raw?: string; isError?: boolean; code?: number; hang?: boolean; stderr?: string }, timeoutMs?: number): { pv: JiraProvider; tr: Tracker; before: string } {
+    const bin = path.join(tmp(), 'claude');
+    fs.writeFileSync(bin, `#!/usr/bin/env node
+const m = ${JSON.stringify(mode)};
+process.stdin.resume();
+process.stdin.on('end', () => {
+  if (m.hang) { setTimeout(() => {}, 60000); return; }
+  if (m.stderr) process.stderr.write(m.stderr);
+  process.stdout.write(m.raw !== undefined ? m.raw : JSON.stringify({ type: 'result', is_error: !!m.isError, result: m.result }), () => process.exit(m.code || 0));
+});
+`, { mode: 0o755 });
+    vi.stubEnv('COHORTE_CLAUDE_BIN', bin);
+    const { pv, tr } = provider({ project: 'COH' }, undefined, timeoutMs);
+    tr.create({ title: 'Kept as it is' }, { key: 'COH-1', status: 'backlog' });
+    return { pv, tr, before: JSON.stringify(tr.list()) };
+  }
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('the stand-in answers like a session: a healthy pull is written', async () => {
+    const { pv, tr } = session({ result: tickets });
+    expect((await pv.pull({})).pulled.map((t) => t.key)).toEqual(['COH-1', 'COH-2']);
+    expect(tr.list()).toHaveLength(2);
+  });
+  it('a session that crashed after printing a tickets block is not a pull', async () => {
+    const { pv, tr, before } = session({ result: tickets, code: 1, stderr: 'warming up\nAPI Error: overloaded\n' });
+    await expect(pv.pull({})).rejects.toThrow(/the Jira session failed \(exit 1\): API Error: overloaded/);
+    expect(JSON.stringify(tr.list())).toBe(before);
+    // the same with plain text on stdout (a session killed before its JSON result)
+    const plain = session({ raw: tickets, code: 137 });
+    await expect(plain.pv.pull({})).rejects.toThrow(/the Jira session failed \(exit 137\)/);
+    expect(JSON.stringify(plain.tr.list())).toBe(plain.before);
+  });
+  it('is_error with exit 0 (a usage limit) is a failure too, for a pull and for a push', async () => {
+    const { pv, tr, before } = session({ result: tickets, isError: true });
+    await expect(pv.pull({})).rejects.toThrow(/the Jira session failed \(exit 0\)/);
+    expect(JSON.stringify(tr.list())).toBe(before);
+    const push = session({ result: '```cohorte-ticket-key\n{"key":"COH-9"}\n```', isError: true });
+    await expect(push.pv.push(push.tr.list()[0])).rejects.toThrow(/the Jira session failed/);
+  });
+  it('a session that never answers is killed at the timeout, and says nothing changed', async () => {
+    const { pv, tr, before } = session({ hang: true }, 1000);
+    const at = Date.now();
+    await expect(pv.pull({})).rejects.toThrow(/took longer than 1s — nothing was changed locally/);
+    expect(Date.now() - at).toBeLessThan(20000);
+    expect(JSON.stringify(tr.list())).toBe(before);
+  });
+  it('COHORTE_TRACKER_TIMEOUT_MS sets that timeout', async () => {
+    vi.stubEnv('COHORTE_TRACKER_TIMEOUT_MS', '2000');
+    const { pv } = session({ hang: true });
+    await expect(pv.pull({})).rejects.toThrow(/took longer than 2s/);
+  });
+  it('a failed session that says why (an error block) keeps its reason, whatever its exit code', async () => {
+    const { pv, tr, before } = session({ result: '```cohorte-tracker-error\n{"error":"not-connected","message":"no tools"}\n```', code: 1, isError: true });
+    await expect(pv.pull({})).rejects.toThrow(/Atlassian MCP server is not connected.*\(no tools\)/);
+    const other = session({ result: '```cohorte-tracker-error\n{"error":"forbidden","message":"no access to COH"}\n```' });
+    await expect(other.pv.pull({})).rejects.toThrow(/^Jira: forbidden — no access to COH$/);
+    expect(JSON.stringify(tr.list())).toBe(before);
+  });
+  it('a session that ends well with no block is said, for a pull and for a push', async () => {
+    const { pv, tr, before } = session({ result: 'I read 3 issues.' });
+    await expect(pv.pull({})).rejects.toThrow(/gave no ```cohorte-tickets``` block — nothing was pulled/);
+    await expect(pv.push(tr.list()[0])).rejects.toThrow(/gave no ```cohorte-ticket-key``` block — COH-1 may not be updated/);
+    expect(JSON.stringify(tr.list())).toBe(before);
+  });
+  it('a claude that cannot be started is said', async () => {
+    const { pv } = session({ result: tickets });
+    vi.stubEnv('COHORTE_CLAUDE_BIN', path.join(tmp(), 'no-such-claude'));
+    await expect(pv.pull({})).rejects.toThrow(/could not start .*no-such-claude/);
+  });
+  it('one entry that is no ticket among three: the two others are pulled, that one is absent', async () => {
+    // (a ticket the canonical format refuses once read is upsert's skip, pinned above with JIRA-EPIC-NEEDS-NEED)
+    const three = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-2', title: 'Two' }, { key: 'COH-4', title: '' }, { key: 'COH-3', title: 'Three', type: 'epic', need: 'goal' }]) + '\n```';
+    const { pv, tr } = session({ result: three });
+    expect((await pv.pull({})).pulled.map((t) => t.key)).toEqual(['COH-3', 'COH-2']);
+    expect(tr.list().map((t) => t.key).sort()).toEqual(['COH-1', 'COH-2', 'COH-3']);
+  });
+});
