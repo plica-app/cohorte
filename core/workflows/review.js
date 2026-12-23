@@ -532,8 +532,10 @@ const staging = await agent(
 // freshness stamp + DoD ticks. If it died, none of that is on disk — returning
 // `report: <path>` and "/cohorte-ship" would point the human at a file that does not
 // exist and certify a stamp that was never written.
-// Its reply must BE the word (case and punctuation aside): `/done/` also matched "could not get it done".
-const staged_ok = staging != null && /^\W*done\W*$/i.test(String(staging))
+// Its reply must OPEN with the word, or carry it on a line of its own: `/done/` also matched "could not get
+// it done". Not "be the word and nothing else": a stager that staged everything and answers "Done. Report
+// staged." would have its real verdict.json overwritten by the abort below.
+const staged_ok = staging != null && (/^\W*done\b/i.test(String(staging)) || /^\W*done\W*$/im.test(String(staging)))
 // Not staged ⇒ the verdict.json on disk is still the PREVIOUS round's, and its freshness stamp may still
 // match the tree: a SHIP from round 1 would ship round 2's CRITICAL. Same rule as every abort above —
 // overwrite it, with the smallest possible agent (audit review-workflow-stale-verdict-when-staging-dies).

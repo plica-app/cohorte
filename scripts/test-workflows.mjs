@@ -437,6 +437,16 @@ console.log("dead-agent sweep");
   const refused = await dead("I could not get it done: the Write was denied");
   check("review: a stager that says it could NOT get it done is not 'done'",
     refused.result.reportStaged === false && /"aborted":"stage-report"/.test(verdictPrompt), `${refused.result.reportStaged} ${verdictPrompt.slice(-80)}`);
+  for (const said of ["Done. The report, the verdict and the metrics line are staged.", "All six steps ran.\n\ndone"]) {
+    // (review) a stager that did the work and says so in a sentence must not have its verdict.json overwritten
+    verdictPrompt = "";
+    const chatty = await dead(said);
+    check(`review: ${JSON.stringify(said.slice(0, 24))}… is done — a staged verdict is not overwritten by the abort`,
+      chatty.result.reportStaged === true && verdictPrompt === "" && !chatty.calls.includes("stage-verdict"), `${chatty.result.reportStaged} ${chatty.calls.join(",")}`);
+  }
+  verdictPrompt = "";
+  const notDone = await dead("The Write to verdict.json was denied.\nNot done.");
+  check("review: `Not done.` on its own line is not done", notDone.result.reportStaged === false && /"aborted":"stage-report"/.test(verdictPrompt), String(notDone.result.reportStaged));
   verdictPrompt = "";
   const ok = await dead(" Done.\n");
   check("review: `Done.` is done — no abort written over a staged report",
