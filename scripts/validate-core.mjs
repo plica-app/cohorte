@@ -787,6 +787,24 @@ if (/if \(wantsTui\) \{ console\.error\(`error: \$\{why\}`\); process\.exit\(1\)
   }
 }
 
+// PROFILE-REFERENCE-OMITS-READ-KEYS: profile-block.md says it "documents every field" and is what agents read to
+// write, top up or validate PIPELINE.md — yet it had no row for whole blocks the engine reads (autopilot,
+// migrations, local_env) nor for verify.dev_server / e2e_env / routes and tickets.jira.model; and
+// `commands.generate` (the conflict brief's regenerate command) was in no reference and not in the template, so
+// neither setup nor the reconcile top-up ever added it.
+{
+  const pb = read("profile/schema/profile-block.md"), ref = read("docs/reference/profile.md"), tpl = read("profile/PIPELINE.template.md");
+  const hasRow = (k) => new RegExp("^\\| \\*{0,2}`" + k.replace(/[.[\]<>]/g, "\\$&") + "[`.\\[]", "m").test(pb);
+  const blocks = new Set([...ref.matchAll(/```yaml\n([\s\S]*?)```/g)].flatMap((b) => [...b[1].matchAll(/^([a-z_]+):/gm)].map((m) => m[1])));
+  for (const k of blocks) if (!hasRow(k)) fail("profile/schema/profile-block.md", `no row for \`${k}\`, a block docs/reference/profile.md documents`);
+  for (const k of ["commands.generate", "tickets.jira.model", "verify.dev_server.command", "verify.e2e_env", "verify.surfaces.<key>.routes",
+    "local_env[]", "autopilot.block_after_first_round", "autopilot.review_budget_usd", "autopilot.max_escalation", "autopilot.web",
+    "migrations.dir", "migrations.pattern", "migrations.naming"])
+    if (!hasRow(k)) fail("profile/schema/profile-block.md", `no row for \`${k}\` — the engine reads it`);
+  if (!/^  generate: /m.test(tpl)) fail("profile/PIPELINE.template.md", "no `commands.generate` — setup and the reconcile top-up work from this template");
+  if (!/^  generate: /m.test(ref)) fail("docs/reference/profile.md", "does not document `commands.generate`");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
