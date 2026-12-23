@@ -63,6 +63,7 @@ class Chain(object):
         self.lost = False             # …in a checkout the gate could not identify
         self.push_config = False      # a `git config` on push.*, remote.*, branch.*, url.*
         self.remotes = {}             # remote name -> the URL word a `git remote add` gave it
+        self.staging = False          # a `git add` ran: the index is no longer the one on disk
 
 
 class State(object):

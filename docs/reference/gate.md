@@ -636,8 +636,12 @@ ask rule of your own settings still wins, and `autopilot.web: false` in the prof
 
 ### Conflict markers never get committed (1.5.6, COH-53)
 
-In any Cohorte project, a `git commit` whose index (and work tree, with `-a`) holds a leftover conflict marker
-(`git diff --check` reports one) is **denied**, naming the files. `ship-check.sh` refuses a merge in progress, an
+In any Cohorte project, a `git commit` that would record a file with leftover conflict markers is **denied**,
+naming the files. The commit is judged on what it records: the index; the work tree too with `-a` or when a
+`git add` / `git stage` comes earlier in the same call (`git add -A && git commit -m …`: the index is not yet the
+one that will be committed when the hook runs); the named files as they are in the work tree for `git commit -- <paths>`.
+A file counts when `git diff --check` flags both an opening `<<<<<<<` and a closing `>>>>>>>` line in it: a line of
+seven `=` alone is how a Markdown or reST title is underlined. `ship-check.sh` refuses a merge in progress, an
 unmerged file or a marker in a changed file (`conflicts`).
 
 ### Permission modes

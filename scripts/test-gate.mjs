@@ -1548,6 +1548,35 @@ console.log("gate.py — `git commit` with leftover conflict markers is denied (
   check("COH-53: …but `git commit -am` would record them ⇒ deny", run(bash('git commit -am "x"', d), { projectDir: d, ...ISOLATED_USER }).decision === "deny");
   writeFileSync(join(d, "app.ts"), "a\nresolved\n"); git(d, "add", "app.ts");
   check("COH-53: resolved ⇒ not denied", run(bash('git commit -m "merge main"', d), { projectDir: d, ...ISOLATED_USER }).decision !== "deny");
+  // audit gate-conflict-marker-check: the commit is judged on what it will record
+  const dec = (cmd) => { const r = run(bash(cmd, d), { projectDir: d, ...ISOLATED_USER }); return [r.decision, r.reason]; };
+  const CONFLICT = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n";
+  git(d, "commit", "-qm", "resolved");
+  // (a) a line of seven `=` is a Markdown / reST title underline, not a conflict
+  writeFileSync(join(d, "README.md"), "Install\n=======\n\ntext\n"); git(d, "add", "README.md");
+  check("audit: a staged `=======` title underline ⇒ not denied", dec('git commit -m "docs: readme"')[0] !== "deny", dec('git commit -m "docs: readme"')[1]);
+  check("audit: …nor with -a, nor after `git add -A`", dec('git commit -am "docs"')[0] !== "deny" && dec('git add -A && git commit -m "docs"')[0] !== "deny");
+  writeFileSync(join(d, "notes.md"), "a\n<<<<<<< not closed\nb\n"); git(d, "add", "notes.md");
+  check("audit: an opening marker with no closing one ⇒ not denied", dec('git commit -m "docs"')[0] !== "deny");
+  git(d, "commit", "-qm", "docs");
+  // (b) the usual `git add -A && git commit`: the markers are not in the index yet when the hook runs
+  writeFileSync(join(d, "app.ts"), CONFLICT);
+  for (const cmd of ['git add -A && git commit -m "feat: x"', 'git add app.ts; git commit -m "feat: x"', 'git stage . && git commit -m x',
+    "git add -A && npm test && git commit -m x", "sh -c 'git add -A' && git commit -m x"]) {
+    const [got, why] = dec(cmd);
+    check(`audit: unstaged markers, ${JSON.stringify(cmd)} ⇒ deny, naming the file`, got === "deny" && /conflict markers in app\.ts/.test(why || ""), `${got}: ${why}`);
+  }
+  check("audit: …a plain `git commit` still records nothing of them ⇒ not denied", dec('git commit -m "x" --allow-empty')[0] !== "deny");
+  // (c) a commit that names its files records those, as they are in the work tree
+  check("audit: `git commit -m x -- app.ts` (markers in the work tree) ⇒ deny", dec("git commit -m x -- app.ts")[0] === "deny");
+  check("audit: `git commit -m x app.ts` ⇒ deny", dec("git commit -m x app.ts")[0] === "deny");
+  writeFileSync(join(d, "f.txt"), "y"); git(d, "add", "app.ts");
+  check("audit: `git commit -m x -- f.txt` leaves the staged conflict out ⇒ not denied", dec("git commit -m x -- f.txt")[0] !== "deny", dec("git commit -m x -- f.txt")[1]);
+  check("audit: `git commit -m app.ts` (the word is the message) with the conflict staged ⇒ deny", dec("git commit -m app.ts")[0] === "deny");
+  check("audit: `git commit -i f.txt` adds to the index, the staged conflict is recorded ⇒ deny", dec("git commit -m x -i f.txt")[0] === "deny");
+  // CRLF files keep their markers
+  writeFileSync(join(d, "app.ts"), CONFLICT.replace(/\n/g, "\r\n")); git(d, "add", "app.ts");
+  check("audit: markers in a CRLF file ⇒ deny", dec("git commit -m x")[0] === "deny");
 }
 
 // ── --check / CLI contract ───────────────────────────────────────────────────

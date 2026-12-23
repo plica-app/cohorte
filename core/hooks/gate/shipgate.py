@@ -16,6 +16,7 @@ import tempfile
 
 from .runtime import git_env, run_git
 from .shell import is_flag_word
+from .options import OptSpec, read_options
 from .config import git_top_and_common
 from .git import BRANCH_SUBST_RE
 
@@ -61,29 +62,97 @@ def spec_status(path):
     return ""
 
 
-def conflict_markers(cwd, all_tracked):
-    """COH-53: the files a commit would record with leftover conflict markers (`<<<<<<<`,
-    `>>>>>>>`) — what `git diff --check` reports for the index (and the work tree with -a)."""
-    found = []
-    for args in (["diff", "--cached", "--check"],) + ((["diff", "--check"],) if all_tracked else ()):
-        r = run_git(args, cwd)
-        if not r:
+# `git commit -h` (git 2.54): which options take a value decides which words are pathspecs.
+COMMIT_SPEC = OptSpec(
+    "q|quiet v|verbose F|file= author= date= m|message= c|reedit-message= C|reuse-message= fixup= "
+    "squash= reset-author trailer= s|signoff t|template= e|edit cleanup= status S?|gpg-sign? a|all "
+    "i|include interactive p|patch U|unified= inter-hunk-context= o|only n|no-verify verify dry-run "
+    "short branch ahead-behind porcelain long z|null amend no-post-rewrite u?|untracked-files? "
+    "pathspec-from-file= pathspec-file-nul allow-empty allow-empty-message")
+MARKER_RE = re.compile(r"^(<{7}|>{7})( |$)")
+
+
+def marker_lines(cwd, args):
+    """{file: [line numbers]} of what `git diff --check` calls leftover conflict markers."""
+    out = {}
+    r = run_git(["-c", "core.quotepath=off"] + args, cwd)
+    for line in ((r[1] if r else "") or "").splitlines():
+        if not line.endswith(": leftover conflict marker"):
             continue
-        for line in (r[1] or "").splitlines():
-            if "leftover conflict marker" in line:
-                f = line.split(":", 1)[0]
-                if f not in found:
+        f, _, n = line[:-len(": leftover conflict marker")].rpartition(":")
+        if f and n.strip().isdigit():
+            out.setdefault(f, []).append(int(n))
+    return out
+
+
+def conflict_markers(cwd, staged=True, tree=False, paths=None):
+    """COH-53: the files a commit would record with leftover conflict markers. git's check
+    flags every line made of seven `<`, `=`, `>` or `|`: a line of seven `=` is also how a
+    Markdown or reST title is underlined, so a file counts only when both an opening
+    `<<<<<<<` and a closing `>>>>>>>` are among its flagged lines.
+    `staged`: what the index holds; `tree`: also what the work tree holds (`-a`, or a `git
+    add` earlier in the same call); `paths`: the commit names its files (`git commit -- f`),
+    recorded as they are in the work tree."""
+    checks = []
+    if paths:
+        checks.append((False, ["diff", "--check", "HEAD", "--"] + list(paths)))
+    else:
+        if staged:
+            checks.append((True, ["diff", "--cached", "--check"]))
+        if tree:
+            checks.append((False, ["diff", "--check"]))
+    top = None
+    found = []
+    for from_index, args in checks:
+        for f, nums in marker_lines(cwd, args).items():
+            if f in found:
+                continue
+            lines = None
+            if from_index:
+                r = run_git(["cat-file", "-p", ":" + f], cwd)
+                if r and r[0] == 0:
+                    lines = r[1].split("\n")
+            else:
+                if top is None:
+                    top = git_top_and_common(cwd)[0] or cwd
+                try:
+                    with open(os.path.join(top, f), "r", encoding="utf-8", errors="replace") as fh:
+                        lines = fh.read().split("\n")
+                except OSError:
+                    lines = None
+            if lines is None:
+                # the content can't be read back (a name git quotes): two flagged lines or
+                # more are taken for a conflict
+                if len(nums) >= 2:
                     found.append(f)
+                continue
+            kinds = set()
+            for n in nums:
+                m = MARKER_RE.match(lines[n - 1].rstrip("\r")) if 0 < n <= len(lines) else None
+                if m:
+                    kinds.add(m.group(1)[0])
+            if kinds == {"<", ">"}:
+                found.append(f)
     return found
 
 
 class ShipGate(object):
     def ship_gate(self, inv, state, seg_unknown):
+        if inv.git is not None and inv.git.sub in ("add", "stage") and not seg_unknown:
+            # what a later `git commit` of this call records is then the work tree, not the
+            # index as it is now
+            state.chain.staging = True
         if inv.git is not None and inv.git.sub == "commit" and state.cwd_known and not seg_unknown \
                 and not inv.git.relocated:
-            flags = {w.value for w in inv.git.args if not w.dynamic}
-            bad = conflict_markers(state.cwd, bool(flags & {"-a", "--all"}) or any(
-                f.startswith("-") and not f.startswith("--") and "a" in f[1:] and len(f) <= 6 for f in flags))
+            o = read_options(inv.git.args, COMMIT_SPEC)
+            paths = [w for w in o.positionals]
+            named = bool(paths) and not o.has("--include") and not o.dynamic \
+                and not any(w.dynamic for w in paths) and not o.values.get("--pathspec-from-file")
+            if named:
+                bad = conflict_markers(state.cwd, paths=[w.value for w in paths])
+            else:
+                bad = conflict_markers(state.cwd, tree=bool(
+                    o.has("--all") or o.dynamic or paths or state.chain.staging))
             if bad:
                 self.deny("`git commit` would record leftover conflict markers in %s — resolve them "
                           "(keep both sides' intent; regenerate generated files) before committing"
