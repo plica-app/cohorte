@@ -123,27 +123,11 @@ jobs:
           HOME="$scratch" COHORTE_NO_VERSION_CHECK=1 sh ./install.sh
           test -f "$scratch/.claude/cohorte/pipeline/VERSION"
           test "$(cat "$scratch/.claude/cohorte/pipeline/VERSION")" = "$(node -p "require('./package.json').version")"
-      - name: Tarball carries no bytecode and no test suite
+      # One script holds what the tarball must and must not carry; publish.yml runs it too, on
+      # the tarball it is about to publish.
+      - name: Tarball carries the built engine and gate — no bytecode, no source, no maintainer script
         run: |
           python3 -m py_compile core/hooks/gate.py   # make the cache exist first
           npm run build:engine
-          npm pack --dry-run --ignore-scripts 2>&1 | tee /tmp/pack.txt
-          # the engine ships BUILT, never its sources or build tooling
-          grep -q 'engine/dist/src/engine.js' /tmp/pack.txt
-          grep -q 'engine/dist/tui.mjs' /tmp/pack.txt
-          grep -q 'engine/dist/tui-licenses.txt' /tmp/pack.txt
-          if grep -qE 'engine/(src|shared|node_modules)/|engine/(package|tsconfig|vitest\.config)[a-z.-]*' /tmp/pack.txt; then
-            echo "::error::the npm tarball ships the engine's sources or build tooling — only engine/dist ships"; exit 1
-          fi
-          if grep -qiE '__pycache__|\.pyc' /tmp/pack.txt; then
-            echo "::error::the npm tarball contains Python bytecode — fix package.json files negations"; exit 1
-          fi
-          if grep -qE 'scripts/(test-[a-z-]+|validate-core)\.mjs' /tmp/pack.txt; then
-            echo "::error::the npm tarball ships the test suite"; exit 1
-          fi
-          if grep -qE 'core/hooks/gate/|scripts/build-gate\.mjs' /tmp/pack.txt; then
-            echo "::error::the npm tarball ships the gate's source modules or its builder — only the built core/hooks/gate.py ships"; exit 1
-          fi
-          grep -q 'core/hooks/gate.py' /tmp/pack.txt
-          grep -q 'lib/project.js' /tmp/pack.txt
+          bash scripts/ci/check-package-files.sh
           rm -rf core/hooks/__pycache__
