@@ -221,7 +221,13 @@ with `cohorte take-over <id>`.
 take its ticket (`cohorte take <id> --no-lead` creates the worktree), move the spec there, approve CP1.
 
 Exit codes: `0` nothing waits on you · `2` a checkpoint or the lead waits on you · `3` a question was
-parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error.
+parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error ·
+`130` you stopped it.
+
+**Ctrl-C** (or SIGTERM) on a verb that is driving in the foreground — `autopilot`, `take`, `lead`,
+`checkpoint`, `merge` — stops the stage in flight and rests the feature at CP2 with the reason "stopped from
+the terminal — continue to resume" (`cohorte checkpoint <id> continue`, or `cohorte autopilot <id>`, goes on);
+the command exits `130`. A second Ctrl-C quits at once.
 
 ## A whole epic: `cohorte run`
 
@@ -250,7 +256,8 @@ it — from take to merge:
 - **The tracker.** The flow moves each ticket's card as it goes (framing, building, pr, done); the run marks a
   ticket resting at CP2/CP3 `checkpoint`, and pushes each change to the project's remote tracker when it has one.
 
-Stopping `cohorte run` (Ctrl-C) leaves its drives running; running it again picks the run up where it is.
+Stopping `cohorte run` (Ctrl-C) leaves its drives running and exits `130`; running it again picks the run up
+where it is.
 
 `cohorte run <epic> --detach` runs the orchestrator itself in the background. It stays until every ticket has
 ended: it starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host

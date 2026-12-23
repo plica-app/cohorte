@@ -755,6 +755,14 @@ if (existsSync(join(root, "bin/flow-talk.js"))) {
   if (/--profile <path>/.test(sh) && !/--profile <path>/.test(section)) fail("docs/reference/scripts.md", "kanban-move.sh takes `--profile <path>` — not in the reference");
 }
 
+// DOC-CTRL-C-AUTOPILOT: Ctrl-C on a foreground driving verb parks the feature at CP2 and exits 130 (bin/flow.js
+// settle → onInt); `cohorte run` exits 130 too. No exit table listed 130, so a wrapper script read it as unknown,
+// and nothing said the feature was now resting at CP2.
+if (/finish\(130\)/.test(read("bin/flow.js")) && /code = 130/.test(read("bin/flow-run.js")))
+  for (const p of ["docs/guide/company-flow.md", "docs/reference/json.md", "docs/reference/commands.md"])
+    if (!/130[`| ]{1,4}(you )?stopped|Ctrl-C\) leaves its drives running and exits `130`/.test(read(p)))
+      fail(p, "its exit codes stop at 5 — Ctrl-C/SIGTERM exits 130 (and a foreground driving verb rests the feature at CP2 first)");
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
