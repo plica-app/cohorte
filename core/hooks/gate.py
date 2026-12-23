@@ -3041,6 +3041,24 @@ def name_match(name, pat):
     return fnmatch.fnmatchcase(fold(name), fold(pat))
 
 
+def names_match(names, pats, above=False, used=False):
+    """Do the path components `names` match the pattern components `pats` — `above`: or does
+    a leading part of them (a folder that holds the path)? `**` (zsh, bash globstar) stands
+    for any number of folders — hidden ones too, as with `dotglob`/`globdots`, since the gate
+    cannot see the shell's options; alone or last it is a `*`."""
+    if not pats:
+        return not names or (above and used)
+    if not names:
+        return False
+    if pats[0] == "**":
+        if len(pats) == 1:
+            return name_match(names[0], "*") and (len(names) == 1 or above)
+        if names_match(names, pats[1:], above, used):
+            return True
+        return names_match(names[1:], pats, above, True)
+    return name_match(names[0], pats[0]) and names_match(names[1:], pats[1:], above, True)
+
+
 def split_glob(pat):
     """(the folder in front of the first pattern component, the components from there on) of
     an absolute, normalized shell pattern."""
@@ -3308,13 +3326,10 @@ class Ctx(object):
                 cur = parent
                 if self.ident(cur) != fid:
                     continue
-                if "**" in pats:
-                    return True         # (zsh, bash globstar) any depth below the folder
                 if cross:
                     if fnmatch.fnmatchcase(fold("/".join(names)), fold("/".join(pats))):
                         return True
-                elif (len(names) == len(pats) or (above and len(names) > len(pats))) and \
-                        all(name_match(n, g) for n, g in zip(names, pats)):
+                elif names_match(names, pats, above):
                     return True
         return False
 

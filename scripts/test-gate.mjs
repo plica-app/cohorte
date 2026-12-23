@@ -3024,6 +3024,18 @@ console.log("gate.py — replay follow-ups: a printed message, a script named by
   ], ISOLATED_USER);
 }
 
+console.log("gate.py — `**` stands for any number of folders, and is matched name by name after them");
+{
+  const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
+  mkdirSync(join(d, ".claude", "hooks"), { recursive: true }); writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "");
+  writeFileSync(join(d, ".claude", "settings.json"), "{}");
+  table("globstar", d, [
+    ["rm -f **/*.pyc", "allow"], ["rm **/*.md", "allow"], ["rm -r **", "allow"], ["rm -r **/dist", "allow"],
+    ["rm **/*.json", "deny"], ["rm **/gate-config.json", "deny"], ["rm -r **/hooks", "deny"],
+    ["rm .claude/**/*.py", "deny"], ["rm .claude/**", "deny"], ["rm -r .claude/**/hooks", "deny"], ["rm -r .*/**/hooks", "deny"],
+  ], ISOLATED_USER);
+}
+
 // gate.py is BUILT from core/hooks/gate/*.py (scripts/build-gate.mjs; validate-core checks the
 // committed file is exactly the build). Once concatenated every module shares one namespace, so
 // a missing or stale `from .x import` line breaks nothing at run time — and a name defined in
