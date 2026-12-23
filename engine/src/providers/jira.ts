@@ -26,7 +26,7 @@ const MCP_SERVERS = ['atlassian', 'claude_ai_Atlassian', 'atlassian-remote'];
  * status, its To Do never means "validated". */
 const KEPT = ['discussion', 'validate', 'framing', 'building', 'checkpoint', 'pr'];
 
-export interface JiraConfig { project?: string; site?: string; mcp?: string[]; model?: string }
+export interface JiraConfig { project?: string; site?: string; mcp?: string[] | string; model?: string }
 export interface AgentReply { text: string }
 /** Runs one tracker session: the task in, its final text out. Injected by the tests; spawns `claude -p` by default. */
 export type TrackerRunner = (task: string, system: string, opts: { cwd: string; allowed: string[]; only: string[]; model: string; timeoutMs: number }) => Promise<AgentReply>;
@@ -121,7 +121,10 @@ export class JiraProvider implements TicketProvider {
   }
 
   private async ask(task: string): Promise<string> {
-    const names = this.cfg.mcp?.length ? this.cfg.mcp : MCP_SERVERS;
+    // `tickets.jira.mcp` is "the name(s)" of the server: one name written as a string is a one-item list, like the
+    // profile's other lists — it used to throw `names.map is not a function` (audit JIRA-MCP-SCALAR-CRASH)
+    const given = ([] as unknown[]).concat(this.cfg.mcp ?? []).filter((n): n is string => typeof n === 'string' && !!n.trim()).map((n) => n.trim());
+    const names = given.length ? given : MCP_SERVERS;
     const allowed = names.map((s) => `mcp__${s}`);
     const only = declaredServers(this.o.globalDir, this.o.cwd, names);
     const timeoutMs = this.o.timeoutMs ?? (Number(process.env.COHORTE_TRACKER_TIMEOUT_MS) || 300000);

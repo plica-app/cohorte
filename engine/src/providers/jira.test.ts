@@ -103,4 +103,16 @@ describe('a push to Jira', () => {
     const sheet = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'core', 'agents', `${JIRA_AGENT}.md`), 'utf8');
     for (const s of new Set(STATUSES.map(sent))) expect(sheet).toMatch(new RegExp(`\\b${s} → `));
   });
+  // audit JIRA-MCP-SCALAR-CRASH
+  it('tickets.jira.mcp written as one name, a list, or left out: the session is allowed that server', async () => {
+    const allowedWith = async (mcp: unknown): Promise<string[]> => {
+      let allowed: string[] = [];
+      const { pv, tr } = provider({ project: 'COH', mcp: mcp as string[] }, async (_task, _system, o) => { allowed = o.allowed; return { text: '```cohorte-ticket-key\n{"key":"COH-1"}\n```' }; });
+      expect(await pv.push(tr.create({ title: 'T' }))).toEqual({ key: 'COH-1' });
+      return allowed;
+    };
+    expect(await allowedWith('atlassian-eu')).toEqual(['mcp__atlassian-eu']);
+    expect(await allowedWith(['a', ' b ', '', 3])).toEqual(['mcp__a', 'mcp__b']);
+    for (const none of [undefined, null, '', [], {}]) expect(await allowedWith(none)).toEqual(['mcp__atlassian', 'mcp__claude_ai_Atlassian', 'mcp__atlassian-remote']);
+  });
 });
