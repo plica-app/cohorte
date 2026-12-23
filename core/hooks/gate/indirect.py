@@ -52,6 +52,7 @@ CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:
                             r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
 CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|compile|Function|binding|"
                              r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
+AWK_RUNS_RE = re.compile(r"\bsystem\s*\(|\|\s*\"|\"\s*\|\s*getline|\|&")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 # A string that is the first argument of a function that prints: text, not a command
 PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
@@ -379,6 +380,25 @@ class Indirection(object):
             elif a.value not in ("-", ""):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
+        if name in ("awk", "gawk", "mawk", "nawk"):
+            # an awk program starts commands too: `system("…")`, `print | "…"`, `"…" | getline`
+            for a in args:
+                if not a.dynamic and AWK_RUNS_RE.search(a.value):
+                    self.literal_commands(a.value, state, depth, True)
+                elif a.dynamic and AWK_RUNS_RE.search(a.raw):
+                    self.opaque("an awk program starts a command built at run time", a.raw)
+            return
+        if name == "parallel":
+            # GNU parallel runs its words as command lines (`parallel ::: 'cmd one' 'cmd two'`)
+            for a in args:
+                if a.dynamic:
+                    self.opaque("`parallel` runs commands built at run time", a.raw)
+                elif re.search(r"\s", a.value):
+                    self.analyze_text(a.value, state.copy(), depth + 1)
+            rest = [a for a in args if a.dynamic or not a.value.startswith(("-", ":"))]
+            if rest:
+                self.synthetic(rest, seg, state, depth)
+            return
         if name == "alias":
             if any(not a.dynamic and re.match(r"^-[a-zA-Z]*[gs]", a.value) for a in args):
                 # zsh: a global or suffix alias rewrites any later word, not only a command name
@@ -492,7 +512,8 @@ class Indirection(object):
                 elif v in ("-i", "--replace"):
                     repl = "{}"
             if repl:
-                for nm in names:
+                # (with -I each line is one item, blanks and all)
+                for nm in [static_word(t.strip()) for t in text.splitlines() if t.strip()][:200]:
                     self.synthetic([static_word(w.value.replace(repl, nm.value)) if not w.dynamic else w
                                     for w in rest], seg, state, depth)
             elif names:

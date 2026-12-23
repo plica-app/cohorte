@@ -5372,6 +5372,7 @@ CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:
                             r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
 CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|compile|Function|binding|"
                              r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
+AWK_RUNS_RE = re.compile(r"\bsystem\s*\(|\|\s*\"|\"\s*\|\s*getline|\|&")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 # A string that is the first argument of a function that prints: text, not a command
 PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
@@ -5699,6 +5700,25 @@ class Indirection(object):
             elif a.value not in ("-", ""):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
+        if name in ("awk", "gawk", "mawk", "nawk"):
+            # an awk program starts commands too: `system("…")`, `print | "…"`, `"…" | getline`
+            for a in args:
+                if not a.dynamic and AWK_RUNS_RE.search(a.value):
+                    self.literal_commands(a.value, state, depth, True)
+                elif a.dynamic and AWK_RUNS_RE.search(a.raw):
+                    self.opaque("an awk program starts a command built at run time", a.raw)
+            return
+        if name == "parallel":
+            # GNU parallel runs its words as command lines (`parallel ::: 'cmd one' 'cmd two'`)
+            for a in args:
+                if a.dynamic:
+                    self.opaque("`parallel` runs commands built at run time", a.raw)
+                elif re.search(r"\s", a.value):
+                    self.analyze_text(a.value, state.copy(), depth + 1)
+            rest = [a for a in args if a.dynamic or not a.value.startswith(("-", ":"))]
+            if rest:
+                self.synthetic(rest, seg, state, depth)
+            return
         if name == "alias":
             if any(not a.dynamic and re.match(r"^-[a-zA-Z]*[gs]", a.value) for a in args):
                 # zsh: a global or suffix alias rewrites any later word, not only a command name
@@ -5812,7 +5832,8 @@ class Indirection(object):
                 elif v in ("-i", "--replace"):
                     repl = "{}"
             if repl:
-                for nm in names:
+                # (with -I each line is one item, blanks and all)
+                for nm in [static_word(t.strip()) for t in text.splitlines() if t.strip()][:200]:
                     self.synthetic([static_word(w.value.replace(repl, nm.value)) if not w.dynamic else w
                                     for w in rest], seg, state, depth)
             elif names:
@@ -7824,7 +7845,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return idx
         return len(segs) - 1
 
-    def walk(self, segs, state, depth, text="", fed=None, call=False):
+    def walk(self, segs, state, depth, text="", fed=None, call=False, piped_in=None):
         """`fed`: the (segment, invocation) whose output the first segment reads, when the
         list is the body of a `>(…)`. `call`: the segments are a function's, run by a call.
 
@@ -7837,6 +7858,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         outer_blocks, state.blocks = state.blocks, []
         blocks = state.blocks
         block_feed = None   # (blocks open before it, fed): a pipe feeds this compound command
+        if piped_in is not None:
+            block_feed = (-1, (piped_in[0], piped_in[1], False))     # (a function fed by a pipe)
         group_feed = None   # (subshell path, fed): a pipe feeds this subshell
         for idx, seg in enumerate(segs):
             prev = segs[idx - 1] if idx else None
@@ -7980,7 +8003,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         keep = {k: v for k, v in state.vars.items() if k.isdigit()}
         keep_argv = state.argv
         state.positionals(argv[1:])
-        self.walk(state.funcs[name], state, depth + 1, call=True)
+        self.walk(state.funcs[name], state, depth + 1, call=True, piped_in=seg.fed)
         for k in [k for k in state.vars if k.isdigit()]:
             del state.vars[k]
         state.vars.update(keep)

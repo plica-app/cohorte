@@ -3322,6 +3322,11 @@ console.log("gate.py — closing pass: pipes into compound commands, scopes, fun
     // an interpreter option whose value was read as the script: the code behind -e is read all the same
     ["node --stack-size 2000 -e \"require('child_process').execSync('rm -rf build')\"", "deny"],
     ["python3 script.py -c config.yaml", "allow"], ["node x.js -e production", "allow"],
+    // a function fed by a pipe, xargs -I (one line is one item), awk's system(), GNU parallel
+    [`f() { sh; }; echo '${F}' | f`, "deny"], ["f() { cat; }; echo hi | f", "allow"],
+    [`echo '${F}' | xargs -I{} sh -c '{}'`, "deny"], ["echo 'make build' | xargs -I{} sh -c '{}'", "allow"],
+    [`awk 'BEGIN{system("${F}")}'`, "deny"], ["awk -F, '{ print $2 | \"sort -u\" }' f.csv", "allow"],
+    [`parallel ::: '${F}'`, "deny"], ["parallel -j4 npm test ::: a b", "allow"],
     // tools whose subcommands are named like commands
     ["brew install node", "allow"], ["gsutil -m rm -rf gs://bucket/tmp", "allow"], [`tldr -- ${F}`, "deny"],
     // zsh's glob qualifiers, a long brace range

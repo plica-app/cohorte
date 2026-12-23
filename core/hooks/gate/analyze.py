@@ -284,7 +284,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return idx
         return len(segs) - 1
 
-    def walk(self, segs, state, depth, text="", fed=None, call=False):
+    def walk(self, segs, state, depth, text="", fed=None, call=False, piped_in=None):
         """`fed`: the (segment, invocation) whose output the first segment reads, when the
         list is the body of a `>(…)`. `call`: the segments are a function's, run by a call.
 
@@ -297,6 +297,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         outer_blocks, state.blocks = state.blocks, []
         blocks = state.blocks
         block_feed = None   # (blocks open before it, fed): a pipe feeds this compound command
+        if piped_in is not None:
+            block_feed = (-1, (piped_in[0], piped_in[1], False))     # (a function fed by a pipe)
         group_feed = None   # (subshell path, fed): a pipe feeds this subshell
         for idx, seg in enumerate(segs):
             prev = segs[idx - 1] if idx else None
@@ -440,7 +442,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         keep = {k: v for k, v in state.vars.items() if k.isdigit()}
         keep_argv = state.argv
         state.positionals(argv[1:])
-        self.walk(state.funcs[name], state, depth + 1, call=True)
+        self.walk(state.funcs[name], state, depth + 1, call=True, piped_in=seg.fed)
         for k in [k for k in state.vars if k.isdigit()]:
             del state.vars[k]
         state.vars.update(keep)
