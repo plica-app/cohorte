@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+'use strict';
+// phase-clock.cjs — a phase's wall-clock start and its metrics line, as ONE plain command each.
+// The Node port of phase-clock.sh: the same on macOS, Linux and Windows.
+//
+//   node phase-clock.cjs start   <feature-id> <phase>
+//   node phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'
+//
+// `start` writes the current epoch to specs/reports/<feature-id>.<phase>.start (creating
+// specs/reports/) and prints it. `metrics` appends ONE line to the MAIN checkout's
+// .claude/pipeline-metrics.jsonl —
+//   {"ts":"<ISO>","feature":"<id>","phase":"<phase>","seconds":<now - start>,"surfaces":<json>}
+// — and prints it. No start file ⇒ `seconds` is null (an unknown duration, never a made-up 0).
+//
+// Why a script: the commands used to tell the lead to "note the epoch in the same Bash call" and to build the
+// metrics line inline. Compound calls like those trigger a permission prompt every time, and the epoch lived in
+// shared temp paths that two worktrees overwrote for each other. The start file lives under the feature's own
+// specs/reports/, which is per checkout and gitignored.
+//
+// Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug, phase not a word, surfaces not a JSON object).
+//
+// Differences from the .sh, on purpose:
+//   - surfaces must PARSE as a JSON object. The .sh only looked for `{…}` and appended whatever was between the
+//     braces: `{backend:ok}` (what a Windows shell leaves of '{"backend":"ok"}') became a line no reader can parse.
+//   - surfaces given on several lines is written on one: the sink is one JSON value per line.
+
+const path = require('path');
+const { appendLine, writeText, readText, mainCheckout } = require('./lib/index.cjs');
+
+const USAGE = "usage: phase-clock.cjs start <feature-id> <phase>\n       phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'\n";
+
+/** Runs the command; returns the exit code. `io`: { cwd, out(text), err(text), now() } — injectable for tests. */
+function main(argv, io = {}) {
+  const cwd = io.cwd || process.cwd();
+  const out = io.out || ((s) => process.stdout.write(s));
+  const err = io.err || ((s) => process.stderr.write(s));
+  const now = Math.floor((io.now ? io.now() : Date.now()) / 1000);
+
+  const [mode = '', feature = '', phase = '', surfaces = ''] = argv;
+  if (mode !== 'start' && mode !== 'metrics') { err(USAGE); return 2; }
+  if (!/^[A-Za-z0-9._-]+$/.test(feature)) { err(`phase-clock: feature id must be a slug: '${feature}'\n`); return 2; }
+  if (!/^[a-z0-9-]+$/.test(phase)) { err(`phase-clock: phase must be a lowercase word: '${phase}'\n`); return 2; }
+
+  const startFile = path.join(cwd, 'specs', 'reports', `${feature}.${phase}.start`);
+
+  if (mode === 'start') {
+    writeText(startFile, `${now}\n`);
+    out(`${now}\n`);
+    return 0;
+  }
+
+  let parsed;
+  try { parsed = JSON.parse(surfaces); } catch { parsed = undefined; }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    err("phase-clock: surfaces must be a JSON object, e.g. '{\"backend\":\"ok\"}'\n");
+    return 2;
+  }
+  const surfacesText = /[\r\n]/.test(surfaces) ? JSON.stringify(parsed) : surfaces.trim();
+
+  let seconds = null;
+  const begin = (readText(startFile) || '').replace(/[^0-9]/g, '');
+  if (begin) seconds = now - Number(begin);
+  const ts = new Date(now * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+  // The MAIN checkout's state dir: metrics must accumulate across features, and a feature worktree's .claude dies
+  // at teardown. git-common-dir resolves to the main .git from anywhere; outside a repository, the current folder.
+  const line = `{"ts":"${ts}","feature":"${feature}","phase":"${phase}","seconds":${seconds},"surfaces":${surfacesText}}`;
+  appendLine(path.join(mainCheckout(cwd), '.claude', 'pipeline-metrics.jsonl'), line);
+  out(`${line}\n`);
+  return 0;
+}
+
+module.exports = { main };
+// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
+if (require.main === module) process.exitCode = main(process.argv.slice(2));

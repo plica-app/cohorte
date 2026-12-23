@@ -1,0 +1,440 @@
+#!/usr/bin/env node
+// Behavioural tests for scripts/lib/*.cjs — what the Node ports of the pipeline scripts share: running a command
+// without a shell (Windows .cmd shims included), stopping a process tree, a lock that outlives its holder, text in
+// and out (BOM, CRLF, atomic writes), comparing paths, reading arguments, the profile and the machine's config.
+//
+//   node scripts/test-portable.mjs
+//
+// The Windows rules that are pure (which file a name runs, the cmd.exe line of a batch file) are checked on every
+// platform; the ones that need the OS (a real .cmd round trip, taskkill) only run there.
+
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { devNull, hostname, tmpdir } from "node:os";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const require = createRequire(import.meta.url);
+const L = require("./lib/index.cjs");
+const WIN = process.platform === "win32";
+const NODE = process.execPath;
+
+let failures = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) console.log(`  ✓ ${name}`);
+  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : ""}`); }
+};
+const section = (t) => console.log(`\n${t}`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await wait(50); } return fn(); };
+
+const d = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-portable-")));
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+Object.assign(gitEnv, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, env: gitEnv, encoding: "utf8" });
+
+try {
+  // ── run ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("run — a command, no shell");
+  {
+    const nasty = ["a b", 'say "hi"', "50%", "a&b|c", "^caret", "$HOME", "back\\slash\\", "", "é ü 日本", "semi;colon", "(paren)", "*.md"];
+    const echo = join(d, "echo.cjs");
+    writeFileSync(echo, "process.stdout.write(JSON.stringify(process.argv.slice(2)))\n");
+    const r = L.run(NODE, [echo, ...nasty]);
+    check("every argument arrives as written (spaces, quotes, % & | ^ $ \\ ; * and an empty one)", r.status === 0 && r.stdout === JSON.stringify(nasty), r);
+    check("the exit status is the program's", L.run(NODE, ["-e", "process.exit(3)"]).status === 3);
+    const missing = L.run("cohorte-no-such-command-xyz", ["x"]);
+    check("a command that does not exist is status 127 with a message, not a throw", missing.status === 127 && /not found/.test(missing.stderr) && missing.error, missing);
+    const slow = L.run(NODE, ["-e", "setTimeout(()=>{},30000)"], { timeout: 400 });
+    check("a timeout is status 124, timedOut", slow.status === 124 && slow.timedOut === true, slow);
+    check("input is handed on stdin; trim strips the output", L.run(NODE, ["-e", "process.stdin.pipe(process.stdout)"], { input: "  hello\n", trim: true }).stdout === "hello");
+    check("env is added to the environment, not put in its place", L.run(NODE, ["-e", "process.stdout.write(process.env.COHORTE_T+':'+(process.env.PATH||process.env.Path?'path':'none'))"], { env: { COHORTE_T: "1" } }).stdout === "1:path");
+    const log = join(d, "run.log"); const fd = openSync(log, "w");
+    L.run(NODE, ["-e", "console.log('out');console.error('err')"], { stdout: fd, stderr: fd }); closeSync(fd);
+    check("stdout and stderr can go to a file descriptor instead", /out/.test(readFileSync(log, "utf8")) && /err/.test(readFileSync(log, "utf8")));
+    if (WIN) {
+      const bat = join(d, "shim dir", "echo args.cmd");
+      mkdirSync(dirname(bat));
+      writeFileSync(bat, `@echo off\r\n"${NODE}" "${echo}" %*\r\n`);
+      const viaCmd = nasty.filter((a) => a !== "");
+      const w = L.run(bat, viaCmd);
+      check("Windows: a .cmd in a folder with a space gets every argument intact", w.status === 0 && w.stdout === JSON.stringify(viaCmd), w);
+      const npm = L.run("npm", ["--version"], { trim: true });
+      check("Windows: `npm` (npm.cmd) runs by its bare name", npm.status === 0 && /^\d+\./.test(npm.stdout), npm);
+    }
+  }
+
+  section("resolveCommand / spawnPlan — which file a name runs");
+  {
+    check("a name on PATH resolves to an existing file", (() => { const p = L.resolveCommand("git"); return p && existsSync(p); })());
+    check("a name that is nowhere is null", L.resolveCommand("cohorte-no-such-command-xyz") === null);
+    const files = new Set(["C:\\nodejs\\npm.cmd", "C:\\nodejs\\npm", "C:\\nodejs\\node.exe", "C:\\Git\\cmd\\git.exe", "C:\\repo\\git.cmd", "C:\\repo\\node_modules\\.bin\\playwright.cmd", "C:\\repo\\node_modules\\.bin\\playwright", "C:\\tools\\gh.EXE"]);
+    const w = { platform: "win32", env: { Path: "C:\\nodejs;C:\\Git\\cmd;\"C:\\tools\"", PATHEXT: ".COM;.EXE;.BAT;.CMD", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, cwd: "C:\\repo", exists: (p) => [...files].some((f) => f.toLowerCase() === p.toLowerCase()) };
+    check("win32: `npm` is npm.cmd (PATHEXT), never the extension-less sh shim beside it", L.resolveCommand("npm", w) === "C:\\nodejs\\npm.cmd", L.resolveCommand("npm", w));
+    check("win32: PATH is read whatever its case (Path), quoted entries included", L.resolveCommand("gh", w)?.toLowerCase() === "c:\\tools\\gh.exe", L.resolveCommand("gh", w));
+    check("win32: the current folder is not searched for a bare name (a planted git.cmd)", L.resolveCommand("git", w) === "C:\\Git\\cmd\\git.exe", L.resolveCommand("git", w));
+    check("win32: a relative path resolves against cwd, with PATHEXT", L.resolveCommand("node_modules/.bin/playwright", w) === "C:\\repo\\node_modules\\.bin\\playwright.cmd", L.resolveCommand("node_modules/.bin/playwright", w));
+    const exe = L.spawnPlan("node", ["-v"], w);
+    check("win32: an .exe is spawned directly", exe.file === "C:\\nodejs\\node.exe" && exe.args.join() === "-v" && !exe.options.windowsVerbatimArguments, exe);
+    const cmd = L.spawnPlan("npm", ["run", "a b"], w);
+    check("win32: a .cmd goes through cmd.exe /d /s /c with a verbatim, pre-escaped line",
+      cmd.file === "C:\\Windows\\System32\\cmd.exe" && cmd.args.slice(0, 3).join(" ") === "/d /s /c" && cmd.options.windowsVerbatimArguments === true
+      && cmd.args[3] === '"C:\\nodejs\\npm.cmd ^"run^" ^"a^ b^""', cmd);
+    check("win32: an argument with a line break is refused for a batch file, not mangled", !!L.spawnPlan("npm", ["a\nb"], w).error);
+    check("posix: the command is spawned as given", L.spawnPlan("npm", ["x"], { platform: "linux" }).file === "npm");
+    const line = (...a) => L.winCommandLine("C:\\t\\x.cmd", a);
+    check("cmd line: quotes inside an argument are backslash-escaped, then every cmd metacharacter gets a caret", line('say "hi"') === '"C:\\t\\x.cmd ^"say^ \\^"hi\\^"^""', line('say "hi"'));
+    check("cmd line: %VAR% cannot expand", line("%PATH%") === '"C:\\t\\x.cmd ^"^%PATH^%^""', line("%PATH%"));
+    check("cmd line: a trailing backslash does not swallow the closing quote", line("C:\\dir\\") === '"C:\\t\\x.cmd ^"C:\\dir\\\\^""', line("C:\\dir\\"));
+    check("cmd line: & | < > are literal", line("a&b|c<d>e") === '"C:\\t\\x.cmd ^"a^&b^|c^<d^>e^""', line("a&b|c<d>e"));
+    check("cmd line: a node_modules/.bin shim is escaped twice (it re-expands %*)", L.winCommandLine("C:\\r\\node_modules\\.bin\\pw.cmd", ["a b"]) === '"C:\\r\\node_modules\\.bin\\pw.cmd ^^^"a^^^ b^^^""', L.winCommandLine("C:\\r\\node_modules\\.bin\\pw.cmd", ["a b"]));
+  }
+
+  // ── process trees ────────────────────────────────────────────────────────────────────────────────────────────
+  section("spawnTree / killTree — a whole tree");
+  {
+    // parent → child (→ the same program again): each writes its pid, then stays alive
+    const tree = join(d, "tree.cjs");
+    writeFileSync(tree, `const fs=require('fs'),cp=require('child_process');const [dir,depth,stubborn]=process.argv.slice(2);
+if(stubborn==='1')process.on('SIGTERM',()=>{});
+fs.writeFileSync(dir+'/pid.'+depth,String(process.pid));
+if(+depth>0)cp.spawn(process.execPath,[__filename,dir,String(depth-1),stubborn],{stdio:'ignore'});
+setInterval(()=>{},1000);\n`);
+    const pids = (dir) => readdirSync(dir).filter((f) => f.startsWith("pid.")).map((f) => Number(readFileSync(join(dir, f), "utf8")));
+    const started = async (dir, n) => until(() => { try { return pids(dir).length === n && pids(dir).every(Boolean); } catch { return false; } });
+
+    const t1 = join(d, "t1"); mkdirSync(t1);
+    const h = L.spawnTree(NODE, [tree, t1, "2", "0"]);
+    check("the tree started (a parent, its child, its grandchild)", await started(t1, 3), readdirSync(t1));
+    const all = pids(t1);
+    check("the handle carries the root's pid and start", h.pid === all.find((p) => p === h.pid) && Math.abs(h.start - Date.now() / 1000) < 30);
+    if (!WIN) check("descendants() lists the child and the grandchild", all.filter((p) => p !== h.pid).every((p) => L.descendants(h.pid).includes(p)), L.descendants(h.pid));
+    await h.kill(3000);
+    const res = await h.done;
+    check("kill() stops the parent, the child and the grandchild", await until(() => all.every((p) => !L.pidAlive(p)), 5000), all.map((p) => [p, L.pidAlive(p)]));
+    check("done resolves with a non-zero status, never rejects", res.status !== 0 && res.timedOut === false, res);
+
+    const t2 = join(d, "t2"); mkdirSync(t2);
+    const stubborn = L.spawnTree(NODE, [tree, t2, "1", "1"]);
+    await started(t2, 2);
+    const t0 = Date.now();
+    await L.killTree(stubborn.pid, { graceMs: 600 });
+    check("a tree that ignores the polite stop is killed after the grace period", await until(() => pids(t2).every((p) => !L.pidAlive(p)), 4000) && Date.now() - t0 < 6000, Date.now() - t0);
+
+    const t3 = join(d, "t3"); mkdirSync(t3);
+    const timed = L.spawnTree(NODE, [tree, t3, "1", "0"], { timeoutMs: 1500, graceMs: 1000 });
+    const tr = await timed.done;
+    check("timeoutMs: status 124, timedOut, and the whole tree is gone", tr.status === 124 && tr.timedOut === true && await until(() => pids(t3).every((p) => !L.pidAlive(p)), 5000), tr);
+
+    const t4 = join(d, "t4"); mkdirSync(t4);
+    const s4 = L.spawnTree(NODE, [tree, t4, "1", "0"]);
+    await started(t4, 2);
+    const p4 = pids(t4);
+    L.killTreeSync(s4.pid, { graceMs: 2000 });
+    check("killTreeSync (for an exit handler) stops the tree without the event loop", await until(() => p4.every((p) => !L.pidAlive(p)), 4000), p4.map((p) => L.pidAlive(p)));
+
+    const quick = await L.spawnTree(NODE, ["-e", "process.exit(7)"]).done;
+    check("a program that ends by itself reports its status", quick.status === 7 && quick.signal === null, quick);
+    const none = await L.spawnTree("cohorte-no-such-command-xyz", []).done;
+    check("a command that does not exist resolves 127", none.status === 127, none);
+    check("killTree refuses pid 0, 1 and nonsense", (await L.killTree(1)) === false && (await L.killTree(0)) === false && L.killTreeSync(NaN) === false);
+
+    const live = L.spawnTree(NODE, ["-e", "setInterval(()=>{},1000)"]);
+    await wait(300);
+    check("procStart reads a live process's start time", Math.abs(L.procStart(live.pid) - Date.now() / 1000) < 60, L.procStart(live.pid));
+    check("sameProcess: the pid with its start is that process", L.sameProcess(live.pid, L.procStart(live.pid)) === true);
+    check("sameProcess: the same pid with another start is NOT (a recycled pid, where kill -0 says alive)", L.pidAlive(live.pid) && L.sameProcess(live.pid, L.procStart(live.pid) - 86400) === false);
+    await live.kill(500);
+    await live.done;
+    check("sameProcess: a process that is gone is not", await until(() => !L.sameProcess(live.pid, undefined), 3000));
+    check("this process knows itself", L.sameProcess(process.pid, L.selfProc.start) === true);
+  }
+
+  // ── one-string commands ──────────────────────────────────────────────────────────────────────────────────────
+  section("parseCommandLine / runCommandLine — a profile command, no shell");
+  {
+    const p = (s, env = {}) => L.parseCommandLine(s, env);
+    const argv = (s, env) => { const r = p(s, env); return r.ok ? r.steps.map((st) => st.pipeline.map((x) => x.argv)) : r.reason; };
+    check("words, single and double quotes, backslash", JSON.stringify(argv(`pnpm test --filter 'a b' "c \\"d\\"" e\\ f`)) === JSON.stringify([[["pnpm", "test", "--filter", "a b", 'c "d"', "e f"]]]), argv(`pnpm test --filter 'a b' "c \\"d\\"" e\\ f`));
+    check("`&&` makes steps, `|` a pipeline", JSON.stringify(argv("a 1 && b 2 | c 3")) === JSON.stringify([[["a", "1"]], [["b", "2"], ["c", "3"]]]), argv("a 1 && b 2 | c 3"));
+    const m = p("pnpm test 2>&1 | tail -20");
+    check("`2>&1` is understood (stderr joins the pipe), not passed as an argument", m.ok && m.steps[0].pipeline[0].mergeStderr === true && m.steps[0].pipeline[0].argv.join(" ") === "pnpm test", m);
+    const e = p(`CI=1 NAME="a b" vitest run`);
+    check("KEY=value prefixes become the program's environment", e.ok && e.steps[0].pipeline[0].env.CI === "1" && e.steps[0].pipeline[0].env.NAME === "a b" && e.steps[0].pipeline[0].argv.join(" ") === "vitest run", e);
+    check("$NAME and ${NAME} come from the environment; an unset one alone is no argument", JSON.stringify(argv('x $A "${B}/y" $NOPE z', { A: "1", B: "two words" })) === JSON.stringify([[["x", "1", "two words/y", "z"]]]), argv('x $A "${B}/y" $NOPE z', { A: "1", B: "two words" }));
+    check("a quoted glob or operator is literal", JSON.stringify(argv(`eslint 'src/**/*.ts' "a;b" 'x > y'`)) === JSON.stringify([[["eslint", "src/**/*.ts", "a;b", "x > y"]]]));
+    for (const [line, why] of [["a ; b", ";"], ["a || b", "||"], ["a > out.txt", ">"], ["a < in", "<"], ["a &", "&"], ["echo $(date)", "$"], ["echo `date`", "`"], ["ls *.md", "glob"], ["(a)", "("], ["a 'unclosed", "quote"], ["a &&", "after"], ["", "empty"], ["# note", "#"]]) {
+      const r = p(line);
+      check(`needs a shell, so it is refused with a reason: ${JSON.stringify(line)}`, r.ok === false && typeof r.reason === "string" && r.reason.length > 0, r);
+    }
+
+    const q = JSON.stringify(NODE); // the absolute node, quoted: it may hold spaces (C:\Program Files\nodejs)
+    const marker = join(d, "ran.txt");
+    const js = (code) => `${q} -e ${JSON.stringify(code).replace(/\$/g, "\\$")}`;
+    let r = await L.runCommandLine(`${js("console.log('one')")} && ${js("console.log('two')")}`);
+    check("steps run in order, output captured", r.status === 0 && /one\r?\ntwo/.test(r.output), r);
+    r = await L.runCommandLine(`${js("process.exit(4)")} && ${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)}`);
+    check("`&&` stops at the first failure, with its status", r.status === 4 && !existsSync(marker), r);
+    r = await L.runCommandLine(`${js("console.log('x');process.exit(5)")} | ${js("process.stdin.resume()")}`);
+    check("pipefail: a failing program before a pipe fails the line (a `| tail` cannot hide a red test run)", r.status === 5, r);
+    r = await L.runCommandLine(`${js("for(let i=1;i<=30;i++)console.log('l'+i);console.error('oops')")} 2>&1 | tail -3`, { fullEnv: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH")), PATH: join(d, "empty-path") } });
+    check("`2>&1 | tail -3` works where there is no tail program at all", r.status === 0 && r.output.trim().split(/\r?\n/).length === 3 && /oops|l30/.test(r.output), r);
+    r = await L.runCommandLine(`COHORTE_X=from-prefix ${js("process.stdout.write(process.env.COHORTE_X+' '+process.argv[1])")} $COHORTE_Y`, { env: { COHORTE_Y: "from env" } });
+    check("env prefixes and $NAME reach the program", r.output === "from-prefix from env", r);
+    r = await L.runCommandLine(`${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)} ; echo done`);
+    check("an unsupported line runs NOTHING and says why", r.status === null && typeof r.unsupported === "string" && !existsSync(marker), r);
+    r = await L.runCommandLine("cohorte-no-such-command-xyz --flag");
+    check("a missing program is 127 with a message", r.status === 127 && /not found/.test(r.output), r);
+    const logp = join(d, "line.log"); const fd = openSync(logp, "a");
+    r = await L.runCommandLine(`${js("console.log('to-log');console.error('err-log')")}`, { out: fd }); closeSync(fd);
+    check("out: both streams go to the given file", r.status === 0 && /to-log/.test(readFileSync(logp, "utf8")) && /err-log/.test(readFileSync(logp, "utf8")), readFileSync(logp, "utf8"));
+    const t0 = Date.now();
+    r = await L.runCommandLine(`${js("setInterval(()=>{},1000)")}`, { timeoutMs: 800, graceMs: 500 });
+    check("timeoutMs: 124, and the line does not outlive it", r.status === 124 && r.timedOut === true && Date.now() - t0 < 8000, r);
+  }
+
+  // ── text ─────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("text in and out");
+  {
+    const f = join(d, "crlf.md");
+    writeFileSync(f, "\uFEFF---\r\nstatus: ready\r\n---\r\n\r\n## Rollback\r\n");
+    check("readText drops the BOM and reads CRLF as LF", L.readText(f) === "---\nstatus: ready\n---\n\n## Rollback\n", JSON.stringify(L.readText(f)));
+    check("readLines has no phantom last line", L.readLines(f).length === 5 && L.readLines(f)[0] === "---");
+    check("a missing file: readText null, readLines [], readJson undefined", L.readText(join(d, "nope")) === null && L.readLines(join(d, "nope")).length === 0 && L.readJson(join(d, "nope")) === undefined);
+    writeFileSync(join(d, "bad.json"), "{nope");
+    writeFileSync(join(d, "bom.json"), "\uFEFF{\"a\":1}\r\n");
+    check("readJson: invalid is null (not absent), a BOM is tolerated", L.readJson(join(d, "bad.json")) === null && L.readJson(join(d, "bom.json")).a === 1);
+
+    const target = join(d, "deep", "er", "board.md");
+    L.writeText(target, "a\r\nb\r\n");
+    check("writeText creates the folders and writes LF", readFileSync(target, "utf8") === "a\nb\n");
+    if (!WIN) chmodSync(target, 0o640);
+    L.writeAtomic(target, "second\n");
+    check("writeAtomic replaces the file and leaves no temp file behind", readFileSync(target, "utf8") === "second\n" && readdirSync(dirname(target)).join() === "board.md", readdirSync(dirname(target)));
+    if (!WIN) check("the file keeps its mode", (statSync(target).mode & 0o777) === 0o640, (statSync(target).mode & 0o777).toString(8));
+    check("writeAtomic takes a Buffer as it is", (L.writeAtomic(join(d, "bin"), Buffer.from([0, 13, 10, 255])), readFileSync(join(d, "bin")).equals(Buffer.from([0, 13, 10, 255]))));
+    let threw = false;
+    try { L.writeAtomic(join(target, "under-a-file"), "x"); } catch { threw = true; }
+    check("a write that cannot happen throws and leaves the folder clean", threw && readdirSync(dirname(target)).join() === "board.md");
+    if (!WIN) {
+      const real = join(d, "vault-board.md"); const link = join(d, "link-board.md");
+      writeFileSync(real, "old\n"); symlinkSync(real, link);
+      L.writeAtomic(link, "through\n", { followSymlink: true });
+      check("followSymlink writes through a symlinked file instead of replacing the link", readFileSync(real, "utf8") === "through\n" && realpathSync(link) === real);
+    }
+    const sink = join(d, "state", "metrics.jsonl");
+    L.appendLine(sink, '{"a":1}'); L.appendLine(sink, '{"a":2}\n');
+    check("appendLine adds exactly one LF-ended line each time", readFileSync(sink, "utf8") === '{"a":1}\n{"a":2}\n');
+  }
+
+  // ── paths ────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("paths");
+  {
+    const dir = join(d, "Vault"); mkdirSync(dir);
+    const file = join(dir, "Board.md"); writeFileSync(file, "x");
+    const ci = L.caseInsensitive(dir);
+    console.log(`    (this filesystem ${ci ? "ignores" : "honours"} case)`);
+    check("sameFile: one file through . and ..", L.sameFile(file, join(dir, "sub", "..", ".", "Board.md")));
+    check("sameFile honours the filesystem's case rule, existing file", L.sameFile(file, join(dir, "board.MD")) === ci);
+    check("sameFile honours it for a file that does not exist yet", L.sameFile(join(dir, "New.md"), join(dir, "new.md")) === ci && L.sameFile(join(dir, "New.md"), join(dir, "New.md")));
+    check("two different files are not the same", !L.sameFile(file, join(d, "crlf.md")) && !L.sameFile(join(dir, "a.md"), join(dir, "b.md")));
+    check("isInside: under, equal, and not a mere name prefix", L.isInside(file, dir) && L.isInside(dir, dir) && !L.isInside(join(d, "Vault2", "x"), dir) && !L.isInside(dir, file));
+    check("isInside honours the case rule too", L.isInside(join(d, "vault", "x.md"), dir) === ci);
+    if (!WIN) {
+      const link = join(d, "vault-link"); symlinkSync(dir, link, "dir");
+      check("through a symlinked folder: sameFile and isInside see the physical path", L.sameFile(join(link, "Board.md"), file) && L.isInside(join(link, "not-yet.md"), dir) && L.canonical(join(link, "a", "b")) === join(dir, "a", "b"));
+    }
+    check("toPosix gives forward slashes", L.toPosix(["a", "b", "c"].join(sep)) === "a/b/c");
+    const t = L.tempDir("cohorte-test-");
+    check("tempDir is a fresh folder under the OS temp folder", existsSync(t) && L.isInside(t, tmpdir()) && readdirSync(t).length === 0, t);
+    let seen = null;
+    const back = L.withTempDir("cohorte-test-", (x) => { seen = x; writeFileSync(join(x, "f"), "1"); return 42; });
+    check("withTempDir hands a folder and removes it", back === 42 && seen && !existsSync(seen));
+    let seenAsync = null;
+    await L.withTempDir("cohorte-test-", async (x) => { seenAsync = x; await wait(10); });
+    check("…after an async function too", seenAsync && !existsSync(seenAsync));
+    check("nullDevice is the platform's", L.nullDevice === devNull);
+    check("lockPathFor: one resource, one lock folder under the OS temp folder — whatever the spelling", L.lockPathFor("kanban", file) === L.lockPathFor("kanban", join(dir, ".", "Board.md")) && L.isInside(L.lockPathFor("kanban", file), tmpdir()) && L.lockPathFor("kanban", file) !== L.lockPathFor("kanban", join(dir, "Other.md")));
+  }
+
+  // ── locks ────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("locks");
+  {
+    const lock = join(d, "locks", "board.lock");
+    const a = L.acquireLock(lock);
+    check("a free lock is taken, its owner recorded (pid, start, host)", a && L.readOwner(lock).pid === process.pid && typeof L.readOwner(lock).start === "number" && L.readOwner(lock).host === hostname());
+    const t0 = Date.now();
+    check("a held lock is not taken again: null after the timeout", L.acquireLock(lock, { timeoutMs: 300 }) === null && Date.now() - t0 >= 250 && Date.now() - t0 < 5000);
+    a.release(); a.release();
+    check("release frees it (twice is harmless)", !existsSync(lock));
+    const b = L.acquireLock(lock, { timeoutMs: 300 });
+    check("…and it can be taken again", !!b);
+    b.release();
+
+    const plant = (owner) => { mkdirSync(lock, { recursive: true }); if (owner) writeFileSync(join(lock, "owner.json"), JSON.stringify(owner)); };
+    const dead = spawnSync(NODE, ["-e", ""]).pid;
+    plant({ pid: dead, start: 1, host: hostname(), token: "dead", at: Date.now() });
+    let c = L.acquireLock(lock, { timeoutMs: 2000 });
+    check("a lock whose holder is gone is broken and taken", !!c && L.readOwner(lock).pid === process.pid);
+    c?.release();
+
+    const other = spawn(NODE, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+    await wait(300);
+    plant({ pid: other.pid, start: L.procStart(other.pid) - 86400, host: hostname(), token: "recycled", at: Date.now() });
+    c = L.acquireLock(lock, { timeoutMs: 3000 });
+    check("a lock whose pid now belongs to ANOTHER process (kill -0 says alive) is broken", !!c);
+    c?.release();
+    plant({ pid: other.pid, start: L.procStart(other.pid), host: hostname(), token: "live", at: Date.now() });
+    check("a lock held by a live process is respected", L.acquireLock(lock, { timeoutMs: 400 }) === null && L.readOwner(lock).token === "live");
+    other.kill("SIGKILL");
+    await until(() => !L.pidAlive(other.pid), 3000);
+    c = L.acquireLock(lock, { timeoutMs: 3000 });
+    check("…until that process dies", !!c);
+    c?.release();
+
+    plant(null);
+    check("a lock with no owner yet (just created) is respected", L.acquireLock(lock, { timeoutMs: 300 }) === null);
+    const old = Date.now() / 1000 - 60; utimesSync(lock, old, old);
+    c = L.acquireLock(lock, { timeoutMs: 2000 });
+    check("…and broken once it is clearly orphaned (its creator died before signing it)", !!c);
+    c?.release();
+
+    plant({ pid: 1, start: 1, host: "another-machine.example", token: "remote", at: Date.now() - 3600_000 });
+    check("a holder on another host is not judged by its pid", L.acquireLock(lock, { timeoutMs: 300 }) === null);
+    c = L.acquireLock(lock, { timeoutMs: 2000, staleMs: 60_000 });
+    check("…only by age, when the caller sets staleMs", !!c);
+    c?.release();
+
+    mkdirSync(`${lock}.break`); utimesSync(`${lock}.break`, old, old);
+    plant({ pid: dead, start: 1, host: hostname(), token: "dead2", at: Date.now() });
+    c = L.acquireLock(lock, { timeoutMs: 3000 });
+    check("a breaker that died mid-way does not block recovery for ever", !!c && !existsSync(`${lock}.break`));
+    c?.release();
+
+    check("withLock returns the function's value and releases", L.withLock(lock, {}, () => 7) === 7 && !existsSync(lock));
+    let code = null;
+    const held = L.acquireLock(lock);
+    try { L.withLock(lock, { timeoutMs: 200 }, () => 1); } catch (e) { code = e.code; }
+    held.release();
+    check("withLock throws ELOCKED when it stays held", code === "ELOCKED");
+
+    // the real thing: many processes, one counter, read-modify-write under the lock
+    const counter = join(d, "counter.txt"); writeFileSync(counter, "0\n");
+    const worker = join(d, "worker.cjs");
+    writeFileSync(worker, `const L=require(${JSON.stringify(join(root, "scripts", "lib", "index.cjs"))});const fs=require('fs');
+const [lock,file,n]=process.argv.slice(2);
+for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.readFileSync(file,'utf8'));L.writeAtomic(file,String(v+1)+'\\n');});\n`);
+    const N = 6, EACH = 25;
+    const codes = await Promise.all(Array.from({ length: N }, () => new Promise((res) => spawn(NODE, [worker, lock, counter, String(EACH)], { stdio: "inherit" }).on("exit", res))));
+    check(`${N} processes × ${EACH} read-modify-writes under the lock lose no update`, codes.every((x) => x === 0) && readFileSync(counter, "utf8") === `${N * EACH}\n`, `${codes} ${readFileSync(counter, "utf8")}`);
+    check("no lock or break folder is left behind", !existsSync(lock) && !existsSync(`${lock}.break`));
+  }
+
+  // ── arguments ────────────────────────────────────────────────────────────────────────────────────────────────
+  section("parseArgs");
+  {
+    const spec = { value: ["--pr", "--title", "--out"], multi: ["--check"], bool: ["--json", "--confirmed"] };
+    let a = L.parseArgs(["auto", "FEAT-1", "review", "--pr", "12", "--title", "--draft", "--check", "a=1", "--check", "b=2", "--json"], spec);
+    check("values, repeated options in order, booleans, positionals", a.ok && a.opts["--pr"] === "12" && a.opts["--title"] === "--draft" && a.opts["--check"].join() === "a=1,b=2" && a.opts["--json"] === true && a.positionals.join() === "auto,FEAT-1,review", a);
+    a = L.parseArgs(["x", "--check", "a=1", "--out"], spec);
+    check("an option whose value is missing at the end is an error naming it — not a hang (verify-run.sh looped for ever here)", a.ok === false && a.error.kind === "missing-value" && a.error.flag === "--out", a);
+    check("an empty value is a value", L.parseArgs(["--title", ""], spec).opts["--title"] === "");
+    a = L.parseArgs(["--nope", "--out"], spec);
+    check("the first problem wins, left to right: an unknown flag", a.ok === false && a.error.kind === "unknown" && a.error.flag === "--nope", a);
+    check("an unset multi option is an empty list, an unset boolean is absent", L.parseArgs([], spec).opts["--check"].length === 0 && L.parseArgs([], spec).opts["--json"] === undefined);
+    check("--flag=value only when the script asks for it", L.parseArgs(["--out=x"], spec).ok === false && L.parseArgs(["--out=x", "--check=n=c=d"], { ...spec, equals: true }).opts["--check"][0] === "n=c=d");
+    a = L.parseArgs(["--base", "abc", "--", ".", "--not-a-flag"], { value: ["--base"], doubleDash: true });
+    check("`--` ends the options when the script asks for it", a.ok && a.rest.join() === ".,--not-a-flag" && a.opts["--base"] === "abc", a);
+    a = L.parseArgs(["--pr", "1", "stray"], { ...spec, positionals: false });
+    check("positionals: false refuses a stray word", a.ok === false && a.error.kind === "unexpected" && a.error.flag === "stray", a);
+    check("positionals: n refuses the n+1th", L.parseArgs(["a", "b"], { positionals: 1 }).error?.flag === "b");
+  }
+
+  // ── profile and config ───────────────────────────────────────────────────────────────────────────────────────
+  section("profile and config");
+  {
+    check("yaml() is the package's lib/yaml.js, not a second parser", L.yaml() === require("../lib/yaml.js"));
+    const cfg = join(d, "cohorte.config.yaml");
+    writeFileSync(cfg, ["\uFEFFenabled: true", "obsidian:", "  vault_path: \"/Users/x/My Vault\"", "kanban:", "  columns: { ideas: \"Idées\", ready: \"Prêt\" }", "  boards:", "    \"My App\":", "      board: Boards/My App.md", "    it's-quoted:", "      board: Boards/q.md", ""].join("\r\n"));
+    const c = L.readYamlFile(cfg);
+    check("the machine config: a board key with a space resolves, as the engine resolves it (kanban-move.sh skipped it)", c && c.kanban.boards["My App"].board === "Boards/My App.md" && c.obsidian.vault_path === "/Users/x/My Vault", c);
+    check("…flow maps, a BOM and CRLF included", c.kanban.columns.ideas === "Idées" && c.enabled === true && c.kanban.boards["it's-quoted"].board === "Boards/q.md", c);
+    check("readYamlFile: absent is undefined", L.readYamlFile(join(d, "none.yaml")) === undefined);
+    check("configPath: COHORTE_CONFIG, then CLAUDE_CONFIG_DIR", L.configPath({ COHORTE_CONFIG: "/x/c.yaml" }) === "/x/c.yaml" && L.configPath({ CLAUDE_CONFIG_DIR: join(d, "cfg") }) === join(d, "cfg", "cohorte.config.yaml"));
+
+    const proj = join(d, "proj"); const wt = join(d, "proj-wt");
+    mkdirSync(join(proj, ".claude"), { recursive: true }); mkdirSync(wt);
+    const md = ["# Pipeline", "", "```yaml pipeline-profile", "name: \"My App\"", "vcs:", "  default_branch: develop", "commands:", "  test: pnpm test 2>&1 | tail -20", "  e2e: <fill in>", "surfaces:", "  - name: backend", "```", ""].join("\r\n");
+    writeFileSync(join(wt, "PIPELINE.md"), md);
+    let p = L.readProfile([proj, wt]);
+    check("readProfile falls back to the PIPELINE.md block (CRLF) when no profile.json exists", p && p.name === "My App" && p.vcs.default_branch === "develop" && p.commands.test === "pnpm test 2>&1 | tail -20", p);
+    check("profileBlock reads the project name the engine reads", L.profileBlock(join(wt, "PIPELINE.md")).name === "My App" && L.profileBlock(join(d, "nope.md")) === null);
+    writeFileSync(join(proj, ".claude", "profile.json"), L.yaml().profileJsonText(md.replace("develop", "main")));
+    p = L.readProfile([proj, wt]);
+    check("…and prefers .claude/profile.json, first folder first", p.vcs.default_branch === "main");
+    check("profile.json only, when asked", L.readProfile([wt], { pipeline: false }) === null);
+    check("pick walks a dotted path with a default; usable refuses a <placeholder>", L.pick(p, "vcs.default_branch") === "main" && L.pick(p, "vcs.nope.deeper", "d") === "d" && L.usable(L.pick(p, "commands.e2e")) === null && L.usable(" pnpm t ") === "pnpm t" && L.usable(undefined) === null);
+    const fm = L.frontMatter("\uFEFF---\r\nstatus: ready  # set by the lead\r\nkind: \"patch\"\r\nmigrations: true\r\nreviewed_digest: abc123\r\n---\r\n\r\nstatus: not-this\r\n");
+    check("frontMatter: the first block only, comments and quotes dropped, CRLF and BOM tolerated", fm.status === "ready" && fm.kind === "patch" && fm.migrations === "true" && fm.reviewed_digest === "abc123" && Object.keys(fm).length === 4, fm);
+    check("frontMatter: no block is {}", Object.keys(L.frontMatter("# title\n---\na: 1\n")).length === 0 && Object.keys(L.frontMatter(null)).length === 0);
+
+    // the installed layout: <core>/pipeline/scripts/{x.cjs,lib/} beside <core>/lib/yaml.js
+    const core = join(d, "config dir", "cohorte");
+    cpSync(join(root, "scripts", "lib"), join(core, "pipeline", "scripts", "lib"), { recursive: true });
+    mkdirSync(join(core, "lib"), { recursive: true });
+    cpSync(join(root, "lib", "yaml.js"), join(core, "lib", "yaml.js"));
+    writeFileSync(join(core, "lib", "package.json"), '{ "type": "commonjs" }\n');
+    writeFileSync(join(d, "config dir", "package.json"), '{ "type": "module" }\n'); // a folder above that says ESM
+    const inst = spawnSync(NODE, ["-e", `const L=require(${JSON.stringify(join(core, "pipeline", "scripts", "lib", "index.cjs"))});process.stdout.write(String(L.yaml().parse('a: 1').a)+L.readProfile([${JSON.stringify(wt)}]).name)`], { encoding: "utf8" });
+    check("installed under <core>/pipeline/scripts/, it finds <core>/lib/yaml.js — even below a package.json that says \"type\": \"module\"", inst.status === 0 && inst.stdout === "1My App", inst.stdout + inst.stderr);
+  }
+
+  // ── git ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("git");
+  {
+    const hasGit = spawnSync("git", ["--version"]).status === 0;
+    if (!hasGit) console.log("  - skipped (git not found)");
+    else {
+      const saved = { ...process.env };
+      for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
+      Object.assign(process.env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+      try {
+        const main = join(d, "repo é"); const wt = join(d, "wt");
+        mkdirSync(join(main, "src"), { recursive: true });
+        g(main, "init", "-q", "-b", "main");
+        writeFileSync(join(main, "src", "a.txt"), "a\n"); writeFileSync(join(main, ".gitignore"), "ignored.txt\n");
+        g(main, "add", "-A"); g(main, "commit", "-qm", "init");
+        g(main, "worktree", "add", "-q", "-b", "feat/x", wt);
+        check("git() returns trimmed output and a status", L.git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wt }).stdout === "feat/x" && L.git(["rev-parse", "nope"], { cwd: wt }).status !== 0);
+        check("repoTop: the checkout's top from a subfolder, null outside a repository", L.sameFile(L.repoTop(join(main, "src")), main) && L.repoTop(tmpdir()) === null, L.repoTop(join(main, "src")));
+        check("mainCheckout: the main checkout from a worktree, the folder itself outside git", L.sameFile(L.mainCheckout(wt), main) && L.sameFile(L.mainCheckout(join(main, "src")), main) && L.sameFile(L.mainCheckout(d), d), L.mainCheckout(wt));
+        const d0 = L.treeDigest(wt);
+        check("treeDigest is a git tree id, and the real index is untouched", /^[0-9a-f]{40}$/.test(d0) && g(wt, "status", "--porcelain").stdout === "", d0);
+        check("…equal to HEAD's tree while nothing changed", d0 === L.treeDigest(wt, { rev: "HEAD" }) && d0 === g(wt, "rev-parse", "HEAD^{tree}").stdout.trim());
+        mkdirSync(join(wt, "specs", "reports"), { recursive: true }); mkdirSync(join(wt, ".claude"));
+        writeFileSync(join(wt, "specs", "x.md"), "spec\n"); writeFileSync(join(wt, ".claude", "preflight.ok"), "x\n"); writeFileSync(join(wt, "ignored.txt"), "x\n");
+        check("specs/, .claude/ and gitignored files do not move it", L.treeDigest(wt) === d0);
+        writeFileSync(join(wt, "src", "new é.txt"), "new\n");
+        const d1 = L.treeDigest(wt);
+        check("a new untracked file does (HEAD has not moved)", d1 && d1 !== d0 && g(wt, "status", "--porcelain").stdout.includes("??"));
+        check("extra leaves a path out (the release note written after the review)", L.treeDigest(wt, { extra: ["src/new é.txt"] }) === d0);
+        const sh = join(root, "scripts", "preflight.sh");
+        if (!WIN && existsSync(sh)) {
+          const r = spawnSync("sh", [sh, join(wt, "specs", "reports", "pf.log"), "true"], { cwd: wt, env: { ...process.env, CLAUDE_PROJECT_DIR: "" }, encoding: "utf8" });
+          const stamp = (L.readText(join(wt, ".claude", "preflight.ok")) || "").trim().split(/\s+/);
+          check("parity: it is the digest preflight.sh stamps for the same tree", r.status === 0 && stamp[2] === d1, `${r.status} ${r.stderr} ${stamp} vs ${d1}`);
+        }
+      } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+      }
+    }
+  }
+} finally {
+  rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+if (failures) { console.error(`\ntest-portable: ${failures} check(s) failed`); process.exit(1); }
+console.log("\ntest-portable: all checks passed");

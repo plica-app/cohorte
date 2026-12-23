@@ -1,0 +1,70 @@
+'use strict';
+// git, asked the same way by every script.
+//
+//   git(args, opts)          → { status, stdout, stderr } trimmed · opts: cwd, env
+//   repoTop(cwd)             the checkout's top folder · null outside a work tree
+//   gitCommonDir(cwd)        the shared .git (the MAIN checkout's, from any worktree), absolute · null
+//   mainCheckout(cwd)        the main checkout: where .claude state that must outlive a worktree goes
+//   treeDigest(cwd, opts)    the content digest preflight stamps and the gate and ship-check compare
+
+const fs = require('fs');
+const path = require('path');
+const { run } = require('./proc.cjs');
+const { tempDir } = require('./files.cjs');
+
+/** Run git. Its messages are kept in English (LC_ALL=C) and it takes no optional lock (a status never blocks a commit). */
+function git(args, opts = {}) {
+  return run('git', args, { cwd: opts.cwd, env: { ...(opts.env || {}), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }, trim: true, timeout: opts.timeout });
+}
+const native = (p) => (p ? path.resolve(p) : p); // git prints forward slashes on Windows
+
+function repoTop(cwd = process.cwd()) {
+  const r = git(['rev-parse', '--show-toplevel'], { cwd });
+  return r.status === 0 && r.stdout ? native(r.stdout) : null;
+}
+function gitCommonDir(cwd = process.cwd()) {
+  const r = git(['rev-parse', '--git-common-dir'], { cwd });
+  return r.status === 0 && r.stdout ? path.resolve(cwd, r.stdout) : null; // relative to cwd on older gits
+}
+/** `dirname(git-common-dir)`, as every .sh computed it; `cwd` itself outside a repository. */
+function mainCheckout(cwd = process.cwd()) {
+  const common = gitCommonDir(cwd);
+  return common ? path.dirname(common) : path.resolve(cwd);
+}
+
+const DIGEST_EXCLUDES = ['.claude', 'specs'];
+/**
+ * The git tree id of the working tree at `cwd`, built in a throwaway index (the real one is never touched), with
+ * `.claude` and `specs` left out. opts: rev (that commit's tree instead of the working tree) · extra (more
+ * repo-relative paths to leave out). → the id · null when it cannot be computed.
+ * Must stay identical to gate.py's tree_digest (core/hooks/gate/preflight.py): the gate recomputes it.
+ */
+function treeDigest(cwd = process.cwd(), opts = {}) {
+  const extra = opts.extra || [];
+  const dir = tempDir('cohorte-idx-');
+  const idx = path.join(dir, 'index'); // a path INSIDE a fresh folder: a 0-byte file is a corrupt index to git
+  const env = { GIT_INDEX_FILE: idx };
+  try {
+    if (opts.rev) {
+      if (git(['read-tree', opts.rev], { cwd, env }).status !== 0) return null;
+    } else {
+      const real = git(['rev-parse', '--absolute-git-dir'], { cwd });
+      const realIdx = real.status === 0 && real.stdout ? path.join(native(real.stdout), 'index') : null;
+      if (realIdx && fs.existsSync(realIdx)) {
+        fs.copyFileSync(realIdx, idx);
+        // Backdated: git trusts an entry's cached stat only when it predates the index file, so a copy stamped
+        // "now" would make a file edited this very second look clean. The gate ages its copy by the same 5 s.
+        const old = Date.now() / 1000 - 5;
+        fs.utimesSync(idx, old, old);
+      }
+    }
+    git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...DIGEST_EXCLUDES, ...extra], { cwd, env });
+    if (!opts.rev && git(['add', '-A', '--', '.', ...[...DIGEST_EXCLUDES, ...extra].map((e) => `:(exclude)${e}`)], { cwd, env }).status !== 0) return null;
+    const w = git(['write-tree'], { cwd, env });
+    return w.status === 0 && w.stdout ? w.stdout : null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* cleared at exit */ }
+  }
+}
+
+module.exports = { git, repoTop, gitCommonDir, mainCheckout, treeDigest, DIGEST_EXCLUDES };
