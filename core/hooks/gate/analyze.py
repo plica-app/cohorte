@@ -284,6 +284,29 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return idx
         return len(segs) - 1
 
+    def group_inputs(self, segs):
+        """`( sh ) < x.sh`, `{ sh; } <<EOF`, `while …; do sh; done < x.sh`: the input given to a
+        subshell or a compound command is the input of the commands inside it."""
+        def reads(s):
+            return bool(s.heredocs) or any(r.op in ("<", "<<<") for r in s.redirs)
+        opened = []
+        for idx, seg in enumerate(segs):
+            heads = self.lead_words(seg)
+            for h in heads:
+                if h in BLOCK_CLOSE:
+                    start = opened.pop() if opened else 0      # (a function body: its `{` is not a head)
+                    if reads(seg):
+                        for inner in segs[start:idx]:
+                            if inner.outer is None:
+                                inner.outer = seg
+                elif h in BLOCK_OPEN:
+                    opened.append(idx)
+            if idx and not seg.words and reads(seg) and len(segs[idx - 1].group) > len(seg.group):
+                key = segs[idx - 1].group[:len(seg.group) + 1]
+                for inner in segs[:idx]:
+                    if inner.group[:len(key)] == key and inner.outer is None:
+                        inner.outer = seg
+
     def walk(self, segs, state, depth, text="", fed=None, call=False, piped_in=None):
         """`fed`: the (segment, invocation) whose output the first segment reads, when the
         list is the body of a `>(…)`. `call`: the segments are a function's, run by a call.
@@ -294,6 +317,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         command or a subshell is what the shells inside it read."""
         invs = []
         scopes = []         # [(kind, key, snapshot)]: the subshells and function bodies open
+        self.group_inputs(segs)
         outer_blocks, state.blocks = state.blocks, []
         blocks = state.blocks
         block_feed = None   # (blocks open before it, fed): a pipe feeds this compound command

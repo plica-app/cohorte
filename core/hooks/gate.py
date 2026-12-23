@@ -545,7 +545,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -562,6 +562,7 @@ class Seg(object):
         self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
         self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
+        self.outer = None       # the segment that closes the group or block around it and redirects its input
 
     @property
     def text(self):
@@ -5795,6 +5796,7 @@ class Indirection(object):
         s.sep = seg.sep
         s.noscan = noscan
         s.group = seg.group
+        s.outer = seg.outer
         if seg.fed is not None:
             s.fed = (seg.fed[0], seg.fed[1], False)     # (its input, through another program)
         st = state.copy()
@@ -6162,11 +6164,15 @@ class Indirection(object):
             else:
                 self.code_check(lang, text, state, depth)
 
-        for h in seg.heredocs:
+        src = seg
+        if seg.outer is not None and seg.fed is None and not seg.heredocs \
+                and not any(r.op in ("<", "<<<") for r in seg.redirs):
+            src = seg.outer             # (`( sh ) < x.sh`, `{ sh; } <<EOF`: the group's input is its own)
+        for h in src.heredocs:
             feed(h.body, True)          # (`sh <<A <<B`: bash and zsh run both bodies)
-        if seg.heredocs:
+        if src.heredocs:
             return
-        for r in seg.redirs:
+        for r in src.redirs:
             if r.op == "<<<":
                 feed(r.target.raw if r.target.dynamic else r.target.value, not r.target.dynamic)
                 return
@@ -7846,6 +7852,29 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return idx
         return len(segs) - 1
 
+    def group_inputs(self, segs):
+        """`( sh ) < x.sh`, `{ sh; } <<EOF`, `while …; do sh; done < x.sh`: the input given to a
+        subshell or a compound command is the input of the commands inside it."""
+        def reads(s):
+            return bool(s.heredocs) or any(r.op in ("<", "<<<") for r in s.redirs)
+        opened = []
+        for idx, seg in enumerate(segs):
+            heads = self.lead_words(seg)
+            for h in heads:
+                if h in BLOCK_CLOSE:
+                    start = opened.pop() if opened else 0      # (a function body: its `{` is not a head)
+                    if reads(seg):
+                        for inner in segs[start:idx]:
+                            if inner.outer is None:
+                                inner.outer = seg
+                elif h in BLOCK_OPEN:
+                    opened.append(idx)
+            if idx and not seg.words and reads(seg) and len(segs[idx - 1].group) > len(seg.group):
+                key = segs[idx - 1].group[:len(seg.group) + 1]
+                for inner in segs[:idx]:
+                    if inner.group[:len(key)] == key and inner.outer is None:
+                        inner.outer = seg
+
     def walk(self, segs, state, depth, text="", fed=None, call=False, piped_in=None):
         """`fed`: the (segment, invocation) whose output the first segment reads, when the
         list is the body of a `>(…)`. `call`: the segments are a function's, run by a call.
@@ -7856,6 +7885,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         command or a subshell is what the shells inside it read."""
         invs = []
         scopes = []         # [(kind, key, snapshot)]: the subshells and function bodies open
+        self.group_inputs(segs)
         outer_blocks, state.blocks = state.blocks, []
         blocks = state.blocks
         block_feed = None   # (blocks open before it, fed): a pipe feeds this compound command

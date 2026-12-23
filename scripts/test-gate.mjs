@@ -3323,6 +3323,11 @@ console.log("gate.py — closing pass: pipes into compound commands, scopes, fun
     // an interpreter option whose value was read as the script: the code behind -e is read all the same
     ["node --stack-size 2000 -e \"require('child_process').execSync('rm -rf build')\"", "deny"],
     ["python3 script.py -c config.yaml", "allow"], ["node x.js -e production", "allow"],
+    // the input given to a subshell or a compound command is the input of the shell inside it
+    [`(sh) <<'E'\n${F}\nE`, "deny"], [`{ sh; } <<< '${F}'`, "deny"], [`if true; then bash; fi <<< '${F}'`, "deny"],
+    [`f() { sh; } <<< '${F}'; f`, "deny"], [`{ env sh; } <<< '${F}'`, "deny"],
+    ["{ sh; } <<< 'make build'", "allow"], ["{ cat; } < README.md", "allow"],
+    ["while read l; do echo $l; done < README.md", "allow"],
     // a function fed by a pipe, xargs -I (one line is one item), awk's system(), GNU parallel
     [`f() { sh; }; echo '${F}' | f`, "deny"], ["f() { cat; }; echo hi | f", "allow"],
     [`echo '${F}' | xargs -I{} sh -c '{}'`, "deny"], ["echo 'make build' | xargs -I{} sh -c '{}'", "allow"],

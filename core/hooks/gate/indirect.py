@@ -474,6 +474,7 @@ class Indirection(object):
         s.sep = seg.sep
         s.noscan = noscan
         s.group = seg.group
+        s.outer = seg.outer
         if seg.fed is not None:
             s.fed = (seg.fed[0], seg.fed[1], False)     # (its input, through another program)
         st = state.copy()
@@ -841,11 +842,15 @@ class Indirection(object):
             else:
                 self.code_check(lang, text, state, depth)
 
-        for h in seg.heredocs:
+        src = seg
+        if seg.outer is not None and seg.fed is None and not seg.heredocs \
+                and not any(r.op in ("<", "<<<") for r in seg.redirs):
+            src = seg.outer             # (`( sh ) < x.sh`, `{ sh; } <<EOF`: the group's input is its own)
+        for h in src.heredocs:
             feed(h.body, True)          # (`sh <<A <<B`: bash and zsh run both bodies)
-        if seg.heredocs:
+        if src.heredocs:
             return
-        for r in seg.redirs:
+        for r in src.redirs:
             if r.op == "<<<":
                 feed(r.target.raw if r.target.dynamic else r.target.value, not r.target.dynamic)
                 return

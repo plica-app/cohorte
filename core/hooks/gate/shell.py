@@ -263,7 +263,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -280,6 +280,7 @@ class Seg(object):
         self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
         self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
+        self.outer = None       # the segment that closes the group or block around it and redirects its input
 
     @property
     def text(self):
