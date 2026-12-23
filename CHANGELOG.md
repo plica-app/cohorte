@@ -7,6 +7,20 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.9.0 — 2026-12-23
+
+- **A PR whose checks go red is no longer left alone.** When a job fails, cohorte writes what failed (the
+  jobs, a bounded excerpt of each failing log) to `specs/reports/<id>.pr-checks.md` and opens a CP2 that names
+  the job and its first error — or starts the fix at once, depending on the project's autonomy. The fix is
+  reviewed, verified and pushed to the same PR. It needs no second CP3 while it stays a small repair of the
+  PR's own files; otherwise CP3 says why.
+- A job that was cancelled, timed out or is still running never starts a fix.
+- New profile key `autopilot.pr_fix_rounds` (default 2, 0: off): past it, CP2 says it stops.
+- `cohorte merge` on red checks still refuses, and now says what to do. On the screen, a PR with red checks
+  offers `o read what failed`.
+- An epic's detached run reads its red PRs itself instead of waiting behind them.
+- A push to an already-open PR now commits the work the stages left in the worktree first.
+
 ## 1.8.2 — 2026-12-23
 
 - **`cohorte run` survives an update.** When `npm i -g @plica/cohorte` changes the installed code, the
