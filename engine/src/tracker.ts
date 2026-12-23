@@ -243,7 +243,12 @@ export class Tracker {
     const label = t.title.replace(/[[\]|#\n]/g, ' ').replace(/\s+/g, ' ').trim();
     const title = `[[${rel}|${label}]]`;
     return new Promise((resolve) => {
-      const child = spawn('sh', [path.join(repo, 'scripts', 'kanban-move.sh'), this.info.board as string, t.id, stage, '--title', title], { stdio: ['ignore', 'pipe', 'pipe'] });
+      // --project: the board's own column names (kanban.boards.<name>.columns) are looked up by project name, which
+      // the script otherwise reads from ./PIPELINE.md — the process's folder, not this ticket's project. From a
+      // subfolder or with --project <path>, the card was not moved, or by another project's columns (audit
+      // kanban-move-project-from-cwd).
+      const project = this.info.projectName ? ['--project', this.info.projectName] : [];
+      const child = spawn('sh', [path.join(repo, 'scripts', 'kanban-move.sh'), this.info.board as string, t.id, stage, '--title', title, ...project], { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
       child.stdout.on('data', (d: Buffer) => { out += d; });
       child.stderr.on('data', (d: Buffer) => { out += d; });
