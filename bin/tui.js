@@ -142,7 +142,10 @@ function createHost({ globalDir, version, scope }) {
   const featureOf = (p, f, runs) => {
     const { flow } = eyes;
     const lost = flow.lostDriver(f);
-    const driven = !!f.driver && !lost;
+    // between two stages, a drive that hands the feature to a fresh one (cohorte was updated under it) leaves it with
+    // no driver for a moment: it is still driven, not "nothing moves it any more"
+    const handing = !!f.yielded && f.phase === 'autopilot' && Date.now() - new Date(f.yielded.at).getTime() < 120000;
+    const driven = (!!f.driver && !lost) || handing;
     const stage = [...f.stages].reverse().find((x) => x.status === 'running');
     const asks = []; let permission = null;
     for (const r of runs) {
