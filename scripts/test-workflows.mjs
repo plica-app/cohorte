@@ -209,6 +209,24 @@ console.log("review.js");
     calls.join(","));
 }
 {
+  // An item no stage can do (a design nobody can open) is not a finding: no count, no verdict, no fix loop — it
+  // reaches verdict.json's out_of_reach, where the autopilot stops and asks the developer.
+  const outOfReach = [{ item: "compare the screen with the Figma frames", why: "no Figma tool in any run", needs: "a Figma server the runs can open" }];
+  let stagePrompt = "";
+  const { result } = await run("review.js", (prompt, opts) => {
+    const label = opts.label || "";
+    if (label.startsWith("review:")) return { verdict: "SHIP", findings: [], outOfReach };
+    if (label === "stage-report") { stagePrompt = prompt; return "done"; }
+    return replier(BASE_REVIEW)(prompt, opts);
+  });
+  check("out of reach ⇒ verdict still SHIP, no severity count", result.verdict === "SHIP" && Object.values(result.counts).every(n => n === 0), JSON.stringify(result.counts));
+  check("out of reach ⇒ one entry per distinct item (two surfaces said it)", result.outOfReach.length === 1, JSON.stringify(result.outOfReach));
+  check("out of reach ⇒ in verdict.json's out_of_reach and the report's Notes, never under Findings",
+    /"out_of_reach":\[\{"item":"compare the screen with the Figma frames"/.test(stagePrompt) && /## Findings\n\nNone\./.test(stagePrompt)
+      && /## Notes\n\n- out of reach: compare the screen with the Figma frames · why: no Figma tool in any run · needs: a Figma server/.test(stagePrompt), stagePrompt.slice(0, 300));
+  check("out of reach ⇒ next never sends it to a fix loop as a finding: it names what is missing", /no stage can do/.test(result.next) && /a Figma server the runs can open/.test(result.next), result.next);
+}
+{
   const { result } = await run("review.js", replier([
     ["preflight", { pass: false, tail: "boom" }], ...BASE_REVIEW,
   ]));

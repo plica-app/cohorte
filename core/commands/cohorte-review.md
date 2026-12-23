@@ -50,7 +50,7 @@ first one. Absent ⇒ skip this section.
   developer at CP2"), route them through §3.5, rewrite `verdict.json` (`verdict: SHIP`, `blocking: 0`, `severity`
   without them, `"parked": <n>`, `"deferred_by": "developer"`), then apply §3's clean bill. A security finding is
   never deferred: if one is open, write `BLOCK` and say so. The developer may turn each deferred finding into a
-  ticket at CP3.
+  ticket at CP3. `out_of_reach` (§3) is kept as it is.
 
 ## 0. Deterministic pre-flight — no agents while red
 
@@ -190,6 +190,7 @@ between the pipeline and any automated driver, which parses no prose:
   "severity": {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 1},
   "surfaces": {"backend": {"verdict":"BLOCK","findings":4,"blocking":2}},
   "blocking_items": ["backend|apps/api/src/routes/order.ts|missing authz on post"],
+  "out_of_reach": [],
   "fingerprint": "b3f1c2a90d4e5f67" }
 ```
 
@@ -214,6 +215,21 @@ between the pipeline and any automated driver, which parses no prose:
   faking a number there to force a driver's hand would corrupt the one field the whole contract rests
   on. A non-empty `unreviewed` means "this run does not cover everything" — a driver treats it as no
   usable verdict, never as clean, whatever `blocking` says.
+
+- **`out_of_reach`** — what is still open that **no fix round can close**, because doing it needs something no
+  stage has (a tool or a server missing from the runs — a design file nobody can open —, an access, a
+  credential, an environment, an action only a person can take): `[]` on most runs, else one object per item,
+  `{"item": "<what is open>", "why": "<what is missing>", "needs": "<what the person has to give or do>"}`.
+  Sources: the reviewers' `out of reach:` lines (their `## Notes`), every open `## Remediation` item of the spec
+  marked `— out of reach:` by `/cohorte-fix`, the entries of `specs/reports/$ARGUMENTS.fix.json` when it exists,
+  and the context block's list when it gives one — one entry per distinct item, dropped once the item is done.
+  Like `unreviewed`, it is **separate from the counts on purpose**: such an item is in **no** `severity` row,
+  not in `findings`, not in `blocking`, and never moves the verdict — a count there sends the feature to a fix
+  round that cannot fix it, round after round. In the merged report they sit under `## Notes`, one line each
+  (`- out of reach: <item> · why: <why> · needs: <needs>`), **never under `## Findings`** and never with a
+  `**Fix:**` that says "in a session with access…": a fix is a change to the code a stateless agent can make
+  now. The autopilot stops on a non-empty list and asks the developer. A **security** finding is never out of
+  reach: it blocks.
 
 ## 3.5 Route the deferred findings — the backlog, not the fix loop
 
