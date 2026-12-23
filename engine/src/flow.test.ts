@@ -10,6 +10,7 @@ import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { RunStore } from './history';
 import { registry } from './legacy';
+import { startOf } from './proc';
 import type { Feature } from './features';
 import type { StageRecord } from '../shared/api';
 
@@ -905,5 +906,105 @@ describe('audit T06-pending-resume-branches — what a detached decision left pe
       for (let i = 0; i < 200 && s.flow.jobs.find(s.project.id, 'merge', 'm'); i += 1) await tick(25);
       expect(fs.readFileSync(argsFile, 'utf8').trim().split('\n')).toEqual(['pr', 'merge', '31', '--rebase']);
     } finally { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; s.done(); }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('audit T11-recover-branches — what a restart leaves alone, and what it does not', () => {
+  const dead = () => ({ pid: 999999, start: 1, by: 'cli' as const, at: iso() }); // a driver that is gone
+
+  it('a step decided a moment ago, whose background drive is starting: left as it is by any other process that starts', () => {
+    const s = setup();
+    try {
+      const a = s.feature('a'); a.stages.push(stage('verify'));
+      s.flow.features.phase(a, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'a', { action: 'approve', defer: true });   // CP3 approve --detach
+      const m = s.feature('m'); m.pr = { number: 9, url: 'u', state: 'OPEN', checks: 'success' };
+      s.flow.features.phase(m, 'pr');
+      s.flow.merge(s.project.id, 'm', { defer: true });                            // merge --detach
+      const c = s.feature('c'); c.stages.push(stage('build', { status: 'stopped' }));
+      s.flow.features.phase(c, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'c', { action: 'continue', defer: true });   // CP2 continue --detach
+      s.flow.stop();
+      const next = s.make(); // another cohorte process starts (a host, a second terminal): recover() runs here
+      try {
+        expect(next.features.get(s.project.id, 'a')).toMatchObject({ phase: 'shipping', checkpoint: null, pending: { stage: 'ship' } });
+        expect(next.features.get(s.project.id, 'm')).toMatchObject({ phase: 'merging', checkpoint: null, pending: { stage: 'merge' } });
+        expect(next.features.get(s.project.id, 'c')).toMatchObject({ phase: 'autopilot', checkpoint: null, pending: { stage: 'advance' } });
+        for (const id of ['a', 'm', 'c']) expect(next.leases.holder(s.project.id, id)).toBeNull(); // free for the drive that comes up
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+
+  it('…a pending step older than that with no decision of the person on file is not kept: CP2', () => {
+    const s = setup();
+    try {
+      const f = s.feature('x'); f.stages.push(stage('verify'));
+      f.pending = { stage: 'ship', at: iso(-300000), by: 'cli' }; // nobody approved it
+      s.flow.features.phase(f, 'shipping');
+      s.flow.stop();
+      const next = s.make();
+      try {
+        const g = next.features.get(s.project.id, 'x')!;
+        expect(g).toMatchObject({ phase: 'cp2', checkpoint: { kind: 'cp2', reason: expect.stringMatching(/cohorte restarted/) } });
+        expect(g.pending).toBeNull();
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+
+  it('a feature a live process drives (it holds the lease) is left alone: no CP2, its stage still running', async () => {
+    const s = setup();
+    const holder = spawn('sleep', ['30'], { stdio: 'ignore' });
+    try {
+      await tick(200);
+      const start = startOf(holder.pid as number);
+      const f = s.feature('l'); f.stages.push(stage('build', { status: 'running', endedAt: null }));
+      f.currentRunId = f.stages[0].runId;
+      f.driver = { pid: holder.pid as number, start: start as number, by: 'cli', at: iso() };
+      s.flow.features.phase(f, 'autopilot');
+      write(path.join(s.base, 'data', 'leases', s.project.id, 'l.lock'), JSON.stringify({ pid: holder.pid, start, by: 'cli', at: iso(), token: 'held' }));
+      const p = s.feature('p'); p.driver = { ...f.driver }; // …and one it is provisioning
+      s.flow.features.save(p);
+      write(path.join(s.base, 'data', 'leases', s.project.id, 'p.lock'), JSON.stringify({ pid: holder.pid, start, by: 'cli', at: iso(), token: 'held' }));
+      s.flow.stop();
+      const next = s.make();
+      try {
+        const g = next.features.get(s.project.id, 'l')!;
+        expect(g).toMatchObject({ phase: 'autopilot', checkpoint: null, driver: { pid: holder.pid } });
+        expect(g.stages[0].status).toBe('running');
+        expect(next.leases.holder(s.project.id, 'l')).toMatchObject({ pid: holder.pid, token: 'held' }); // not taken from it
+        expect(next.features.get(s.project.id, 'p')).toMatchObject({ phase: 'provisioning', error: null });
+      } finally { next.stop(); }
+      // the same records once that process is gone: the stage is stopped and CP2 opens; the take is said failed
+      holder.kill('SIGKILL');
+      await new Promise((r) => holder.once('exit', r));
+      const after = s.make();
+      try {
+        const g = after.features.get(s.project.id, 'l')!;
+        expect(g).toMatchObject({ phase: 'cp2', driver: null, currentRunId: null, checkpoint: { reason: 'cohorte restarted while this feature was running — continue to resume' } });
+        expect(g.stages[0].status).toBe('stopped');
+        expect(after.leases.holder(s.project.id, 'l')).toBeNull();
+        expect(after.features.get(s.project.id, 'p')).toMatchObject({ phase: 'failed' });
+      } finally { after.stop(); }
+    } finally { holder.kill('SIGKILL'); s.done(); }
+  });
+
+  it('the process died before the lead could start (provisioning, or framing with no conversation): failed, with the command that takes it again', () => {
+    const s = setup();
+    try {
+      const a = s.feature('a'); a.driver = dead(); s.flow.features.save(a);                      // its worktree was being created
+      const b = s.feature('b'); b.driver = dead(); b.leadRunId = 'never-started'; s.flow.features.phase(b, 'framing'); // the lead had no session yet
+      const c = s.feature('c'); s.flow.features.save(c);                                        // no driver on record: nobody died on it
+      s.flow.stop();
+      const next = s.make();
+      try {
+        for (const id of ['a', 'b']) {
+          const g = next.features.get(s.project.id, id)!;
+          expect(g).toMatchObject({ phase: 'failed', driver: null, error: `the process died before the lead could start — cohorte take ${id} starts it again` });
+          expect(next.lostDriver(g)).toBeNull();
+          expect(next.leases.holder(s.project.id, id)).toBeNull();
+        }
+        expect(next.features.get(s.project.id, 'c')).toMatchObject({ phase: 'provisioning', error: null });
+      } finally { next.stop(); }
+    } finally { s.done(); }
   });
 });
