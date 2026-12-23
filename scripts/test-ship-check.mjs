@@ -359,6 +359,37 @@ console.log("docs.yml — the pull-request build cannot deploy");
   check("the deploy job runs neither on a pull request nor off main", /github\.event_name != 'pull_request'/.test(docs.jobs.deploy.if) && /github\.ref == 'refs\/heads\/main'/.test(docs.jobs.deploy.if), docs.jobs.deploy.if);
 }
 
+// ── publish.yml: a manual run publishes only a commit whose CI succeeded (audit PUB-DISPATCH-SKIPS-CI) ──
+console.log("publish.yml — a manual run needs CI green on the commit");
+{
+  const GREEN = join(root, "scripts", "ci", "require-green-ci.sh");
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-ci-"))); tmps.push(d);
+  // a stand-in `gh`: records its arguments, answers what the case says
+  W(d, "bin/gh", '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\n[ -z "${GH_FAIL:-}" ] || { echo "HTTP 403" >&2; exit 1; }\nprintf \'%s\\n\' "$GH_ANSWER"\n');
+  spawnSync("chmod", ["+x", join(d, "bin", "gh")]);
+  const SHA = "a".repeat(40);
+  const green = (answer, { fail = false, sha = SHA, repo = "o/r" } = {}) => spawnSync("bash", [GREEN, sha],
+    { cwd: d, encoding: "utf8", env: { ...ENV, PATH: `${join(d, "bin")}:${ENV.PATH}`, GH_LOG: join(d, "gh.log"), GH_ANSWER: answer, GITHUB_REPOSITORY: repo, ...(fail ? { GH_FAIL: "1" } : {}) } });
+  const ok = green("1");
+  check("a successful CI run on the commit ⇒ exit 0", ok.status === 0, ok.stdout + ok.stderr);
+  const asked = readFileSync(join(d, "gh.log"), "utf8");
+  check("it asks for the CI workflow's successful push runs of exactly that commit, on main",
+    asked.includes(`repos/o/r/actions/workflows/ci.yml/runs?head_sha=${SHA}&`) && /event=push/.test(asked) && /branch=main/.test(asked) && /status=success/.test(asked), asked);
+  const red = green("0");
+  check("no successful run (red, cancelled, still running) ⇒ exit 1, says why", red.status === 1 && /no successful run on a{40}/.test(red.stdout), red.stdout + red.stderr);
+  check("the API cannot be read ⇒ exit 1, never a publish on an unknown state", green("", { fail: true }).status === 1 && green("", {}).status === 1 && green("null").status === 1);
+  check("not a full commit sha ⇒ usage (exit 2)", green("1", { sha: "main" }).status === 2 && green("1", { sha: "abc123" }).status === 2);
+
+  const pub = workflow("publish");
+  const steps = pub.jobs.check.steps;
+  const gate = steps.findIndex((s) => /require-green-ci\.sh "\$GITHUB_SHA"/.test(s.run || ""));
+  check("the check job runs it on workflow_dispatch, before anything is built", gate > 0 && steps[gate].if === "github.event_name == 'workflow_dispatch'"
+    && steps.findIndex((s) => /npm (run|ci|pack|install)/.test(s.run || "")) > gate, JSON.stringify(steps[gate]));
+  check("…with a token that may read the Actions runs, and nothing it can write with", pub.jobs.check.permissions.actions === "read" && canPublish(pub.jobs.check.permissions).length === 0, JSON.stringify(pub.jobs.check.permissions));
+  check("the publish job still waits for the check job", pub.jobs.publish.needs === "check");
+  check("publish.yml checks the tarball with CI's own script", steps.some((s) => /check-package-files\.sh/.test(s.run || "")));
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-ship-check: ${failures} failure(s)`); process.exit(1); }

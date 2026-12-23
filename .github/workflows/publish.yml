@@ -9,7 +9,8 @@ on:
     types: [completed]
     branches: [main]
   # Manual retry (e.g. a first trusted-publishing run that failed) — still main-only, still
-  # behind the npm-publish environment's approval.
+  # behind the npm-publish environment's approval, and only on a commit whose CI run succeeded
+  # (scripts/ci/require-green-ci.sh): the tip of main can be red, or still running.
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read # a manual run reads the CI run of this commit
     outputs:
       should-publish: ${{ steps.version.outputs.changed }}
       version: ${{ steps.version.outputs.local }}
@@ -35,6 +37,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: A manual run needs CI green on this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/require-green-ci.sh "$GITHUB_SHA"
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -48,14 +56,9 @@ jobs:
           node scripts/test-all.mjs
           python3 -B -m py_compile core/hooks/gate.py
 
+      # The same assertions as CI's "Package contents" job, not a shorter copy of them.
       - name: Verify package contents
-        run: |
-          npm pack --dry-run 2>&1 | tee /tmp/pack.txt
-          grep -q 'lib/doctor.js' /tmp/pack.txt
-          grep -q 'lib/project.js' /tmp/pack.txt
-          if grep -qiE '__pycache__|\.pyc' /tmp/pack.txt; then
-            echo "::error::the npm tarball contains Python bytecode"; exit 1
-          fi
+        run: bash scripts/ci/check-package-files.sh
 
       - name: Compare local vs published version
         id: version
