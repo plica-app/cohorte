@@ -624,3 +624,62 @@ describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reape
     } finally { for (const x of [live, reused]) { try { process.kill(-(x.child.pid as number), 'SIGKILL'); } catch { /* gone */ } } next?.stop(); w.done(); }
   });
 });
+
+describe.skipIf(process.platform === 'win32')('audit ship-gh-failure-read-as-no-pr — a gh that cannot say is not "no PR"', () => {
+  const PR = '[{"number":7,"state":"OPEN","url":"https://example.test/pr/7","title":"feat","isDraft":false,"reviewDecision":null,"statusCheckRollup":[]}]';
+  /** A `gh` whose `pr list` gives, call after call, the answers listed in its plan file (the last one repeats): `fail`, `none` or `pr`. */
+  const world = (plan: string) => {
+    const s = setup();
+    const bin = path.join(s.base, 'bin'); const planFile = path.join(s.base, 'gh-plan');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(planFile, plan);
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n  "--version "*) echo "gh version 2"; exit 0;;\n  "pr list")\n    a=$(head -n 1 "${planFile}"); n=$(wc -l < "${planFile}")\n    if [ "$n" -gt 1 ]; then tail -n +2 "${planFile}" > "${planFile}.next" && mv "${planFile}.next" "${planFile}"; fi\n` +
+      `    case "$a" in fail) echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1;; none) echo "[]"; exit 0;; *) echo '${PR}'; exit 0;; esac;;\n  *) exit 1;;\nesac\n`, { mode: 0o755 });
+    const PATH = process.env.PATH; const retry = Flow.ghRetryMs;
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`; Flow.ghRetryMs = [20, 20];
+    const f = s.feature('e', { spec: 'shipped' });
+    f.stages.push(stage('ship', { runId: 'ship-run' }));
+    s.flow.features.phase(f, 'shipping');
+    const shipEnds = (): Promise<void> => (s.flow as unknown as { onShipEnd: (p: unknown, f: unknown, r: unknown) => Promise<void> }).onShipEnd(s.flow.project(s.project.id), f, { id: 'ship-run', result: { text: 'PR opened' } });
+    const answers = (a: string): void => fs.writeFileSync(planFile, a);
+    return { ...s, f, shipEnds, answers, done: () => { process.env.PATH = PATH; Flow.ghRetryMs = retry; s.done(); } };
+  };
+
+  it('gh fails once, then lists the PR: the ship is a ship — asked again, never "no PR exists"', async () => {
+    const w = world('fail\npr\n');
+    try {
+      await w.shipEnds();
+      expect(w.flow.features.get(w.project.id, 'e')).toMatchObject({ phase: 'pr', checkpoint: null, pr: { number: 7, state: 'OPEN' } });
+      expect(w.f.stages.at(-1)).toMatchObject({ stage: 'ship', status: 'done' });
+      expect(w.flow.tracker(w.project).get('e')).toMatchObject({ status: 'pr', pr: '#7' });
+    } finally { w.done(); }
+  });
+
+  it('gh keeps failing: the feature rests at pr, saying the PR could not be read — and the next read that works fills it in', async () => {
+    const w = world('fail\n');
+    try {
+      await w.shipEnds();
+      const g = w.flow.features.get(w.project.id, 'e')!;
+      expect(g).toMatchObject({ phase: 'pr', checkpoint: null, pr: null, warning: expect.stringMatching(/the PR could not be read: HTTP 502.* — cohorte autopilot e reads it again/) });
+      expect(g.stages.at(-1)).toMatchObject({ stage: 'ship', status: 'done' }); // not failed: no second ship is asked for
+      expect(w.flow.tracker(w.project).get('e')!.status).toBe('pr');
+      w.answers('pr\n');
+      await w.flow.checkPR(w.project.id, 'e');
+      expect(w.flow.features.get(w.project.id, 'e')).toMatchObject({ phase: 'pr', pr: { number: 7 }, warning: null });
+      expect(w.flow.tracker(w.project).get('e')!.pr).toBe('#7');
+    } finally { w.done(); }
+  });
+
+  it('…or finds that none exists: then, and only then, the ship failed and CP3 asks again (COH-44)', async () => {
+    const w = world('fail\n');
+    try {
+      await w.shipEnds();
+      w.answers('none\n');
+      await w.flow.checkPR(w.project.id, 'e');
+      const g = w.flow.features.get(w.project.id, 'e')!;
+      expect(g).toMatchObject({ phase: 'cp3', pr: null, checkpoint: { reason: expect.stringMatching(/no PR exists for feature\/e/) } });
+      expect(g.stages.at(-1)).toMatchObject({ stage: 'ship', status: 'failed', note: 'no PR exists for feature/e' });
+      expect(w.flow.tracker(w.project).get('e')!.status).toBe('checkpoint');
+    } finally { w.done(); }
+  });
+});

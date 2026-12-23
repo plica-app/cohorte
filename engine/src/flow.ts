@@ -1419,19 +1419,40 @@ export class Flow {
       return;
     }
     const gh = !!f.branch && (await gitinfo.ghAvailable());
-    const pull = gh && f.branch ? await gitinfo.pullFor(p.root, f.branch) : null;
-    if (gh && !pull) {
+    // audit ship-gh-failure-read-as-no-pr: a `gh pr list` that failed or timed out says nothing about the PR — asked
+    // again, and if gh still cannot say, the feature rests at `pr` with the reason: the poll (or `cohorte autopilot`)
+    // reads the PR later. Read as "no PR", one blip failed a ship that had opened it and asked for CP3 again
+    let read = gh && f.branch ? await gitinfo.pullRead(p.root, f.branch) : null;
+    for (const ms of Flow.ghRetryMs) {
+      if (!read || read.ok) break;
+      await new Promise((res) => setTimeout(res, ms));
+      read = await gitinfo.pullRead(p.root, f.branch as string);
+    }
+    const pull = read && read.ok ? read.pull : null;
+    const rec = f.stages.find((x) => x.runId === r.id);
+    if (read && read.ok && !pull) {
       // COH-44: "done" is the agent's word; the PR is the fact. A `gh pr create` that was refused (a permission
       // denied, a multi-line --body) leaves no PR: the stage failed, the feature rests at CP3, the tracker stays put
-      const rec = f.stages.find((x) => x.runId === r.id);
-      if (rec) { rec.status = 'failed'; rec.note = `no PR exists for ${f.branch}`; }
-      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended but no PR exists for ${f.branch} (gh pr view ${f.branch} finds none) — approve to ship again`, openedAt: now() });
+      this.noPull(f, rec);
       return;
     }
     f.pr = pull ? { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks } : null;
+    if (read && !read.ok) {
+      if (rec) rec.note = `${Flow.PR_UNREAD} (${read.error})`;
+      f.warning = `the spec is shipped, but ${Flow.PR_UNREAD}: ${read.error} — cohorte autopilot ${f.id} reads it again`;
+    }
     this.features.phase(f, 'pr');
     this.setTicket(p, f.id, { status: 'pr', pr: pull ? `#${pull.number}` : null });
     if (pull && pull.state === 'MERGED') await this.onMerged(p, f);
+  }
+
+  /** How long onShipEnd waits before it asks gh about the PR again, each time gh could not say. */
+  static ghRetryMs = [1500, 4000];
+  /** The note of a ship stage whose PR gh could not read: the next read that works settles it (PR, or none: CP3). */
+  static readonly PR_UNREAD = 'the PR could not be read';
+  private noPull(f: Feature, rec: Feature['stages'][number] | undefined): void {
+    if (rec) { rec.status = 'failed'; rec.note = `no PR exists for ${f.branch}`; }
+    this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended but no PR exists for ${f.branch} (gh pr view ${f.branch} finds none) — approve to ship again`, openedAt: now() });
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1520,9 +1541,15 @@ export class Flow {
   private async pollPRHeld(p: Project, f: Feature): Promise<void> {
     this.features.get(p.id, f.id);
     if (f.phase !== 'pr' || !f.branch || f.integrity) return;
-    const pull = await gitinfo.pullFor(p.root, f.branch);
-    if (!pull) return;
+    const read = await gitinfo.pullRead(p.root, f.branch);
+    if (!read.ok) return;
+    // audit ship-gh-failure-read-as-no-pr: the ship ended while gh could not say — it says now: the PR, or none (COH-44)
+    const ship = f.pr ? undefined : [...f.stages].reverse().find((x) => x.stage === 'ship');
+    const unread = !!ship && (ship.note || '').startsWith(Flow.PR_UNREAD);
+    const pull = read.pull;
+    if (!pull) { if (unread) { this.noPull(f, ship); this.setTicket(p, f.id, { status: 'checkpoint' }); this.changed(p.id); } return; }
     f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks };
+    if (unread) { (ship as Feature['stages'][number]).note = ''; f.warning = null; this.setTicket(p, f.id, { pr: `#${pull.number}` }); }
     this.features.save(f);
     if (pull.state === 'MERGED') await this.onMerged(p, f);
     this.changed(p.id);

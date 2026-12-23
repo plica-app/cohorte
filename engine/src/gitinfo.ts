@@ -65,17 +65,27 @@ export async function worktreeGit(wtPath: string, defaultBranch: string): Promis
 }
 
 // ---- pull request for a branch, via gh (optional, cached by the caller) ----
+/** The branch's PR, or null — also null when `gh` could not say (pullRead tells the two apart). */
 export async function pullFor(root: string, branch: string): Promise<PullInfo | null> {
+  const r = await pullRead(root, branch);
+  return r.ok ? r.pull : null;
+}
+/**
+ * Audit ship-gh-failure-read-as-no-pr: "gh found no PR" and "gh could not be asked" (the network, a rate limit, an
+ * expired token, its timeout) are two answers — only the first says that no PR exists.
+ */
+export async function pullRead(root: string, branch: string): Promise<{ ok: true; pull: PullInfo | null } | { ok: false; error: string }> {
   const r = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,title,isDraft,reviewDecision,statusCheckRollup'], root, 12000);
-  if (r.code !== 0) return null;
+  if (r.code !== 0) return { ok: false, error: r.code === -1 && !r.err.trim() ? 'gh pr list did not answer in time' : (r.err.trim().split('\n').pop() || `gh pr list exited ${r.code}`).slice(0, 200) };
   let rows: any[];
-  try { rows = JSON.parse(r.out); } catch { return null; }
+  try { rows = JSON.parse(r.out); } catch { return { ok: false, error: 'gh pr list answered something that is not JSON' }; }
+  if (!Array.isArray(rows)) return { ok: false, error: 'gh pr list answered something that is not a list' };
   const p = rows[0];
-  if (!p) return null;
+  if (!p) return { ok: true, pull: null };
   const roll: any[] = Array.isArray(p.statusCheckRollup) ? p.statusCheckRollup : [];
   const bad = roll.some((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(String(c.conclusion || c.state || '').toUpperCase()));
   const pending = roll.some((c) => !c.conclusion && !['SUCCESS', 'FAILURE', 'ERROR'].includes(String(c.state || '').toUpperCase()) && String(c.status || c.state || '').toUpperCase() !== 'COMPLETED');
-  return { number: p.number, state: String(p.state), url: String(p.url), title: String(p.title), draft: p.isDraft === true, review: p.reviewDecision ? String(p.reviewDecision) : null,
-    checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success' };
+  return { ok: true, pull: { number: p.number, state: String(p.state), url: String(p.url), title: String(p.title), draft: p.isDraft === true, review: p.reviewDecision ? String(p.reviewDecision) : null,
+    checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success' } };
 }
 export async function ghAvailable(): Promise<boolean> { return (await run('gh', ['--version'], process.cwd(), 4000)).code === 0; }
