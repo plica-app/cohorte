@@ -146,20 +146,26 @@ export class JiraProvider implements TicketProvider {
 }
 
 /**
- * The tracker's tickets into the local store, matched by key: a known key updates its note (the local status is kept
+ * The tracker's tickets into the local store, matched by key (or, for a ticket with no key yet, by the label its push
+ * gave the issue): a known key updates its note (the local status is kept
  * while the flow is working on it, it waits for its CP0, or the flow merged it), a new one gets a note whose id comes from its title. Parents and dependencies
  * arrive as keys and are written as local ids; a key the store does not hold is dropped. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
 export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
   const byKey = new Map<string, Ticket>();
-  for (const t of tr.list()) if (t.key) byKey.set(t.key, t);
+  // A ticket whose create-push made the issue but brought no key back (a timeout, a reply with no block) has no key
+  // yet: its issue is the one labelled cohorte-<id>. Matched by key only, a pull before the retry made a second note
+  // for that issue, and both could be built (audit pull-duplicates-keyless-ticket).
+  const byMarker = new Map<string, Ticket>();
+  for (const t of tr.list()) { if (t.key) byKey.set(t.key, t); else byMarker.set(markerOf(t.id), t); }
   const touched: Ticket[] = [];
   // epics first, so their tickets' parents resolve
   for (const r of [...remote].sort((a, b) => Number(b.type === 'epic') - Number(a.type === 'epic'))) {
     // a "Notes" section the issue has replaces the local notes; none keeps them (COH-66)
     const fields = { title: r.title, type: r.type, need: r.need, value: r.value, criteria: r.criteria, outOfScope: r.outOfScope, priority: r.priority, ...(r.notes ? { notes: r.notes } : {}) };
-    const cur = byKey.get(r.key);
+    const cur = byKey.get(r.key) || r.labels.map((l) => byMarker.get(l)).find((t) => !!t);
+    if (cur) byMarker.delete(markerOf(cur.id)); // one issue per ticket
     const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
     const open = !['done', 'rejected'].includes(r.status);

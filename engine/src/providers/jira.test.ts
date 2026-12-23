@@ -33,4 +33,21 @@ describe('a pull into the local store', () => {
     upsert(tr, [remote({ key: 'COH-1', title: 'Export CSV', status: 'rejected' })]);
     expect(tr.get(t.id)?.status).toBe('rejected');
   });
+  // audit pull-duplicates-keyless-ticket
+  it('an issue labelled cohorte-<id> is the keyless local ticket of that id — no second note', () => {
+    const tr = store();
+    const t = tr.create({ title: 'Archive old invoices', need: 'local need' }, { status: 'validate' });
+    const other = tr.create({ title: 'Something else' });
+    expect(t.key).toBeUndefined();
+    const pulled = upsert(tr, [
+      remote({ key: 'COH-50', title: 'Archive old invoices', status: 'backlog', labels: ['team-a', 'cohorte-archive-old-invoices'] }),
+      remote({ key: 'COH-51', title: 'Archive old invoices', status: 'backlog', labels: ['cohorte-archive-old-invoices'] }), // a label copied onto another issue
+      remote({ key: 'COH-52', title: 'Unrelated', labels: ['cohorte-no-such-ticket'] }),
+    ]);
+    expect(tr.list().map((x) => x.id).sort()).toEqual(['archive-old-invoices', 'archive-old-invoices-2', 'something-else', 'unrelated']);
+    expect(tr.get(t.id)).toMatchObject({ key: 'COH-50', status: 'validate' });
+    expect(tr.get('archive-old-invoices-2')?.key).toBe('COH-51');
+    expect(tr.get(other.id)?.key).toBeUndefined();
+    expect(pulled.map((x) => x.key)).toEqual(['COH-50', 'COH-51', 'COH-52']);
+  });
 });
