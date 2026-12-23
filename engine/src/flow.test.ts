@@ -822,3 +822,88 @@ describe('audit T03-integrity-positive-branches — a record another process rew
     } finally { s.done(); }
   });
 });
+
+describe('audit T06-pending-resume-branches — what a detached decision left pending is started by the drive, once, and only if a person decided it', () => {
+  it('CP2 correct --detach: the fix runs in the drive, with the correction; CP3 correct too', () => {
+    const s = setup();
+    try {
+      const f = s.feature('a'); f.stages.push(stage('review'));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: '3 fix rounds and the review still blocks', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'a', { action: 'correct', text: 'require the\nadmin role', defer: true });
+      expect(f).toMatchObject({ phase: 'autopilot', checkpoint: null, pending: { stage: 'fix', decision: 'cp2-correct', input: 'a require the admin role' } });
+      expect(s.started).toEqual([]); // nothing runs in the terminal that typed it
+      const g = s.flow.resume(s.project.id, 'a');
+      expect(s.started).toEqual([expect.objectContaining({ id: 'a', stage: 'fix', args: 'a require the admin role', note: 'correction from the developer at CP2' })]);
+      expect(g).toMatchObject({ phase: 'autopilot', pending: null });
+      expect(g.integrity ?? null).toBeNull();
+      s.flow.resume(s.project.id, 'a'); // a second drive: nothing left to start
+      expect(s.started).toHaveLength(1);
+
+      const c = s.feature('c'); c.stages.push(stage('verify'));
+      s.flow.features.phase(c, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'c', { action: 'correct', text: 'rename the button', defer: true });
+      expect(c).toMatchObject({ phase: 'autopilot', pending: { stage: 'fix', decision: 'cp3-correct' } });
+      s.flow.resume(s.project.id, 'c');
+      expect(s.started[1]).toMatchObject({ id: 'c', stage: 'fix', args: 'c rename the button', note: 'correction from the developer at CP3' });
+      expect(c.pending).toBeNull();
+    } finally { s.done(); }
+  });
+
+  it('CP2 defer --detach (a review not converging): the DEFER-REST review runs in the drive', () => {
+    const s = setup();
+    try {
+      const f = s.feature('d'); f.rounds = 3; f.stages.push(stage('review'));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the review is not converging', openedAt: iso(), cause: 'not-converging' });
+      s.flow.checkpoint(s.project.id, 'd', { action: 'defer', defer: true });
+      expect(f).toMatchObject({ phase: 'autopilot', pending: { stage: 'review', decision: 'cp2-defer' } });
+      const input = f.pending!.input;
+      expect(input).toMatch(/DEFER-REST/);
+      s.flow.resume(s.project.id, 'd');
+      expect(s.started).toEqual([expect.objectContaining({ id: 'd', stage: 'review', args: input })]);
+      expect(s.flow.features.get(s.project.id, 'd')).toMatchObject({ phase: 'autopilot', pending: null });
+    } finally { s.done(); }
+  });
+
+  it('a pending fix, review or merge with no decision of the person on file is not started: flagged, 409', () => {
+    const s = setup();
+    try {
+      for (const st of ['fix', 'review', 'merge'] as const) {
+        const f = s.feature(st);
+        if (st === 'merge') f.pr = { number: 9, url: 'u', state: 'OPEN', checks: 'success' };
+        // as an agent would write it: the stage, and the decision it claims
+        f.pending = { stage: st, at: iso(), by: 'cli', ...(st === 'merge' ? {} : { decision: st === 'fix' ? 'cp2-correct' : 'cp2-defer', input: `${st} do it` }) };
+        s.flow.features.phase(f, st === 'merge' ? 'merging' : 'autopilot');
+        expect(() => s.flow.resume(s.project.id, st)).toThrow(new RegExp(`a pending ${st} with no decision of yours on file`));
+        const g = s.flow.features.get(s.project.id, st)!;
+        expect(g.integrity?.reason).toBe(`changed outside cohorte: a pending ${st} with no decision of yours on file`);
+        expect(g.pending).toMatchObject({ stage: st }); // kept: what was forged stays visible
+        expect(s.flow.leases.holder(s.project.id, st)).toBeNull();
+        expect(s.flow.jobs.find(s.project.id, 'merge', st)).toBeNull();
+      }
+      expect(s.started).toEqual([]);
+    } finally { s.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('merge --detach: the drive starts `gh pr merge` on the decision on file — the PR\'s number, the project\'s merge method', async () => {
+    const s = setup();
+    const GH = process.env.COHORTE_GH_BIN;
+    const argsFile = path.join(s.base, 'gh-args');
+    write(path.join(s.base, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\n`);
+    fs.chmodSync(path.join(s.base, 'gh'), 0o755);
+    process.env.COHORTE_GH_BIN = path.join(s.base, 'gh');
+    try {
+      const f = s.feature('m'); f.pr = { number: 31, url: 'u', state: 'OPEN', checks: 'success' };
+      s.flow.features.phase(f, 'pr');
+      s.flow.settings.set(s.project.id, { mergeMethod: 'rebase' });
+      expect(s.flow.merge(s.project.id, 'm', { defer: true })).toBeNull();
+      expect(f).toMatchObject({ phase: 'merging', pending: { stage: 'merge' } });
+      expect(s.flow.jobs.find(s.project.id, 'merge', 'm')).toBeNull(); // not in the terminal that decided it
+      const g = s.flow.resume(s.project.id, 'm');
+      const job = s.flow.jobs.find(s.project.id, 'merge', 'm');
+      expect(job).toMatchObject({ kind: 'merge', tag: 'm' });
+      expect(g).toMatchObject({ phase: 'merging', pending: null, driver: { pid: process.pid } });
+      for (let i = 0; i < 200 && s.flow.jobs.find(s.project.id, 'merge', 'm'); i += 1) await tick(25);
+      expect(fs.readFileSync(argsFile, 'utf8').trim().split('\n')).toEqual(['pr', 'merge', '31', '--rebase']);
+    } finally { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; s.done(); }
+  });
+});

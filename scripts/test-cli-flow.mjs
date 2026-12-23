@@ -334,6 +334,16 @@ try {
     check("…no driver left, no lease, and the PR was not merged", after && !after.driver && !existsSync(join(globalDir, "cohorte-ui", "leases", id, `${S}.lock`)) && gh.pr(branch).state === "OPEN" && gh.read().merges.length === 1, JSON.stringify([after?.driver, gh.pr(branch)]));
     check("…the host reads the same", (await call(`${P}/features/${S}`)).json.phase === "pr");
     gh.set(branch, { refuse: null });
+    // audit T06-pending-resume-branches: the CLI's own deferred merge — decided here, carried out by the background drive
+    check("merge --detach from a pipe → refused", cli(["merge", S, "--detach"]).code === 5 && show()?.phase === "pr");
+    const md = term(["merge", S, "--detach", "--json"], "yes\n");
+    check("merge --detach at a terminal: confirmed here, returns at once with the background drive", md.code === 0 && md.json?.detached?.pid > 0, `${md.code} ${md.out.slice(-400)}`);
+    const fin = await until("the background drive merges, writes the journal and closes the ticket", async () => { const f = show(); return f?.phase === "done" ? f : null; }, 60000);
+    check("…merged by the drive (the merge decision on file, nothing left pending, not flagged)", fin && !fin.pending && !fin.integrity && fin.pr?.state === "MERGED" && fin.stages.some((x) => x.stage === "learn" && x.status === "done")
+      && /"feature":"second-export","kind":"merge","by":"cli"/.test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), JSON.stringify(fin && { p: fin.pending, i: fin.integrity, pr: fin.pr }));
+    const merges = gh.read().merges;
+    check("…its own PR, and no other: two PRs, two merges", merges.length === 2 && merges[1].number === 8 && merges[1].branch === branch && merges[1].args.join() === "--squash" && merges[0].number === 7, JSON.stringify(merges));
+    check("the ticket is done", cli(["ticket", "show", S, "--json"]).json?.ticket?.status === "done");
   }
 
   console.log("adopt: work from a plain Claude Code session joins the flow");
