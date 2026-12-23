@@ -184,9 +184,32 @@ class SelfProtection(object):
             v = os.path.join(state.cwd, v)
         return os.path.normpath(v)
 
+    def written_key(self, w, state):
+        """How a file the call wrote is remembered: by identity (context.py), so `./y.sh`,
+        `y.sh` and `Y.SH` on a volume that ignores case are one file."""
+        p = self.path_key(w, state)
+        return self.ctx.ident(p) if os.path.isabs(p) else ("", p)
+
     def remember_written(self, w, state):
-        if not w.dynamic:
-            state.written.add(self.path_key(w, state))
+        """The call writes (copies, downloads, extracts into) `w`: running it later in the
+        same call runs content the gate has not read."""
+        if w.dynamic:
+            known = self.known_words(w, state)
+            if known is None:
+                return
+            for k in known:
+                state.written.add(self.written_key(k, state))
+            return
+        state.written.add(self.written_key(w, state))
+
+    def was_written(self, w, state):
+        """Did the call write the file `w` (a static word), or a folder that holds it?"""
+        if not state.written:
+            return False
+        p = self.path_key(w, state)
+        if not os.path.isabs(p):
+            return state.cwd_written or ("", p) in state.written
+        return any(k in state.written for k in self.ctx.chain(p))
 
     def known_texts(self, w, state):
         """What a run-time word may expand to, when every variable in it is one the gate can
@@ -384,11 +407,15 @@ class SelfProtection(object):
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
             self.check_path(dst, state, "write", "`%s`" % label, relocated)
             dk = self.path_key(dst, state) if not dst.dynamic else None
-            if dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/")):
+            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/"))
+            if not into or o.has("-r", "-R", "--archive", "--recursive"):
+                self.remember_written(dst, state)
+            if into:
                 for s in srcs:
                     if not s.dynamic:
-                        self.check_path(static_word(os.path.join(dk, os.path.basename(
-                            s.value.rstrip("/")))), state, "write", "`%s`" % label, relocated)
+                        inside = static_word(os.path.join(dk, os.path.basename(s.value.rstrip("/"))))
+                        self.check_path(inside, state, "write", "`%s`" % label, relocated)
+                        self.remember_written(inside, state)
                 if o.has("-r", "-R", "--archive", "--recursive") or mv:
                     self.check_path(dst, state, "recursive", "`%s`" % label, relocated)
 
@@ -429,15 +456,19 @@ class SelfProtection(object):
                     self.plain_positionals(args, ("-e", "-f"))
                 for p in pos:
                     self.check_path(p, state, "write", "`%s -i`" % name, relocated, existing=True)
+                    self.remember_written(p, state)
         elif name == "sort":
             for w in read_options(args, spec).values.get("--output", ()):
                 self.check_path(w, state, "write", "`sort -o`", relocated)
+                self.remember_written(w, state)
             self.cluster_outputs(name, args, state, relocated)
         elif name == "dd":
             for w in args:
                 if w.value.startswith("of="):
                     self.check_path(static_word(w.value[3:]) if not w.dynamic else w,
                                     state, "write", "`dd of=`", relocated)
+                    if not w.dynamic:
+                        self.remember_written(static_word(w.value[3:]), state)
         elif name in ("curl", "wget"):
             self.download_targets(name, read_options(args, spec), state, relocated)
             self.cluster_outputs(name, args, state, relocated)
@@ -546,6 +577,7 @@ class SelfProtection(object):
         for opt in OUTPUT_OPTS[name]:
             for w in o.values.get(opt, ()):
                 self.check_path(w, state, "write", "`%s %s`" % (name, opt), relocated)
+                self.remember_written(w, state)
         folder = o.value("--output-dir" if name == "curl" else "--directory-prefix")
         if folder is not None:
             self.check_path(folder, state, "recursive", via, relocated)
@@ -558,8 +590,9 @@ class SelfProtection(object):
                 continue
             base = w.value.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
             if base:
-                self.check_path(static_word(os.path.join(folder.value, base) if folder else base),
-                                state, "write", via, relocated, owner=False)
+                saved = static_word(os.path.join(folder.value, base) if folder else base)
+                self.check_path(saved, state, "write", via, relocated, owner=False)
+                self.remember_written(saved, state)
 
     def find_targets(self, args, state, relocated):
         """`find <start>… -delete`, and `-exec <a command that writes> … {} …`: what is found
@@ -820,6 +853,8 @@ class SelfProtection(object):
             return
         for d in dirs or [static_word(".")]:
             self.check_core(d, state, "`%s`" % name, relocated, into=True)
+        for d in dirs:                    # (a named folder: what is run from it was just unpacked)
+            self.remember_written(d, state)
 
     GIT_READ_ONLY = set("""status log diff show ls-files ls-tree ls-remote rev-parse rev-list
         describe blame annotate grep cat-file shortlog name-rev for-each-ref show-ref help version
@@ -859,7 +894,14 @@ class SelfProtection(object):
             dest = pos[:1]
         elif g.sub == "worktree" and pos and pos[0].value == "add" and len(pos) >= 2:
             dest = [pos[1]]
+        if g.sub == "clone" and len(pos) == 1 and not pos[0].dynamic:
+            # `git clone <url>`: into a folder named after the repository
+            made = re.sub(r"\.git$", "", pos[0].value.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
+            if made:
+                self.remember_written(static_word(made), state)
         for w in dest:
+            if g.sub in ("clone", "worktree"):
+                self.remember_written(w, state)
             p = self.core_place(w, state, here is None, base=here)
             if p == "suspect":
                 self.ask("%s writes into `%s`, computed at run time, which may be inside the "

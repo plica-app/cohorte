@@ -3830,9 +3830,32 @@ class SelfProtection(object):
             v = os.path.join(state.cwd, v)
         return os.path.normpath(v)
 
+    def written_key(self, w, state):
+        """How a file the call wrote is remembered: by identity (context.py), so `./y.sh`,
+        `y.sh` and `Y.SH` on a volume that ignores case are one file."""
+        p = self.path_key(w, state)
+        return self.ctx.ident(p) if os.path.isabs(p) else ("", p)
+
     def remember_written(self, w, state):
-        if not w.dynamic:
-            state.written.add(self.path_key(w, state))
+        """The call writes (copies, downloads, extracts into) `w`: running it later in the
+        same call runs content the gate has not read."""
+        if w.dynamic:
+            known = self.known_words(w, state)
+            if known is None:
+                return
+            for k in known:
+                state.written.add(self.written_key(k, state))
+            return
+        state.written.add(self.written_key(w, state))
+
+    def was_written(self, w, state):
+        """Did the call write the file `w` (a static word), or a folder that holds it?"""
+        if not state.written:
+            return False
+        p = self.path_key(w, state)
+        if not os.path.isabs(p):
+            return state.cwd_written or ("", p) in state.written
+        return any(k in state.written for k in self.ctx.chain(p))
 
     def known_texts(self, w, state):
         """What a run-time word may expand to, when every variable in it is one the gate can
@@ -4030,11 +4053,15 @@ class SelfProtection(object):
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
             self.check_path(dst, state, "write", "`%s`" % label, relocated)
             dk = self.path_key(dst, state) if not dst.dynamic else None
-            if dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/")):
+            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/"))
+            if not into or o.has("-r", "-R", "--archive", "--recursive"):
+                self.remember_written(dst, state)
+            if into:
                 for s in srcs:
                     if not s.dynamic:
-                        self.check_path(static_word(os.path.join(dk, os.path.basename(
-                            s.value.rstrip("/")))), state, "write", "`%s`" % label, relocated)
+                        inside = static_word(os.path.join(dk, os.path.basename(s.value.rstrip("/"))))
+                        self.check_path(inside, state, "write", "`%s`" % label, relocated)
+                        self.remember_written(inside, state)
                 if o.has("-r", "-R", "--archive", "--recursive") or mv:
                     self.check_path(dst, state, "recursive", "`%s`" % label, relocated)
 
@@ -4075,15 +4102,19 @@ class SelfProtection(object):
                     self.plain_positionals(args, ("-e", "-f"))
                 for p in pos:
                     self.check_path(p, state, "write", "`%s -i`" % name, relocated, existing=True)
+                    self.remember_written(p, state)
         elif name == "sort":
             for w in read_options(args, spec).values.get("--output", ()):
                 self.check_path(w, state, "write", "`sort -o`", relocated)
+                self.remember_written(w, state)
             self.cluster_outputs(name, args, state, relocated)
         elif name == "dd":
             for w in args:
                 if w.value.startswith("of="):
                     self.check_path(static_word(w.value[3:]) if not w.dynamic else w,
                                     state, "write", "`dd of=`", relocated)
+                    if not w.dynamic:
+                        self.remember_written(static_word(w.value[3:]), state)
         elif name in ("curl", "wget"):
             self.download_targets(name, read_options(args, spec), state, relocated)
             self.cluster_outputs(name, args, state, relocated)
@@ -4192,6 +4223,7 @@ class SelfProtection(object):
         for opt in OUTPUT_OPTS[name]:
             for w in o.values.get(opt, ()):
                 self.check_path(w, state, "write", "`%s %s`" % (name, opt), relocated)
+                self.remember_written(w, state)
         folder = o.value("--output-dir" if name == "curl" else "--directory-prefix")
         if folder is not None:
             self.check_path(folder, state, "recursive", via, relocated)
@@ -4204,8 +4236,9 @@ class SelfProtection(object):
                 continue
             base = w.value.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
             if base:
-                self.check_path(static_word(os.path.join(folder.value, base) if folder else base),
-                                state, "write", via, relocated, owner=False)
+                saved = static_word(os.path.join(folder.value, base) if folder else base)
+                self.check_path(saved, state, "write", via, relocated, owner=False)
+                self.remember_written(saved, state)
 
     def find_targets(self, args, state, relocated):
         """`find <start>… -delete`, and `-exec <a command that writes> … {} …`: what is found
@@ -4466,6 +4499,8 @@ class SelfProtection(object):
             return
         for d in dirs or [static_word(".")]:
             self.check_core(d, state, "`%s`" % name, relocated, into=True)
+        for d in dirs:                    # (a named folder: what is run from it was just unpacked)
+            self.remember_written(d, state)
 
     GIT_READ_ONLY = set("""status log diff show ls-files ls-tree ls-remote rev-parse rev-list
         describe blame annotate grep cat-file shortlog name-rev for-each-ref show-ref help version
@@ -4505,7 +4540,14 @@ class SelfProtection(object):
             dest = pos[:1]
         elif g.sub == "worktree" and pos and pos[0].value == "add" and len(pos) >= 2:
             dest = [pos[1]]
+        if g.sub == "clone" and len(pos) == 1 and not pos[0].dynamic:
+            # `git clone <url>`: into a folder named after the repository
+            made = re.sub(r"\.git$", "", pos[0].value.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
+            if made:
+                self.remember_written(static_word(made), state)
         for w in dest:
+            if g.sub in ("clone", "worktree"):
+                self.remember_written(w, state)
             p = self.core_place(w, state, here is None, base=here)
             if p == "suspect":
                 self.ask("%s writes into `%s`, computed at run time, which may be inside the "
@@ -4723,6 +4765,8 @@ class Indirection(object):
             self.kanban_args(args, state)
             return
         if name == "eval":
+            if args and not args[0].dynamic and args[0].value == "--":
+                args = args[1:]          # `eval -- '…'`: the end of eval's own options
             text = " ".join(a.value for a in args)
             if any(a.dynamic for a in args):
                 self.opaque("`eval` of a string built at run time", " ".join(a.raw for a in args))
@@ -4790,11 +4834,18 @@ class Indirection(object):
                     else:
                         self.analyze_text(c.value, state.copy(), depth + 1)
             return
-        if name == "trap" and args:
+        if name == "trap":
+            # `trap [-lp] [--] action signal…`
+            while args and not args[0].dynamic and args[0].value in ("-l", "-p", "-lp", "-pl"):
+                args = args[1:]
+            if args and not args[0].dynamic and args[0].value == "--":
+                args = args[1:]
+            if len(args) < 2:
+                return                   # `trap`, `trap EXIT`: nothing installed
             a = args[0]
             if a.dynamic:
                 self.opaque("`trap` installs a command built at run time", a.raw)
-            elif a.value not in ("-", "") and not a.value.startswith("-"):
+            elif a.value not in ("-", ""):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
         if name == "alias":
@@ -4807,19 +4858,46 @@ class Indirection(object):
                         self.analyze_text(val, state.copy(), depth + 1)
             return
         if name in ("ssh", "mosh"):
-            k = 0
+            # ssh [options] host [options] [--] [command…]: ssh reads its options on either
+            # side of the host, and the remote shell reads what ssh is fed when no command
+            # is given (or when the command is itself a shell reading its input)
             with_arg = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w -B".split())
-            while k < len(args) and args[k].value.startswith("-") and not args[k].dynamic:
-                k += 2 if args[k].value in with_arg else 1
-            rest = args[k + 1:]
+            k = 0
+            host = False
+            while k < len(args):
+                v = args[k].value
+                if not args[k].dynamic and v == "--":
+                    k += 1
+                    if host:
+                        break
+                    continue
+                if not args[k].dynamic and v.startswith("-") and len(v) > 1:
+                    k += 2 if v in with_arg else 1
+                    continue
+                if host:
+                    break
+                host = True
+                k += 1
+            rest = args[k:]
+            remote = state.copy(elsewhere=True)
+            remote.cwd_known = False
+            remote.sticky = True
+            reads_stdin = not rest
             if rest:
-                remote = state.copy(elsewhere=True)
-                remote.cwd_known = False
-                remote.sticky = True
                 if any(a.dynamic for a in rest):
                     self.opaque("`ssh` runs a remote command built at run time", seg.text)
                 else:
                     self.analyze_text(" ".join(a.value for a in rest), remote, depth + 1)
+                    try:
+                        first = parse_command(" ".join(a.value for a in rest))
+                    except ParseError:
+                        first = []
+                    words = first[0].words if len(first) == 1 else []
+                    if words and not words[0].dynamic and cmd_name(words[0].value) in SHELLS \
+                            and self.shell_args(words[1:])[:2] == (None, None):
+                        reads_stdin = True       # `ssh h bash`, `ssh h 'bash -s'`
+            if reads_stdin and host:
+                self.stdin_code(name, "sh", seg, prev, prev_inv, remote, depth)
             return
         if name in ("npx", "bunx", "pnpx"):
             for k, a in enumerate(args):
@@ -4844,19 +4922,22 @@ class Indirection(object):
         self.eval_segment(s, None, None, st, depth + 1)
 
     def shell_args(self, args):
-        code_next = False
+        """(the code of `-c`, the script file, the words after it) for a shell's arguments —
+        (None, None, …) when it reads its commands from its input. Read the way the shell
+        does: after `-c` the other options and one `--` still come before the code
+        (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`), and with `-s` every
+        operand is a positional parameter, not a script (`sh -s -- -y`)."""
+        code_next = stdin = False
         k = 0
         while k < len(args):
             a = args[k]
             v = a.value
-            if a.dynamic and not code_next:
-                return None, a, args[k + 1:]
-            if code_next:
-                return a, None, args[k + 1:]
+            if a.dynamic:
+                break
             if v == "--" or v == "-":
                 k += 1
                 break
-            if v in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            if v in ("--rcfile", "--init-file"):
                 k += 2
                 continue
             if v.startswith("--"):
@@ -4865,24 +4946,22 @@ class Indirection(object):
             if len(v) > 1 and v[0] in "-+":
                 if v[0] == "-" and "c" in v[1:]:
                     code_next = True
-                k += 1
+                if v[0] == "-" and "s" in v[1:]:
+                    stdin = True
+                k += 2 if ("o" in v[1:] or "O" in v[1:]) else 1     # `-o pipefail`, `-O extglob`
                 continue
             break
         if code_next:
             return (args[k] if k < len(args) else static_word("")), None, args[k + 1:]
-        if k < len(args):
-            return None, args[k], args[k + 1:]
-        return None, None, []
+        if stdin or k >= len(args):
+            return None, None, args[k:]
+        return None, args[k], args[k + 1:]
 
     def run_script(self, name, script, sargs, state, depth):
         if script.dynamic and self.known_text(script, state) is not None:
             script = static_word(self.known_text(script, state))   # $CLAUDE_PROJECT_DIR/x.sh
         if script.dynamic:
             self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
-            return
-        if self.path_key(script, state) in state.written:
-            self.opaque("`%s` runs a file written earlier in this same command" % name,
-                        script.value)
             return
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
         if cmd_name(script.value) == "preflight.sh":
@@ -5060,6 +5139,10 @@ class Indirection(object):
         self.opaque("inline code starts processes", joined)
 
     def stdin_code(self, name, lang, seg, prev, prev_inv, state, depth):
+        """What a shell or an interpreter reads from its input. The text is read when it is
+        there to read: a heredoc or a here-string, a file (`sh < x.sh` is `sh x.sh`), or what
+        `static_output` knows a command in front of the pipe prints. Anything else fed to it
+        can't be judged: unsure, in every active project."""
         def feed(text, static):
             if lang == "sh":
                 if static:
@@ -5077,27 +5160,69 @@ class Indirection(object):
                 feed(r.target.raw if r.target.dynamic else r.target.value, not r.target.dynamic)
                 return
             if r.op == "<":
-                if r.target.dynamic or self.path_key(r.target, state) in state.written:
-                    self.opaque("`%s` reads commands from a file written or computed in this "
-                                "same command" % name, seg.text)
+                target = r.target
+                if target.dynamic and self.known_text(target, state) is not None:
+                    target = static_word(self.known_text(target, state))
+                if target.dynamic:
+                    self.opaque("`%s` reads commands from a file computed at run time" % name,
+                                seg.text)
+                elif target.value not in ("/dev/null",):
+                    self.judge_script(target, state, depth, lang, "`%s < %s`" % (name, target.value))
                 return
         if prev is not None and prev.sep in ("|", "|&"):
-            if prev_inv is not None and prev_inv.name in ("echo", "printf") \
-                    and not any(a.dynamic for a in prev_inv.args):
-                vals = [a.value for a in prev_inv.args]
-                if prev_inv.name == "echo":
-                    while vals and re.match(r"^-[neE]+$", vals[0]):
-                        vals.pop(0)
-                    text = " ".join(vals)
-                else:
-                    text = vals[0] if vals else ""
-                    for v in vals[1:]:
-                        text = text.replace("%s", v, 1) if "%s" in text else text + " " + v
-                    text = text.replace("\\n", "\n")
+            text = static_output(prev, prev_inv)
+            if text is not None:
                 feed(text, True)
             else:
+                bodies = "".join("\n" + h.body for h in getattr(prev, "heredocs", ()))
                 self.opaque("`%s` executes whatever the pipe feeds it" % name,
-                            prev.text + " | " + seg.text)
+                            prev.text + " | " + seg.text + bodies)
+
+
+def static_output(prev, inv):
+    """What the command in front of a pipe prints, when the gate knows it to the letter: `echo`
+    without -e and without a backslash (some shells' echo decodes them), `printf` whose format
+    holds only `%s`, `%%` and `\\n`, `cat` of nothing but a heredoc or a here-string. None for
+    anything else (`printf '\\147it …'`, `base64 -d`, `curl`)."""
+    if inv is None or any(a.dynamic for a in inv.args):
+        return None
+    vals = [a.value for a in inv.args]
+    if inv.name == "echo":
+        while vals and re.match(r"^-[neE]+$", vals[0]):
+            if "e" in vals[0]:
+                return None
+            vals.pop(0)
+        if any("\\" in v for v in vals):
+            return None
+        return " ".join(vals)
+    if inv.name == "printf":
+        if vals[:1] == ["--"]:
+            vals = vals[1:]
+        if not vals or vals[0].startswith("-") or any("\\" in v for v in vals[1:]):
+            return None
+        fmt, rest = vals[0], vals[1:]
+        parts = re.split(r"(%s|%%|\\n)", fmt)
+        if any("%" in p or "\\" in p for p in parts[::2]):
+            return None                  # another conversion or escape: not decoded here
+        out = []
+        while True:
+            took = False
+            for p in parts:
+                if p == "%s":
+                    out.append(rest.pop(0) if rest else "")
+                    took = True
+                else:
+                    out.append({"%%": "%", "\\n": "\n"}.get(p, p))
+            if not took or not rest:
+                break
+        return "".join(out)
+    if inv.name == "cat" and all(v == "-" for v in vals):
+        for h in getattr(prev, "heredocs", ()):
+            return h.body
+        for r in getattr(prev, "redirs", ()):
+            if r.op == "<<<" and not r.target.dynamic:
+                return r.target.value
+    return None
 
 
 # ══ core/hooks/gate/defaultbranch.py ═════════════════════════════════════════
@@ -5764,7 +5889,14 @@ class ScriptFiles(object):
             if t is None:
                 return
             word = static_word(t)
-        if not word.value or (not os.path.isabs(expand_home(word.value)) and not state.cwd_known):
+        if not word.value:
+            return
+        if self.was_written(word, state):
+            # written, copied or downloaded by this same call: what is on disk now is not
+            # what will run
+            self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+            return
+        if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
             return
         p = os.path.realpath(self.path_key(word, state))
         if not os.path.isfile(p):
@@ -6115,6 +6247,7 @@ class State(object):
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
+        self.cwd_written = False      # the call `cd`ed into a folder it made itself
         self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
         #                               a glob)}), or None once one of them is not a literal
 
@@ -6132,6 +6265,7 @@ class State(object):
         s.git_aliases = dict(self.git_aliases)
         s.rebound = set(self.rebound)
         s.scan = self.scan
+        s.cwd_written = self.cwd_written
         s.vars = {} if elsewhere else {k: (None if v is None else set(v)) for k, v in self.vars.items()}
         return s
 
@@ -6499,6 +6633,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if not state.cwd_known:
                     return
                 target = os.path.join(state.cwd, target)
+            # a folder this call made (`git clone … r && cd r`): what runs from it was just written
+            state.cwd_written = self.was_written(static_word(target), state)
             if os.path.isdir(target):
                 state.cwd = os.path.realpath(target)
                 state.cwd_known = True       # (what the chain did to each checkout stays known)

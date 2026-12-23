@@ -9,7 +9,7 @@ again one level deeper; text built at run time goes to `opaque`.
 import os
 import re
 
-from .shell import cmd_name, INTERP_RE, Seg, SHELLS, static_word, wildcard_word
+from .shell import cmd_name, INTERP_RE, parse_command, ParseError, Seg, SHELLS, static_word, wildcard_word
 from .findings import short
 
 
@@ -65,6 +65,8 @@ class Indirection(object):
             self.kanban_args(args, state)
             return
         if name == "eval":
+            if args and not args[0].dynamic and args[0].value == "--":
+                args = args[1:]          # `eval -- '…'`: the end of eval's own options
             text = " ".join(a.value for a in args)
             if any(a.dynamic for a in args):
                 self.opaque("`eval` of a string built at run time", " ".join(a.raw for a in args))
@@ -132,11 +134,18 @@ class Indirection(object):
                     else:
                         self.analyze_text(c.value, state.copy(), depth + 1)
             return
-        if name == "trap" and args:
+        if name == "trap":
+            # `trap [-lp] [--] action signal…`
+            while args and not args[0].dynamic and args[0].value in ("-l", "-p", "-lp", "-pl"):
+                args = args[1:]
+            if args and not args[0].dynamic and args[0].value == "--":
+                args = args[1:]
+            if len(args) < 2:
+                return                   # `trap`, `trap EXIT`: nothing installed
             a = args[0]
             if a.dynamic:
                 self.opaque("`trap` installs a command built at run time", a.raw)
-            elif a.value not in ("-", "") and not a.value.startswith("-"):
+            elif a.value not in ("-", ""):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
         if name == "alias":
@@ -149,19 +158,46 @@ class Indirection(object):
                         self.analyze_text(val, state.copy(), depth + 1)
             return
         if name in ("ssh", "mosh"):
-            k = 0
+            # ssh [options] host [options] [--] [command…]: ssh reads its options on either
+            # side of the host, and the remote shell reads what ssh is fed when no command
+            # is given (or when the command is itself a shell reading its input)
             with_arg = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w -B".split())
-            while k < len(args) and args[k].value.startswith("-") and not args[k].dynamic:
-                k += 2 if args[k].value in with_arg else 1
-            rest = args[k + 1:]
+            k = 0
+            host = False
+            while k < len(args):
+                v = args[k].value
+                if not args[k].dynamic and v == "--":
+                    k += 1
+                    if host:
+                        break
+                    continue
+                if not args[k].dynamic and v.startswith("-") and len(v) > 1:
+                    k += 2 if v in with_arg else 1
+                    continue
+                if host:
+                    break
+                host = True
+                k += 1
+            rest = args[k:]
+            remote = state.copy(elsewhere=True)
+            remote.cwd_known = False
+            remote.sticky = True
+            reads_stdin = not rest
             if rest:
-                remote = state.copy(elsewhere=True)
-                remote.cwd_known = False
-                remote.sticky = True
                 if any(a.dynamic for a in rest):
                     self.opaque("`ssh` runs a remote command built at run time", seg.text)
                 else:
                     self.analyze_text(" ".join(a.value for a in rest), remote, depth + 1)
+                    try:
+                        first = parse_command(" ".join(a.value for a in rest))
+                    except ParseError:
+                        first = []
+                    words = first[0].words if len(first) == 1 else []
+                    if words and not words[0].dynamic and cmd_name(words[0].value) in SHELLS \
+                            and self.shell_args(words[1:])[:2] == (None, None):
+                        reads_stdin = True       # `ssh h bash`, `ssh h 'bash -s'`
+            if reads_stdin and host:
+                self.stdin_code(name, "sh", seg, prev, prev_inv, remote, depth)
             return
         if name in ("npx", "bunx", "pnpx"):
             for k, a in enumerate(args):
@@ -186,19 +222,22 @@ class Indirection(object):
         self.eval_segment(s, None, None, st, depth + 1)
 
     def shell_args(self, args):
-        code_next = False
+        """(the code of `-c`, the script file, the words after it) for a shell's arguments —
+        (None, None, …) when it reads its commands from its input. Read the way the shell
+        does: after `-c` the other options and one `--` still come before the code
+        (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`), and with `-s` every
+        operand is a positional parameter, not a script (`sh -s -- -y`)."""
+        code_next = stdin = False
         k = 0
         while k < len(args):
             a = args[k]
             v = a.value
-            if a.dynamic and not code_next:
-                return None, a, args[k + 1:]
-            if code_next:
-                return a, None, args[k + 1:]
+            if a.dynamic:
+                break
             if v == "--" or v == "-":
                 k += 1
                 break
-            if v in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            if v in ("--rcfile", "--init-file"):
                 k += 2
                 continue
             if v.startswith("--"):
@@ -207,24 +246,22 @@ class Indirection(object):
             if len(v) > 1 and v[0] in "-+":
                 if v[0] == "-" and "c" in v[1:]:
                     code_next = True
-                k += 1
+                if v[0] == "-" and "s" in v[1:]:
+                    stdin = True
+                k += 2 if ("o" in v[1:] or "O" in v[1:]) else 1     # `-o pipefail`, `-O extglob`
                 continue
             break
         if code_next:
             return (args[k] if k < len(args) else static_word("")), None, args[k + 1:]
-        if k < len(args):
-            return None, args[k], args[k + 1:]
-        return None, None, []
+        if stdin or k >= len(args):
+            return None, None, args[k:]
+        return None, args[k], args[k + 1:]
 
     def run_script(self, name, script, sargs, state, depth):
         if script.dynamic and self.known_text(script, state) is not None:
             script = static_word(self.known_text(script, state))   # $CLAUDE_PROJECT_DIR/x.sh
         if script.dynamic:
             self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
-            return
-        if self.path_key(script, state) in state.written:
-            self.opaque("`%s` runs a file written earlier in this same command" % name,
-                        script.value)
             return
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
         if cmd_name(script.value) == "preflight.sh":
@@ -402,6 +439,10 @@ class Indirection(object):
         self.opaque("inline code starts processes", joined)
 
     def stdin_code(self, name, lang, seg, prev, prev_inv, state, depth):
+        """What a shell or an interpreter reads from its input. The text is read when it is
+        there to read: a heredoc or a here-string, a file (`sh < x.sh` is `sh x.sh`), or what
+        `static_output` knows a command in front of the pipe prints. Anything else fed to it
+        can't be judged: unsure, in every active project."""
         def feed(text, static):
             if lang == "sh":
                 if static:
@@ -419,24 +460,66 @@ class Indirection(object):
                 feed(r.target.raw if r.target.dynamic else r.target.value, not r.target.dynamic)
                 return
             if r.op == "<":
-                if r.target.dynamic or self.path_key(r.target, state) in state.written:
-                    self.opaque("`%s` reads commands from a file written or computed in this "
-                                "same command" % name, seg.text)
+                target = r.target
+                if target.dynamic and self.known_text(target, state) is not None:
+                    target = static_word(self.known_text(target, state))
+                if target.dynamic:
+                    self.opaque("`%s` reads commands from a file computed at run time" % name,
+                                seg.text)
+                elif target.value not in ("/dev/null",):
+                    self.judge_script(target, state, depth, lang, "`%s < %s`" % (name, target.value))
                 return
         if prev is not None and prev.sep in ("|", "|&"):
-            if prev_inv is not None and prev_inv.name in ("echo", "printf") \
-                    and not any(a.dynamic for a in prev_inv.args):
-                vals = [a.value for a in prev_inv.args]
-                if prev_inv.name == "echo":
-                    while vals and re.match(r"^-[neE]+$", vals[0]):
-                        vals.pop(0)
-                    text = " ".join(vals)
-                else:
-                    text = vals[0] if vals else ""
-                    for v in vals[1:]:
-                        text = text.replace("%s", v, 1) if "%s" in text else text + " " + v
-                    text = text.replace("\\n", "\n")
+            text = static_output(prev, prev_inv)
+            if text is not None:
                 feed(text, True)
             else:
+                bodies = "".join("\n" + h.body for h in getattr(prev, "heredocs", ()))
                 self.opaque("`%s` executes whatever the pipe feeds it" % name,
-                            prev.text + " | " + seg.text)
+                            prev.text + " | " + seg.text + bodies)
+
+
+def static_output(prev, inv):
+    """What the command in front of a pipe prints, when the gate knows it to the letter: `echo`
+    without -e and without a backslash (some shells' echo decodes them), `printf` whose format
+    holds only `%s`, `%%` and `\\n`, `cat` of nothing but a heredoc or a here-string. None for
+    anything else (`printf '\\147it …'`, `base64 -d`, `curl`)."""
+    if inv is None or any(a.dynamic for a in inv.args):
+        return None
+    vals = [a.value for a in inv.args]
+    if inv.name == "echo":
+        while vals and re.match(r"^-[neE]+$", vals[0]):
+            if "e" in vals[0]:
+                return None
+            vals.pop(0)
+        if any("\\" in v for v in vals):
+            return None
+        return " ".join(vals)
+    if inv.name == "printf":
+        if vals[:1] == ["--"]:
+            vals = vals[1:]
+        if not vals or vals[0].startswith("-") or any("\\" in v for v in vals[1:]):
+            return None
+        fmt, rest = vals[0], vals[1:]
+        parts = re.split(r"(%s|%%|\\n)", fmt)
+        if any("%" in p or "\\" in p for p in parts[::2]):
+            return None                  # another conversion or escape: not decoded here
+        out = []
+        while True:
+            took = False
+            for p in parts:
+                if p == "%s":
+                    out.append(rest.pop(0) if rest else "")
+                    took = True
+                else:
+                    out.append({"%%": "%", "\\n": "\n"}.get(p, p))
+            if not took or not rest:
+                break
+        return "".join(out)
+    if inv.name == "cat" and all(v == "-" for v in vals):
+        for h in getattr(prev, "heredocs", ()):
+            return h.body
+        for r in getattr(prev, "redirs", ()):
+            if r.op == "<<<" and not r.target.dynamic:
+                return r.target.value
+    return None

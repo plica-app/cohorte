@@ -115,7 +115,14 @@ class ScriptFiles(object):
             if t is None:
                 return
             word = static_word(t)
-        if not word.value or (not os.path.isabs(expand_home(word.value)) and not state.cwd_known):
+        if not word.value:
+            return
+        if self.was_written(word, state):
+            # written, copied or downloaded by this same call: what is on disk now is not
+            # what will run
+            self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+            return
+        if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
             return
         p = os.path.realpath(self.path_key(word, state))
         if not os.path.isfile(p):

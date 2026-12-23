@@ -76,6 +76,7 @@ class State(object):
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
+        self.cwd_written = False      # the call `cd`ed into a folder it made itself
         self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
         #                               a glob)}), or None once one of them is not a literal
 
@@ -93,6 +94,7 @@ class State(object):
         s.git_aliases = dict(self.git_aliases)
         s.rebound = set(self.rebound)
         s.scan = self.scan
+        s.cwd_written = self.cwd_written
         s.vars = {} if elsewhere else {k: (None if v is None else set(v)) for k, v in self.vars.items()}
         return s
 
@@ -460,6 +462,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if not state.cwd_known:
                     return
                 target = os.path.join(state.cwd, target)
+            # a folder this call made (`git clone … r && cd r`): what runs from it was just written
+            state.cwd_written = self.was_written(static_word(target), state)
             if os.path.isdir(target):
                 state.cwd = os.path.realpath(target)
                 state.cwd_known = True       # (what the chain did to each checkout stays known)
