@@ -186,8 +186,8 @@ terminal) clears the lease.
 **The screen says "The process driving it has stopped".** Its drive died (a reboot, a kill). `o` on the screen, or
 `cohorte autopilot <id>`, resumes it where it stood.
 
-**An epic stopped moving: its next tickets never start.** `cohorte run <epic> --status` says who drives it. `! no
-orchestrator` names why — its process is gone, you cancelled it, you stopped it with Ctrl-C, or it was run without a
+**An epic stopped moving: its next tickets never start.** `cohorte run <epic> --status` says who drives it.
+`! no orchestrator` names why — its process is gone, you cancelled it, you stopped it with Ctrl-C, or it was run without a
 terminal — and the command that starts it again (`cohorte run <epic> --detach`). When its process is gone without you
 asking, your next decision on one of its tickets starts it again and says so; after `--cancel`, `--pause` or Ctrl-C it
 stays stopped until you start it. `cohorte run --resume` is not that command: it answers `continue` on the open CP2s.
@@ -206,8 +206,8 @@ by itself.
 **I updated cohorte while an epic was running.** Nothing to do: within about fifteen seconds (at once after your answer, when it is asking you something) the orchestrator hands the run to
 a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
 paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a
-version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again (`cohorte run
-<epic> --detach`) once — no ticket is lost, each goes on from where it rests. The screen (`cohorte`) keeps the code it
+version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
+(`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. The screen (`cohorte`) keeps the code it
 opened with: quit and open it again.
 
 **A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
