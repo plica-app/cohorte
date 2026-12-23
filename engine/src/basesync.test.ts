@@ -376,6 +376,57 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
   });
 });
 
+describe('audit fetch-failure-reads-as-current — a fetch that failed says nothing of the default branch', () => {
+  /** A sibling's PR merged on the forge, from elsewhere: origin/main moves, and nothing here has fetched it yet. */
+  const mergedOnForge = (r: ReturnType<typeof repos>, file: string): void => {
+    const other = path.join(r.base, `other-${file}`);
+    git(r.base, 'clone', '-q', r.origin, other);
+    write(path.join(other, file), 'a\n');
+    git(other, 'add', '-A'); git(other, '-c', 'user.email=t@t.t', '-c', 'user.name=T', 'commit', '-q', '-m', 'a merged'); git(other, 'push', '-q', 'origin', 'HEAD:main');
+  };
+  it('syncWithDefault: an error, never "already contains origin/main"; with no remote at all, the local branch as before', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('f');
+      mergedOnForge(r, 'a.txt');
+      const url = git(r.proj, 'remote', 'get-url', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git')); // offline, or no credentials here
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'error', detail: expect.stringMatching(/^origin\/main could not be fetched \(/) });
+      expect(syncWithDefault(wt, 'main', { fetch: false })).toMatchObject({ status: 'current' }); // not asked to fetch: what is here
+      git(r.proj, 'remote', 'set-url', 'origin', url);
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'merged', fastForward: true });
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(true);
+      git(r.proj, 'remote', 'remove', 'origin');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'current' }); // a project with no remote is not an error
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('in the flow: after a sibling merged, a feature whose fetch failed stays marked, and takes the default branch once it can', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('b');
+      write(path.join(wt, 'b.txt'), 'b\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'b work');
+      const a = flow.features.create(project.id, 'a', 'A');
+      const b = flow.features.create(project.id, 'b', 'B'); b.worktree = wt; b.branch = 'feature/b';
+      flow.features.phase(b, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      mergedOnForge(r, 'a.txt');
+      const url = git(r.proj, 'remote', 'get-url', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git'));
+      flow.syncSiblings(project, a);
+      let g = flow.features.get(project.id, 'b')!;
+      expect(g.baseStale).toMatchObject({ after: 'a' }); // before the fix: null — "already contains origin/main"
+      expect(g.warning).toMatch(/a merged: the default branch could not be merged in \(origin\/main could not be fetched/);
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(false);
+      git(r.proj, 'remote', 'set-url', 'origin', url);
+      flow.followBase(project.id, 'b');
+      g = flow.features.get(project.id, 'b')!;
+      expect(g.baseStale).toBeNull();
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(true);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-63 — an epic closes with its last ticket', () => {
   it('all its tickets done (a rejected one aside): the epic is done; one open ticket, or none at all: it stays open', () => {
     const r = repos();

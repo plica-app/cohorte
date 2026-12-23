@@ -56,10 +56,20 @@ function git(cwd: string, args: string[], timeout = 60000): { code: number; out:
 const lines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 /** The ref the branch must contain: origin/<default> after a fetch, else the local <default>. */
-export function defaultRef(wt: string, def: string, fetch = true): string | null {
-  if (fetch && git(wt, ['remote', 'get-url', 'origin']).code === 0) git(wt, ['fetch', '--quiet', 'origin', def], 30000);
-  for (const ref of [`origin/${def}`, def]) if (git(wt, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).code === 0) return ref;
-  return null;
+export function defaultRef(wt: string, def: string, fetch = true): string | null { return baseOf(wt, def, fetch).ref; }
+
+/**
+ * The same, and whether the fetch it asked for failed (offline, its 30 s timeout, credentials a background process
+ * cannot ask for): origin/<default> is then only what the last fetch left, and says nothing of what merged since.
+ */
+function baseOf(wt: string, def: string, fetch: boolean): { ref: string | null; unfetched: string | null } {
+  let unfetched: string | null = null;
+  if (fetch && git(wt, ['remote', 'get-url', 'origin']).code === 0) {
+    const f = git(wt, ['fetch', '--quiet', 'origin', def], 30000);
+    if (f.code !== 0) unfetched = f.code === -1 && !f.err.trim() ? 'git fetch did not answer in time' : (f.err.trim().split('\n').pop() || `git fetch exited ${f.code}`).slice(0, 200);
+  }
+  for (const ref of [`origin/${def}`, def]) if (git(wt, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).code === 0) return { ref, unfetched };
+  return { ref: null, unfetched };
 }
 
 /** HEAD already contains the default branch's head. */
@@ -78,8 +88,12 @@ function identity(wt: string): string[] {
 export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): SyncResult {
   const res: SyncResult = { status: 'error', base: null, detail: '', conflicts: [], renumbered: [], pushed: false };
   if (!fs.existsSync(wt)) { res.detail = `${wt} does not exist`; return res; }
-  const base = defaultRef(wt, def, o.fetch !== false);
+  const { ref: base, unfetched } = baseOf(wt, def, o.fetch !== false);
   res.base = base;
+  // audit fetch-failure-reads-as-current: a fetch that failed leaves origin/<default> where it was — the branch read
+  // "already contains" it right after a sibling merged, and the feature was reviewed and approved against the old
+  // one. An error instead: the caller keeps the feature marked and tries again before its next stage
+  if (unfetched) { res.detail = `origin/${def} could not be fetched (${unfetched})`; return res; }
   if (!base) { res.detail = `no ${def} branch to merge from`; return res; }
   const wasClean = !git(wt, ['status', '--porcelain', '--untracked-files=no']).out.trim();
   if (git(wt, ['merge-base', '--is-ancestor', base, 'HEAD']).code === 0) {
