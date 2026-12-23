@@ -308,6 +308,36 @@ setInterval(()=>{},1000);\n`);
     check("…until that process dies", !!c);
     c?.release();
 
+    // waiting is cheap: who the holder is (a `ps` on macOS, a PowerShell on Windows) is asked once, not on every poll
+    {
+      const holder = spawn(NODE, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+      await wait(300);
+      const owner = { pid: holder.pid, start: L.procStart(holder.pid), host: hostname(), token: "busy", at: Date.now() };
+      plant(owner);
+      L.lockStats.startProbes = 0;
+      const t1 = Date.now();
+      const got = L.acquireLock(lock, { timeoutMs: 1500, pollMs: 20 });
+      check("under contention a waiter identifies the holder once, not on each of its ~75 polls", got === null && L.lockStats.startProbes >= 1 && L.lockStats.startProbes <= 2 && Date.now() - t1 < 6000, `${L.lockStats.startProbes} probes in ${Date.now() - t1} ms`);
+
+      // …without trusting it for ever: the waiter runs in its own process (acquireLock blocks its thread)
+      const waiter = join(d, "waiter.cjs");
+      writeFileSync(waiter, `const L=require(${JSON.stringify(join(root, "scripts", "lib", "index.cjs"))});const t=Date.now();
+const l=L.acquireLock(process.argv[2],{timeoutMs:20000});process.stdout.write(JSON.stringify({got:!!l,ms:Date.now()-t,probes:L.lockStats.startProbes}));if(l)l.release();\n`);
+      const waitFor = () => { const w = spawn(NODE, [waiter, lock], { stdio: ["ignore", "pipe", "inherit"] }); let o = ""; w.stdout.on("data", (x) => { o += x; }); return new Promise((res) => w.on("close", () => { try { res(JSON.parse(o)); } catch { res({ got: false, o }); } })); };
+      let w = waitFor();
+      await wait(700); // the waiter has identified the holder by now
+      writeFileSync(join(lock, "owner.json"), JSON.stringify({ ...owner, start: owner.start - 86400 })); // "that pid is another process now"
+      let res = await w;
+      check("a pid recycled WHILE a waiter waits is still found (at the next re-check), and the lock taken", res.got === true && res.ms < 12000 && res.probes >= 2, res);
+      plant(owner);
+      w = waitFor();
+      await wait(700);
+      const killedAt = Date.now();
+      holder.kill("SIGKILL");
+      res = await w;
+      check("a holder that dies while a waiter waits frees the lock at once (its pid is asked on every poll)", res.got === true && Date.now() - killedAt < 5000, { ...res, afterKill: Date.now() - killedAt });
+    }
+
     plant(null);
     check("a lock with no owner yet (just created) is respected", L.acquireLock(lock, { timeoutMs: 300 }) === null);
     const old = Date.now() / 1000 - 60; utimesSync(lock, old, old);

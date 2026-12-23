@@ -178,13 +178,28 @@ function readOwner(lock) {
   try { const o = JSON.parse(fs.readFileSync(ownerFile(lock), 'utf8')); return o && typeof o === 'object' ? o : null; } catch { return null; }
 }
 const ageMs = (p) => { try { return Date.now() - fs.statSync(p).mtimeMs; } catch { return null; } };
-function isStale(lock, owner, staleMs) {
+// Who a pid is costs a process on macOS (`ps`) and on Windows (`powershell Get-Process`, 0.3–1 s): asked on every
+// 50 ms poll, eight waiters spent their whole wait spawning. A waiter now asks it ONCE per holder (pid + token),
+// then again only every RECHECK_MIN_MS — or 20× what the last answer cost, whichever is longer, so that identity
+// checks stay under 5 % of the wait however slow the OS is. Between two answers the holder is still judged on every
+// poll by what is free to ask: its pid being alive, and `staleMs`. Nothing is trusted for longer than before
+// except "this live pid is still the process I identified a moment ago"; a recycled pid is still found, at the next
+// re-check instead of the next poll.
+const RECHECK_MIN_MS = 2000;
+const lockStats = { startProbes: 0 }; // how many times a holder's start time was asked of the OS (tests, diagnostics)
+/** `seen`: what this waiter already learned about the current holder — { token, pid, at, costMs } (mutated). */
+function isStale(lock, owner, staleMs, seen = {}) {
   if (!owner) { const age = ageMs(lock); return age !== null && age > ORPHAN_MS; }
   if (staleMs > 0 && typeof owner.at === 'number' && Date.now() - owner.at > staleMs) return true;
   if (owner.host !== os.hostname()) return false;
   if (!pidAlive(owner.pid)) return true;
   if (typeof owner.start !== 'number') return false;
+  const known = seen.token === owner.token && seen.pid === owner.pid;
+  if (known && Date.now() - seen.at < Math.max(RECHECK_MIN_MS, 20 * seen.costMs)) return false; // identified a moment ago
+  const t0 = Date.now();
+  lockStats.startProbes++;
   const now = procStart(owner.pid);
+  Object.assign(seen, { token: owner.token, pid: owner.pid, at: Date.now(), costMs: Date.now() - t0 });
   return now !== null && Math.abs(now - owner.start) > START_SLACK_S;
 }
 function breakLock(lock, owner) {
@@ -212,6 +227,7 @@ function acquireLock(lock, opts = {}) {
   const end = Date.now() + timeoutMs;
   const token = crypto.randomBytes(8).toString('hex');
   fs.mkdirSync(path.dirname(path.resolve(lock)), { recursive: true });
+  const seen = {}; // the holder this call already identified (see isStale)
   for (;;) {
     let taken = false;
     try { fs.mkdirSync(lock); taken = true; } catch (e) {
@@ -232,7 +248,7 @@ function acquireLock(lock, opts = {}) {
       return { path: lock, token, release };
     }
     const owner = readOwner(lock);
-    if (isStale(lock, owner, opts.staleMs || 0) && breakLock(lock, owner) && Date.now() < end) continue;
+    if (isStale(lock, owner, opts.staleMs || 0, seen) && breakLock(lock, owner) && Date.now() < end) continue;
     if (Date.now() >= end) return null;
     sleepSync(pollMs);
   }
@@ -251,5 +267,5 @@ function withLock(lock, opts, fn) {
 module.exports = {
   toLF, readText, readLines, readJson, writeAtomic, writeText, appendLine,
   toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside,
-  nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner,
+  nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
 };
