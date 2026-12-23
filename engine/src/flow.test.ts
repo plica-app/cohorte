@@ -392,6 +392,7 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     let prompt = '';
     write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
     (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
+    (s.flow as unknown as { trustOf: unknown }).trustOf = () => {}; // the folder-trust check reads Claude Code's own user store: not this test's business
     (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
     return prompt;
   };
