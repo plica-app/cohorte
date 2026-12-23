@@ -147,7 +147,7 @@ export class JiraProvider implements TicketProvider {
 
 /**
  * The tracker's tickets into the local store, matched by key: a known key updates its note (the local status is kept
- * while the flow is working on it or it waits for its CP0), a new one gets a note whose id comes from its title. Parents and dependencies
+ * while the flow is working on it, it waits for its CP0, or the flow merged it), a new one gets a note whose id comes from its title. Parents and dependencies
  * arrive as keys and are written as local ids; a key the store does not hold is dropped. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
@@ -162,7 +162,13 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
     const cur = byKey.get(r.key);
     const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
-    const status = cur && KEPT.includes(cur.status) && !['done', 'rejected'].includes(r.status) ? cur.status : r.status;
+    const open = !['done', 'rejected'].includes(r.status);
+    // A ticket the flow merged (done, with its PR) and that Jira still shows open: the push of `done` failed, and Jira
+    // is the stale side. Taking its status moved the card back to "PR open" and reopened the epic (audit
+    // pull-reverts-local-done). It stays done, and the person is told how to send it.
+    const merged = !!cur && cur.status === 'done' && !!cur.pr && cur.type !== 'epic';
+    if (merged && open) process.stderr.write(`cohorte: ${r.key} is merged here (${cur.pr}) and Jira still shows it open — ${cur.id} stays done; send it with \`cohorte ticket push ${cur.id}\`\n`);
+    const status = cur && open && (KEPT.includes(cur.status) || merged) ? cur.status : r.status;
     const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key, ...(r.notes ? { notes: r.notes } : {}) });
     if (!t) continue;
     byKey.set(r.key, t); touched.push(t);
