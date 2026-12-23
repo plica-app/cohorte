@@ -32,39 +32,63 @@ class RuleChecks(object):
         return b is None or self.ctx.is_default(b)
 
     # -- git push --------------------------------------------------------------
-    def push_targets(self, state, here_unknown):
+    def push_targets(self, state, here_unknown, inv=None, pi=None):
         """Branch names a bare `git push` may update, and whether that is unknown."""
-        if here_unknown:
-            # after `git checkout <b> && …` the branch is not the one on disk: the ones the
-            # chain may be on are known all the same
-            on = self.default_floor_branches(None, state, (state.cwd, None)) \
-                if state.cwd_known and state.chain.switched else None
-            return set(b for b in on or () if b), True
         cwd = state.cwd
         names = set()
-        cur = self.branch_at(state)
-        if cur is None:
-            return set(), True
-        names.add(cur)
-        if self.made_here(state) is not None:
-            # created earlier in this chain: git keeps any branch.<name>.merge already in the
-            # config, and a start point / --track may set one — where a bare push lands is not
-            # known until it exists
-            return names, True
-        for spec in ("@{push}", "@{upstream}"):
+        if here_unknown:
+            # the branch is not the one on disk at the call's directory: the checkout git
+            # works in is resolved all the same (`git -C dir`, after `cd dir`) and so are the
+            # branches the call may have put it on (`git checkout <b> && …`)
+            place = self.git_place(inv, state) if inv is not None else (
+                (state.cwd, None) if state.cwd_known else None)
+            on = self.default_floor_branches(inv, state, place) if place is not None else None
+            if on is None or place[1] is not None:
+                return set(b for b in on or () if b), True
+            key = self.ctx.checkout_key(place)
+            guess = state.chain.guess.get(key, ())
+            names = set(b for b in on if b and b not in guess)
+            if not on or guess or key in state.chain.made or any(not b for b in on):
+                return names, True
+            cwd = place[0]
+            specs = [b + s for b in names for s in ("@{push}", "@{upstream}")]
+        else:
+            cur = self.branch_at(state)
+            if cur is None:
+                return set(), True
+            names.add(cur)
+            if self.made_here(state) is not None:
+                # created earlier in this chain: git keeps any branch.<name>.merge already in the
+                # config, and a start point / --track may set one — where a bare push lands is not
+                # known until it exists
+                return names, True
+            specs = ["@{push}", "@{upstream}"]
+        for spec in specs:
             r = run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", spec], cwd)
             if r and r[0] == 0 and "/" in r[1].strip():
                 names.add(r[1].strip().split("/", 1)[1])
         all_ = False
-        r = run_git(["config", "--get-regexp", r"^(push\.default|remote\..*\.push)$"], cwd)
+        unknown = False
+        r = run_git(["config", "--get-regexp", r"^(push\.default|remote\..*\.(push|mirror))$"], cwd)
         if r and r[0] == 0:
             for line in r[1].splitlines():
                 key, _, val = line.partition(" ")
-                if key == "push.default" and val.strip() == "matching":
+                val = val.strip()
+                if key == "push.default" and val == "matching":
                     all_ = True
+                elif key.endswith(".mirror") and val.lower() in ("true", "yes", "on", "1"):
+                    all_ = True
+                    if pi is not None:
+                        pi.mirror = True
                 elif key.endswith(".push"):
-                    return names, True
-        return names, all_ and "ALL"
+                    # a push refspec of the configuration: where it lands, and whether it forces
+                    unknown = True
+                    n = normalize_ref(val.lstrip("+").rpartition(":")[2], dwim=True)
+                    if n:
+                        names.add(n)
+                    if pi is not None and (val.startswith("+") or val.startswith(":")):
+                        pi.plus_ref = True
+        return names, True if unknown else (all_ and "ALL")
 
     def fresh_upstream(self, name, state):
         """Whether the config already holds an upstream for a branch this chain creates."""
@@ -79,8 +103,19 @@ class RuleChecks(object):
         # where a push without an explicit destination lands is read from the config: one set
         # on this command line (`-c push.default=…`, GIT_CONFIG_*) or earlier in the call
         # (`git config push.default …`) is not the one on disk
-        config = (inv.git.push_config or state.chain.push_config
-                  or any(GIT_CONFIG_ENV_RE.match(a) for a in (inv.pre.assigns if inv.pre else ())))
+        pre = inv.pre
+        config = (inv.git.push_config or state.chain.push_config or any(
+            a in ("HOME", "XDG_CONFIG_HOME") or (GIT_CONFIG_ENV_RE.match(a) and not (
+                a == "GIT_CONFIG_COUNT" and pre.values.get(a) is not None
+                and not pre.values[a].dynamic and pre.values[a].value.strip() == "0"))
+            for a in (pre.assigns if pre else ())))
+        # the configuration this command reads beyond the one on disk: `-c`, and what the call
+        # wrote earlier (`git config remote.origin.push …`)
+        cfg = dict(state.chain.config)
+        cfg.update(inv.git.config)
+        if any(k.startswith("remote.") and k.endswith(".mirror") and v.strip().lower() in ("true", "yes", "on", "1")
+               for k, v in cfg.items()):
+            pi.mirror = True
         made = None if here_unknown else self.made_here(state)
         touches = pi.all or pi.mirror
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
@@ -111,7 +146,7 @@ class RuleChecks(object):
             else:
                 src = dst = v
             if dst in ("HEAD", "@") or (":" not in v and src in ("HEAD", "@")):
-                names, unk = self.push_targets(state, here_unknown)
+                names, unk = self.push_targets(state, here_unknown, inv)
                 dests |= names
                 unknown = unknown or unk is True or config
                 touches = touches or unk == "ALL"
@@ -130,14 +165,15 @@ class RuleChecks(object):
                               src + "@{upstream}"], state.cwd)
                 if rr and rr[0] == 0 and "/" in rr[1].strip():
                     dests.add(rr[1].strip().split("/", 1)[1])
-        if not refs and not pi.all and not pi.mirror:
-            names, unk = self.push_targets(state, here_unknown)
+        # (`git push --tags` with no refspec pushes the tags, and nothing else)
+        if not refs and not pi.all and not pi.mirror and not (pi.tags and not config):
+            names, unk = self.push_targets(state, here_unknown, inv, pi)
             dests |= names
             unknown = unknown or unk is True or config
-            touches = touches or unk == "ALL"
+            touches = touches or unk == "ALL" or pi.mirror
             # what `-c` itself says of a bare push: every matching branch, a push refspec,
             # the upstream it names
-            for key, val in sorted(inv.git.config.items()):
+            for key, val in sorted(cfg.items()):
                 if key == "push.default" and val.strip().lower() == "matching":
                     touches = True
                 elif key.startswith("remote.") and key.endswith(".push") or \

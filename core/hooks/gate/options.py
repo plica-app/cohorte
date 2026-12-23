@@ -81,9 +81,10 @@ class Options(object):
         return self.positionals[:len(self.positionals) - len(self.after)]
 
 
-def _tail_word(w, at):
-    """The part of the word `w` from character `at` of its value, as a word."""
-    t = Word(w.value[at:], w.raw)
+def tail_word(w, at):
+    """The part of the word `w` from character `at` of its value, as a word (its raw text
+    too, when what stands in front is written as it reads: `-o$PWD/x` gives `$PWD/x`)."""
+    t = Word(w.value[at:], w.raw[at:] if w.raw[:at] == w.value[:at] else w.raw)
     t.dynamic = w.dynamic
     t.quoted = w.quoted
     t.split = w.split
@@ -132,7 +133,7 @@ def read_options(args, spec):
                 continue
             for canon, _kind in cands:
                 o.flags.add(canon)
-            val = _tail_word(w, len(name) + 3) if eq else None
+            val = tail_word(w, len(name) + 3) if eq else None
             if len(cands) > 1:
                 o.unknown.append(v)     # ambiguous: the program refuses it
             elif val is None and cands[0][1] == "=" and i < n:
@@ -165,11 +166,11 @@ def read_options(args, spec):
             rest = j < len(v)
             if kind == "?":
                 if rest:
-                    o.values.setdefault(canon, []).append(_tail_word(w, j))
+                    o.values.setdefault(canon, []).append(tail_word(w, j))
                 break
             if rest:
                 at = j + 1 if spec.short_eq and v[j] == "=" else j
-                o.values.setdefault(canon, []).append(_tail_word(w, at))
+                o.values.setdefault(canon, []).append(tail_word(w, at))
             elif i < n:
                 o.values.setdefault(canon, []).append(args[i])
                 i += 1

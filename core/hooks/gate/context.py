@@ -33,12 +33,52 @@ def fold(name):
     return unicodedata.normalize("NFC", name).casefold()
 
 
+def glob_norm(pat):
+    """A pattern of a shell, of find or of git, as fnmatch reads it: `[^a]` is `[!a]`, a
+    bracket that holds a class (`[[:alpha:]]`, `[[=s=]]`) is `?` (every character it may match,
+    and more), a backslash makes the character after it an ordinary one."""
+    if "\\" not in pat and "[" not in pat:
+        return pat
+    out = []
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "\\" and i + 1 < n:
+            out.append("[%s]" % pat[i + 1] if pat[i + 1] in "*?[" else pat[i + 1])
+            i += 2
+            continue
+        if c == "[":
+            j = i + 1
+            if j < n and pat[j] in "!^":
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            classy = False
+            while j < n and pat[j] != "]":
+                if pat[j] == "[" and j + 1 < n and pat[j + 1] in ":=.":
+                    k = pat.find(pat[j + 1] + "]", j + 2)
+                    if k < 0:
+                        break
+                    classy = True
+                    j = k + 2
+                    continue
+                j += 1
+            if j < n:
+                body = pat[i + 1:j]
+                out.append("?" if classy else "[%s]" % ("!" + body[1:] if body.startswith("^") else body))
+                i = j + 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def name_match(name, pat):
     """Does the file name `name` match one component of a shell pattern? Case is ignored, and a
     wildcard never matches a leading dot (`*.json` is not `.claude`)."""
     if name.startswith(".") and not pat.startswith("."):
         return False
-    return fnmatch.fnmatchcase(fold(name), fold(pat))
+    return fnmatch.fnmatchcase(fold(name), fold(glob_norm(pat)))
 
 
 def names_match(names, pats, above=False, used=False):
@@ -327,7 +367,7 @@ class Ctx(object):
                 if self.ident(cur) != fid:
                     continue
                 if cross:
-                    if fnmatch.fnmatchcase(fold("/".join(names)), fold("/".join(pats))):
+                    if fnmatch.fnmatchcase(fold("/".join(names)), fold(glob_norm("/".join(pats)))):
                         return True
                 elif names_match(names, pats, above):
                     return True

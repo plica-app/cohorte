@@ -25,7 +25,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -36,6 +36,7 @@ class Word(object):
         self.substs = []      # inner command lists ($(…), `…`, <(…))
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
         self.alts = None      # the words an unquoted brace expansion makes of this one
+        self.elems = None     # the element words of `name=( … )`
 
     @property
     def head(self):
@@ -144,7 +145,7 @@ BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 # words the result is one run-time word that may be any words.
 B_OPEN, B_CLOSE, B_COMMA = 0, 1, 2      # an unquoted `{`, `}`, `,` in a word's characters
 BRACE_CHARS = "{},"
-BRACE_MAX = 64
+BRACE_MAX = 1024
 SEQ_RE = re.compile(r"^(?:(-?[0-9]{1,15})\.\.(-?[0-9]{1,15})|([A-Za-z])\.\.([A-Za-z]))"
                     r"(?:\.\.(-?[0-9]{1,15}))?$")
 
@@ -247,7 +248,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test")
+                 "src", "noscan", "nres", "in_test", "group", "fed")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -262,6 +263,8 @@ class Seg(object):
         self.noscan = False     # built from the later words of a command (analyze.py follow_words)
         self.nres = 0           # lexer: how many reserved words (`if`, `!`, `{`, …) lead the words
         self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
+        self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
+        self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
 
     @property
     def text(self):
@@ -275,6 +278,8 @@ REDIR_SAME = {"&>>|": "&>>", "&>>!": "&>>", "&>|": "&>", "&>!": "&>", ">>&|": "&
               ">>&!": "&>>", ">>&": "&>>", ">>|": ">>", ">>!": ">>", ">&|": ">&", ">&!": ">&",
               ">!": ">|"}
 EXT_GLOB_RE = re.compile(r"^[A-Za-z0-9_.*?|\[\]!^,@+~/()-]*$")
+# zsh glob qualifiers that run nothing: file types, nullglob, dot files, an order, a subscript
+GLOB_QUAL_RE = re.compile(r"\((?:[NDn.@/*^-]|[oO][nLlamcd]|\[-?[0-9]+(?:,-?[0-9]+)?\])+\)(?=[\s;&|)<>]|$)")
 
 SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -337,6 +342,7 @@ class Lexer(object):
         self.depth = 0         # $( … ) nesting, for `EOF)` heredoc ends
         self.env = env or {}   # variables expanded statically (static_env)
         self.no_brace = False  # lexing one result of a brace expansion: it expands no further
+        self.groups = [0]      # the last subshell id given (shared with nothing: one text)
 
     def peek(self, k=0):
         j = self.i + k
@@ -349,6 +355,9 @@ class Lexer(object):
     def _push(self, segs, seg, sep):
         seg.sep = sep
         seg.end = self.i
+        if not (seg.words or seg.redirs) and sep is not None and segs and segs[-1].sep is None:
+            # `( … ) | cmd`, `( … ) && cmd`: the operator after a subshell joins its last command
+            segs[-1].sep = sep
         if seg.words or seg.redirs:
             segs.append(seg)
             self.budget[1] += 1
@@ -494,6 +503,9 @@ class Lexer(object):
                             continue
                         self.i -= 1
                     inner = self.parse_list(")", True)
+                    self.groups[0] += 1
+                    for s_in in inner:
+                        s_in.group = (self.groups[0],) + s_in.group
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
                     continue
@@ -525,6 +537,14 @@ class Lexer(object):
                 self._redir(seg, w.raw)
                 continue
             for w in (w.alts if w.alts is not None else (w,)):
+                if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
+                        and not seg.funcdef and not seg.in_test
+                        and seg.words[0].value not in ("function", "coproc")):
+                    # zsh's short forms `while cond { … }`, `if cond { … }`: a `{` behind a
+                    # command opens a body. (bash hands it to the command as a word: read as a
+                    # body all the same, what it holds is judged.)
+                    self._push(segs, seg, ";")
+                    seg = Seg(self.s, self.i - 1, subshell)
                 self._add(seg, w)
                 nhead = len(seg.words) - seg.nres
                 if cases and not cases[-1] and nhead == 1 and not w.quoted and w.value == "esac":
@@ -739,6 +759,8 @@ class Lexer(object):
                 if self.i == at:
                     raise ParseError("unexpected `%s` in an array" % c)
             w.substs.extend(el.substs)
+            if w.elems is not None:
+                w.elems.extend(el.alts if el.alts is not None else (el,))
 
     def _scan_brace(self, w, in_dq):
         """self.i is on the `$` of `${…}`: read up to the closing `}` and return the text
@@ -808,6 +830,7 @@ class Lexer(object):
                         self.depth -= 1
                         buf[-1] = ""
                     else:
+                        w.elems = []
                         self._scan_array(w)     # `name=( … )`: its words are read, not skipped
                     buf.append(DYN)
                     w.dynamic = True
@@ -817,6 +840,13 @@ class Lexer(object):
                     self._ext_glob(w, buf)      # `!(*.md)`, `@(a|b)`, zsh `*(.)`
                     plain_end = -1
                     continue
+                if c == "(" and plain_end == self.i and w.glob:
+                    # zsh: a glob qualifier that only filters or sorts (`*.sql(N)`, `*.log(.om[1])`)
+                    m = GLOB_QUAL_RE.match(s, self.i)
+                    if m:
+                        self.i = m.end()
+                        plain_end = -1
+                        continue
                 break
             if c == "\\":
                 nx = self.peek(1)
@@ -949,13 +979,15 @@ class Lexer(object):
             w.split = w.split or not in_dq
             return
         if nx == "{":
-            known = self._static_brace(self._scan_brace(w, in_dq))
+            body = self._scan_brace(w, in_dq)
+            known = self._static_brace(body)
             if known or (known is not None and in_dq):
                 buf.append(known)
                 return
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            # (`"${a[@]}"`, `"${@}"`, `"${@:2}"` are several words even inside quotes)
+            w.split = w.split or not in_dq or bool(re.match(r"^!?(@|[A-Za-z_][A-Za-z0-9_]*\[@\])", body))
             return
         if nx == "'" and not in_dq:
             j = self.i + 2
@@ -996,7 +1028,7 @@ class Lexer(object):
             self.i += 2
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
         buf.append("$")
         self.i += 1
@@ -1073,7 +1105,8 @@ ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")   # `a=`
 RESERVED_SKIP = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
 RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "}"}
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh",
+          "rbash", "rzsh", "rksh", "csh", "tcsh"}
 INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
 # Interpreters that run a TypeScript/JavaScript file given as their first argument.
 SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}

@@ -10,26 +10,46 @@ import os
 import re
 
 from .shell import (
-    cmd_name, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS, static_basename, static_word,
-    wildcard_word,
+    cmd_name, command_prefix, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS,
+    static_basename, static_word, wildcard_word,
 )
 from .findings import short
 
+# (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                               r"cohorte-gate\.py|\.claude/profile\.json")
+                               r"cohorte-gate\.py|\.claude/profile\.json", re.I)
+# Code that removes, moves or rewrites what it names
+CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove|\brmdir|\brename|\breplace\b|\btruncate|"
+                        r"\bdelete|write|\bmove\b|\bcp\b|\bcopy|Remove-Item|\brm\b|\bmv\b|open\s*\([^)]*['\"][wa+]")
 # Code that starts a process, per language: a call shape, not a bare word (`/v(\d+)/.exec(s)`,
 # `print "exec time"` and `/system error/` start nothing).
 SPAWN_RE = {
     "py": re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)|subprocess|\bpty\.spawn|"
-                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\(|\bsystem\s*\(|\bpopen\s*\(|"
+                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\(|(?<![.\w])system\s*\(|(?<![.\w])popen\s*\(|"
                      r"\bposix_spawnp?\s*\(|\b(exec|spawn)[lv]p?e?\s*\("),
     "js": re.compile(r"child_process|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|(?<![.\w$])execFile\(|"
-                     r"(?<![.\w$])exec\(|(?<![.\w$])spawn\(|Bun\.spawn|Deno\.(Command|run)|\bexeca\b|"
+                     r"(?<![.\w$])exec\(|(?<![.\w$])spawn\(|Bun\.spawn|Deno\.(Command|run)|(?<![.\w$])execa\b|"
                      r"(?:\bawait|[=(;,]|^)\s*\$`|['\"]zx['\"/]"),
     "pl": re.compile(r"\b(system|exec|spawn)\s*(\(|[\"'`$@\[%])|`|\bqx\b|IO\.popen|Open3|%x[\[({<!/|]|"
                      r"\bpopen\b|\bshell_exec\b|\bpassthru\b|\bproc_open\b|"
                      r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
 }
+# What `xargs` may hand names to that writes, moves or deletes them (protect.py reads these)
+XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
+tee sed gsed perl chmod chown chgrp dd git gzip bzip2 xz sh bash zsh""".split())
+PROTECTED_FEED_RE = re.compile(r"(^|[\s/'\"=])\.claude(/|[\s'\"]|$)|gate-config\.json|preflight\.ok|ship\.ok|"
+                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|profile\.json", re.I)
+# Modules that start no process and load no code
+SAFE_MODULES = set("""json sys re math datetime pathlib collections itertools functools csv hashlib base64
+time random string textwrap sqlite3 yaml tomllib statistics decimal fractions typing dataclasses enum
+glob fnmatch difflib html xml urllib zlib gzip io fs path url util crypto assert events stream buffer
+querystring readline http https argparse pprint operator copy uuid secrets struct unicodedata zipfile
+tarfile shutil tempfile locale calendar bisect heapq array abc contextlib warnings traceback logging
+strict vars POSIX""".split())
+CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:]+(?:\s*,\s*[\w.]+)*)|"
+                            r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
+CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|compile|Function|binding|"
+                             r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 # A string that is the first argument of a function that prints: text, not a command
 PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
@@ -253,12 +273,21 @@ class Indirection(object):
     def indirection(self, inv, seg, prev, prev_inv, state, depth):
         name, args = inv.name, inv.args
         if name in SHELLS:
-            code, script, sargs = self.shell_args(args)
-            if code is not None:
-                if code.dynamic:
-                    self.opaque("`%s -c` runs a command string built at run time" % name, code.raw)
+            more = []
+            code, script, sargs = self.shell_args(args, name, more)
+            for c in more + ([code] if code is not None else []):
+                if c.dynamic:
+                    self.opaque("`%s -c` runs a command string built at run time" % name, c.raw)
                 else:
-                    self.analyze_text(code.value, state.copy(), depth + 1)
+                    inner = state.copy()
+                    if c is code:
+                        # `sh -c 'rm "$0"' a b`: the words after the code are `$0`, `$1`, …
+                        inner.positionals(sargs[1:])
+                        inner.vars["0"] = None if (not sargs or sargs[0].dynamic) else \
+                            {(sargs[0].value, bool(sargs[0].glob))}
+                    self.analyze_text(c.value, inner, depth + 1)
+            if code is not None:
+                pass
             elif script is not None and script.value not in STDIN_FILES:
                 self.run_script(name, script, sargs, state, depth)
             else:
@@ -300,6 +329,7 @@ class Indirection(object):
                 k += 2 if args[k].value in with_arg else 1
             rest = args[k:] or [static_word("echo")]
             self.synthetic(rest + [wildcard_word()], seg, state, depth)
+            self.xargs_names(args[:k], rest, seg, state, depth)
             return
         if name == "find":
             k = 0
@@ -348,13 +378,18 @@ class Indirection(object):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
         if name == "alias":
+            if any(not a.dynamic and re.match(r"^-[a-zA-Z]*[gs]", a.value) for a in args):
+                # zsh: a global or suffix alias rewrites any later word, not only a command name
+                self.unsure("`alias -g` / `alias -s` rewrites the words of the commands after it, "
+                            "which the gate reads as written — write the commands out; confirm")
             for a in args:
                 if "=" in a.value:
-                    val = a.value.split("=", 1)[1]
+                    aname, val = a.value.split("=", 1)
                     if a.dynamic:
                         self.opaque("an alias is defined from a run-time value", a.raw)
                     elif val:
                         self.analyze_text(val, state.copy(), depth + 1)
+                        state.aliases[aname] = val      # …and it rewrites the commands after it
             return
         if name in ("ssh", "mosh"):
             # ssh [options] host [options] [--] [command…]: ssh reads its options on either
@@ -416,17 +451,70 @@ class Indirection(object):
         s.words = list(words)
         s.sep = seg.sep
         s.noscan = noscan
+        s.group = seg.group
+        if seg.fed is not None:
+            s.fed = (seg.fed[0], seg.fed[1], False)     # (its input, through another program)
         st = state.copy()
         st.scan = st.scan or noscan
         self.eval_segment(s, None, None, st, depth + 1)
 
-    def shell_args(self, args):
+    def xargs_names(self, opts, rest, seg, state, depth):
+        """The names `xargs` reads are arguments of the command it runs. When they are there to
+        read (`echo .claude/settings.json | xargs rm`, a here-string), that command is judged
+        with them; when they are not and the command writes, what feeds xargs is looked at: a
+        file the gate depends on named there may be one of them."""
+        text = None
+        for h in seg.heredocs:
+            text = h.body
+        for r in seg.redirs:
+            if r.op == "<<<" and not r.target.dynamic:
+                text = r.target.value
+        fed = seg.fed
+        if text is None and fed is not None and fed[2]:
+            text = static_output(fed[0], fed[1])
+        run = command_prefix(list(rest)).argv
+        cmd = cmd_name(run[0].value) if run and not run[0].dynamic else ""
+        if text is not None:
+            names = [static_word(t) for t in text.split()][:200]
+            repl = None
+            for k, w in enumerate(opts):
+                v = w.value
+                if w.dynamic:
+                    continue
+                if v in ("-I", "--replace", "-J") and k + 1 < len(opts):
+                    repl = opts[k + 1].value
+                elif v.startswith("-I") and len(v) > 2:
+                    repl = v[2:]
+                elif v.startswith("--replace="):
+                    repl = v.split("=", 1)[1]
+                elif v in ("-i", "--replace"):
+                    repl = "{}"
+            if repl:
+                for nm in names:
+                    self.synthetic([static_word(w.value.replace(repl, nm.value)) if not w.dynamic else w
+                                    for w in rest], seg, state, depth)
+            elif names:
+                self.synthetic(list(rest) + names, seg, state, depth)
+            return
+        if cmd in XARGS_WRITERS:
+            feeder = (fed[0].text if fed is not None else "") + " " + \
+                " ".join(r.target.raw for r in seg.redirs if r.op in ("<", "<<<"))
+            here = state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
+                                           for p in self.ctx.delete_protected)
+            if PROTECTED_FEED_RE.search(feeder) or here:
+                self.ask("`xargs %s` is handed names the gate can't read, and what feeds it names "
+                         "a file or folder the Cohorte gate depends on — confirm" % cmd)
+
+    def shell_args(self, args, name="", more=None):
         """(the code of `-c`, the script file, the words after it) for a shell's arguments —
         (None, None, …) when it reads its commands from its input. Read the way the shell
         does: after `-c` the other options and one `--` still come before the code
         (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`), and with `-s` every
-        operand is a positional parameter, not a script (`sh -s -- -y`)."""
+        operand is a positional parameter, not a script (`sh -s -- -y`). `more` receives the
+        code of the other options that take some (`fish -C '…'`, `--init-command=…`)."""
         code_next = stdin = False
+        code = None
+        more = [] if more is None else more
         k = 0
         while k < len(args):
             a = args[k]
@@ -440,7 +528,21 @@ class Indirection(object):
                 k += 2
                 continue
             if v.startswith("--"):
+                opt, eq, val = v.partition("=")
+                if opt in ("--command", "--init-command"):
+                    # (fish: `--command=…`; zsh and bash take no such option and run nothing)
+                    c = static_word(val) if eq else (args[k + 1] if k + 1 < len(args) else static_word(""))
+                    if opt == "--command" and code is None:
+                        code = c
+                    else:
+                        more.append(c)
+                    k += 1 if eq else 2
+                    continue
                 k += 1
+                continue
+            if name == "fish" and len(v) > 1 and v[0] == "-" and "C" in v[1:] and k + 1 < len(args):
+                more.append(args[k + 1])        # `fish -C 'init command'`
+                k += 2
                 continue
             if len(v) > 1 and v[0] in "-+":
                 if v[0] == "-" and "c" in v[1:]:
@@ -450,6 +552,8 @@ class Indirection(object):
                 k += 2 if ("o" in v[1:] or "O" in v[1:]) else 1     # `-o pipefail`, `-O extglob`
                 continue
             break
+        if code is not None:
+            return code, None, args[k:]
         if code_next:
             return (args[k] if k < len(args) else static_word("")), None, args[k + 1:]
         if stdin or k >= len(args):
@@ -622,11 +726,14 @@ class Indirection(object):
         """Does a piece of code name a file the gate depends on — in one piece, in pieces
         (`Path('.claude') / 'settings.json'`, `path.join('.claude', 'settings.json')`), or by
         its bare name from inside its folder (`cd .claude && … open('settings.json', 'w')`)?"""
+        code = re.sub(r"(['\"])\s*\+\s*\1", "", code)       # (`'settings' + '.json'`)
         if PROTECTED_NAME_RE.search(code):
             return True
-        if not PROTECTED_BASE_RE.search(code):
+        if DOT_CLAUDE_RE.search(code) and CHANGES_RE.search(code):
+            return True                 # (`shutil.rmtree('.claude')`, `unlink glob ".claude/*.json"`)
+        if not re.search(PROTECTED_BASE_RE.pattern, code, re.I):
             return False
-        if DOT_CLAUDE_RE.search(code):
+        if re.search(DOT_CLAUDE_RE.pattern, code, re.I):
             return True
         return bool(state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
                                             for p in self.ctx.delete_protected))
@@ -638,26 +745,42 @@ class Indirection(object):
         forbidden command in a literal is a deny, a question about one is not asked."""
         joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
         lits = []
+        handed = set()
         for m in STRING_LIT_RE.finditer(joined):
             lit = m.group(1) if m.group(1) is not None else m.group(2)
             if lit and " " in lit and "\n" not in lit:
                 if not spawns and PRINTED_RE.search(joined[max(0, m.start() - 200):m.start()]):
                     continue                # (`print('never run rm -rf build')`: a message)
                 lits.append(lit)
+                if re.search(r"[\w.\])]\s*\(\s*\[?\s*$", joined[max(0, m.start() - 40):m.start()]):
+                    handed.add(lit)         # (`run('…')`: given to something that may run it)
         for m in ARGV_LIT_RE.finditer(joined):
             words = [x.group(1) if x.group(1) is not None else x.group(2)
                      for x in STRING_LIT_RE.finditer(m.group(0))]
             if all(w and not re.search(r"\s", w) for w in words):
                 lits.append(" ".join(words))
-        n = len(self.findings)
+                handed.add(" ".join(words))
+        capable = spawns
+        if not spawns:
+            # no sign of a process started: a forbidden command in a literal is refused all the
+            # same when the code could start one by a way the gate does not read (a module it
+            # does not know, `eval`, `getattr`) or hands the literal to a function — otherwise
+            # the literal is data (`x = 'rm -rf build'; print(len(x))`)
+            mods = set()
+            for m in CODE_IMPORT_RE.finditer(code):
+                for name in re.split(r"\s*,\s*", m.group(1) or m.group(2) or m.group(3) or ""):
+                    mods.add(name.strip().split(" ")[0].split(".")[0].replace("node:", "").split("/")[0])
+            capable = bool(mods - SAFE_MODULES - {""}) or bool(CODE_DYNAMIC_RE.search(code))
         for lit in lits[:200]:
             try:
                 parse_command(lit)
             except ParseError:
                 continue                    # prose (`can't …`), not a command
+            n = len(self.findings)
             self.analyze_text(lit, state.copy(), depth + 1)
-        if not spawns:
-            self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
+            if not spawns:
+                keep = capable or lit in handed
+                self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny" and keep]
         return joined
 
     def code_check(self, lang, code, state, depth):
@@ -689,7 +812,8 @@ class Indirection(object):
                 self.code_check(lang, text, state, depth)
 
         for h in seg.heredocs:
-            feed(h.body, True)
+            feed(h.body, True)          # (`sh <<A <<B`: bash and zsh run both bodies)
+        if seg.heredocs:
             return
         for r in seg.redirs:
             if r.op == "<<<":
@@ -707,8 +831,11 @@ class Indirection(object):
                 elif target.value not in ("/dev/null",):
                     self.judge_script(target, state, depth, lang, "`%s < %s`" % (name, target.value))
                 return
-        if prev is not None and prev.sep in ("|", "|&"):
-            text = static_output(prev, prev_inv)
+        if seg.fed is not None:
+            # (a pipe straight into it — or into the compound command, the subshell or the
+            # program that runs it: then what it reads is not known to the letter)
+            prev, prev_inv, exact = seg.fed
+            text = static_output(prev, prev_inv) if exact else None
             if text is not None:
                 feed(text, True)
             else:

@@ -307,7 +307,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -318,6 +318,7 @@ class Word(object):
         self.substs = []      # inner command lists ($(…), `…`, <(…))
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
         self.alts = None      # the words an unquoted brace expansion makes of this one
+        self.elems = None     # the element words of `name=( … )`
 
     @property
     def head(self):
@@ -426,7 +427,7 @@ BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 # words the result is one run-time word that may be any words.
 B_OPEN, B_CLOSE, B_COMMA = 0, 1, 2      # an unquoted `{`, `}`, `,` in a word's characters
 BRACE_CHARS = "{},"
-BRACE_MAX = 64
+BRACE_MAX = 1024
 SEQ_RE = re.compile(r"^(?:(-?[0-9]{1,15})\.\.(-?[0-9]{1,15})|([A-Za-z])\.\.([A-Za-z]))"
                     r"(?:\.\.(-?[0-9]{1,15}))?$")
 
@@ -529,7 +530,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test")
+                 "src", "noscan", "nres", "in_test", "group", "fed")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -544,6 +545,8 @@ class Seg(object):
         self.noscan = False     # built from the later words of a command (analyze.py follow_words)
         self.nres = 0           # lexer: how many reserved words (`if`, `!`, `{`, …) lead the words
         self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
+        self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
+        self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
 
     @property
     def text(self):
@@ -557,6 +560,8 @@ REDIR_SAME = {"&>>|": "&>>", "&>>!": "&>>", "&>|": "&>", "&>!": "&>", ">>&|": "&
               ">>&!": "&>>", ">>&": "&>>", ">>|": ">>", ">>!": ">>", ">&|": ">&", ">&!": ">&",
               ">!": ">|"}
 EXT_GLOB_RE = re.compile(r"^[A-Za-z0-9_.*?|\[\]!^,@+~/()-]*$")
+# zsh glob qualifiers that run nothing: file types, nullglob, dot files, an order, a subscript
+GLOB_QUAL_RE = re.compile(r"\((?:[NDn.@/*^-]|[oO][nLlamcd]|\[-?[0-9]+(?:,-?[0-9]+)?\])+\)(?=[\s;&|)<>]|$)")
 
 SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -619,6 +624,7 @@ class Lexer(object):
         self.depth = 0         # $( … ) nesting, for `EOF)` heredoc ends
         self.env = env or {}   # variables expanded statically (static_env)
         self.no_brace = False  # lexing one result of a brace expansion: it expands no further
+        self.groups = [0]      # the last subshell id given (shared with nothing: one text)
 
     def peek(self, k=0):
         j = self.i + k
@@ -631,6 +637,9 @@ class Lexer(object):
     def _push(self, segs, seg, sep):
         seg.sep = sep
         seg.end = self.i
+        if not (seg.words or seg.redirs) and sep is not None and segs and segs[-1].sep is None:
+            # `( … ) | cmd`, `( … ) && cmd`: the operator after a subshell joins its last command
+            segs[-1].sep = sep
         if seg.words or seg.redirs:
             segs.append(seg)
             self.budget[1] += 1
@@ -776,6 +785,9 @@ class Lexer(object):
                             continue
                         self.i -= 1
                     inner = self.parse_list(")", True)
+                    self.groups[0] += 1
+                    for s_in in inner:
+                        s_in.group = (self.groups[0],) + s_in.group
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
                     continue
@@ -807,6 +819,14 @@ class Lexer(object):
                 self._redir(seg, w.raw)
                 continue
             for w in (w.alts if w.alts is not None else (w,)):
+                if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
+                        and not seg.funcdef and not seg.in_test
+                        and seg.words[0].value not in ("function", "coproc")):
+                    # zsh's short forms `while cond { … }`, `if cond { … }`: a `{` behind a
+                    # command opens a body. (bash hands it to the command as a word: read as a
+                    # body all the same, what it holds is judged.)
+                    self._push(segs, seg, ";")
+                    seg = Seg(self.s, self.i - 1, subshell)
                 self._add(seg, w)
                 nhead = len(seg.words) - seg.nres
                 if cases and not cases[-1] and nhead == 1 and not w.quoted and w.value == "esac":
@@ -1021,6 +1041,8 @@ class Lexer(object):
                 if self.i == at:
                     raise ParseError("unexpected `%s` in an array" % c)
             w.substs.extend(el.substs)
+            if w.elems is not None:
+                w.elems.extend(el.alts if el.alts is not None else (el,))
 
     def _scan_brace(self, w, in_dq):
         """self.i is on the `$` of `${…}`: read up to the closing `}` and return the text
@@ -1090,6 +1112,7 @@ class Lexer(object):
                         self.depth -= 1
                         buf[-1] = ""
                     else:
+                        w.elems = []
                         self._scan_array(w)     # `name=( … )`: its words are read, not skipped
                     buf.append(DYN)
                     w.dynamic = True
@@ -1099,6 +1122,13 @@ class Lexer(object):
                     self._ext_glob(w, buf)      # `!(*.md)`, `@(a|b)`, zsh `*(.)`
                     plain_end = -1
                     continue
+                if c == "(" and plain_end == self.i and w.glob:
+                    # zsh: a glob qualifier that only filters or sorts (`*.sql(N)`, `*.log(.om[1])`)
+                    m = GLOB_QUAL_RE.match(s, self.i)
+                    if m:
+                        self.i = m.end()
+                        plain_end = -1
+                        continue
                 break
             if c == "\\":
                 nx = self.peek(1)
@@ -1231,13 +1261,15 @@ class Lexer(object):
             w.split = w.split or not in_dq
             return
         if nx == "{":
-            known = self._static_brace(self._scan_brace(w, in_dq))
+            body = self._scan_brace(w, in_dq)
+            known = self._static_brace(body)
             if known or (known is not None and in_dq):
                 buf.append(known)
                 return
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            # (`"${a[@]}"`, `"${@}"`, `"${@:2}"` are several words even inside quotes)
+            w.split = w.split or not in_dq or bool(re.match(r"^!?(@|[A-Za-z_][A-Za-z0-9_]*\[@\])", body))
             return
         if nx == "'" and not in_dq:
             j = self.i + 2
@@ -1278,7 +1310,7 @@ class Lexer(object):
             self.i += 2
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
         buf.append("$")
         self.i += 1
@@ -1355,7 +1387,8 @@ ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")   # `a=`
 RESERVED_SKIP = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
 RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "}"}
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh",
+          "rbash", "rzsh", "rksh", "csh", "tcsh"}
 INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
 # Interpreters that run a TypeScript/JavaScript file given as their first argument.
 SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
@@ -1690,9 +1723,10 @@ class Options(object):
         return self.positionals[:len(self.positionals) - len(self.after)]
 
 
-def _tail_word(w, at):
-    """The part of the word `w` from character `at` of its value, as a word."""
-    t = Word(w.value[at:], w.raw)
+def tail_word(w, at):
+    """The part of the word `w` from character `at` of its value, as a word (its raw text
+    too, when what stands in front is written as it reads: `-o$PWD/x` gives `$PWD/x`)."""
+    t = Word(w.value[at:], w.raw[at:] if w.raw[:at] == w.value[:at] else w.raw)
     t.dynamic = w.dynamic
     t.quoted = w.quoted
     t.split = w.split
@@ -1741,7 +1775,7 @@ def read_options(args, spec):
                 continue
             for canon, _kind in cands:
                 o.flags.add(canon)
-            val = _tail_word(w, len(name) + 3) if eq else None
+            val = tail_word(w, len(name) + 3) if eq else None
             if len(cands) > 1:
                 o.unknown.append(v)     # ambiguous: the program refuses it
             elif val is None and cands[0][1] == "=" and i < n:
@@ -1774,11 +1808,11 @@ def read_options(args, spec):
             rest = j < len(v)
             if kind == "?":
                 if rest:
-                    o.values.setdefault(canon, []).append(_tail_word(w, j))
+                    o.values.setdefault(canon, []).append(tail_word(w, j))
                 break
             if rest:
                 at = j + 1 if spec.short_eq and v[j] == "=" else j
-                o.values.setdefault(canon, []).append(_tail_word(w, at))
+                o.values.setdefault(canon, []).append(tail_word(w, at))
             elif i < n:
                 o.values.setdefault(canon, []).append(args[i])
                 i += 1
@@ -1824,7 +1858,7 @@ PUSH_LONG = ["all", "branches", "mirror", "delete", "tags", "dry-run", "porcelai
              "verify", "no-verify", "follow-tags", "no-follow-tags", "signed", "no-signed",
              "atomic", "no-atomic", "push-option", "repo", "set-upstream", "receive-pack",
              "exec", "ipv4", "ipv6"]
-PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec"}
+PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec", "recurse-submodules"}
 FORCE_LONG = {"force", "force-with-lease", "force-if-includes"}
 # The options of the subcommands whose arguments the default-branch floor reads, as `git <sub>
 # -h` lists them (git 2.54): which take a value decides which word is the revision or branch.
@@ -1876,7 +1910,13 @@ GIT_SPECS = {sub: OptSpec(text) for sub, text in {
                     "q|quiet relative-paths",
 }.items()}
 # `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
-PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)
+# (the keys that do — `branch.autosetuprebase`, `push.autoSetupRemote`, `remote.origin.fetch`
+# do not; `push.default` is read for what it says, see eval_push)
+PUSH_CONFIG_RE = re.compile(r"^(push\.default$|remote\.pushdefault$|remote\..*\.(push|url|pushurl|mirror)$|"
+                            r"branch\..*\.(merge|remote|pushremote)$|url\.|include(if)?\.)", re.I)
+# a config the gate cannot read decides what an unknown `git <word>` is (an alias)
+HIDDEN_CONFIG_RE = re.compile(r"^include(if)?\.", re.I)
+PUSH_DEFAULT_PLAIN = ("current", "simple", "nothing")
 # the environment's way to give git a config (not GIT_CONFIG_NOSYSTEM, which gives none)
 GIT_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG(_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM))?$")
 # `git config` forms that only read
@@ -1898,6 +1938,7 @@ class GitInv(object):
         self.c_aliases = {}        # `-c alias.<name>=…`, by lower-case name
         self.config = {}           # every `-c <key>=<value>`, by lower-case key
         self.push_config = False   # `-c`/`--config-env` on push.*, remote.*, branch.*, url.*
+        self.hidden_config = False  # a config from a file or a variable the gate does not read
 
 
 def parse_git(args):
@@ -1923,18 +1964,24 @@ def parse_git(args):
                 if k.startswith("alias."):
                     g.c_aliases[k[6:]] = val
                 g.config[k] = val
-                if PUSH_CONFIG_RE.match(k):
+                if PUSH_CONFIG_RE.match(k) and not (k == "push.default"
+                                                    and val.strip().lower() in PUSH_DEFAULT_PLAIN):
                     g.push_config = True
+                if HIDDEN_CONFIG_RE.match(k):
+                    g.hidden_config = True
             elif i + 1 < len(args) and PUSH_CONFIG_RE.match(args[i + 1].head):
                 g.push_config = True
             elif i + 1 < len(args) and not args[i + 1].head:
                 g.push_config = True        # `-c "$X"`: any key
+                g.hidden_config = True
             i += 2
             continue
         if v == "--config-env" or v.startswith("--config-env="):
             kv = v.split("=", 1)[1] if "=" in v else (args[i + 1].head if i + 1 < len(args) else "")
             if PUSH_CONFIG_RE.match(kv) or not kv:
                 g.push_config = True
+            if kv.lower().startswith("alias.") or HIDDEN_CONFIG_RE.match(kv) or not kv:
+                g.hidden_config = True
             i += 1 if "=" in v else 2
             continue
         if v in ("--git-dir", "--work-tree"):
@@ -2007,7 +2054,7 @@ def analyze_push_args(args):
                 if FORCE_LONG.intersection(c):
                     pi.force = True
             elif BRANCH_SUBST_RE.match(w.raw) or (w.raw.startswith('"') and not h.startswith("-")
-                                                   and not h.startswith("+")):
+                                                   and not h.startswith("+") and not w.split):
                 # "$(git branch --show-current)" (resolved later) or a quoted "$BRANCH": one
                 # word, so not a flag — but its destination is unknown.
                 pi.positionals.append(w)
@@ -2085,16 +2132,40 @@ def normalize_ref(name, dwim=False):
     `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
     `dwim`: where git looks the name up among existing refs (a push destination, a revision),
     `heads/main` is refs/heads/main too."""
-    if name.startswith("refs/heads/"):
+    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    #                                        that ignores case)
+    if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
-    if dwim and name.startswith("heads/"):
+    if dwim and low.startswith("heads/"):
         return name[len("heads/"):]
-    if name.startswith("refs/"):
-        m = re.match(r"^refs/(\*)(/.*)?$", name)
-        if m:
-            return "*"                     # `refs/*`: branches included
-        return None
+    if low.startswith("ref"):
+        head = low.split("*", 1)[0]
+        if "*" in low and "refs/heads/".startswith(head):
+            return "*"                     # `refs/*`, `refs/h*`, `ref*`: branches included
+        if low.startswith("refs/"):
+            return None
     return name
+
+
+def tracking_ref(name):
+    """The branch name of a remote-tracking ref (`refs/remotes/origin/main` gives `main`,
+    `refs/remotes/origin/HEAD` gives `HEAD`), None for another ref."""
+    m = re.match(r"^refs/remotes/[^/]+/(.+)$", name, re.I)
+    return m.group(1) if m else None
+
+
+def config_write(g):
+    """(key, value word or None) when a `git config …` writes a key, else None."""
+    pos = [w for w in g.args if not w.head.startswith("-")]
+    if pos and not pos[0].dynamic and pos[0].value in ("get", "list", "edit"):
+        return None
+    if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section", "remove-section"):
+        pos = pos[1:]
+    elif len(pos) < 2 and not any(w.head.startswith("--") for w in g.args):
+        return None
+    if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or not pos:
+        return None
+    return pos[0], (pos[1] if len(pos) > 1 else None)
 
 
 # ══ core/hooks/gate/config.py ════════════════════════════════════════════════
@@ -3086,12 +3157,52 @@ def fold(name):
     return unicodedata.normalize("NFC", name).casefold()
 
 
+def glob_norm(pat):
+    """A pattern of a shell, of find or of git, as fnmatch reads it: `[^a]` is `[!a]`, a
+    bracket that holds a class (`[[:alpha:]]`, `[[=s=]]`) is `?` (every character it may match,
+    and more), a backslash makes the character after it an ordinary one."""
+    if "\\" not in pat and "[" not in pat:
+        return pat
+    out = []
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "\\" and i + 1 < n:
+            out.append("[%s]" % pat[i + 1] if pat[i + 1] in "*?[" else pat[i + 1])
+            i += 2
+            continue
+        if c == "[":
+            j = i + 1
+            if j < n and pat[j] in "!^":
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            classy = False
+            while j < n and pat[j] != "]":
+                if pat[j] == "[" and j + 1 < n and pat[j + 1] in ":=.":
+                    k = pat.find(pat[j + 1] + "]", j + 2)
+                    if k < 0:
+                        break
+                    classy = True
+                    j = k + 2
+                    continue
+                j += 1
+            if j < n:
+                body = pat[i + 1:j]
+                out.append("?" if classy else "[%s]" % ("!" + body[1:] if body.startswith("^") else body))
+                i = j + 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def name_match(name, pat):
     """Does the file name `name` match one component of a shell pattern? Case is ignored, and a
     wildcard never matches a leading dot (`*.json` is not `.claude`)."""
     if name.startswith(".") and not pat.startswith("."):
         return False
-    return fnmatch.fnmatchcase(fold(name), fold(pat))
+    return fnmatch.fnmatchcase(fold(name), fold(glob_norm(pat)))
 
 
 def names_match(names, pats, above=False, used=False):
@@ -3380,7 +3491,7 @@ class Ctx(object):
                 if self.ident(cur) != fid:
                     continue
                 if cross:
-                    if fnmatch.fnmatchcase(fold("/".join(names)), fold("/".join(pats))):
+                    if fnmatch.fnmatchcase(fold("/".join(names)), fold(glob_norm("/".join(pats)))):
                         return True
                 elif names_match(names, pats, above):
                     return True
@@ -3540,39 +3651,63 @@ class RuleChecks(object):
         return b is None or self.ctx.is_default(b)
 
     # -- git push --------------------------------------------------------------
-    def push_targets(self, state, here_unknown):
+    def push_targets(self, state, here_unknown, inv=None, pi=None):
         """Branch names a bare `git push` may update, and whether that is unknown."""
-        if here_unknown:
-            # after `git checkout <b> && …` the branch is not the one on disk: the ones the
-            # chain may be on are known all the same
-            on = self.default_floor_branches(None, state, (state.cwd, None)) \
-                if state.cwd_known and state.chain.switched else None
-            return set(b for b in on or () if b), True
         cwd = state.cwd
         names = set()
-        cur = self.branch_at(state)
-        if cur is None:
-            return set(), True
-        names.add(cur)
-        if self.made_here(state) is not None:
-            # created earlier in this chain: git keeps any branch.<name>.merge already in the
-            # config, and a start point / --track may set one — where a bare push lands is not
-            # known until it exists
-            return names, True
-        for spec in ("@{push}", "@{upstream}"):
+        if here_unknown:
+            # the branch is not the one on disk at the call's directory: the checkout git
+            # works in is resolved all the same (`git -C dir`, after `cd dir`) and so are the
+            # branches the call may have put it on (`git checkout <b> && …`)
+            place = self.git_place(inv, state) if inv is not None else (
+                (state.cwd, None) if state.cwd_known else None)
+            on = self.default_floor_branches(inv, state, place) if place is not None else None
+            if on is None or place[1] is not None:
+                return set(b for b in on or () if b), True
+            key = self.ctx.checkout_key(place)
+            guess = state.chain.guess.get(key, ())
+            names = set(b for b in on if b and b not in guess)
+            if not on or guess or key in state.chain.made or any(not b for b in on):
+                return names, True
+            cwd = place[0]
+            specs = [b + s for b in names for s in ("@{push}", "@{upstream}")]
+        else:
+            cur = self.branch_at(state)
+            if cur is None:
+                return set(), True
+            names.add(cur)
+            if self.made_here(state) is not None:
+                # created earlier in this chain: git keeps any branch.<name>.merge already in the
+                # config, and a start point / --track may set one — where a bare push lands is not
+                # known until it exists
+                return names, True
+            specs = ["@{push}", "@{upstream}"]
+        for spec in specs:
             r = run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", spec], cwd)
             if r and r[0] == 0 and "/" in r[1].strip():
                 names.add(r[1].strip().split("/", 1)[1])
         all_ = False
-        r = run_git(["config", "--get-regexp", r"^(push\.default|remote\..*\.push)$"], cwd)
+        unknown = False
+        r = run_git(["config", "--get-regexp", r"^(push\.default|remote\..*\.(push|mirror))$"], cwd)
         if r and r[0] == 0:
             for line in r[1].splitlines():
                 key, _, val = line.partition(" ")
-                if key == "push.default" and val.strip() == "matching":
+                val = val.strip()
+                if key == "push.default" and val == "matching":
                     all_ = True
+                elif key.endswith(".mirror") and val.lower() in ("true", "yes", "on", "1"):
+                    all_ = True
+                    if pi is not None:
+                        pi.mirror = True
                 elif key.endswith(".push"):
-                    return names, True
-        return names, all_ and "ALL"
+                    # a push refspec of the configuration: where it lands, and whether it forces
+                    unknown = True
+                    n = normalize_ref(val.lstrip("+").rpartition(":")[2], dwim=True)
+                    if n:
+                        names.add(n)
+                    if pi is not None and (val.startswith("+") or val.startswith(":")):
+                        pi.plus_ref = True
+        return names, True if unknown else (all_ and "ALL")
 
     def fresh_upstream(self, name, state):
         """Whether the config already holds an upstream for a branch this chain creates."""
@@ -3587,8 +3722,19 @@ class RuleChecks(object):
         # where a push without an explicit destination lands is read from the config: one set
         # on this command line (`-c push.default=…`, GIT_CONFIG_*) or earlier in the call
         # (`git config push.default …`) is not the one on disk
-        config = (inv.git.push_config or state.chain.push_config
-                  or any(GIT_CONFIG_ENV_RE.match(a) for a in (inv.pre.assigns if inv.pre else ())))
+        pre = inv.pre
+        config = (inv.git.push_config or state.chain.push_config or any(
+            a in ("HOME", "XDG_CONFIG_HOME") or (GIT_CONFIG_ENV_RE.match(a) and not (
+                a == "GIT_CONFIG_COUNT" and pre.values.get(a) is not None
+                and not pre.values[a].dynamic and pre.values[a].value.strip() == "0"))
+            for a in (pre.assigns if pre else ())))
+        # the configuration this command reads beyond the one on disk: `-c`, and what the call
+        # wrote earlier (`git config remote.origin.push …`)
+        cfg = dict(state.chain.config)
+        cfg.update(inv.git.config)
+        if any(k.startswith("remote.") and k.endswith(".mirror") and v.strip().lower() in ("true", "yes", "on", "1")
+               for k, v in cfg.items()):
+            pi.mirror = True
         made = None if here_unknown else self.made_here(state)
         touches = pi.all or pi.mirror
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
@@ -3619,7 +3765,7 @@ class RuleChecks(object):
             else:
                 src = dst = v
             if dst in ("HEAD", "@") or (":" not in v and src in ("HEAD", "@")):
-                names, unk = self.push_targets(state, here_unknown)
+                names, unk = self.push_targets(state, here_unknown, inv)
                 dests |= names
                 unknown = unknown or unk is True or config
                 touches = touches or unk == "ALL"
@@ -3638,14 +3784,15 @@ class RuleChecks(object):
                               src + "@{upstream}"], state.cwd)
                 if rr and rr[0] == 0 and "/" in rr[1].strip():
                     dests.add(rr[1].strip().split("/", 1)[1])
-        if not refs and not pi.all and not pi.mirror:
-            names, unk = self.push_targets(state, here_unknown)
+        # (`git push --tags` with no refspec pushes the tags, and nothing else)
+        if not refs and not pi.all and not pi.mirror and not (pi.tags and not config):
+            names, unk = self.push_targets(state, here_unknown, inv, pi)
             dests |= names
             unknown = unknown or unk is True or config
-            touches = touches or unk == "ALL"
+            touches = touches or unk == "ALL" or pi.mirror
             # what `-c` itself says of a bare push: every matching branch, a push refspec,
             # the upstream it names
-            for key, val in sorted(inv.git.config.items()):
+            for key, val in sorted(cfg.items()):
                 if key == "push.default" and val.strip().lower() == "matching":
                     touches = True
                 elif key.startswith("remote.") and key.endswith(".push") or \
@@ -3782,7 +3929,14 @@ class RuleChecks(object):
 # The commands `protect` reads a write, move, delete or chmod from (keep in step with it).
 WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync scp ditto touch
 mkdir mkfifo mknod tar bsdtar gtar unzip 7z cpio tee truncate sed gsed perl ruby dd curl wget chmod
-chown chgrp chflags chattr setfacl find sort""".split())
+chown chgrp chflags chattr setfacl xattr find sort rimraf del del-cli trash-cli""".split())
+# Programs that read the files they are given (beyond patterns.READ_ONLY), and commands whose
+# words the gate reads in their own way: a protected file among their arguments is no write.
+READERS = READ_ONLY | set("""gh glab cohorte source . xargs eval less more bat file du tree od hexdump
+strings cksum sum readlink open code exec command builtin type hash man help kill export unset
+set alias trap wait sleep exit return shellcheck""".split())
+REMOVERS = ("rm", "unlink", "shred", "rmdir", "srm", "trash", "trash-put", "rimraf", "del", "del-cli",
+            "trash-cli")
 
 # What each of them takes, read by the one option parser (options.py): clusters (`-sSLo f`),
 # attached values (`-of`, `--output=f`) and shortened long options (`--outp f`) are options, not
@@ -3844,16 +3998,25 @@ OUTPUT_OPTS = {"curl": ("--output", "--dump-header", "--cookie-jar", "--trace", 
                         "--warc-file")}
 # A symbolic mode that starts with a dash (`chmod -r f`, `chmod -rwx f`) is the mode, not options.
 DASH_MODE_RE = re.compile(r"^-[rwxXst]+(,[ugoa]*[-+=][rwxXstugo]*)*$")
+# chmod's own options; any other word that starts with a dash is a mode (`-o`, `-x+r`) or an
+# ACL operation (`-E`, `-N`): no mode word comes before the files then
+CHMOD_OPTS_RE = re.compile(r"^-[RfvhHLPc]+$")
+SED_W_RE = re.compile(r"(?:^|[\s;{}/gpIi0-9$])w[ \t]*([^\s;}'\"]+)")
+AWK_OUT_RE = re.compile(r">>?\s*\"([^\"]+)\"")
 # find: the options in front of its start paths, the tests on a name, what ends a plain AND chain.
 FIND_GLOBAL = {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"}
 FIND_NAME_TESTS = {"-name": (False, False), "-iname": (False, True), "-path": (True, False),
                    "-wholename": (True, False), "-ipath": (True, True), "-iwholename": (True, True)}
-FIND_NOT_AND = {"(", ")", "!", "-not", "-o", "-or", ",", "-prune", "-quit"}
 FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
+FIND_WRITES = ("-fprint", "-fprint0", "-fprintf", "-fls")
+# What `find -exec` may run on every file without changing it
+FIND_READS = (READ_ONLY | set("file du od hexdump strings cksum sum readlink".split())) - \
+    {"sed", "sort", "git", "find", "env", "cd"}
 GIT_RM_SPEC = OptSpec("r f|force n|dry-run q|quiet k cached ignore-unmatch sparse v|verbose "
                       "pathspec-from-file= pathspec-file-nul")
 
-VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9])")
+VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
@@ -3880,6 +4043,8 @@ INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][r
                              r"\.(?:unlink|touch|rmdir|write_text|write_bytes|rename|replace)\s*\(|\bos\.truncate\s*\(|"
                              r"\bFileUtils\.\w+|\bfile_put_contents\s*\(|\bfopen\s*\([^)]*,\s*['\"][waxc]|"
                              r"\bopen\s*\(?[^;,]*,\s*['\"]\+?>")
+HANDED_TEXT_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
+                            r"cohorte-gate\.py|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
                       "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
@@ -3935,7 +4100,8 @@ def suspicious(tail, raw):
     base = os.path.basename(tail.rstrip("/")) if tail else ""
     if tail and "/" in tail and base not in PROTECTED_BASENAMES and not tail.endswith("/"):
         return False
-    return bool(PROTECTED_HINT_RE.search(raw))
+    # (the word as the shell reads it: `"$D/.claude"` ends with `.claude`, not with a quote)
+    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")))
 
 
 class SelfProtection(object):
@@ -3960,8 +4126,10 @@ class SelfProtection(object):
                 return
             for k in known:
                 state.written.add(self.written_key(k, state))
+                state.chain.contents.pop(self.written_key(k, state), None)
             return
         state.written.add(self.written_key(w, state))
+        state.chain.contents.pop(self.written_key(w, state), None)
 
     def was_written(self, w, state):
         """Did the call write the file `w` (a static word), or a folder that holds it?"""
@@ -4032,12 +4200,35 @@ class SelfProtection(object):
             words.append(nw)
         return words
 
+    def tracked_hint(self, w, state):
+        """A run-time word the gate cannot resolve, built from a variable the call gave a
+        literal (`${x%}`, `${x[0]}`, `${!y}`, `"${f%.json}.json"`): may it name a protected
+        file? Judged on the values the variable was given."""
+        for n in VAR_USE_RE.findall(w.raw):
+            for val, _g in state.vars.get(n) or ():
+                names = [val] + [v for v, _ in state.vars.get(val) or ()]      # (`${!y}`)
+                for t in names:
+                    if PROTECTED_HINT_RE.search(t) or CORE_TEXT_RE.search(t):
+                        return True
+                    if self.classify_path(static_word(t), state, "delete") is not None:
+                        return True
+        return False
+
+    def through_links(self, v, state):
+        """`v` (absolute) read through a link the call itself made — not on disk yet."""
+        for dst, src in state.chain.links.items():
+            if v == dst or v.startswith(dst + os.sep) or v.startswith(dst + "/"):
+                return src + v[len(dst):]
+        return v
+
     def classify_path(self, w, state, mode, relocated=False):
         ctx = self.ctx
         if w.dynamic:
             known = self.known_words(w, state)
             if known is None:
-                return "suspect" if suspicious(w.value.split(DYN)[-1], w.raw) else None
+                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state):
+                    return "suspect"
+                return None
             if len(known) > 1:
                 kinds = [self.classify_path(k, state, mode, relocated) for k in known]
                 return next((k for k in ("core", "protected", "suspect") if k in kinds), None)
@@ -4045,11 +4236,21 @@ class SelfProtection(object):
         v = expand_home(w.value)
         if not v:
             return None
+        if v.startswith("~"):
+            # `~+` is the current directory; `~-`, `~name` (another home, a zsh named
+            # directory) are folders the gate cannot name
+            m = re.match(r"^~([^/\\]*)(.*)$", v)
+            if m.group(1) == "+":
+                v = "." + m.group(2)
+            else:
+                return "suspect" if suspicious(m.group(2).lstrip("/\\") or "~", v) else None
         if not os.path.isabs(v):
             if relocated or not state.cwd_known:
                 return "suspect" if suspicious(v, v) else None
             v = os.path.join(state.cwd, v)
-        deleting = mode in ("delete", "recursive", "chmod")
+        if state.chain.links:
+            v = self.through_links(os.path.normpath(v), state)
+        deleting = mode in ("delete", "recursive", "chmod", "handed")
         targets = [v]
         if w.glob:
             pat = os.path.normpath(v)
@@ -4067,11 +4268,22 @@ class SelfProtection(object):
             if deleting and ctx.glob_reaches(pat, ctx.delete_protected, above=True):
                 return "protected" if mode == "delete" else "suspect"
             try:
-                targets = glob.glob(v)[:500]
+                targets = glob.glob(glob_norm(v))[:500]
             except Exception:
                 targets = []
         for t in targets:
-            for cand in {os.path.normpath(os.path.abspath(t)), os.path.realpath(t)}:
+            cands = {os.path.normpath(os.path.abspath(t)), os.path.realpath(t)}
+            if mode == "delete" and not t.endswith(("/", os.sep)) and os.path.islink(t):
+                # deleting or moving a link removes the link, not what it points to: only a
+                # link that is itself one of the files counts
+                me = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(t))), os.path.basename(t))
+                if ctx.in_core(os.path.dirname(me)):
+                    return "core"
+                if any(fold(me) == fold(os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)))
+                       for p in ctx.delete_protected):
+                    return "protected"
+                continue
+            for cand in cands:
                 if ctx.in_core(cand):
                     return "core"
                 if ctx.is_protected(cand, deleting):
@@ -4130,6 +4342,8 @@ class SelfProtection(object):
                 for k in known:       # `for f in a b; do rm "$f"`: each one
                     self.check_path(k, state, mode, via, relocated, existing, owner)
                 return
+        if mode in ("write", "delete", "recursive") and self.git_internal(w, state, via):
+            return
         if self.ctx.owner is not None and not state.scan and owner:
             # (not for words follow_words picked after an unknown program — `pip install a b`
             # is no `install`: ownership is best effort and must not refuse on a guess)
@@ -4138,7 +4352,7 @@ class SelfProtection(object):
         if kind is None:
             return
         verb = {"write": "overwrite", "delete": "delete or move", "recursive": "overwrite",
-                "chmod": "change the permissions of"}[mode]
+                "chmod": "change the permissions of", "handed": "rewrite, move or delete"}[mode]
         if kind == "core":
             self.deny_core(via, verb, w.raw)
         elif kind == "protected" and mode in ("write", "delete"):
@@ -4148,6 +4362,36 @@ class SelfProtection(object):
         else:
             self.ask("%s may %s a file the Cohorte gate depends on (`%s`) — confirm"
                      % (via, verb, w.raw))
+
+    def git_internal(self, w, state, via):
+        """A write, by hand, of a file git keeps its branches in: `.git/HEAD` (which branch is
+        checked out), `.git/refs/heads/<default>`, `.git/packed-refs`, a remote's copy of the
+        default branch. True when a finding was made."""
+        v = w.value.replace("\\", "/") if not w.dynamic else (self.known_text(w, state) or "").replace("\\", "/")
+        m = re.search(r"(?:^|/)\.git/(.+)$", v)
+        if not m and state.cwd_known and v and not v.startswith("/"):
+            m = re.search(r"(?:^|/)\.git/(.+)$", os.path.join(state.cwd, v).replace("\\", "/"))
+        if not m:
+            return False
+        tail = m.group(1).rstrip("/")
+        low = tail.lower()
+        if low == "head" or re.match(r"^worktrees/[^/]+/head$", low):
+            state.chain.lost = True
+            state.chain.moved = True
+            self.unsure("%s rewrites `%s`, git's record of the branch checked out — use `git "
+                        "switch`; confirm" % (via, w.raw))
+            return True
+        if low == "packed-refs" or low in ("refs", "refs/heads"):
+            self.unsure("%s rewrites `%s`, where git keeps its branches (the default one too) — "
+                        "confirm" % (via, w.raw))
+            return True
+        if low.startswith("refs/heads/"):
+            if self.ctx.is_default(tail[len("refs/heads/"):]):
+                self.deny(self.default_message("%s would rewrite or delete `%s`, the default "
+                                               "branch's own ref file" % (via, w.raw)))
+                return True
+            return False
+        return self.floor_ref(tail, via) if low.startswith("refs/remotes/") else False
 
     def deny_core(self, via, verb, raw):
         self.deny("%s would %s `%s`, inside the machine-wide cohorte install (the core every "
@@ -4169,29 +4413,50 @@ class SelfProtection(object):
             self.check_path(dst, state, "write", "`%s`" % label, relocated)
             dk = self.path_key(dst, state) if not dst.dynamic else None
             into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/"))
-            if not into or o.has("-r", "-R", "--archive", "--recursive"):
+            # (a copy that merges a folder into another: -r, -a, `ditto`, `rsync -d|--files-from`)
+            deep = o.has("-r", "-R", "--archive", "--recursive") or label == "ditto" or (
+                label == "rsync" and any(not w.dynamic and re.match(r"^(-[a-zA-Z]*d[a-zA-Z]*|--dirs|--files-from.*)$",
+                                                                     w.value) for w in args))
+            if not into or deep:
                 self.remember_written(dst, state)
             if into:
                 for s in srcs:
-                    if not s.dynamic:
-                        inside = static_word(os.path.join(dk, os.path.basename(s.value.rstrip("/"))))
-                        self.check_path(inside, state, "write", "`%s`" % label, relocated)
-                        self.remember_written(inside, state)
-                if o.has("-r", "-R", "--archive", "--recursive") or mv:
+                    if s.dynamic:
+                        continue
+                    # the name it gets there: the last part of the source (of a remote one too)
+                    base = re.split(r"[/:]" if label in ("scp", "rsync") else r"/",
+                                    s.value.replace("\\", "/").rstrip("/"))[-1]
+                    if s.glob:
+                        # `cp x/* .claude/`: every protected file there the pattern may name
+                        for p in sorted(self.ctx.protected):
+                            if self.ctx.same(os.path.dirname(p), dk) and name_match(os.path.basename(p), base):
+                                self.check_path(static_word(p), state, "write", "`%s`" % label, relocated)
+                        continue
+                    inside = static_word(os.path.join(dk, base))
+                    self.check_path(inside, state, "write", "`%s`" % label, relocated)
+                    self.remember_written(inside, state)
+                if deep or mv:
                     self.check_path(dst, state, "recursive", "`%s`" % label, relocated)
 
-        if name in ("rm", "unlink", "shred", "rmdir", "srm", "trash", "trash-put"):
+        if name in REMOVERS:
             for p in positionals(args):
                 self.check_path(p, state, "delete", "`%s`" % name, relocated)
         elif name in ("mv", "cp", "install", "ln", "rsync", "scp", "ditto"):
             o = read_options(args, spec)
             pos = o.positionals
             target = o.value("--target-directory")
+            if target is not None and target.dynamic:
+                known = self.known_words(target, state)     # (`-t$PWD/.claude`)
+                if known and len(known) == 1:
+                    target = known[0]
+            # (`rsync --remove-source-files` deletes what it copied, like `mv`)
+            moves = name == "mv" or (name == "rsync" and any(
+                not w.dynamic and w.value.startswith("--remove-source") for w in args))
             if target is not None:
                 copy_like(pos, static_word(target.value.rstrip("/") + "/")
-                          if not target.dynamic else target, name, o, mv=(name == "mv"))
+                          if not target.dynamic else target, name, o, mv=moves)
             elif len(pos) >= 2:
-                copy_like(pos[:-1], pos[-1], name, o, mv=(name == "mv"))
+                copy_like(pos[:-1], pos[-1], name, o, mv=moves)
             if name == "ln" or (name == "cp" and o.has("--link", "--symbolic-link")) \
                     or (name == "rsync" and o.has("--link-dest")):
                 # A link to a file of the install is a way to write it later (a hard link
@@ -4199,6 +4464,8 @@ class SelfProtection(object):
                 srcs = pos if target is not None or len(pos) < 2 else pos[:-1]
                 for p in srcs:
                     self.check_core(p, state, "`%s`" % name, relocated, link=True)
+                self.links(srcs, pos[-1] if (target is None and len(pos) >= 2) else target,
+                           state, name, relocated)
         elif name in ("touch", "mkdir", "mkfifo", "mknod", "truncate"):
             for p in positionals(args):
                 self.check_path(p, state, "write", "`%s`" % name, relocated)
@@ -4208,7 +4475,27 @@ class SelfProtection(object):
             for p in positionals(args):
                 self.check_path(p, state, "write", "`tee`", relocated)
                 self.remember_written(p, state)
+        elif name in ("awk", "gawk", "mawk", "nawk"):
+            inplace = any(not w.dynamic and w.value in ("inplace", "-iinplace", "--include=inplace") for w in args)
+            for w in args:
+                if not w.dynamic:
+                    for m in AWK_OUT_RE.finditer(w.value):      # `print > "file"`
+                        self.check_path(static_word(m.group(1)), state, "write", "`%s`" % name, relocated)
+                if inplace and (w.dynamic or not w.value.startswith("-")):
+                    self.check_path(w, state, "write", "`%s -i inplace`" % name, relocated, owner=False)
+        elif name == "uniq":
+            pos = [w for w in args if w.dynamic or not w.value.startswith("-")]
+            if len(pos) >= 2:                                   # `uniq in out` writes `out`
+                self.check_path(pos[1], state, "write", "`uniq`", relocated)
         elif name in ("sed", "gsed", "perl", "ruby"):
+            if name in ("sed", "gsed"):
+                # the `w file` command and the `w` flag of `s` write a file named in the script
+                so = read_options(args, spec)
+                scripts = so.values.get("--expression", []) or so.positionals[:1]
+                for sw in scripts:
+                    for m in SED_W_RE.finditer("" if sw.dynamic else sw.value):
+                        self.check_path(static_word(m.group(1)), state, "write", "`sed` (its `w` command)",
+                                        relocated, owner=False)
             if self.edits_in_place(name, args):
                 # Only existing files can be edited in place, so for ownership a positional
                 # that names nothing on disk is the sed script (`sed -i 's/a/b/' f`) or a BSD
@@ -4226,10 +4513,9 @@ class SelfProtection(object):
         elif name == "dd":
             for w in args:
                 if w.value.startswith("of="):
-                    self.check_path(static_word(w.value[3:]) if not w.dynamic else w,
-                                    state, "write", "`dd of=`", relocated)
-                    if not w.dynamic:
-                        self.remember_written(static_word(w.value[3:]), state)
+                    t = tail_word(w, 3)
+                    self.check_path(t, state, "write", "`dd of=`", relocated)
+                    self.remember_written(t, state)
         elif name in ("curl", "wget"):
             self.download_targets(name, read_options(args, spec), state, relocated)
             self.cluster_outputs(name, args, state, relocated)
@@ -4237,20 +4523,29 @@ class SelfProtection(object):
             pos = positionals(args)
             # the mode (owner, flags) comes first — unless it is taken from a file, or is a
             # symbolic mode that starts with a dash and so already read as an option
-            first_is_file = any(not w.dynamic and (DASH_MODE_RE.match(w.value) and name == "chmod"
-                                                   or w.value.startswith("--ref")) for w in args)
+            first_is_file = name in ("setfacl", "xattr") or any(
+                not w.dynamic and (name == "chmod" and w.value.startswith("-") and len(w.value) > 1
+                                   and not w.value.startswith("--") and not CHMOD_OPTS_RE.match(w.value)
+                                   or w.value.startswith("--ref")) for w in args)
             for p in pos if first_is_file else pos[1:]:
                 self.check_path(p, state, "chmod", "`%s`" % name, relocated)
         elif name == "find":
             self.find_targets(args, state, relocated)
+        elif name not in WRITERS and name not in READERS and name not in SHELLS and inv.git is None \
+                and not INTERP_RE.match(name) and name not in SCRIPT_INTERPS and not state.scan \
+                and not inv.path:       # (a script run by its path is judged on what it holds)
+            self.handed_protected(inv, state, relocated)
         if name == "git" and inv.git:
-            self.git_core(inv.git, state, relocated)
+            self.git_core(inv.git, state, relocated, inv.pre)
+            self.git_outputs(inv.git, state, relocated or inv.git.relocated)
         if name == "git" and inv.git and inv.git.sub in ("checkout", "restore", "reset"):
             self.git_restore(inv.git, state, relocated or inv.git.relocated)
         elif name == "git" and inv.git and inv.git.sub in ("rm", "mv"):
             g = inv.git
             reloc = relocated or g.relocated
             o = read_options(g.args, GIT_RM_SPEC)
+            if o.has("--pathspec-file-nul") and not o.has("--pathspec-from-file"):
+                o.flags.add("--pathspec-from-file")     # (`--pathspec-f…`: either of the two)
             pos = o.positionals
             if o.has("--dry-run"):
                 return
@@ -4260,6 +4555,106 @@ class SelfProtection(object):
             elif g.sub == "mv" and len(pos) >= 2:
                 self.git_removes(pos[:-1], state, reloc, "`git mv`")
                 self.check_path(pos[-1], state, "write", "`git mv`", reloc)
+
+    def links(self, srcs, dst, state, name, relocated):
+        """A link the call makes to a file the gate depends on, or to the folder that holds
+        them, is a way to write it under another name: refused. Any other link is remembered,
+        so that a path through it is read as the path it stands for."""
+        dk = None
+        if dst is not None and not dst.dynamic and state.cwd_known and not relocated:
+            dk = self.path_key(dst, state)
+        for s in srcs:
+            texts = [s] if not s.dynamic else (self.known_words(s, state) or [])
+            for t in texts:
+                v = expand_home(t.value)
+                bases = [state.cwd] if state.cwd_known and not relocated else []
+                if dk and not os.path.isdir(dk):
+                    bases.append(os.path.dirname(dk))       # (a symlink's target is read from its folder)
+                for base in bases if not os.path.isabs(v) else [""]:
+                    p = os.path.normpath(os.path.join(base, v))
+                    holder = any(self.ctx.same(os.path.dirname(q), p) or self.ctx.same(q, p)
+                                 for q in self.ctx.delete_protected)
+                    if holder or self.ctx.is_protected(p, True):
+                        self.deny("`%s` would make a link to `%s`, a file the Cohorte gate depends on "
+                                  "(or the folder that holds them): writing through the link would "
+                                  "write it (self-protection)" % (name, s.raw))
+                        return
+                    if dk and len(srcs) == 1:
+                        at = os.path.join(dk, os.path.basename(p)) if os.path.isdir(dk) else dk
+                        state.chain.links.setdefault(os.path.normpath(at), p)
+
+    def handed_protected(self, inv, state, relocated):
+        """A program the gate has no reading for, handed a file the gate depends on (`gzip
+        .claude/settings.json`, `patch … < x.diff`, `prettier --write …`), a path inside the
+        machine-wide install (`npm --prefix ~/.claude/cohorte install`), or text that names
+        one (`osascript -e 'do shell script "rm .claude/settings.json"'`): it may rewrite or
+        delete it. Unsure — the commands that only read are known (READERS)."""
+        name = inv.name
+        if state.cwd_known and not relocated and self.ctx.in_core(state.cwd):
+            self.unsure("`%s` runs inside the machine-wide cohorte install, which agents never "
+                        "write — run it from the project; confirm" % name)
+            return
+        for w in inv.args:
+            c = w
+            if not w.dynamic and w.value.startswith("-"):
+                if "=" not in w.value:
+                    continue
+                c = static_word(w.value.split("=", 1)[1])
+            kind = self.classify_path(c, state, "write", relocated)
+            texty = not c.dynamic and re.search(r"\s", c.value) and HANDED_TEXT_RE.search(c.value)
+            if kind in ("protected", "core") or texty:
+                self.unsure("`%s` is handed `%s`, which names a file the Cohorte gate depends on "
+                            "(or the machine-wide cohorte install), and the gate can't tell "
+                            "whether `%s` only reads it — read it with Read or `cat`; confirm"
+                            % (name, short(w.raw, 60), name))
+                return
+
+    def git_outputs(self, g, state, relocated):
+        """The files a git command writes because an option or an argument names them: `git
+        diff --output=f`, `git archive -o f`, `git bundle create f`, `git config -f f …`."""
+        a = g.args
+        outs = []
+        for k, w in enumerate(a):
+            h = w.head if w.dynamic else w.value
+            nxt = a[k + 1] if k + 1 < len(a) else None
+            if h.startswith("--output="):
+                outs.append(tail_word(w, len("--output=")))
+            elif h in ("--output", "-o") and nxt is not None and (h == "--output" or g.sub in ("archive", "format-patch")):
+                outs.append(nxt)
+            elif g.sub in ("archive", "format-patch") and re.match(r"^-o.", h):
+                outs.append(tail_word(w, 2))
+            elif g.sub == "config" and h in ("-f", "--file") and nxt is not None:
+                outs.append(nxt)
+            elif g.sub == "config" and h.startswith("--file="):
+                outs.append(tail_word(w, len("--file=")))
+        if g.sub == "bundle" and a and not a[0].dynamic and a[0].value == "create":
+            outs += [w for w in a[1:] if w.dynamic or not w.value.startswith("-")][:1]
+        for w in outs:
+            self.check_path(w, state, "write", "`git %s`" % g.sub, relocated)
+        if g.sub == "clean":
+            self.git_clean(g, state, relocated)
+
+    def git_clean(self, g, state, relocated):
+        """`git clean -f…` deletes untracked files — with -x the ignored ones too (the local
+        settings, the stamps). git itself says which (`git clean -n`, which removes nothing)."""
+        a = g.args
+        vals = [w.value for w in a if not w.dynamic]
+        if any(re.match(r"^(-[a-zA-Z]*n[a-zA-Z]*|--dry-run)$", v) for v in vals) or \
+                not any(re.match(r"^(-[a-zA-Z]*f[a-zA-Z]*|--force)$", v) for v in vals):
+            return
+        if relocated or not state.cwd_known or any(w.dynamic for w in a) or \
+                any(re.match(r"^(-[a-zA-Z]*i[a-zA-Z]*|--interactive)$", v) for v in vals):
+            self.ask("`git clean` deletes untracked files where the gate can't list them (a "
+                     "directory or an argument it can't resolve) — confirm")
+            return
+        r = run_git(["clean", "-n"] + vals, state.cwd)
+        if r is None or r[0] != 0:
+            self.ask("`git clean` deletes untracked files and git can't list them here — confirm")
+            return
+        for line in r[1].splitlines():
+            m = re.match(r"^Would remove (.+)$", line.strip())
+            if m:
+                self.check_path(static_word(m.group(1).strip('"')), state, "delete", "`git clean`")
 
     def git_removes(self, specs, state, relocated, via):
         """`git rm <pathspec>…`, the sources of `git mv`: git expands a pathspec itself, quoted
@@ -4294,7 +4689,9 @@ class SelfProtection(object):
         """`sed -i`, BSD `sed -I`, `--in-place` however shortened; `perl -pi`, `ruby -i`."""
         for w in args:
             v = w.value
-            if w.dynamic or not v.startswith("-") or v == "--":
+            if w.dynamic:
+                v = w.head              # (`--in-place=$X`, `-i$EXT`: the option itself is written)
+            if not v.startswith("-") or v == "--":
                 continue
             if v.startswith("--"):
                 opt = v[2:].split("=", 1)[0]
@@ -4312,6 +4709,8 @@ class SelfProtection(object):
                 for c in v[1:]:
                     if c == "i":
                         return True
+                    if c.isdigit():
+                        continue    # (`-0pi`, `-0777`, `-l012`: digits of the option before)
                     if not c.isalpha() or c in "MmIeExF":
                         break       # the rest is that option's value (`-Mbigint`, `-e…`)
         return False
@@ -4381,27 +4780,50 @@ class SelfProtection(object):
                 starts.append(w)
             k += 1
         expr = args[k:]
-        action = None                     # (index in expr, mode, label)
+        actions = []                      # (index in expr, mode, label), one per action
         for i, w in enumerate(expr):
             if w.dynamic:
                 continue
+            if w.value in FIND_WRITES and i + 1 < len(expr):
+                self.check_path(expr[i + 1], state, "write", "`find %s`" % w.value, relocated)
+                continue
             if w.value == "-delete":
-                action = (i, "delete", "`find -delete`")
-                break
+                actions.append((i, "delete", "`find -delete`"))
+                continue
             if w.value in FIND_RUNS and i + 1 < len(expr):
-                run = cmd_name(expr[i + 1].value) if not expr[i + 1].dynamic else ""
+                # the command it runs, behind what stands in front of it (`env`, `nice`, `sudo`)
+                j = i + 1
+                while j < len(expr) and (expr[j].dynamic or expr[j].value not in (";", "+")):
+                    j += 1
+                pre = command_prefix(list(expr[i + 1:j]))
+                run = cmd_name(pre.argv[0].value) if pre.argv and not pre.argv[0].dynamic else ""
+                if run in ("busybox", "toybox") and len(pre.argv) > 1 and not pre.argv[1].dynamic:
+                    run = cmd_name(pre.argv[1].value)
                 if run in WRITERS and run != "find":
-                    mode = "chmod" if run in ("chmod", "chown", "chgrp", "chflags", "chattr", "setfacl") \
+                    mode = "chmod" if run in ("chmod", "chown", "chgrp", "chflags", "chattr", "setfacl", "xattr") \
                         else "delete"
-                    action = (i, mode, "`find %s %s`" % (w.value, run))
-                    break
-        if action is None:
-            return
-        at, mode, via = action
+                    actions.append((i, mode, "`find %s %s`" % (w.value, run)))
+                    continue
+                if run not in FIND_READS or pre.shell is not None or pre.env_s is not None:
+                    # a shell, an interpreter, `git rm`, a program the gate does not know
+                    actions.append((i, "handed", "`find %s %s`" % (w.value, run or "…")))
+        for at, mode, via in actions[:8]:
+            self.find_action(expr, starts, at, mode, via, state, relocated)
+
+    def find_action(self, expr, starts, at, mode, via, state, relocated):
+        # The name tests that hold for the action: those ANDed with it — in its own branch of
+        # an `-o`, in front of it, and not negated (a negated or pruned test only narrows).
         tests = []
-        plain = not any(not w.dynamic and w.value in FIND_NOT_AND for w in expr)
+        plain = not any(not w.dynamic and w.value in ("(", ")") for w in expr)
+        lo = 0
         for i, w in enumerate(expr[:at]):
+            if not w.dynamic and w.value in ("-o", "-or", ","):
+                lo = i + 1
+        for i in range(lo, at):
+            w = expr[i]
             if plain and not w.dynamic and w.value in FIND_NAME_TESTS and i + 1 < at:
+                if i > lo and not expr[i - 1].dynamic and expr[i - 1].value in ("!", "-not"):
+                    continue
                 pat = expr[i + 1]
                 if pat.dynamic:
                     tests = None
@@ -4440,11 +4862,14 @@ class SelfProtection(object):
                 continue                  # not below this start path
             # the file itself, or a folder that holds it (`-name .claude -exec rm -r {} +`)
             for n in range(len(names) + 1):
-                shown = "/".join([start.value.rstrip("/")] + names[:n])
+                # (as find prints it: the start path as written, then the names — `.//x` for `.//`)
+                sv = start.value
+                shows = {"/".join([sv.rstrip("/")] + names[:n]),
+                         (sv if sv.endswith("/") or not n else sv + "/") + "/".join(names[:n])}
                 base = names[n - 1] if n else os.path.basename(p)
-                if all(fnmatch.fnmatchcase(*((fold(shown if whole else base), fold(pat)) if nocase
-                                             else (shown if whole else base, pat)))
-                       for whole, nocase, pat in tests):
+                if any(all(fnmatch.fnmatchcase(*((fold(shown if whole else base), fold(glob_norm(pat))) if nocase
+                                                 else (shown if whole else base, glob_norm(pat))))
+                           for whole, nocase, pat in tests) for shown in shows):
                     return False
         return True
 
@@ -4598,17 +5023,33 @@ class SelfProtection(object):
                 rest = [static_word("-" + "".join(flags))] + rest if flags else rest
             o = read_options(rest, WRITER_SPECS["tar"])
             files += o.values.get("--file", [])
-            dirs += o.values.get("--cd", [])
+            dirs += o.values.get("--cd", []) + o.values.get("--one-top-level", [])
             extract = o.has("--get")
+            members = o.positionals if extract else []
             if o.has("--create", "--append", "--update", "--compare", "--delete") and not extract or \
                     o.has("--concatenate"):
                 for w in files:
                     self.check_path(w, state, "write", "`%s -f`" % name, relocated)
+                if any(not w.dynamic and w.value.startswith("--remove-f") for w in args):
+                    for w in o.positionals:     # `--remove-files`: what it archives is deleted
+                        self.check_path(w, state, "delete", "`%s --remove-files`" % name, relocated)
         elif name == "unzip":
             extract = True
-            for k, w in enumerate(args):
-                if not w.dynamic and w.value == "-d" and k + 1 < len(args):
-                    dirs.append(args[k + 1])
+            pos = []
+            k = 0
+            while k < len(args):
+                w = args[k]
+                h = w.head if w.dynamic else w.value
+                if h in ("-d", "-x") and k + 1 < len(args):
+                    if h == "-d":
+                        dirs.append(args[k + 1])
+                    k += 1
+                elif h.startswith("-d") and len(h) > 2 or (w.dynamic and h == "-d"):
+                    dirs.append(tail_word(w, 2))        # `-d$HOME/x`, `-ddir`
+                elif not h.startswith("-") or w.dynamic and not h:
+                    pos.append(w)
+                k += 1
+            members = pos[1:]
         elif name == "7z":
             extract = bool(args) and not args[0].dynamic and args[0].value in ("x", "e")
             for w in args:
@@ -4621,12 +5062,26 @@ class SelfProtection(object):
                                              (short.match(w.value) and "i" in w.value))
                           for w in args)
             for k, w in enumerate(args):
-                if not w.dynamic and w.value in ("-D", "--directory") and k + 1 < len(args):
-                    dirs.append(args[k + 1])
+                h = w.head if w.dynamic else w.value
+                if (h in ("-D", "--directory") or (short.match(h) and h.endswith("D"))) and k + 1 < len(args):
+                    dirs.append(args[k + 1])            # `-D dir`, `-idD dir`
+                elif h.startswith("--directory="):
+                    dirs.append(tail_word(w, len("--directory=")))
         if not extract:
             return
         for d in dirs or [static_word(".")]:
             self.check_core(d, state, "`%s`" % name, relocated, into=True)
+            # unpacked over the folder that holds the gate's own files (`-C .claude`) — a
+            # project root that merely has a .claude/ below it is the ordinary case
+            p = self.core_place(d, state, relocated)
+            if p and p != "suspect" and any(self.ctx.same(os.path.dirname(q), p) for q in self.ctx.protected):
+                self.ask("`%s` unpacks an archive into `%s`, the folder that holds files the Cohorte "
+                         "gate depends on — confirm" % (name, d.raw))
+        for m in (members if name in ("tar", "bsdtar", "gtar", "unzip") else []):
+            # a member named on the command line is written under that name
+            for d in dirs or [None]:
+                at = m if d is None or d.dynamic or m.dynamic else static_word(os.path.join(d.value, m.value))
+                self.check_path(at, state, "write", "`%s`" % name, relocated, owner=False)
         for d in dirs:                    # (a named folder: what is run from it was just unpacked)
             self.remember_written(d, state)
 
@@ -4635,14 +5090,20 @@ class SelfProtection(object):
         whatchanged count-objects var check-ignore check-attr check-ref-format merge-base cherry
         diff-tree diff-files diff-index show-branch range-diff verify-commit verify-tag""".split())
 
-    def git_core(self, g, state, relocated):
+    def git_core(self, g, state, relocated, pre=None):
         """git working in the install (`git -C <core> apply`, `cd <core> && git checkout x`) with
         anything but a read-only subcommand, and git creating a repository or worktree there."""
         via = "`git %s`" % (g.sub or "")
         writes = bool(g.sub) and g.sub not in self.GIT_READ_ONLY
         here = state.cwd if (state.cwd_known and not relocated) else None
         places = []
-        for opt, w in g.places:
+        extra = []
+        # (`GIT_WORK_TREE=<core> git checkout -f`, `-c core.worktree=<core>`: the tree it writes)
+        if pre is not None:
+            extra += [("env", pre.values[n]) for n in ("GIT_WORK_TREE", "GIT_DIR") if pre.values.get(n) is not None]
+        if g.config.get("core.worktree"):
+            extra.append(("env", static_word(g.config["core.worktree"])))
+        for opt, w in list(g.places) + extra:
             p = self.core_place(w, state, here is None, base=here)
             if p is None or p == "suspect":
                 if p == "suspect" and writes:
@@ -4697,8 +5158,8 @@ class SelfProtection(object):
         source = None
         specs = []
         if sub == "reset":
-            fl = flag_names(a)
-            if not fl & {"--hard", "--merge", "--keep"}:
+            # (read as git reads them: `--har` is `--hard`)
+            if not read_options(a, GIT_SPECS["reset"]).has("--hard", "--merge", "--keep"):
                 return
             pos = [w for w in a if not is_flag_word(w) and w.value != "--"]
             source = pos[0] if pos else static_word("HEAD")
@@ -4708,7 +5169,7 @@ class SelfProtection(object):
                     not w.dynamic and len(w.value) > 2 and w.value[0] == "-" and w.value[1] != "-"
                     and w.value[-1] in "bB" for w in a):
                 return                     # a branch operation (handled by update_state)
-            if any(not w.dynamic and w.value.startswith("--pathspec-from-file") for w in a):
+            if any(not w.dynamic and w.value.startswith("--pathspec-f") for w in a):
                 specs = [static_word(":/")]
             if any(not w.dynamic and w.value == "--" for w in a):
                 k = [i for i, w in enumerate(a) if not w.dynamic and w.value == "--"][0]
@@ -4739,7 +5200,7 @@ class SelfProtection(object):
                 elif not end and not w.dynamic and v.startswith("-s") and len(v) > 2 \
                         and not v.startswith("--"):
                     source = static_word(v[2:])
-                elif not end and not w.dynamic and v.startswith("--pathspec-from-file"):
+                elif not end and not w.dynamic and v.startswith("--pathspec-f"):
                     specs.append(static_word(":/"))
                 elif not end and is_flag_word(w):
                     pass
@@ -4771,6 +5232,12 @@ class SelfProtection(object):
                 return
             spec = static_word(t)
         v = spec.value
+        if "\\" in v and not v.startswith(":"):
+            # git reads a backslash in a pathspec as an escape: `settings\.json` is settings.json
+            plain = re.sub(r"\\(.)", r"\1", v)
+            if not any(c in re.sub(r"\\.", "", v) for c in "*?["):
+                spec = static_word(plain)
+                v = plain
         glob_like = spec.glob or any(c in v for c in "*?[")
         if v.startswith(":") and not v.startswith(":/"):
             magic = True                   # :(glob)…, :!…, :^… — judged as the whole repo
@@ -4841,21 +5308,41 @@ class SelfProtection(object):
 
 
 # ══ core/hooks/gate/indirect.py ══════════════════════════════════════════════
+# (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                               r"cohorte-gate\.py|\.claude/profile\.json")
+                               r"cohorte-gate\.py|\.claude/profile\.json", re.I)
+# Code that removes, moves or rewrites what it names
+CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove|\brmdir|\brename|\breplace\b|\btruncate|"
+                        r"\bdelete|write|\bmove\b|\bcp\b|\bcopy|Remove-Item|\brm\b|\bmv\b|open\s*\([^)]*['\"][wa+]")
 # Code that starts a process, per language: a call shape, not a bare word (`/v(\d+)/.exec(s)`,
 # `print "exec time"` and `/system error/` start nothing).
 SPAWN_RE = {
     "py": re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)|subprocess|\bpty\.spawn|"
-                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\(|\bsystem\s*\(|\bpopen\s*\(|"
+                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\(|(?<![.\w])system\s*\(|(?<![.\w])popen\s*\(|"
                      r"\bposix_spawnp?\s*\(|\b(exec|spawn)[lv]p?e?\s*\("),
     "js": re.compile(r"child_process|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|(?<![.\w$])execFile\(|"
-                     r"(?<![.\w$])exec\(|(?<![.\w$])spawn\(|Bun\.spawn|Deno\.(Command|run)|\bexeca\b|"
+                     r"(?<![.\w$])exec\(|(?<![.\w$])spawn\(|Bun\.spawn|Deno\.(Command|run)|(?<![.\w$])execa\b|"
                      r"(?:\bawait|[=(;,]|^)\s*\$`|['\"]zx['\"/]"),
     "pl": re.compile(r"\b(system|exec|spawn)\s*(\(|[\"'`$@\[%])|`|\bqx\b|IO\.popen|Open3|%x[\[({<!/|]|"
                      r"\bpopen\b|\bshell_exec\b|\bpassthru\b|\bproc_open\b|"
                      r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
 }
+# What `xargs` may hand names to that writes, moves or deletes them (protect.py reads these)
+XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
+tee sed gsed perl chmod chown chgrp dd git gzip bzip2 xz sh bash zsh""".split())
+PROTECTED_FEED_RE = re.compile(r"(^|[\s/'\"=])\.claude(/|[\s'\"]|$)|gate-config\.json|preflight\.ok|ship\.ok|"
+                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|profile\.json", re.I)
+# Modules that start no process and load no code
+SAFE_MODULES = set("""json sys re math datetime pathlib collections itertools functools csv hashlib base64
+time random string textwrap sqlite3 yaml tomllib statistics decimal fractions typing dataclasses enum
+glob fnmatch difflib html xml urllib zlib gzip io fs path url util crypto assert events stream buffer
+querystring readline http https argparse pprint operator copy uuid secrets struct unicodedata zipfile
+tarfile shutil tempfile locale calendar bisect heapq array abc contextlib warnings traceback logging
+strict vars POSIX""".split())
+CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:]+(?:\s*,\s*[\w.]+)*)|"
+                            r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
+CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|compile|Function|binding|"
+                             r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 # A string that is the first argument of a function that prints: text, not a command
 PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
@@ -5079,12 +5566,21 @@ class Indirection(object):
     def indirection(self, inv, seg, prev, prev_inv, state, depth):
         name, args = inv.name, inv.args
         if name in SHELLS:
-            code, script, sargs = self.shell_args(args)
-            if code is not None:
-                if code.dynamic:
-                    self.opaque("`%s -c` runs a command string built at run time" % name, code.raw)
+            more = []
+            code, script, sargs = self.shell_args(args, name, more)
+            for c in more + ([code] if code is not None else []):
+                if c.dynamic:
+                    self.opaque("`%s -c` runs a command string built at run time" % name, c.raw)
                 else:
-                    self.analyze_text(code.value, state.copy(), depth + 1)
+                    inner = state.copy()
+                    if c is code:
+                        # `sh -c 'rm "$0"' a b`: the words after the code are `$0`, `$1`, …
+                        inner.positionals(sargs[1:])
+                        inner.vars["0"] = None if (not sargs or sargs[0].dynamic) else \
+                            {(sargs[0].value, bool(sargs[0].glob))}
+                    self.analyze_text(c.value, inner, depth + 1)
+            if code is not None:
+                pass
             elif script is not None and script.value not in STDIN_FILES:
                 self.run_script(name, script, sargs, state, depth)
             else:
@@ -5126,6 +5622,7 @@ class Indirection(object):
                 k += 2 if args[k].value in with_arg else 1
             rest = args[k:] or [static_word("echo")]
             self.synthetic(rest + [wildcard_word()], seg, state, depth)
+            self.xargs_names(args[:k], rest, seg, state, depth)
             return
         if name == "find":
             k = 0
@@ -5174,13 +5671,18 @@ class Indirection(object):
                 self.analyze_text(a.value, state.copy(), depth + 1)
             return
         if name == "alias":
+            if any(not a.dynamic and re.match(r"^-[a-zA-Z]*[gs]", a.value) for a in args):
+                # zsh: a global or suffix alias rewrites any later word, not only a command name
+                self.unsure("`alias -g` / `alias -s` rewrites the words of the commands after it, "
+                            "which the gate reads as written — write the commands out; confirm")
             for a in args:
                 if "=" in a.value:
-                    val = a.value.split("=", 1)[1]
+                    aname, val = a.value.split("=", 1)
                     if a.dynamic:
                         self.opaque("an alias is defined from a run-time value", a.raw)
                     elif val:
                         self.analyze_text(val, state.copy(), depth + 1)
+                        state.aliases[aname] = val      # …and it rewrites the commands after it
             return
         if name in ("ssh", "mosh"):
             # ssh [options] host [options] [--] [command…]: ssh reads its options on either
@@ -5242,17 +5744,70 @@ class Indirection(object):
         s.words = list(words)
         s.sep = seg.sep
         s.noscan = noscan
+        s.group = seg.group
+        if seg.fed is not None:
+            s.fed = (seg.fed[0], seg.fed[1], False)     # (its input, through another program)
         st = state.copy()
         st.scan = st.scan or noscan
         self.eval_segment(s, None, None, st, depth + 1)
 
-    def shell_args(self, args):
+    def xargs_names(self, opts, rest, seg, state, depth):
+        """The names `xargs` reads are arguments of the command it runs. When they are there to
+        read (`echo .claude/settings.json | xargs rm`, a here-string), that command is judged
+        with them; when they are not and the command writes, what feeds xargs is looked at: a
+        file the gate depends on named there may be one of them."""
+        text = None
+        for h in seg.heredocs:
+            text = h.body
+        for r in seg.redirs:
+            if r.op == "<<<" and not r.target.dynamic:
+                text = r.target.value
+        fed = seg.fed
+        if text is None and fed is not None and fed[2]:
+            text = static_output(fed[0], fed[1])
+        run = command_prefix(list(rest)).argv
+        cmd = cmd_name(run[0].value) if run and not run[0].dynamic else ""
+        if text is not None:
+            names = [static_word(t) for t in text.split()][:200]
+            repl = None
+            for k, w in enumerate(opts):
+                v = w.value
+                if w.dynamic:
+                    continue
+                if v in ("-I", "--replace", "-J") and k + 1 < len(opts):
+                    repl = opts[k + 1].value
+                elif v.startswith("-I") and len(v) > 2:
+                    repl = v[2:]
+                elif v.startswith("--replace="):
+                    repl = v.split("=", 1)[1]
+                elif v in ("-i", "--replace"):
+                    repl = "{}"
+            if repl:
+                for nm in names:
+                    self.synthetic([static_word(w.value.replace(repl, nm.value)) if not w.dynamic else w
+                                    for w in rest], seg, state, depth)
+            elif names:
+                self.synthetic(list(rest) + names, seg, state, depth)
+            return
+        if cmd in XARGS_WRITERS:
+            feeder = (fed[0].text if fed is not None else "") + " " + \
+                " ".join(r.target.raw for r in seg.redirs if r.op in ("<", "<<<"))
+            here = state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
+                                           for p in self.ctx.delete_protected)
+            if PROTECTED_FEED_RE.search(feeder) or here:
+                self.ask("`xargs %s` is handed names the gate can't read, and what feeds it names "
+                         "a file or folder the Cohorte gate depends on — confirm" % cmd)
+
+    def shell_args(self, args, name="", more=None):
         """(the code of `-c`, the script file, the words after it) for a shell's arguments —
         (None, None, …) when it reads its commands from its input. Read the way the shell
         does: after `-c` the other options and one `--` still come before the code
         (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`), and with `-s` every
-        operand is a positional parameter, not a script (`sh -s -- -y`)."""
+        operand is a positional parameter, not a script (`sh -s -- -y`). `more` receives the
+        code of the other options that take some (`fish -C '…'`, `--init-command=…`)."""
         code_next = stdin = False
+        code = None
+        more = [] if more is None else more
         k = 0
         while k < len(args):
             a = args[k]
@@ -5266,7 +5821,21 @@ class Indirection(object):
                 k += 2
                 continue
             if v.startswith("--"):
+                opt, eq, val = v.partition("=")
+                if opt in ("--command", "--init-command"):
+                    # (fish: `--command=…`; zsh and bash take no such option and run nothing)
+                    c = static_word(val) if eq else (args[k + 1] if k + 1 < len(args) else static_word(""))
+                    if opt == "--command" and code is None:
+                        code = c
+                    else:
+                        more.append(c)
+                    k += 1 if eq else 2
+                    continue
                 k += 1
+                continue
+            if name == "fish" and len(v) > 1 and v[0] == "-" and "C" in v[1:] and k + 1 < len(args):
+                more.append(args[k + 1])        # `fish -C 'init command'`
+                k += 2
                 continue
             if len(v) > 1 and v[0] in "-+":
                 if v[0] == "-" and "c" in v[1:]:
@@ -5276,6 +5845,8 @@ class Indirection(object):
                 k += 2 if ("o" in v[1:] or "O" in v[1:]) else 1     # `-o pipefail`, `-O extglob`
                 continue
             break
+        if code is not None:
+            return code, None, args[k:]
         if code_next:
             return (args[k] if k < len(args) else static_word("")), None, args[k + 1:]
         if stdin or k >= len(args):
@@ -5448,11 +6019,14 @@ class Indirection(object):
         """Does a piece of code name a file the gate depends on — in one piece, in pieces
         (`Path('.claude') / 'settings.json'`, `path.join('.claude', 'settings.json')`), or by
         its bare name from inside its folder (`cd .claude && … open('settings.json', 'w')`)?"""
+        code = re.sub(r"(['\"])\s*\+\s*\1", "", code)       # (`'settings' + '.json'`)
         if PROTECTED_NAME_RE.search(code):
             return True
-        if not PROTECTED_BASE_RE.search(code):
+        if DOT_CLAUDE_RE.search(code) and CHANGES_RE.search(code):
+            return True                 # (`shutil.rmtree('.claude')`, `unlink glob ".claude/*.json"`)
+        if not re.search(PROTECTED_BASE_RE.pattern, code, re.I):
             return False
-        if DOT_CLAUDE_RE.search(code):
+        if re.search(DOT_CLAUDE_RE.pattern, code, re.I):
             return True
         return bool(state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
                                             for p in self.ctx.delete_protected))
@@ -5464,26 +6038,42 @@ class Indirection(object):
         forbidden command in a literal is a deny, a question about one is not asked."""
         joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
         lits = []
+        handed = set()
         for m in STRING_LIT_RE.finditer(joined):
             lit = m.group(1) if m.group(1) is not None else m.group(2)
             if lit and " " in lit and "\n" not in lit:
                 if not spawns and PRINTED_RE.search(joined[max(0, m.start() - 200):m.start()]):
                     continue                # (`print('never run rm -rf build')`: a message)
                 lits.append(lit)
+                if re.search(r"[\w.\])]\s*\(\s*\[?\s*$", joined[max(0, m.start() - 40):m.start()]):
+                    handed.add(lit)         # (`run('…')`: given to something that may run it)
         for m in ARGV_LIT_RE.finditer(joined):
             words = [x.group(1) if x.group(1) is not None else x.group(2)
                      for x in STRING_LIT_RE.finditer(m.group(0))]
             if all(w and not re.search(r"\s", w) for w in words):
                 lits.append(" ".join(words))
-        n = len(self.findings)
+                handed.add(" ".join(words))
+        capable = spawns
+        if not spawns:
+            # no sign of a process started: a forbidden command in a literal is refused all the
+            # same when the code could start one by a way the gate does not read (a module it
+            # does not know, `eval`, `getattr`) or hands the literal to a function — otherwise
+            # the literal is data (`x = 'rm -rf build'; print(len(x))`)
+            mods = set()
+            for m in CODE_IMPORT_RE.finditer(code):
+                for name in re.split(r"\s*,\s*", m.group(1) or m.group(2) or m.group(3) or ""):
+                    mods.add(name.strip().split(" ")[0].split(".")[0].replace("node:", "").split("/")[0])
+            capable = bool(mods - SAFE_MODULES - {""}) or bool(CODE_DYNAMIC_RE.search(code))
         for lit in lits[:200]:
             try:
                 parse_command(lit)
             except ParseError:
                 continue                    # prose (`can't …`), not a command
+            n = len(self.findings)
             self.analyze_text(lit, state.copy(), depth + 1)
-        if not spawns:
-            self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
+            if not spawns:
+                keep = capable or lit in handed
+                self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny" and keep]
         return joined
 
     def code_check(self, lang, code, state, depth):
@@ -5515,7 +6105,8 @@ class Indirection(object):
                 self.code_check(lang, text, state, depth)
 
         for h in seg.heredocs:
-            feed(h.body, True)
+            feed(h.body, True)          # (`sh <<A <<B`: bash and zsh run both bodies)
+        if seg.heredocs:
             return
         for r in seg.redirs:
             if r.op == "<<<":
@@ -5533,8 +6124,11 @@ class Indirection(object):
                 elif target.value not in ("/dev/null",):
                     self.judge_script(target, state, depth, lang, "`%s < %s`" % (name, target.value))
                 return
-        if prev is not None and prev.sep in ("|", "|&"):
-            text = static_output(prev, prev_inv)
+        if seg.fed is not None:
+            # (a pipe straight into it — or into the compound command, the subshell or the
+            # program that runs it: then what it reads is not known to the letter)
+            prev, prev_inv, exact = seg.fed
+            text = static_output(prev, prev_inv) if exact else None
             if text is not None:
                 feed(text, True)
             else:
@@ -5651,12 +6245,28 @@ GLAB_SPEC = OptSpec("R|repo= m|message= sha= squash-message= d|remove-source-bra
 GH_API_SPEC = OptSpec("X|method= f|raw-field= F|field= H|header= input= q|jq= t|template= "
                       "hostname= cache= p|preview= i|include paginate silent slurp verbose help",
                       abbrev=False, short_eq=True)
-GH_API_GUARDED_RE = re.compile(r"/branches/[^/]+/protection|/rulesets\b|/rules/branches")
-GH_API_MERGE_RE = re.compile(r"/pulls/[^/\s]+/merge\b|/merges(?![\w./-])")
+GH_API_GUARDED_RE = re.compile(r"/branches/[^/]+/protection|/rulesets\b|/rules/branches|"
+                               r"/protected_branches\b", re.I)
+GH_API_MERGE_RE = re.compile(r"/pulls/[^/\s]+/merge\b|/merges(?![\w./-])|/merge_requests/[^/\s]+/merge\b", re.I)
+# API writes that change the default branch without moving its ref by name: a file committed
+# to it, the repository's default branch, the repository itself, a sync with the fork's parent
+GH_API_REPO_RE = re.compile(r"/contents/|/merge-upstream\b|\bdefault_branch=", re.I)
+GH_API_ROOT_RE = re.compile(r"^/?repos/[^/\s]+/[^/\s]+/?$", re.I)
+# `gh pr merge`: its own -s, -m, -r, -d are flags (elsewhere in gh they take a value)
+GH_MERGE_SPEC = OptSpec("R|repo= t|subject= b|body= F|body-file= A|author-email= match-head-commit= "
+                        "admin auto d|delete-branch m|merge r|rebase s|squash disable-auto",
+                        abbrev=False, short_eq=True)
+
+
+def unquote(text):
+    """Percent-escapes decoded, as a host reads a route (`heads%2Fmain`, `m%61in`)."""
+    return re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), text)
+GH_API_REFS_RE = re.compile(r"git/refs|/branches|protection|rulesets", re.I)
 GH_GRAPHQL_DENY_RE = re.compile(r"\b(updateRef|deleteRef|createRef|\w*BranchProtectionRule|"
                                 r"\w*Ruleset\w*|updateRefs)\b")
 GH_GRAPHQL_MERGE_RE = re.compile(r"\b(mergePullRequest|mergeBranch|enablePullRequestAutoMerge|"
-                                 r"enqueuePullRequest)\b")
+                                 r"enqueuePullRequest|createCommitOnBranch|updateRepository|"
+                                 r"deleteRepository)\b")
 
 
 class GhApi(object):
@@ -5697,6 +6307,14 @@ def gh_api(args):
 def subcommand_at(vals, pair):
     """Do the positional words `vals` name the subcommand `pair` (`pr merge`)?"""
     return any(tuple(vals[k:k + 2]) in pair for k in range(0, min(len(vals), 3)))
+
+
+def here_is(floor, state, place, branch, rev):
+    """Is `rev` already in the default branch `branch`'s history — whichever branch is checked
+    out (`HEAD` counts only on that branch)?"""
+    if place is None or state.chain.refmap or state.chain.fetched:
+        return False
+    return floor.in_default_history(rev, branch, place) is True
 
 
 class DefaultBranch(object):
@@ -5811,6 +6429,10 @@ class DefaultBranch(object):
     def own_history(self, rev):
         """Is `rev` in the default branch's history whichever branch is checked out? The
         default branch itself, a remote's copy of it, or something relative to HEAD."""
+        if ".." in rev:
+            # a range brings in what its right side holds: every side must be own history
+            sides = [s for s in re.split(r"\.\.\.?", rev) if s]
+            return bool(sides) and all(self.own_history(s.lstrip("^")) for s in sides)
         base = re.split(r"[~^]", rev, 1)[0]
         if base in ("HEAD", "@", "@{u}", "@{upstream}", "HEAD@{u}", "HEAD@{upstream}"):
             return True
@@ -5828,22 +6450,140 @@ class DefaultBranch(object):
         self.unsure("%s is computed at run time and may be the default branch — write the name "
                     "itself; confirm" % what)
 
+    def known_remote(self, repo, inv, state):
+        """Is the repository a fetch or a pull names one of the project's remotes, as the
+        configuration on disk defines it (not a path, a URL, a remote this call made or
+        repointed)? No repository named: the branch's own remote."""
+        if not repo:
+            return True
+        w = repo[0]
+        chain = state.chain
+        if w.dynamic or w.value not in self.ctx.remotes() or w.value in chain.remotes or None in chain.remotes:
+            return False
+        keys = ("remote.%s.url" % w.value.lower(), "remote.%s.fetch" % w.value.lower())
+        return not any(k in inv.git.config or k in chain.config for k in keys)
+
+    def guessed(self, state, place, branch):
+        """Is `branch` only a guess at where the checkout is (Chain.guess)?"""
+        if place is None:
+            return False
+        return branch in state.chain.guess.get(self.ctx.checkout_key(place), ())
+
+    def floor_ref(self, v, what):
+        """A ref a command writes by its full name: the local default branch (refused), a
+        remote's copy of it — what the floor compares against (refused) — or the remote HEAD
+        the default branch is read from (unsure). True when a finding was made."""
+        t = tracking_ref(v)
+        if t is None:
+            return False
+        if t.upper() == "HEAD":
+            if not self.ctx.cfg["default_branches"]:
+                self.unsure("%s rewrites `%s`, which says what the default branch is — confirm" % (what, v))
+                return True
+            return False
+        if self.ctx.is_default(t):
+            self.deny(self.default_message("%s would rewrite `%s`, the copy of the default branch the "
+                                           "gate compares against" % (what, v)))
+            return True
+        return False
+
+    def config_floor(self, inv, state):
+        """`git config remote.<r>.push|fetch|mirror …`: a refspec that lands on the default
+        branch at the next push or fetch."""
+        kv = config_write(inv.git)
+        if kv is None or kv[0].dynamic:
+            return
+        key, val = kv[0].value.lower(), kv[1]
+        m = re.match(r"^remote\..+\.(push|fetch|mirror)$", key)
+        if not m or val is None:
+            return
+        if val.dynamic:
+            self.run_time("the value `git config %s` sets (`%s`)" % (key, val.raw))
+            return
+        v = val.value
+        if m.group(1) == "mirror":
+            if v.strip().lower() not in ("false", "no", "off", "0", ""):
+                self.unsure("`git config %s %s` makes every push to that remote a mirror push: it "
+                            "overwrites and deletes its branches, the default one too — confirm" % (key, v))
+            return
+        dst = v.lstrip("+").rpartition(":")[2]
+        n = normalize_ref(dst, dwim=True) if ":" in v else None
+        if m.group(1) == "fetch":
+            if n and self.ctx.is_default(n) and normalize_ref(dst) is not None:
+                self.deny(self.default_message("`git config %s` sets a refspec that writes the local "
+                                               "default branch `%s` at the next fetch" % (key, n)))
+            else:
+                src = v.lstrip("+").partition(":")[0]
+                t = tracking_ref(dst)
+                if t and self.ctx.is_default(t) and normalize_ref(src) != t:
+                    self.floor_ref(dst, "`git config %s`" % key)
+        elif n and self.ctx.is_default(n) and (v.startswith("+") or normalize_ref(v.lstrip("+").partition(":")[0], dwim=True) != n):
+            self.unsure("`git config %s %s` makes a plain `git push` overwrite the default branch "
+                        "`%s` — confirm" % (key, v, n))
+
     # -- the floor ----------------------------------------------------------------
     def default_floor(self, inv, state, seg_unknown):
         if inv.name == "gh":
-            self.gh_floor(inv)
+            self.gh_floor(inv, state)
             return
         if inv.name == "glab":
             o = read_options(inv.args, GLAB_SPEC)
-            if subcommand_at([w.value for w in o.positionals], (("mr", "merge"), ("mr", "accept"))):
+            vals = [w.value for w in o.positionals]
+            if subcommand_at(vals, (("mr", "merge"), ("mr", "accept"))):
                 self.ask("`glab mr merge` merges a merge request into its target branch — merging "
                          "is the developer's call; confirm")
+            elif vals[:1] == ["api"]:
+                self.api_floor(inv, state, "glab")
             return
         g = inv.git
         if inv.name != "git" or g is None or g.sub is None:
             return
         sub, args = g.sub, g.args
         is_def = self.ctx.is_default
+        if sub == "config":
+            self.config_floor(inv, state)
+            return
+        if sub in ("replay", "subtree"):
+            # `git replay --advance <branch>`, `git subtree split -b <branch>` move that branch
+            names = ("--advance",) if sub == "replay" else ("-b", "--branch")
+            for k, w in enumerate(args):
+                h = w.head if w.dynamic else w.value
+                t = None
+                for nm in names:
+                    if h == nm and k + 1 < len(args):
+                        t = args[k + 1]
+                    elif nm.startswith("--") and h.startswith(nm + "="):
+                        t = static_word(h[len(nm) + 1:]) if not w.dynamic else w
+                if t is None:
+                    continue
+                if t.dynamic:
+                    self.run_time("the branch `git %s` moves (`%s`)" % (sub, t.raw))
+                elif is_def(normalize_ref(t.value, dwim=True) or ""):
+                    self.deny(self.default_message("`git %s` would move the default branch `%s`"
+                                                   % (sub, t.value)))
+            return
+        if sub in ("filter-branch", "filter-repo", "fast-import"):
+            self.unsure("`git %s` rewrites or writes branches the gate can't follow, maybe the "
+                        "default branch — confirm" % sub)
+            return
+        if sub == "remote":
+            o = read_options(args, OptSpec("t|track= m|master= mirror? a|auto d|delete", abbrev=False))
+            vals = [w.value for w in o.positionals]
+            verb = vals[0] if vals else None
+            if verb == "add" and o.has("--mirror"):
+                self.unsure("`git remote add --mirror` makes a remote whose fetch overwrites the "
+                            "local branches (or whose push mirrors them) — confirm")
+            elif verb == "update":
+                specs = [static_word(val) for src in (state.chain.config, g.config)
+                         for key, val in sorted(src.items())
+                         if key.startswith("remote.") and key.endswith(".fetch")]
+                self.refspec_lands("fetch", [], specs, False)
+            elif verb in ("set-head", "rename", "remove", "rm") and not self.ctx.cfg["default_branches"] \
+                    and self.ctx.defaults()[0] not in ("main", "master") and not o.has("--auto") \
+                    and (verb == "set-head" or vals[1:2] == ["origin"]):
+                self.unsure("`git remote %s` changes or removes `origin/HEAD`, which says what the "
+                            "default branch is — confirm" % verb)
+            return
         if sub == "worktree":
             if args and not args[0].dynamic and args[0].value == "add":
                 o = read_options(args[1:], GIT_SPECS["worktree add"])
@@ -5914,6 +6654,13 @@ class DefaultBranch(object):
             n = normalize_ref(v)
             if n and is_def(n):
                 self.deny(self.default_message("`git update-ref` would move `%s`" % v))
+            elif tracking_ref(v):
+                # (put on a commit the default branch already holds, it brings nothing in)
+                t = tracking_ref(v)
+                place = self.git_place(inv, state)
+                new = pos[1] if len(pos) > 1 and not o.has("-d") else None
+                if not (new is not None and not new.dynamic and is_def(t) and here_is(self, state, place, t, new.value)):
+                    self.floor_ref(v, "`git update-ref`")
             return
         if sub == "symbolic-ref":
             if not pos or (len(pos) < 2 and not o.has("--delete")):
@@ -5926,6 +6673,20 @@ class DefaultBranch(object):
             if n and is_def(n):
                 self.deny(self.default_message("`git symbolic-ref` would repoint or delete `%s`"
                                                % w.value))
+            elif len(pos) >= 2 and not pos[1].dynamic and tracking_ref(w.value) and \
+                    is_def(tracking_ref(pos[1].value) or ""):
+                pass                    # (`origin/HEAD` put back on the default branch)
+            elif self.floor_ref(w.value, "`git symbolic-ref`"):
+                pass
+            elif w.value != "HEAD" and len(pos) >= 2:
+                # another name for the default branch: a later write of it moves the branch
+                t = pos[1]
+                if t.dynamic:
+                    self.run_time("the ref `git symbolic-ref %s` points to (`%s`)" % (w.value, t.raw))
+                elif is_def(normalize_ref(t.value) or ""):
+                    self.deny(self.default_message("`git symbolic-ref %s %s` makes another name for "
+                                                   "the default branch, which a later command could "
+                                                   "move it through" % (w.value, t.value)))
             return
         if sub in ("checkout", "switch"):
             made = created_branch(g, o)
@@ -5936,11 +6697,18 @@ class DefaultBranch(object):
                 self.deny(self.default_message("`git %s` would (re)create the default branch `%s`"
                                                % (sub, made[0].value)))
             return
+        known = True
         if sub in ("fetch", "pull"):
-            # (`-c remote.<r>.fetch=<refspec>` is a refspec of this command too)
-            specs = pos[1:] + [static_word(val) for key, val in sorted(g.config.items())
-                               if key.startswith("remote.") and key.endswith(".fetch")]
-            if self.refspec_lands(sub, pos[:1], specs) or sub == "fetch":
+            # (`-c remote.<r>.fetch=<refspec>`, one set earlier in the call and `--refmap` are
+            # refspecs of this command too)
+            specs = pos[1:] + o.values.get("--refmap", []) + [
+                static_word(val) for src in (state.chain.config, g.config)
+                for key, val in sorted(src.items()) if key.startswith("remote.") and key.endswith(".fetch")]
+            known = self.known_remote(pos[:1], inv, state)
+            if o.has("--stdin"):
+                self.unsure("`git fetch --stdin` reads refspecs the gate can't see, maybe one that "
+                            "writes the default branch — name them on the command line; confirm")
+            if self.refspec_lands(sub, pos[:1], specs, known) or sub == "fetch":
                 return
         if o.has(*SEQUENCER_FLAGS):
             return
@@ -5950,6 +6718,10 @@ class DefaultBranch(object):
         if sub == "rebase":
             root = o.has("--root")
             branch = pos[0] if root and pos else (pos[1] if len(pos) >= 2 else None)
+            if any(w.dynamic and w.split for w in pos):
+                # `git rebase $Q feat`: with $Q empty, the branch checked out is rebased on feat
+                self.run_time("an argument of `git rebase` (`%s`)" % " ".join(w.raw for w in pos))
+                return
             if branch is not None:
                 if branch.dynamic:
                     self.run_time("the branch `git rebase` checks out and rewrites (`%s`)" % branch.raw)
@@ -5978,8 +6750,23 @@ class DefaultBranch(object):
                     revs.append(w)
                     continue
                 src = normalize_ref(w.value.lstrip("+").split(":", 1)[0], dwim=True)
-                if src is None or not is_def(src):
-                    revs.append(w)
+                if src is None or not is_def(src) or not known:
+                    revs.append(w)          # (the `main` of a path or of a URL is not the default branch)
+        # (a branch this call put somewhere is judged as the revision it was put on)
+        refmap = state.chain.refmap
+        revs = revs + [static_word(refmap[w.value]) for w in revs if not w.dynamic and refmap.get(w.value)]
+        dyn_ref = [w for w in revs if not w.dynamic and w.value in refmap and refmap[w.value] is None]
+        bare = not revs and sub in ("merge", "pull", "rebase") and (
+            state.chain.upstream or any(k.startswith("branch.") for k in g.config))
+        if bare and (here is None or any(b and is_def(b) for b in here)):
+            self.unsure("`git %s` with no revision brings in the branch's upstream, and this call "
+                        "sets one (`git branch -u`, `branch.<name>.merge`): on the default branch it "
+                        "may bring in commits that are not in its history — name the revision; "
+                        "confirm" % sub)
+            return
+        if dyn_ref and (here is None or any(b and is_def(b) for b in here)):
+            self.run_time("the revision `%s` was put on earlier in the call" % dyn_ref[0].value)
+            return
         if here is None:
             # the branch can't be known: unsure, unless every revision is the default branch's
             # own history whatever is checked out
@@ -5994,13 +6781,23 @@ class DefaultBranch(object):
         targets = sorted(b for b in here if b and is_def(b))
         if not targets:
             return
+        maybe = all(self.guessed(state, place, b) for b in targets)
+
+        def refuse(text):
+            if maybe:
+                # (the gate only guesses the default branch is checked out)
+                self.unsure("%s — if the branch checked out by then is the default branch (the "
+                            "gate can't tell: a switch to a name computed at run time, or one "
+                            "that may have failed); confirm" % text)
+            else:
+                self.deny(self.default_message(text))
+
         if sub == "pull":
             for w in revs:
                 if w.dynamic:
                     self.run_time("the branch `git pull` merges into the default branch (`%s`)" % w.raw)
                 else:
-                    self.deny(self.default_message("`git pull` would merge `%s` into the default "
-                                                   "branch" % w.value))
+                    refuse("`git pull` would merge `%s` into the default branch" % w.value)
                 return
             return
         for w in revs:
@@ -6008,26 +6805,34 @@ class DefaultBranch(object):
                 self.unsure("`git %s` of a revision computed at run time (`%s`) on the default "
                             "branch — write the revision itself; confirm" % (sub, w.raw))
                 return
+            if re.split(r"[~^@]", w.value, 1)[0] == "FETCH_HEAD" and state.chain.fetched:
+                # what an earlier `git fetch` of this call leaves there — not what is on disk
+                if state.chain.fetched != "own":
+                    refuse("`git %s FETCH_HEAD` on the default branch would bring in what this "
+                           "call fetches, commits that are not in its history" % sub)
+                    return
+                continue
             for b in targets:
                 known = self.in_default_history(w.value, b, place)
                 if known is None and place is None and self.own_history(w.value):
                     continue
                 if known is not True:
-                    self.deny(self.default_message(
-                        "`git %s %s` on the default branch `%s` would bring in commits that are "
-                        "not in its history%s" % (sub, w.value, b,
-                                                  "" if known is False else
-                                                  " (or that git can't resolve here)")))
+                    refuse("`git %s %s` on the default branch `%s` would bring in commits that are "
+                           "not in its history%s" % (sub, w.value, b,
+                                                     "" if known is False else
+                                                     " (or that git can't resolve here)"))
                     return
         if hidden:
             self.unsure("`git cherry-pick --stdin` on the default branch applies commits the gate "
                         "can't see — name them on the command line; confirm")
 
-    def refspec_lands(self, sub, repo, specs):
+    def refspec_lands(self, sub, repo, specs, known=False):
         """`git fetch|pull <repo> <src>:<dst>` writes the local branch <dst>, whichever branch
-        is checked out. True when a finding was made."""
+        is checked out. True when a finding was made. `known`: <repo> is a remote of the
+        project as its configuration on disk defines it — the only place whose `main` is the
+        default branch (a path, a URL, a remote made in this call hold anything)."""
         is_def = self.ctx.is_default
-        same = not repo or repo[0].value == "."
+        same = not known
         for w in specs:
             v = w.value.lstrip("+")
             if ":" not in v:
@@ -6038,6 +6843,9 @@ class DefaultBranch(object):
                 return True
             n = normalize_ref(dst)
             srcn = None if DYN in src else normalize_ref(src)
+            t = tracking_ref(dst)
+            if t and not (srcn == t and not same) and self.floor_ref(dst, "`git %s`" % sub):
+                return True
             if n and is_def(n) and not (srcn == n and not same):
                 self.deny(self.default_message("`git %s` would write `%s` into the local "
                                                "default branch `%s`"
@@ -6055,16 +6863,19 @@ class DefaultBranch(object):
             return True
         place = self.git_place(inv, state)
         urls = [v]
-        if re.match(r"^[\w.-]+$", v):
+        if re.match(r"^[\w./-]+$", v) and not v.startswith(("/", "./", "../")):
             # maybe a remote's name: its URLs, from `-c`, an earlier `git remote add`, the config
             for key, val in inv.git.config.items():
                 if key in ("remote.%s.url" % v.lower(), "remote.%s.pushurl" % v.lower()):
                     urls.append(val)
-            w = state.chain.remotes.get(v)
-            if w is not None:
-                if w.dynamic:
-                    return None
-                urls.append(w.value)
+            for key, val in state.chain.config.items():
+                if key in ("remote.%s.url" % v.lower(), "remote.%s.pushurl" % v.lower()):
+                    urls.append(val)
+            for w in (state.chain.remotes.get(v), state.chain.remotes.get(None)):
+                if w is not None:
+                    if w.dynamic:
+                        return None
+                    urls.append(w.value)
             if place is not None:
                 r = self.ctx.git_at(place, ["config", "--get-regexp",
                                             r"^remote\.%s\.(push)?url$" % re.escape(v)])
@@ -6078,6 +6889,8 @@ class DefaultBranch(object):
         for u in urls:
             if u.lower().startswith("file://"):
                 u = u[len("file://"):]
+                if u.lower().startswith("localhost/"):
+                    u = u[len("localhost"):]
                 if re.match(r"^/[A-Za-z]:[/\\]", u):
                     u = u[1:]               # file:///C:/x
             u = expand_home(u)
@@ -6105,11 +6918,15 @@ class DefaultBranch(object):
         if repo is None:
             return
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
-        if not (inv.push_touches or any(r.dynamic for r in refs)):
+        tracked = [r for r in refs if not r.dynamic and ":" in r.value
+                   and self.ctx.is_default(tracking_ref(r.value.split(":", 1)[1]) or "")]
+        if not (inv.push_touches or tracked or any(r.dynamic for r in refs)):
             return
         own = self.own_repository(repo, inv, state)
         v = repo.raw if repo.dynamic else (repo.value.rstrip("/") or "/")
-        if own and inv.push_touches:
+        if own and tracked:
+            self.floor_ref(tracked[0].value.split(":", 1)[1], "`git push %s`" % v)
+        elif own and inv.push_touches:
             self.deny(self.default_message("`git push %s` moves the local default branch" % v))
         elif own and any(r.dynamic for r in refs):
             self.run_time("the local branch `git push %s` moves" % v)
@@ -6119,11 +6936,38 @@ class DefaultBranch(object):
                         "project's own, the local default branch moves — name the remote; confirm"
                         % v)
 
-    def gh_floor(self, inv):
+    def api_floor(self, inv, state, tool):
+        """`glab api`: the same reading as `gh api`, for GitLab's routes."""
+        args = inv.args
+        k = next((i for i, w in enumerate(args) if not w.dynamic and w.value == "api"), None)
+        if k is None:
+            return
+        api = gh_api(args[k + 1:])
+        if api.reads:
+            return
+        text = unquote(api.text)
+        low = text.lower()
+        if GH_API_GUARDED_RE.search(text):
+            self.deny("`%s api` changes the host's branch protection — the boundary the default "
+                      "branch rests on. Never an agent's change" % tool)
+        elif any(re.search(r"/repository/branches/%s(?![\w.-])" % re.escape(d.lower()), low)
+                 for d in self.ctx.defaults()) and api.method != "GET":
+            self.deny(self.default_message("`%s api` would delete or move the remote default branch" % tool))
+        elif GH_API_MERGE_RE.search(text):
+            self.ask("`%s api` merges a merge request — merging is the developer's call; confirm" % tool)
+        elif api.method != "GET" and api.endpoint is not None and api.endpoint.dynamic:
+            self.unsure("`%s api` writes to an endpoint computed at run time — confirm" % tool)
+
+    def gh_floor(self, inv, state=None):
         args = inv.args
         o = read_options(args, GH_SPEC)
         vals = [w.value for w in o.positionals]
-        if subcommand_at(vals, (("pr", "merge"),)) if o.unknown else vals[:2] == ["pr", "merge"]:
+        # (`gh pr merge 1 -s --admin`: gh's own -s, -m, -r take no value there)
+        merge = subcommand_at(vals, (("pr", "merge"),)) if o.unknown else vals[:2] == ["pr", "merge"]
+        if not merge and [w.value for w in args if not w.dynamic and not w.value.startswith("-")][:2] == ["pr", "merge"]:
+            merge = True
+        if merge:
+            o = read_options(args, GH_MERGE_SPEC)
             val = o.value("--admin")       # (`--admin=$X`: asked below, with the run-time words)
             admin = o.has("--admin") and (val is None or (not val.dynamic
                                                           and go_bool(val.value) is not False))
@@ -6138,20 +6982,48 @@ class DefaultBranch(object):
                          "the developer's call (the host's branch protection still applies); "
                          "confirm")
             return
+        if vals[:2] in (["alias", "set"], ["alias", "import"]):
+            # the expansion is a gh command (or, behind `!`, a shell command) run under a new name
+            exp = o.positionals[3] if len(o.positionals) > 3 else None
+            if vals[1] == "import" or exp is None or exp.dynamic or exp.value == "-":
+                self.unsure("`gh alias` defines a command from text the gate can't read — confirm")
+            else:
+                inv.gh_alias = exp.value
+            return
+        if vals[:2] == ["repo", "delete"] or (vals[:2] == ["repo", "edit"] and any(
+                not w.dynamic and w.value.startswith("--default-branch") for w in args)) or \
+                (vals[:2] == ["repo", "sync"] and any(not w.dynamic and w.value == "--force" for w in args)):
+            self.ask("`gh %s` deletes the repository, changes which branch is its default or "
+                     "overwrites a branch from its parent — the developer's call; confirm"
+                     % " ".join(vals[:2]))
+            return
         if vals[:1] != ["api"]:
             return
         k = next(i for i, w in enumerate(args) if w is o.positionals[0])
         api = gh_api(args[k + 1:])
         if api.reads:
             return
-        text, method = api.text, api.method
+        if not api.sure and api.endpoint is None and any(w.dynamic for w in args[k + 1:]):
+            self.unsure("`gh api` with arguments computed at run time: the gate can't tell the "
+                        "route or the method — write them out; confirm")
+            return
+        # as the host reads the route: percent-escapes decoded, `{branch}` filled in by gh with
+        # the branch checked out, a trailing slash ignored
+        text, method = unquote(api.text), api.method
+        if "{branch}" in text:
+            on = self.default_floor_branches(None, state, (state.cwd, None)) \
+                if state is not None and state.cwd_known else None
+            cands = [d for d in self.ctx.defaults() if on is None or d in on]
+            text = text.replace("{branch}", cands[0] if cands else "{branch}")
+        text = re.sub(r"/+(\s|$)", r"\1", text)
         low = text.lower()
         moved = None
         for d in self.ctx.defaults():
             if re.search(r"/git/refs/heads/%s(?![\w./-])|/branches/%s/rename(?![\w./-])"
                          % (re.escape(d.lower()), re.escape(d.lower())), low):
                 moved = d
-        graphql = api.endpoint is not None and api.endpoint.value.strip("/") == "graphql"
+        ep = api.endpoint.value if api.endpoint is not None else ""
+        graphql = re.sub(r"^https?://[^/]+/", "", ep).split("?", 1)[0].strip("/").lower() in ("graphql", "api/graphql")
         body = " ".join(w.value for w in api.fields)
         hidden = api.input or any(w.dynamic or w.value.partition("=")[2].startswith("@")
                                   for w in api.fields)
@@ -6187,6 +7059,17 @@ class DefaultBranch(object):
         elif moved:
             self.deny(self.default_message("`gh api` would move the remote default "
                                            "branch `%s`" % moved))
+        elif api.endpoint is not None and api.endpoint.dynamic and (
+                not re.search(r"[A-Za-z]{3,}", ep.replace(DYN, "")) or GH_API_REFS_RE.search(ep)):
+            self.unsure("`gh api %s` writes to a route computed at run time — it may delete or "
+                        "move the default branch, or change its protection; write the route "
+                        "itself — confirm" % (method or ""))
+        elif (method == "DELETE" and GH_API_ROOT_RE.match(re.sub(r"^https?://[^/]+/", "", ep))) or \
+                GH_API_REPO_RE.search(re.sub(r"^https?://[^/]+/", "", ep) + " " + body) and \
+                not re.search(r"\bbranch=(?!%s\b)[\w./-]+" % "|".join(re.escape(d) for d in self.ctx.defaults()), body):
+            self.ask("`gh api %s` commits to the default branch, changes which branch is the "
+                     "default, syncs it from the parent or deletes the repository — the "
+                     "developer's call; confirm" % (method or ""))
 
 
 # ══ core/hooks/gate/scriptfile.py ════════════════════════════════════════════
@@ -6197,6 +7080,8 @@ DEPENDENCY_DIRS = {"node_modules", ".venv", "venv", ".tox", "vendor", "site-pack
                    "__pypackages__", ".yarn", ".pnpm-store", "bower_components", ".git"}
 SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/nix/", "/Library/", "/System/",
                    "/Applications/", "/snap/")
+BINARY_MAGIC = {b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+                b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 
@@ -6205,7 +7090,7 @@ def lang_of_interp(name):
     n = os.path.basename(name).lower()
     if n.endswith(".exe"):
         n = n[:-4]
-    if n in ("sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "yash", "posh"):
+    if n in SHELLS and n != "fish":
         return "sh"
     if re.match(r"^(python|pypy)[0-9.]*$", n):
         return "py"
@@ -6281,7 +7166,31 @@ class ScriptFiles(object):
         if self.was_written(word, state):
             # written, copied or downloaded by this same call: what is on disk now is not
             # what will run
-            self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+            text = state.chain.contents.get(self.written_key(word, state))
+            if text is None:
+                self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+                return
+            # …with text the gate read to the letter: judged on it
+            if lang is None:
+                m = SHEBANG_RE.match(text.split("\n", 1)[0])
+                lang = "sh"
+                if m:
+                    lang = lang_of_interp(m.group(2) if os.path.basename(m.group(1)) == "env" and m.group(2)
+                                          else m.group(1))
+                    if lang is None:
+                        self.opaque("%s runs a file written earlier in this same command, for an "
+                                    "interpreter the gate does not read" % how, word.value)
+                        return
+            n = len(self.findings)
+            if lang == "sh":
+                self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
+                                  else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+            else:
+                self.code_check(lang, text, state, depth)
+            for i in range(n, len(self.findings)):
+                lv, msg = self.findings[i]
+                self.findings[i] = (lv, "%s runs `%s`, written earlier in this command, whose content "
+                                    "is checked like a command: %s" % (how, word.value, msg))
             return
         if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
             return
@@ -6298,8 +7207,9 @@ class ScriptFiles(object):
             size = os.path.getsize(p)
         except OSError:
             return
-        if b"\0" in head:
-            return                              # a binary, not a script
+        if head[:4] in BINARY_MAGIC or head[:2] == b"MZ":
+            return                              # a compiled program, not a script
+        # (a NUL alone does not make a file a binary: a shell skips it and runs the lines)
         if lang is None:
             m = SHEBANG_RE.match(head.decode("utf-8", "replace").split("\n", 1)[0])
             if m:
@@ -6624,6 +7534,27 @@ rye pdm hatch bundle cross-env env-cmd dotenv""".split())
 # Names worth judging when they appear after a program the gate does not know (`arch git push`).
 GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
 doas xargs npx bunx pnpx uvx npm pnpm yarn bun uv""".split())
+# Programs whose own subcommands are named like commands (`brew install node`, `gsutil rm -rf
+# gs://…`, `tldr git commit`): their words are data — except after a literal `--`.
+DATA_TOOLS = set("""brew apt apt-get dnf yum pacman apk zypper port choco winget scoop snap pip pip3
+pipx conda mamba micromamba asdf gem cargo go rustup aws gsutil gcloud az s3cmd rclone helm
+terraform tofu tldr cheat howdoi apropos whatis""".split())
+# What the shell that goes on reads for a command in front of the words it was given
+BLOCK_OPEN = {"if", "while", "until", "for", "select", "case", "{"}
+BLOCK_CLOSE = {"fi", "done", "esac", "}"}
+ARGV_WORD_RE = re.compile(r'^"?\$(@|\*|\{@\}|\{\*\})"?$')
+REMOTE_SPEC = OptSpec("v|verbose t|track= m|master= f tags no-tags mirror? push fetch add delete all "
+                      "n|dry-run p|prune a|auto d", abbrev=False)
+# `-c <key>=<value>` whose value git runs as a command
+GIT_RUN_KEY_RE = re.compile(r"(command|cmd|editor|pager|program|driver|\.clean|\.smudge|\.process|"
+                            r"textconv|fsmonitor|askpass)$", re.I)
+GIT_RUN_ENV = ("GIT_SSH_COMMAND", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "PAGER", "EDITOR",
+               "VISUAL", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "GIT_PROXY_COMMAND", "GIT_SSH")
+GIT_RUN_OPTS = {"rebase": ("-x", "--exec"), "difftool": ("-x", "--extcmd"),
+                "fetch": ("--upload-pack",), "pull": ("--upload-pack",), "clone": ("-u", "--upload-pack"),
+                "ls-remote": ("--upload-pack", "--exec"), "push": ("--receive-pack", "--exec"),
+                "send-pack": ("--receive-pack", "--exec"), "fetch-pack": ("--upload-pack", "--exec"),
+                "archive": ("--exec",)}
 FOLLOW_MAX = 40             # names judged after one unknown program…
 FOLLOW_WORDS = 10000        # …and words read for them; beyond either, the command is unsure
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
@@ -6644,7 +7575,33 @@ class Chain(object):
         self.lost = False             # …in a checkout the gate could not identify
         self.push_config = False      # a `git config` on push.*, remote.*, branch.*, url.*
         self.remotes = {}             # remote name -> the URL word a `git remote add` gave it
+        self.links = {}               # link the call made (absolute path) -> what it points to
         self.staging = False          # a `git add` ran: the index is no longer the one on disk
+        self.pending = {}             # checkout -> {branches} it was on before a switch that the
+        #                               `&&` behind it made sure of — until that chain ends
+        self.contents = {}            # file the call wrote -> (text, language hint): known to the letter
+        self.config = {}              # git config keys the call set (`git config <key> <value>`)
+        self.refs_moved = False       # a command of the call moved refs: one resolved now is stale
+        self.guess = {}               # checkout -> the branches it is only maybe on (a switch to
+        #                               a run-time name, one that may have failed)
+        self.upstream = False         # the call set a branch's upstream (`branch -u`, `config branch.…`)
+        self.fetched = None           # what the call's `git fetch` left in FETCH_HEAD: "own" (the
+        #                               default branch of a remote) or "other"
+        self.refmap = {}              # branch the call created or moved -> the revision it was put on
+
+    def settle(self):
+        """The `&&` chain a switch was part of is over: what follows runs whether or not the
+        switch worked, so the branch from before is a candidate again."""
+        for key, before in self.pending.items():
+            if key in self.made:
+                now = {self.made.pop(key)[0]}
+            elif key in self.switched:
+                now = set(self.switched[key])
+            else:
+                continue
+            self.switched[key] = now | set(before)
+            self.guess[key] = set(self.guess.get(key, ())) | (set(before) - now)
+        self.pending.clear()
 
 
 class State(object):
@@ -6661,6 +7618,38 @@ class State(object):
         self.cwd_written = False      # the call `cd`ed into a folder it made itself
         self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
         #                               a glob)}), or None once one of them is not a literal
+        self.funcs = {}               # shell functions the call defined: name -> their segments
+        self.aliases = {}             # shell aliases the call defined: name -> text
+        self.blocks = []              # the compound commands open around the current one
+        self.argv = None              # the words of "$@" (None: not known)
+        self.cond_cd = None           # a `cd` ran inside a branch or a loop this many blocks deep
+        self.chain_cd = False         # a `cd` ran only if the command before it succeeded
+
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv")
+
+    def snapshot(self):
+        """What belongs to the shell that goes on — not to a subshell or a function body."""
+        return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
+                set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
+                dict(self.funcs), dict(self.aliases))
+
+    def restore(self, snap):
+        for k, v in zip(self.LOCAL, snap[0]):
+            setattr(self, k, v)
+        self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:]
+
+    def positionals(self, words, first=1):
+        """`$1`, `$2`, … are `words` (None: unknown)."""
+        for k in list(self.vars):
+            if k.isdigit() and int(k) >= first:
+                del self.vars[k]
+        for d in "123456789":
+            if int(d) >= first:
+                self.vars[d] = None
+        for n, w in enumerate(words or ()):
+            self.vars[str(first + n)] = None if (w is None or w.dynamic) else {(w.value, bool(w.glob))}
+        if first == 1:
+            self.argv = None if words is None else list(words)
 
     @property
     def written(self):
@@ -6678,6 +7667,10 @@ class State(object):
         s.scan = self.scan
         s.cwd_written = self.cwd_written
         s.vars = {} if elsewhere else {k: (None if v is None else set(v)) for k, v in self.vars.items()}
+        if not elsewhere:
+            s.funcs = dict(self.funcs)
+            s.aliases = dict(self.aliases)
+            s.argv = self.argv
         return s
 
     def assign(self, name, words, lost=False):
@@ -6707,6 +7700,8 @@ class Inv(object):
         self.cores = []
         self.prefixes = []
         self.pre = None               # the Prefix in front of the command (shell.py)
+        self.gh_alias = None          # the expansion a `gh alias set` gives a new command name
+        self.path = False             # the command is named by a path (`./x.sh`, `scripts/gen`)
 
 
 class Feeder(object):
@@ -6737,30 +7732,210 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return
         self.walk(segs, state, depth, text)
 
-    def walk(self, segs, state, depth, text="", fed=None):
+    @staticmethod
+    def lead_words(seg):
+        """The reserved words in front of a segment's command (`then`, `do`, `{`, `fi`, …)."""
+        ws = seg.words
+        out = [w.value for w in ws[:seg.nres]]
+        if seg.nres < len(ws) and not ws[seg.nres].quoted and not ws[seg.nres].dynamic and \
+                ws[seg.nres].value in ("for", "case", "select", "done", "fi", "esac"):
+            out.append(ws[seg.nres].value)
+        return out
+
+    @staticmethod
+    def function_name(seg):
+        """The name a segment defines a function under (`f() {`, `function f {`), else None."""
+        ws = seg.words
+        if not ws or ws[0].quoted or ws[0].dynamic:
+            return None
+        if ws[0].value == "function":
+            if len(ws) > 1 and (seg.funcdef or (len(ws) > 2 and not ws[2].quoted and ws[2].value == "{")):
+                return ws[1].value
+            return None
+        return ws[0].value if seg.funcdef else None
+
+    @staticmethod
+    def body_end(segs, idx):
+        """The index of the segment that closes the `{ … }` body of the function defined at idx."""
+        d = 0
+        opened = False
+        for j in range(idx, len(segs)):
+            s = segs[j]
+            for k, w in enumerate(s.words):
+                if w.quoted or w.dynamic:
+                    continue
+                if w.value == "{" and (k < s.nres or (j == idx and not opened)):
+                    d += 1
+                    opened = True
+                elif w.value == "}" and opened and (k < s.nres or k == len(s.words) - 1):
+                    d -= 1
+                    if d == 0:
+                        return j
+            if not opened:
+                return idx
+        return len(segs) - 1
+
+    def walk(self, segs, state, depth, text="", fed=None, call=False):
         """`fed`: the (segment, invocation) whose output the first segment reads, when the
-        list is the body of a `>(…)`."""
+        list is the body of a `>(…)`. `call`: the segments are a function's, run by a call.
+
+        What a subshell or a function body does to the directory, the variables and the
+        environment stays inside it; a `cd` that only runs on a condition leaves the directory
+        unknown once the commands that depend on it are over; what a pipe feeds a compound
+        command or a subshell is what the shells inside it read."""
         invs = []
+        scopes = []         # [(kind, key, snapshot)]: the subshells and function bodies open
+        outer_blocks, state.blocks = state.blocks, []
+        blocks = state.blocks
+        block_feed = None   # (blocks open before it, fed): a pipe feeds this compound command
+        group_feed = None   # (subshell path, fed): a pipe feeds this subshell
         for idx, seg in enumerate(segs):
             prev = segs[idx - 1] if idx else None
             prev_inv = invs[-1] if invs else None
             if not idx and fed is not None:
                 prev, prev_inv = Feeder(fed[0]), fed[1]
+            while scopes:
+                kind, key, snap = scopes[-1]
+                if (kind == "sub" and seg.group[:len(key)] != key) or (kind == "func" and idx > key):
+                    state.restore(snap)
+                    scopes.pop()
+                else:
+                    break
+            cur = ()
+            for kind, key, _snap in scopes:
+                if kind == "sub":
+                    cur = key
+            while len(cur) < len(seg.group):
+                cur = seg.group[:len(cur) + 1]
+                scopes.append(("sub", cur, state.snapshot()))
+            fname = None if (call and not idx) else self.function_name(seg)
+            if fname:
+                end = self.body_end(segs, idx)
+                state.funcs[fname] = segs[idx:end + 1]
+                scopes.append(("func", end, state.snapshot()))
+                state.positionals(None)
+                state.argv = []         # (judged here as called with no argument; each call
+                #                         of the text is judged with its own)
+            before = len(blocks)
+            for h in self.lead_words(seg):
+                if h in BLOCK_CLOSE:
+                    if blocks:
+                        blocks.pop()
+                    self.cd_branch_over(state, len(blocks))
+                elif h in ("else", "elif"):
+                    self.cd_branch_over(state, len(blocks) - 1)
+                elif h in BLOCK_OPEN:
+                    blocks.append(h)
+            piped = prev is not None and prev.sep in ("|", "|&")
+            if group_feed is not None and seg.group[:len(group_feed[0])] != group_feed[0]:
+                group_feed = None
+            if block_feed is not None and len(blocks) <= block_feed[0] and not piped:
+                block_feed = None
+            if piped:
+                pg = getattr(prev, "group", ())
+                # (what a subshell of one command prints is what that command prints)
+                alone = len(pg) == len(seg.group) + 1 and pg[:-1] == seg.group and (
+                    idx < 2 or segs[idx - 2].group[:len(pg)] != pg)
+                seg.fed = (prev, prev_inv, seg.group[:len(pg)] == pg or alone)
+                if len(blocks) > before:
+                    block_feed = (before, (prev, prev_inv, False))
+                if len(seg.group) > len(pg) and seg.group[:len(pg)] == pg:
+                    group_feed = (seg.group[:len(pg) + 1], (prev, prev_inv, False))
+            elif block_feed is not None:
+                seg.fed = block_feed[1]
+            elif group_feed is not None:
+                seg.fed = group_feed[1]
             if seg.subshell:
                 state.sticky = True
             self.walk_substs(seg, state, depth)
             inv = self.eval_segment(seg, prev, prev_inv, state, depth)
             invs.append(inv)
+            ws = seg.words
+            if len(ws) > 1 and not ws[-1].quoted and not ws[-1].dynamic and ws[-1].value == "}" \
+                    and blocks and blocks[-1] == "{":
+                blocks.pop()                # zsh: `{ cmd }`, `while c { cmd }`
+            if seg.sep != "&&":
+                state.chain.settle()
+                if state.chain_cd:
+                    state.chain_cd = False
+                    state.cwd_known = False
+            if ws and seg.sep not in ("|", "|&", "&"):
+                state.vars["_"] = None if ws[-1].dynamic else {(ws[-1].value, bool(ws[-1].glob))}
             # `cmd > >(sh)`, `cmd | tee >(sh)`: the body of `>(…)` reads what this command writes
             for w in list(seg.words) + [r.target for r in seg.redirs]:
                 if w.raw.startswith(">("):
                     for sub in w.substs:
                         self.walk(sub, state.copy(), depth + 1, fed=(seg, inv))
+        while scopes:
+            state.restore(scopes.pop()[2])
+        state.blocks = outer_blocks
         self.multi_patterns(segs, invs, state)
         for p in self.ctx.deny_pats + self.ctx.ask_pats:
             if not p.segs and p.norm in norm_lower(text):
                 (self.deny if p in self.ctx.deny_pats else self.ask)(
                     "`%s` (raw-text rule) matches this command" % p.text)
+
+    @staticmethod
+    def cd_branch_over(state, depth):
+        """A branch or a loop `depth` blocks deep is over: a `cd` inside it may not have run."""
+        if state.cond_cd is not None and state.cond_cd > depth:
+            state.cond_cd = None
+            state.cwd_known = False
+
+    def assign_var(self, state, w, lost=False):
+        """The assignment word `w` (`x=lit`, `x=$y/lit`, `x+=lit`, `x=(a b)`) gives its variable
+        literal values the gate follows — or a value it cannot read."""
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=", w.raw)
+        if not m:
+            m2 = ASSIGN_RE.match(w.raw)
+            if m2:
+                state.assign(m2.group(1), [], lost=True)        # `a[0]=…`
+            return
+        name, plus = m.group(1), m.group(2)
+        if lost:
+            state.assign(name, [], lost=True)
+            return
+        if w.elems is not None:
+            vals = list(w.elems)
+        else:
+            head = w.value.partition("=")[2]
+            t = static_word(head)
+            t.raw = w.raw[m.end():]
+            t.dynamic, t.split, t.glob = w.dynamic, w.split, w.glob
+            vals = [t]
+        words = []
+        for v in vals:
+            if v.dynamic:
+                known = None if v.substs else self.known_words(v, state)
+                if known is None:
+                    state.assign(name, [], lost=True)
+                    return
+                words += known
+            else:
+                words.append(v)
+        if plus and w.elems is None:
+            old = state.vars.get(name)
+            if not old or name in KNOWN_VARS:
+                state.assign(name, [], lost=True)
+                return
+            state.vars[name] = set(old) | {(o + nw.value, og or bool(nw.glob)) for o, og in old for nw in words}
+        else:
+            state.assign(name, words)
+
+    def call_function(self, name, argv, seg, state, depth):
+        """A call of a function the same text defined: its body runs here, in this shell, with
+        the call's words as `$1`, `$2`, …"""
+        if depth > MAX_DEPTH:
+            self.opaque("functions call each other too deep", seg.text)
+            return
+        keep = {k: v for k, v in state.vars.items() if k.isdigit()}
+        keep_argv = state.argv
+        state.positionals(argv[1:])
+        self.walk(state.funcs[name], state, depth + 1, call=True)
+        for k in [k for k in state.vars if k.isdigit()]:
+            del state.vars[k]
+        state.vars.update(keep)
+        state.argv = keep_argv
 
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
@@ -6776,6 +7951,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
+        if state.argv is not None and any(ARGV_WORD_RE.match(w.raw) for w in words):
+            # "$@" where its words are known (a function the text calls, after `set --`)
+            words = [x for w in words for x in (state.argv if ARGV_WORD_RE.match(w.raw) else [w])]
         if seg.funcdef:
             while words and words[0].value != "{":
                 words.pop(0)
@@ -6813,9 +7991,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if not argv and not pre.names:
             # `F=value` alone: the variable keeps it for the commands that follow — when this
             # shell is the one that goes on (not a subshell, not one side of a pipe)
-            apart = seg.subshell or seg.sep in ("|", "|&", "&") or (prev is not None and prev.sep in ("|", "|&"))
-            for name in assigns:
-                state.assign(name, [pre.values.get(name)], lost=apart)
+            apart = seg.sep in ("|", "|&", "&") or (prev is not None and prev.sep in ("|", "|&"))
+            for w in words:
+                if is_assignment(w):
+                    self.assign_var(state, w, lost=apart)
         if pre.env_s is not None:
             # `env -S 'cmd args' more…`: env splits the string and appends the other words
             if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
@@ -6868,6 +8047,18 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             cmd = static_word(base)
         name = cmd_name(cmd.value)
         args = argv[1:]
+        for w in argv:
+            # `: ${x:=lit}` assigns too
+            for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}$`\\'\"]*)\}", w.raw):
+                state.assign(m.group(1), [static_word(m.group(2))])
+        if not seg.noscan and cmd.value in state.funcs:
+            self.call_function(cmd.value, argv, seg, state, depth)
+            return None
+        if not seg.noscan and not cmd.quoted and cmd.value in state.aliases:
+            # an alias defined earlier in the text: the shell rewrites the command with it
+            self.analyze_text(state.aliases[cmd.value] + " " + " ".join(a.raw for a in args),
+                              state, depth + 1)
+            return None
         if name.startswith("git-") and name[4:] in GIT_BUILTINS:
             # git's dashed form (`git-push`, `/usr/libexec/git-core/git-push`) is `git push`
             argv = [static_word("git"), static_word(name[4:])] + args
@@ -6875,15 +8066,17 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
         inv.pre = pre
+        inv.path = path_cmd is not None
         self.run_guard(inv, assigns, seg)
         self.check_interpreter_write(inv, seg)
         self.guard_unwire(inv, seg)
 
         if name == "git":
-            g = self.expand_git(args, state, depth)
+            g = self.expand_git(args, state, depth, pre)
             if g is None:
                 return None
             inv.git = g
+            self.git_runs(g, pre, seg, state, depth)
             inv.args = args = (argv[1:1 + (g.sub_index or 0)] + [static_word(g.sub)] + g.args
                                if g.sub else args)
             if g.relocated:
@@ -6895,10 +8088,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             inv.cores = wrapper_cores(name, args)
 
         here_unknown = seg_unknown or state.sticky or state.chain.moved or not state.cwd_known
-        if inv.git and inv.git.sub == "push":
+        if inv.git and inv.git.sub in ("push", "send-pack"):
             self.eval_push(inv, state, here_unknown)
         self.match_config(inv, state, here_unknown)
         self.default_floor(inv, state, seg_unknown)
+        if inv.gh_alias:
+            self.analyze_text(inv.gh_alias[1:] if inv.gh_alias.startswith("!") else "gh " + inv.gh_alias,
+                              state.copy(), depth + 1)
         self.ship_gate(inv, state, seg_unknown)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
         if not seg.noscan:
@@ -6907,6 +8103,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             self.judge_script(path_cmd, state, depth, None, "`%s`" % short(path_cmd.raw, 60))
         self.protect(inv, state, seg_unknown)
         self.update_state(inv, seg, state, assigns, prev, seg_unknown)
+        if seg.fed is None and not seg.noscan:
+            # a file the call writes with text the gate reads to the letter (`cat > x.sh
+            # <<'EOF'`, `echo … > x`): run later in the call, it is judged on that text
+            for r in seg.redirs:
+                if r.op in (">", ">|") and r.fd in (None, 1, "1", "") and not r.target.dynamic:
+                    text = static_output(seg, inv)
+                    if text is not None and all(h.quoted or not re.search(r"[$`\\]", h.body)
+                                                for h in seg.heredocs):
+                        state.chain.contents[self.written_key(r.target, state)] = text
         return inv
 
     def guarded_names(self):
@@ -6937,7 +8142,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         there = state
         run = runner_split(name, args)
         if run is not None:
-            if run.kind == "command":
+            # (`bun run <name>` runs the system command of that name when no script has it)
+            falls = name == "bun" and run.kind == "script" and run.argv and not run.argv[0].dynamic and (
+                cmd_name(run.argv[0].value) in self.guarded_names() or cmd_name(run.argv[0].value) in SHELLS)
+            if run.kind == "command" or falls:
                 argv = run.argv
                 ext = os.path.splitext(argv[0].value)[1].lower()
                 if ext in SCRIPT_EXT:
@@ -6957,6 +8165,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             there.sticky = True
         elif uncertain or not (name in ARGS_ARE_DATA or name in FOLLOWED or INTERP_RE.match(name)):
             scan = args
+            if name in DATA_TOOLS and not uncertain:
+                # (`brew install node`, `gsutil rm -rf gs://…`: subcommands, not commands)
+                ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
+                scan = args[ends[0] + 1:] if ends else None
         if not scan:
             return
         guarded = self.guarded_names()
@@ -6974,8 +8186,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 break
             self.synthetic(scan[k:], seg, there, depth, noscan=True)
 
-    def expand_git(self, args, state, depth):
-        for _ in range(4):
+    def expand_git(self, args, state, depth, pre=None):
+        for _ in range(6):
             g = parse_git(args)
             if g.sub is None or g.sub in GIT_BUILTINS:
                 if g.sub == "config":
@@ -6983,11 +8195,31 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return g
             # (git reads an alias name whatever its case: `-c alias.PF=… pf`)
             alias = g.c_aliases.get(g.sub.lower()) or state.git_aliases.get(g.sub.lower())
-            if alias is None and state.cwd_known and not g.relocated:
-                alias = self.ctx.git_alias(g.sub, state.cwd)
             if alias is None:
-                return g
+                # the config that may hold it: the one of the directory git works in (`-C`)
+                where = state.cwd if (state.cwd_known and not state.git_env) else None
+                for opt, w in g.places:
+                    if where is None or opt != "-C" or w.dynamic:
+                        where = None
+                        break
+                    where = os.path.join(where, expand_home(w.value))
+                if where is not None and not os.path.isdir(where):
+                    where = None
+                env_cfg = pre is not None and any(
+                    GIT_CONFIG_ENV_RE.match(a) or a in ("HOME", "XDG_CONFIG_HOME", "GIT_DIR")
+                    for a in pre.assigns)
+                if where is not None:
+                    alias = self.ctx.git_alias(g.sub, where)
+                if alias is None:
+                    if (where is None or env_cfg or g.hidden_config) and re.match(r"^[A-Za-z][\w-]*$", g.sub):
+                        self.opaque("`git %s` is no git command: an alias, from a configuration the "
+                                    "gate can't read here (a directory, a file or a variable it "
+                                    "can't resolve)" % g.sub, " ".join(a.raw for a in args))
+                    return g
             if alias.startswith("!"):
+                if any(a.dynamic for a in g.args):
+                    self.opaque("a git alias that runs a shell command is given arguments computed "
+                                "at run time", " ".join(a.raw for a in args))
                 extra = " ".join(shlex.quote(a.value) for a in g.args if not a.dynamic)
                 self.analyze_text(alias[1:] + " " + extra, state.copy(), depth + 1)
                 return None
@@ -6998,7 +8230,67 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return None
             aw = segs[0].words if segs else []
             args = args[:g.sub_index] + aw + g.args
-        return parse_git(args)
+        g = parse_git(args)
+        if g.sub is not None and g.sub not in GIT_BUILTINS:
+            self.opaque("git aliases that name each other too deep to follow", " ".join(a.raw for a in args))
+            return None
+        return g
+
+    def git_runs(self, g, pre, seg, state, depth):
+        """The commands git itself runs for this call: the value of a `-c` key or of a variable
+        that names a program (`core.pager`, `core.sshCommand`, GIT_EDITOR…), `bisect run`,
+        `rebase --exec`, `submodule foreach`, `--upload-pack=…`. Each is judged as a command."""
+        cmds = []
+        for key, val in sorted(g.config.items()):
+            if key == "core.hookspath":
+                if val.strip() not in ("", "/dev/null", "NUL", "nul"):
+                    self.unsure("`git -c core.hooksPath=%s` makes git run the hooks of a folder the "
+                                "gate does not read — confirm" % short(val, 40))
+            elif key.startswith("credential.") or key.endswith(".helper"):
+                if val.startswith("!"):
+                    cmds.append(static_word(val[1:]))
+            elif GIT_RUN_KEY_RE.search(key) and not key.startswith("alias.") \
+                    and val.strip().lower() not in ("", "true", "false", "yes", "no", "on", "off", "0", "1"):
+                cmds.append(static_word(val))
+        if pre is not None:
+            for n in GIT_RUN_ENV:
+                if n in pre.assigns:
+                    cmds.append(pre.values.get(n))
+        a = g.args
+        sub = g.sub
+        first = a[0].value if a and not a[0].dynamic else None
+        if sub == "bisect" and first == "run":
+            cmds.append(a[1:])
+        elif sub == "submodule":
+            k = next((i for i, w in enumerate(a) if not w.dynamic and w.value == "foreach"), None)
+            if k is not None:
+                rest = [w for w in a[k + 1:] if w.dynamic or w.value not in ("--recursive", "-q", "--quiet")]
+                cmds.append(rest[0] if len(rest) == 1 else rest)
+        elif sub == "for-each-repo":
+            rest = list(a)
+            while rest and not rest[0].dynamic and rest[0].value.startswith("-") and rest[0].value != "--":
+                rest = rest[2:] if rest[0].value == "--config" else rest[1:]
+            cmds.append([static_word("git")] + [w for w in rest if w.dynamic or w.value != "--"])
+        for k, w in enumerate(a):
+            h = w.head if w.dynamic else w.value
+            for opt in GIT_RUN_OPTS.get(sub, ()):
+                if h == opt and k + 1 < len(a):
+                    cmds.append(a[k + 1])
+                elif h.startswith(opt + "=") and opt.startswith("--"):
+                    cmds.append(tail_word(w, len(opt) + 1))
+            if sub == "filter-branch" and re.match(r"^--[a-z-]+-filter$", h) and k + 1 < len(a):
+                cmds.append(a[k + 1])
+            if h.startswith("ext::"):
+                cmds.append(tail_word(w, 5))
+        for c in cmds:
+            if c is None or (not isinstance(c, list) and c.dynamic):
+                self.opaque("git runs a command built at run time (an option, a `-c` key or a "
+                            "variable that names a program)", seg.text)
+            elif isinstance(c, list):
+                if c:
+                    self.analyze_text(" ".join(w.raw for w in c), state.copy(), depth + 1)
+            elif c.value.strip():
+                self.analyze_text(c.value, state.copy(), depth + 1)
 
     def git_config_alias(self, g, state, depth):
         a = g.args
@@ -7048,11 +8340,30 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 target = os.path.join(state.cwd, target)
             # a folder this call made (`git clone … r && cd r`): what runs from it was just written
             state.cwd_written = self.was_written(static_word(target), state)
-            if os.path.isdir(target):
+            if os.path.isdir(target) and len(pos) <= 1:
                 state.cwd = os.path.realpath(target)
                 state.cwd_known = True       # (what the chain did to each checkout stays known)
             else:
+                state.cwd_known = False      # (`cd a b`: an error in bash, a rewrite in zsh)
+            # a `cd` that runs on a condition: the directory is known only while what follows
+            # depends on it too (`a && cd x && b`, the rest of a `then` branch)
+            inner = [k for k, b in enumerate(state.blocks) if b != "{"]
+            if inner and state.blocks[inner[-1]] == "case":
                 state.cwd_known = False
+            elif inner:
+                state.cond_cd = min(state.cond_cd or len(state.blocks), inner[-1] + 1)
+            if prev is not None and prev.sep in ("&&", "||"):
+                if sep == "&&":
+                    state.chain_cd = True
+                else:
+                    state.cwd_known = False
+            return
+        if name == "set":
+            ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
+            if ends:
+                state.positionals(args[ends[0] + 1:])
+            elif any(w.dynamic or not w.value.startswith(("-", "+")) for w in args):
+                state.positionals(None)
             return
         if name in ("pushd", "popd"):
             state.cwd_known = False
@@ -7066,13 +8377,17 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if name in ("export", "declare", "typeset", "readonly", "local"):
             for a in args:
                 if ASSIGN_RE.match(a.raw):
-                    state.assign(ASSIGN_RE.match(a.raw).group(1), [assigned_word(a)], lost=seg.subshell)
+                    self.assign_var(state, a)
             for a in args:
-                m = ASSIGN_RE.match(a.raw) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", a.raw)
-                if m and m.group(1) in GIT_ENV_VARS:
+                # the name as the builtin reads it, quotes removed (`export "GIT_DIR=x"`,
+                # `export GIT_D\IR=x`); one computed at run time may be any of them
+                text = a.value
+                m = ASSIGN_RE.match(text) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", text)
+                anyname = a.dynamic and DYN in text.split("=", 1)[0] and not text.startswith("-")
+                if anyname or (m and m.group(1) in GIT_ENV_VARS):
                     state.sticky = True
                     state.git_env = True
-                if m and GIT_CONFIG_ENV_RE.match(m.group(1)):
+                if anyname or (m and GIT_CONFIG_ENV_RE.match(m.group(1))):
                     state.chain.push_config = True
             return
         if name == "git" and inv.git:
@@ -7087,23 +8402,37 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if sub == "config":
             # a write (`git config [set] <key> <value>`, `--unset <key>`, …) of a key that
             # decides where a push lands — not a read of one
-            pos = [w for w in g.args if not w.head.startswith("-")]
-            if pos and not pos[0].dynamic and pos[0].value in ("get", "list"):
+            kv = config_write(g)
+            if kv is None:
                 return
-            if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section",
-                                                              "remove-section"):
-                pos = pos[1:] + pos[:1]
-            if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or \
-                    (len(pos) < 2 and not any(w.head.startswith("--") for w in g.args)):
-                return
-            if pos and (PUSH_CONFIG_RE.match(pos[0].head) or not pos[0].head):
+            key, val = kv
+            if PUSH_CONFIG_RE.match(key.head) or not key.head:
                 chain.push_config = True
+            low = key.head.lower()
+            if low.startswith("branch.") or not key.head:
+                chain.upstream = True
+            if not key.dynamic and val is not None:
+                if not val.dynamic:
+                    chain.config[low] = val.value
+                m = re.match(r"^remote\.(.+)\.(url|pushurl)$", key.value, re.I)
+                if m:
+                    chain.remotes[m.group(1)] = val
             return
         if sub == "remote":
-            pos = [w for w in g.args if w.dynamic or not w.value.startswith("-")]
-            if len(pos) >= 3 and not pos[0].dynamic and pos[0].value in ("add", "set-url") \
-                    and not pos[1].dynamic:
-                chain.remotes[pos[1].value] = pos[2]
+            o = read_options(g.args, REMOTE_SPEC)
+            pos = o.positionals
+            verb = pos[0].value if pos and not pos[0].dynamic else None
+            if verb in ("add", "set-url") and len(pos) >= 3:
+                if pos[1].dynamic:
+                    chain.remotes[None] = pos[2]        # some remote: any name may be this one
+                else:
+                    chain.remotes[pos[1].value] = pos[2]
+            elif verb == "rename" and len(pos) >= 3 and not pos[2].dynamic:
+                old = None if pos[1].dynamic else chain.remotes.get(pos[1].value)
+                if old is None and not pos[1].dynamic and state.cwd_known:
+                    r = self.ctx.git_at((state.cwd, None), ["config", "--get", "remote.%s.url" % pos[1].value])
+                    old = static_word(r[1].strip()) if r and r[0] == 0 and r[1].strip() else None
+                chain.remotes[pos[2].value] = old if old is not None else wildcard_word()
             return
         if sub == "branch":
             o = read_options(g.args, GIT_SPECS["branch"])
@@ -7112,10 +8441,41 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 chain.moved = True
             if o.has("--set-upstream-to", "--unset-upstream"):
                 chain.push_config = True
+                chain.upstream = True
+            elif not o.has("--delete", "-D", "--list", "--show-current") and o.positionals:
+                # `git branch [-f] <name> [<start>]`: the name is that revision from here on
+                pos = o.positionals
+                if not pos[0].dynamic:
+                    chain.refmap[pos[0].value] = None if (len(pos) > 1 and pos[1].dynamic) else \
+                        (pos[1].value if len(pos) > 1 else "HEAD")
+            return
+        if sub in ("fetch", "pull"):
+            o = read_options(g.args, GIT_SPECS[sub])
+            pos = o.positionals
+            own = (not pos or (not pos[0].dynamic and pos[0].value in self.ctx.remotes()
+                               and pos[0].value not in chain.remotes and None not in chain.remotes)) \
+                and len(pos) >= 2 and all(not w.dynamic and ":" not in w.value
+                                          and self.ctx.is_default(normalize_ref(w.value, dwim=True) or "")
+                                          for w in pos[1:])
+            chain.fetched = "own" if (own and chain.fetched != "other") else "other"
             return
         if sub == "bisect":
+            # (`bisect start|reset|good|bad` check a commit or a branch out)
             state.sticky = True
             chain.moved = True
+            chain.lost = True
+            return
+        if sub == "rebase":
+            o = read_options(g.args, GIT_SPECS[sub])
+            pos = o.positionals
+            if o.has(*SEQUENCER_FLAGS):
+                return
+            branch = pos[0] if (o.has("--root") and pos) else (pos[1] if len(pos) >= 2 else None)
+            if any(w.dynamic and w.split for w in pos):
+                self.note_switch(inv, seg, state, prev, "?", maybe=True)
+            elif branch is not None:
+                # `git rebase <upstream> <branch>` checks <branch> out first, and stays on it
+                self.note_switch(inv, seg, state, prev, "?" if branch.dynamic else branch.value)
             return
         if sub == "symbolic-ref":
             o = read_options(g.args, GIT_SPECS[sub])
@@ -7143,11 +8503,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         elif seg.sep == "&&" and (prev is None or prev.sep != "||"):
             # `git switch -c feat && …`: the rest of the chain only runs once HEAD is on
             # `feat`. Not after `;` (a failed switch leaves HEAD where it was) nor after
-            # `a || git switch -c x` (the switch may not run at all).
+            # `a || git switch -c x` (the switch may not run at all) — and only until the
+            # `&&` chain ends (Chain.settle).
+            before = chain.switched.get(key)
+            if before is None:
+                before = {chain.made[key][0]} if key in chain.made else {self.ctx.head_at(place) or None}
+            chain.pending.setdefault(key, set(before))
             chain.made[key] = (made[0].value, made[1])
             chain.switched.pop(key, None)
+            chain.guess.pop(key, None)
+            pos = o.positionals
+            chain.refmap[made[0].value] = None if (pos and pos[0].dynamic) else (pos[0].value if pos else "HEAD")
             return
         elif key in chain.switched:
+            # (`git checkout -b x; …`: it most likely worked — where it was before is a guess)
+            chain.guess[key] = set(chain.guess.get(key, ())) | (set(chain.switched[key]) - {made[0].value})
             chain.switched[key] = chain.switched[key] | {made[0].value}
         if sub == "switch" or o.after is None:
             state.sticky = True
@@ -7161,8 +8531,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if g.sub == "checkout":
             if o.after or o.has("--patch", "--pathspec-from-file"):
                 return False
-            if o.after is None and len(pos) >= 2 and not any(w.dynamic and w.split for w in pos[1:]):
-                return False                      # `git checkout <rev> <path>…` (not `main $X`)
+            if o.after is None and len(pos) >= 2 and not any(w.dynamic and w.split for w in pos):
+                return False                      # `git checkout <rev> <path>…` (not `$Q main`)
         if o.has("--detach"):
             return None
         if not pos:
@@ -7171,13 +8541,26 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return "?"
         if o.has("--track") and "/" in pos[0].value:
             return pos[0].value.split("/", 1)[1]  # `--track origin/main` makes and checks out `main`
-        if g.sub == "checkout" and o.after is None and self.pathish(pos[0], state):
-            return False
+        if g.sub == "checkout" and o.after is None:
+            if pos[0].glob:
+                return "?"                        # `git checkout mai[n]`: the branch, if no file matches
+            if self.pathish(pos[0], state):
+                # a file of that name: git checks the branch out all the same when one exists
+                return "?" if (self.ctx.is_default(pos[0].value) or "/" not in pos[0].value
+                               and pos[0].value not in (".", "..")) and len(pos) == 1 \
+                    and self.branch_exists(pos[0].value, state) else False
         return pos[0].value
 
-    def note_switch(self, inv, seg, state, prev, target, place=False):
+    def branch_exists(self, name, state):
+        if not state.cwd_known:
+            return True
+        r = self.ctx.git_at((state.cwd, None), ["rev-parse", "--verify", "-q", "refs/heads/" + name])
+        return r is None or r[0] == 0
+
+    def note_switch(self, inv, seg, state, prev, target, place=False, maybe=False):
         """HEAD of the checkout a git command works on may now be on `target` — the default
-        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely there."""
+        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely there, and
+        only until that `&&` chain ends (Chain.settle). `maybe`: the command may not switch."""
         chain = state.chain
         chain.moved = True
         state.sticky = True
@@ -7187,18 +8570,34 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             chain.lost = True
             return
         key = self.ctx.checkout_key(place)
-        if seg.sep == "&&" and (prev is None or prev.sep != "||"):
+        before = chain.switched.get(key)
+        if before is None:
+            before = {chain.made[key][0]} if key in chain.made else {self.ctx.head_at(place) or None}
+        old = set(chain.guess.get(key, ()))
+        if not maybe and seg.sep == "&&" and (prev is None or prev.sep != "||"):
             names = {target}
+            guess = set()
+            chain.pending.setdefault(key, set(before))
         else:
-            before = chain.switched.get(key)
-            if before is None:
-                before = {chain.made[key][0]} if key in chain.made else {self.ctx.head_at(place) or None}
             names = {target} | set(before)
+            guess = old - {target}
         if "?" in names:
+            # a name the gate cannot read (`git checkout -`, `"$B"`): maybe a default branch —
+            # one that exists. Kept as a guess: what follows is unsure, not refused.
             names.discard("?")
-            names |= set(self.ctx.defaults())     # `git checkout -` may go back to it
+            there = {d for d in self.ctx.defaults() if self.default_exists(d, place)}
+            guess |= there - names
+            names |= there
         chain.switched[key] = names
+        chain.guess[key] = guess
         chain.made.pop(key, None)
+
+    def default_exists(self, name, place):
+        for pat in ("refs/heads/" + name, "refs/remotes/*/" + name):
+            r = self.ctx.git_at(place, ["for-each-ref", "--count=1", "--format=%(refname)", pat])
+            if r is None or (r[0] == 0 and r[1].strip()):
+                return True
+        return False
 
     def classify_dynamic_dir(self, w, state):
         t = w.raw

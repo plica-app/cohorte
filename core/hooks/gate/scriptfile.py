@@ -25,7 +25,7 @@ import re
 import time
 
 from .runtime import expand_home, run_git
-from .shell import SCRIPT_INTERPS, static_word
+from .shell import SCRIPT_INTERPS, SHELLS, static_word
 from .config import git_top_and_common
 from .indirect import SPAWN_RE
 
@@ -36,6 +36,8 @@ DEPENDENCY_DIRS = {"node_modules", ".venv", "venv", ".tox", "vendor", "site-pack
                    "__pypackages__", ".yarn", ".pnpm-store", "bower_components", ".git"}
 SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/nix/", "/Library/", "/System/",
                    "/Applications/", "/snap/")
+BINARY_MAGIC = {b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+                b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 
@@ -44,7 +46,7 @@ def lang_of_interp(name):
     n = os.path.basename(name).lower()
     if n.endswith(".exe"):
         n = n[:-4]
-    if n in ("sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "yash", "posh"):
+    if n in SHELLS and n != "fish":
         return "sh"
     if re.match(r"^(python|pypy)[0-9.]*$", n):
         return "py"
@@ -120,7 +122,31 @@ class ScriptFiles(object):
         if self.was_written(word, state):
             # written, copied or downloaded by this same call: what is on disk now is not
             # what will run
-            self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+            text = state.chain.contents.get(self.written_key(word, state))
+            if text is None:
+                self.opaque("%s runs a file written earlier in this same command" % how, word.value)
+                return
+            # …with text the gate read to the letter: judged on it
+            if lang is None:
+                m = SHEBANG_RE.match(text.split("\n", 1)[0])
+                lang = "sh"
+                if m:
+                    lang = lang_of_interp(m.group(2) if os.path.basename(m.group(1)) == "env" and m.group(2)
+                                          else m.group(1))
+                    if lang is None:
+                        self.opaque("%s runs a file written earlier in this same command, for an "
+                                    "interpreter the gate does not read" % how, word.value)
+                        return
+            n = len(self.findings)
+            if lang == "sh":
+                self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
+                                  else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+            else:
+                self.code_check(lang, text, state, depth)
+            for i in range(n, len(self.findings)):
+                lv, msg = self.findings[i]
+                self.findings[i] = (lv, "%s runs `%s`, written earlier in this command, whose content "
+                                    "is checked like a command: %s" % (how, word.value, msg))
             return
         if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
             return
@@ -137,8 +163,9 @@ class ScriptFiles(object):
             size = os.path.getsize(p)
         except OSError:
             return
-        if b"\0" in head:
-            return                              # a binary, not a script
+        if head[:4] in BINARY_MAGIC or head[:2] == b"MZ":
+            return                              # a compiled program, not a script
+        # (a NUL alone does not make a file a binary: a shell skips it and runs the lines)
         if lang is None:
             m = SHEBANG_RE.match(head.decode("utf-8", "replace").split("\n", 1)[0])
             if m:

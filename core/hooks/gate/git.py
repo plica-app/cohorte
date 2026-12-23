@@ -37,7 +37,7 @@ PUSH_LONG = ["all", "branches", "mirror", "delete", "tags", "dry-run", "porcelai
              "verify", "no-verify", "follow-tags", "no-follow-tags", "signed", "no-signed",
              "atomic", "no-atomic", "push-option", "repo", "set-upstream", "receive-pack",
              "exec", "ipv4", "ipv6"]
-PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec"}
+PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec", "recurse-submodules"}
 FORCE_LONG = {"force", "force-with-lease", "force-if-includes"}
 # The options of the subcommands whose arguments the default-branch floor reads, as `git <sub>
 # -h` lists them (git 2.54): which take a value decides which word is the revision or branch.
@@ -89,7 +89,13 @@ GIT_SPECS = {sub: OptSpec(text) for sub, text in {
                     "q|quiet relative-paths",
 }.items()}
 # `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
-PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)
+# (the keys that do — `branch.autosetuprebase`, `push.autoSetupRemote`, `remote.origin.fetch`
+# do not; `push.default` is read for what it says, see eval_push)
+PUSH_CONFIG_RE = re.compile(r"^(push\.default$|remote\.pushdefault$|remote\..*\.(push|url|pushurl|mirror)$|"
+                            r"branch\..*\.(merge|remote|pushremote)$|url\.|include(if)?\.)", re.I)
+# a config the gate cannot read decides what an unknown `git <word>` is (an alias)
+HIDDEN_CONFIG_RE = re.compile(r"^include(if)?\.", re.I)
+PUSH_DEFAULT_PLAIN = ("current", "simple", "nothing")
 # the environment's way to give git a config (not GIT_CONFIG_NOSYSTEM, which gives none)
 GIT_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG(_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM))?$")
 # `git config` forms that only read
@@ -111,6 +117,7 @@ class GitInv(object):
         self.c_aliases = {}        # `-c alias.<name>=…`, by lower-case name
         self.config = {}           # every `-c <key>=<value>`, by lower-case key
         self.push_config = False   # `-c`/`--config-env` on push.*, remote.*, branch.*, url.*
+        self.hidden_config = False  # a config from a file or a variable the gate does not read
 
 
 def parse_git(args):
@@ -136,18 +143,24 @@ def parse_git(args):
                 if k.startswith("alias."):
                     g.c_aliases[k[6:]] = val
                 g.config[k] = val
-                if PUSH_CONFIG_RE.match(k):
+                if PUSH_CONFIG_RE.match(k) and not (k == "push.default"
+                                                    and val.strip().lower() in PUSH_DEFAULT_PLAIN):
                     g.push_config = True
+                if HIDDEN_CONFIG_RE.match(k):
+                    g.hidden_config = True
             elif i + 1 < len(args) and PUSH_CONFIG_RE.match(args[i + 1].head):
                 g.push_config = True
             elif i + 1 < len(args) and not args[i + 1].head:
                 g.push_config = True        # `-c "$X"`: any key
+                g.hidden_config = True
             i += 2
             continue
         if v == "--config-env" or v.startswith("--config-env="):
             kv = v.split("=", 1)[1] if "=" in v else (args[i + 1].head if i + 1 < len(args) else "")
             if PUSH_CONFIG_RE.match(kv) or not kv:
                 g.push_config = True
+            if kv.lower().startswith("alias.") or HIDDEN_CONFIG_RE.match(kv) or not kv:
+                g.hidden_config = True
             i += 1 if "=" in v else 2
             continue
         if v in ("--git-dir", "--work-tree"):
@@ -220,7 +233,7 @@ def analyze_push_args(args):
                 if FORCE_LONG.intersection(c):
                     pi.force = True
             elif BRANCH_SUBST_RE.match(w.raw) or (w.raw.startswith('"') and not h.startswith("-")
-                                                   and not h.startswith("+")):
+                                                   and not h.startswith("+") and not w.split):
                 # "$(git branch --show-current)" (resolved later) or a quoted "$BRANCH": one
                 # word, so not a flag — but its destination is unknown.
                 pi.positionals.append(w)
@@ -298,13 +311,37 @@ def normalize_ref(name, dwim=False):
     `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
     `dwim`: where git looks the name up among existing refs (a push destination, a revision),
     `heads/main` is refs/heads/main too."""
-    if name.startswith("refs/heads/"):
+    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    #                                        that ignores case)
+    if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
-    if dwim and name.startswith("heads/"):
+    if dwim and low.startswith("heads/"):
         return name[len("heads/"):]
-    if name.startswith("refs/"):
-        m = re.match(r"^refs/(\*)(/.*)?$", name)
-        if m:
-            return "*"                     # `refs/*`: branches included
-        return None
+    if low.startswith("ref"):
+        head = low.split("*", 1)[0]
+        if "*" in low and "refs/heads/".startswith(head):
+            return "*"                     # `refs/*`, `refs/h*`, `ref*`: branches included
+        if low.startswith("refs/"):
+            return None
     return name
+
+
+def tracking_ref(name):
+    """The branch name of a remote-tracking ref (`refs/remotes/origin/main` gives `main`,
+    `refs/remotes/origin/HEAD` gives `HEAD`), None for another ref."""
+    m = re.match(r"^refs/remotes/[^/]+/(.+)$", name, re.I)
+    return m.group(1) if m else None
+
+
+def config_write(g):
+    """(key, value word or None) when a `git config …` writes a key, else None."""
+    pos = [w for w in g.args if not w.head.startswith("-")]
+    if pos and not pos[0].dynamic and pos[0].value in ("get", "list", "edit"):
+        return None
+    if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section", "remove-section"):
+        pos = pos[1:]
+    elif len(pos) < 2 and not any(w.head.startswith("--") for w in g.args):
+        return None
+    if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or not pos:
+        return None
+    return pos[0], (pos[1] if len(pos) > 1 else None)

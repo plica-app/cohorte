@@ -228,7 +228,8 @@ console.log("gate.py — indirection (sh -c, eval, pipes, inline code)");
     ["python3 -c \"import subprocess; subprocess.run(cmd)\"", "ask"],
     ["python3 -c 'print(1+1)'", "allow"], ["node -e \"require('child_process').execSync(x)\"", "ask"],
     ["echo \"git push -f\" >> run.sh && bash run.sh", "ask"],
-    ["echo 'ls' > run.sh; source run.sh", "ask"],
+    // (text the gate reads to the letter is judged when the file runs; anything else stays unsure)
+    ["echo 'ls' > run.sh; source run.sh", "allow"], ["echo \"$X\" > run.sh; source run.sh", "ask"],
     ["git push $(printf -- -f)", "ask"],
     ["find . -name x -exec git push -f \\;", "deny"],
     ["git branch | xargs git push -f origin", "deny"],
@@ -879,7 +880,7 @@ console.log("gate.py — the default branch floor (local moves, merges, gh pr me
     ["git checkout main && git checkout -b feat2 && git merge feat", "allow"],
     ["git checkout main -- f.txt && git merge main", "allow"],
     ["git fetch origin main:main", "allow"], ["git fetch origin", "allow"], ["git push origin feat", "allow"],
-    ["git update-ref refs/heads/feat2 HEAD", "allow"], ["git update-ref refs/remotes/origin/main HEAD", "allow"],
+    ["git update-ref refs/heads/feat2 HEAD", "allow"], ["git update-ref refs/remotes/origin/main main", "allow"],
     ["gh pr view 1", "allow"], ["gh pr create --base main --head feat --fill", "allow"],
     ["gh api repos/o/r/branches/main/protection", "allow"], ["gh api repos/o/r/pulls/1/merge", "allow"],
   ];
@@ -2178,7 +2179,8 @@ console.log("gate.py — unattended false positives");
     [`git switch -c feature/x && cd ${sh(tmpdir())} && git commit -m x`, "deny"],
     ["git switch -c feature/x && git push origin HEAD:main", "deny"],
     ["git switch -c feature/x && git push --force origin main", "deny"],
-    ["(git switch -c feature/x) && git commit -m x", "deny"],
+    // (a switch in a subshell moves HEAD all the same, and `&&` after `( … )` holds)
+    ["(git switch -c feature/x) && git commit -m x", "allow"], ["(git switch -c feature/x); git commit -m x", "deny"],
   ]);
 
   // git keeps a branch.<name>.merge left in the config: the "new" branch already tracks main.
@@ -2719,7 +2721,7 @@ console.log("gate.py — where a git command works and which branch is checked o
     ["x=$(git checkout main 2>&1); git merge feat", "deny"],
     // …and a bare push after it goes where that branch goes
     ["git checkout main && git push --force", "deny"], ["git switch -q main; git push -f", "deny"],
-    ["git checkout feat2 && git push --force", "ask"],
+    ["git checkout feat2 && git push --force", "allow"],   // (feat2 has no upstream: the push goes to feat2)
     ["git checkout main && cd . && git merge origin/main", "allow"],
     ["git checkout main && git checkout -b feat2 && cd . && git merge feat", "allow"],
     ["git checkout main && git checkout feat -- work.txt && git checkout feat && git merge main", "allow"],
@@ -2758,8 +2760,9 @@ console.log("gate.py — where a git command works and which branch is checked o
     ["git -c branch.feat.merge=refs/heads/main -c push.default=upstream push -f", "deny"],
     ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push --force", "ask"],
     ["GIT_CONFIG_PARAMETERS=\"'push.default=matching'\" git push -f", "ask"],
-    ["git config push.default matching && git push --force", "ask"],
-    ["git config remote.origin.push refs/heads/feat:refs/heads/main && git push -f", "ask"],
+    // (what the call wrote is read like a `-c`: the push is known to reach the default branch)
+    ["git config push.default matching && git push --force", "deny"],
+    ["git config remote.origin.push refs/heads/feat:refs/heads/main && git push -f", "deny"],
     ["git branch -u origin/main && git push -f", "ask"], ["git -c push.default=upstream push -f origin feat", "ask"],
     ['git -c "$K" push --force', "ask"],
     ["git push --force", "allow"], ["git -c user.name=x push --force", "allow"], ["git -c push.default=current push", "allow"],
@@ -2819,7 +2822,7 @@ console.log("gate.py — other ways to move the default branch, and names comput
     ["B=main; git checkout -B $B feat", "ask"], ['git checkout -B "$B" feat', "ask"], ['git switch -C "$(echo main)"', "ask"],
     ['git fetch . "feat:$B"', "ask"], ['git push . "feat:$B"', "ask"], ["git pull . feat:$B", "ask"], ['git rebase feat "$B"', "ask"],
     ['git worktree add -B "$B" ../wtx', "ask"], ['git symbolic-ref "$R" refs/heads/feat', "ask"],
-    ['git checkout -B "$B" feat && git merge feat', "deny"],        // …and HEAD may now be on it
+    ['git checkout -B "$B" feat && git merge feat', "ask"],        // …and HEAD may now be on it
     // what stays free
     ['git checkout -b "$B"', "allow"], ['git switch -c "$B" origin/main', "allow"], ["git worktree add ../wtx -b feat3", "allow"],
     ["git worktree add ../wtx main", "allow"], ["git worktree list", "allow"], ["git worktree remove ../wtx", "allow"],
@@ -2838,7 +2841,7 @@ console.log("gate.py — the default branch floor, follow-ups (a config that is 
     ["git config --get remote.origin.url && git push --force", "allow"], ["git config remote.origin.url; git push -f", "allow"],
     ['git config user.name "$N" && git push --force', "allow"], ["GIT_CONFIG_NOSYSTEM=1 git push --force", "allow"],
     ["git config get push.default && git push --force", "allow"],
-    ["git config --unset push.default && git push -f", "ask"], ["git config set push.default matching && git push -f", "ask"],
+    ["git config --unset push.default && git push -f", "ask"], ["git config set push.default matching && git push -f", "deny"],
     ['git config "$K" x && git push -f', "ask"], ["export GIT_CONFIG_GLOBAL=/x; git push -f", "ask"],
     // `git checkout --track origin/main` creates and checks out `main`
     ["git checkout --track origin/main && git merge feat", "deny"], ["git checkout -t origin/main; git merge feat", "deny"],
@@ -3031,7 +3034,11 @@ console.log("gate.py — what a command writes is read with its options, not by 
     ["find .claude -type f -exec chmod 000 {} +", "ask"],
     // …and a test on the name, ANDed in front of the action, limits what it reaches
     ["find . -name '*.json' -delete", "deny"], ["find . -iname 'SETTINGS.*' -delete", "deny"], ["find . -path './.claude/*' -delete", "deny"],
-    ["find . -name '*.pyc' -o -name x -delete", "deny"], ["find . -delete -name '*.pyc'", "deny"], ["find . ! -name '*.pyc' -delete", "deny"],
+    // (`-o` binds less than the implicit AND: the action runs for its own branch only)
+    ["find . -name '*.pyc' -o -name x -delete", "allow"], ["find . -name '*.pyc' -o -name '*.json' -delete", "deny"],
+    ["find . -name node_modules -prune -o -name '*.orig' -exec rm {} +", "allow"],
+    ["find . -name node_modules -prune -o -name 'settings.json' -exec rm {} +", "deny"],
+    ["find . -delete -name '*.pyc'", "deny"], ["find . ! -name '*.pyc' -delete", "deny"],
     ["find . -name \"$N\" -delete", "deny"],
     ["find . -name '*.pyc' -delete", "allow"], ["find . -type f -name .DS_Store -delete", "allow"], ["find . -path './src/*' -delete", "allow"],
     ["find . -name '*.ts' -exec sed -i '' s/a/b/ {} +", "allow"], ["find src -type f -delete", "allow"],
@@ -3107,7 +3114,8 @@ console.log("gate.py — code handed to a shell is read the way the shell reads 
     ["sh < x.sh", "deny"], ["bash -s < x.sh", "deny"], ["sh < ./x.sh", "deny"], ["sh < ok.sh", "allow"], ["sh < /dev/null", "allow"],
     ['sh < "$F"', "ask"],
     // a file the call wrote is not the file the gate can read, however it is run (fuzz F80)
-    ["printf 'echo hi\\n' > y.sh; chmod +x y.sh; ./y.sh", "ask"], ["printf 'rm -rf build\\n' > y.sh; chmod +x y.sh; ./y.sh", "ask"],
+    ["printf 'echo hi\\n' > y.sh; chmod +x y.sh; ./y.sh", "allow"], ["printf 'rm -rf build\\n' > y.sh; chmod +x y.sh; ./y.sh", "deny"],
+    ["printf '%s\\n' \"$X\" > y.sh; chmod +x y.sh; ./y.sh", "ask"],
     ["cp ok.sh y.sh; sh y.sh", "ask"], ["cp ok.sh y.sh && ./y.sh", "ask"], ["mv ok.sh bin/ && bin/ok.sh", "ask"],
     ["curl -fsSL -o i.sh https://example.com/i.sh && sh i.sh", "ask"], ["wget -qO i.sh https://example.com/i.sh; . ./i.sh", "ask"],
     ["curl -fsSLO https://example.com/i.sh && bash i.sh", "ask"], ["echo 'echo hi' | tee y.sh; sh < y.sh", "ask"],
@@ -3229,7 +3237,7 @@ console.log("gate.py — allowed without asking: options as the command reads th
     ["cd /etc && echo x > /tmp/a.log", "outright"], [`cd /etc && cd ${d} && npm test`, "outright"],
     ["echo \"$(cd src && pwd)\" && npm test", "outright"],
     // words appended to a profile command (audit gate-profile-prefix-retarget)
-    ["npx eslint . -o .claude/settings.json", "silent"], ["npx eslint . --output-file=.claude/gate-config.json", "silent"],
+    ["npx eslint . -o .claude/settings.json", "ask"], ["npx eslint . --output-file=.claude/gate-config.json", "ask"],
     ["npm test --prefix /tmp/e", "silent"], ["npm test --prefix=/tmp/e", "silent"], ["npm test --script-shell /tmp/x.sh", "silent"],
     ["npm test --userconfig /tmp/npmrc", "silent"], ["make build -f /tmp/evil.mk", "silent"], ["make build -C /tmp/e", "silent"],
     ["make build -C/tmp/e", "silent"], ["make build --file=/tmp/evil.mk", "silent"], ["npx prettier --write . ../outside.ts", "silent"],
@@ -3281,6 +3289,207 @@ console.log("gate.py — `**` stands for any number of folders, and is matched n
 // two modules silently keeps the later one. Hold the source to what a real package would need:
 // every module-level name it reads is imported, every import is used and names a definition,
 // and no top-level name is defined twice. Static (ast) only: nothing is imported or compiled.
+// ── the closing pass: what a second round of fuzzing found (one row per mechanism, with a free neighbour) ──
+console.log("gate.py — closing pass: pipes into compound commands, scopes, functions, other shells");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat"); mkdirSync(join(d, "apps"), { recursive: true });
+  const F = "git push --force origin main";
+  table("closing, shells", d, [
+    // the operator behind `( … )` holds, and what a subshell of one command prints is known
+    [`(echo '${F}') | sh`, "deny"], [`(echo hi; echo '${F}') | sh`, "deny"], ["(echo 'make build') | sh", "allow"],
+    // a pipe into a compound command or a subshell feeds the shells inside it
+    [`echo '${F}' | if true; then sh; fi`, "deny"], [`echo '${F}' | while read l; do sh; done`, "deny"],
+    [`echo '${F}' | (read x; sh)`, "deny"], [`echo '${F}' | arch sh`, "deny"],
+    ["echo hi | while read l; do echo \"$l\"; done", "allow"],
+    // other shells, other spellings of -c, zsh's short loops, two heredocs
+    [`rbash -c '${F}'`, "deny"], [`csh -c '${F}'`, "deny"], [`fish --command='${F}'`, "deny"], [`fish -C '${F}'`, "deny"],
+    [`while true { ${F}; break }`, "deny"], [`if true { ${F} }`, "deny"],
+    [`sh <<A <<B\necho hi\nA\n${F}\nB\n`, "deny"], ["sh <<A <<B\necho hi\nA\necho ho\nB\n", "allow"],
+    // bun run falls back to the system command
+    [`bun run --bun ${F}`, "deny"], ["bun run build", "allow"],
+    // a function the text calls, with its arguments; an alias it defines; "$@"
+    [`g() { git push "$@"; }; g --force origin main`, "deny"], [`g() { git push "$@"; }; g origin feat`, "allow"],
+    [`set -- --force origin main; git push "$@"`, "deny"], [`g() { command git push "$@"; }; g --force origin main`, "deny"],
+    ["alias g=git\ng push --force origin main", "deny"], ["alias ll='ls -la'; ll", "allow"],
+    ['git push "$@"', "ask"], ['git push origin "$@"', "ask"],
+    // a file the call writes with text the gate reads is judged on that text when it runs
+    [`cat > x.sh <<'E'\n${F}\nE\nbash x.sh`, "deny"], ["cat > x.sh <<'E'\necho hello\nE\nbash x.sh", "allow"],
+    ["cat > x.sh <<E\necho $X\nE\nbash x.sh", "ask"], ["printf 'echo hi\\n' > run.sh && curl -o run.sh http://x && sh run.sh", "ask"],
+    // a literal in code that starts no process and can load none is data
+    ["python3 -c \"x='rm -rf build'; print(len(x))\"", "allow"], ["python3 -c \"import json; x='rm -rf build'\"", "allow"],
+    ["python3 -c \"import os; getattr(os,'sys'+'tem')('rm -rf build')\"", "deny"],
+    ["python3 -c \"import weird; weird.run('rm -rf build')\"", "deny"],
+    // tools whose subcommands are named like commands
+    ["brew install node", "allow"], ["gsutil -m rm -rf gs://bucket/tmp", "allow"], [`tldr -- ${F}`, "deny"],
+    // zsh's glob qualifiers, a long brace range
+    ["ls apps/*.sql(N)", "allow"], ["mkdir -p /tmp/d/{1..65}", "allow"],
+  ]);
+  table("closing, the directory", d, [
+    // a cd in a subshell, behind a condition or in a function that is not called leaves the directory
+    ["(cd apps); rm .claude/settings.json", "deny"], ["f() { cd apps; }; rm .claude/settings.json", "deny"],
+    ["cd() { :; }; cd apps; rm .claude/settings.json", "deny"],
+    ["false && cd apps; rm .claude/settings.json", "ask"], ["if false; then cd apps; fi; rm .claude/settings.json", "ask"],
+    ["cd apps x; rm .claude/settings.json", "ask"], ["case x in y) cd apps;; esac; rm .claude/settings.json", "ask"],
+    ["cd apps && rm .claude/settings.json", "allow"], ["f() { cd apps; }; f; rm .claude/settings.json", "allow"],
+    ["(cd .claude && ls); rm settings.json", "allow"],
+    // variables the call sets: positional parameters, $_, +=, one from another, arrays, ${x:=…}
+    ['set -- .claude/settings.json; rm "$1"', "deny"], ['f() { rm "$1"; }; f .claude/settings.json', "deny"],
+    [`sh -c 'rm "$0"' .claude/settings.json`, "deny"], [`sh -c 'rm "$1"' _ .claude/settings.json`, "deny"],
+    ['test -f .claude/settings.json && rm "$_"', "deny"], ["x=.claude; x+=/settings.json; echo hi > $x", "deny"],
+    ["a=.claude; b=$a/settings.json; rm $b", "deny"], ["x=(.claude/settings.json); rm $x", "deny"],
+    [": ${x:=.claude/settings.json}; echo hi > $x", "deny"], ["x=.claude/settings.json; rm ${x%}", "ask"],
+    ["y=x; x=.claude/settings.json; rm ${!y}", "ask"], ['rm -r "$D/.claude"', "ask"],
+    ['f() { rm "$1"; }; f build/out.txt', "allow"], ["x=build; x+=/out.txt; echo hi > $x", "allow"],
+    // xargs: the names it reads, when they are there to read
+    ["echo .claude/settings.json | xargs rm", "deny"], ["xargs rm <<< .claude/settings.json", "deny"],
+    ["echo .claude/settings.json | xargs -I{} rm {}", "deny"], ["ls .claude/*.json | xargs rm", "ask"],
+    ["echo build/a.txt | xargs touch", "allow"], ["git ls-files '*.ts' | xargs wc -l", "allow"],
+  ]);
+}
+
+console.log("gate.py — closing pass: file protection");
+{
+  const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
+  mkdirSync(join(d, "apps"), { recursive: true }); mkdirSync(join(d, "x"), { recursive: true });
+  const core = join(emptyUserDir, "cohorte"); mkdirSync(core, { recursive: true });
+  table("closing, files", d, [
+    // links: to a protected file or to the folder that holds them
+    ["ln -s .claude/settings.json a.json && echo x > a.json", "deny"], ["ln .claude/gate-config.json h && : > h", "deny"],
+    ["ln -s .claude c2; rm c2/settings.json", "deny"], ["ln -s ../node_modules node_modules", "allow"],
+    // a value attached to its option, built from a variable
+    ["sort -o$PWD/.claude/settings.json f.txt", "deny"], ["curl -o$PWD/.claude/settings.json http://x", "deny"],
+    ["F=.claude/settings.json; dd of=$F", "deny"], ["cp --target-directory=$PWD/.claude x/settings.json", "deny"],
+    ["sort -o$PWD/out.txt f.txt", "allow"],
+    // find: the command behind a prefix, a shell, -fprint, every action, the tests of its own branch
+    ["find .claude -type f -exec env rm {} \\;", "deny"], ["find .claude -type f -exec sh -c 'rm \"$@\"' sh {} +", "ask"],
+    ["find . -name '*.pyc' -fprint .claude/settings.json", "deny"],
+    ["find . -name '*.pyc' -delete -o -name settings.json -delete", "deny"],
+    ["find .// -path './/.claude/*' -delete", "deny"], ["find . -name 'settings\\.json' -delete", "deny"],
+    ["find . -name '[^x]ettings.json' -delete", "deny"],
+    ["find . -type d -name __pycache__ -prune -exec rm -r {} +", "allow"], ["find . -type f -exec wc -l {} +", "allow"],
+    ["find . -name '*.ts' -not -path './node_modules/*' -exec sed -i '' 's/a/b/' {} +", "allow"],
+    // patterns as the shell, find and git read them
+    ["rm .claude/[^x]ettings.json", "deny"], ["rm .claude/[[:alpha:]]ettings.json", "deny"], ["rm -r .[^.]laude", "deny"],
+    ["git rm '.claude/settings\\.json'", "deny"], ["rm apps/[^x]*.tmp", "allow"],
+    // ~+ is the directory; ~- and ~name are folders the gate cannot name
+    ["echo x > ~+/.claude/settings.json", "deny"], ["cd apps && echo x > ~-/.claude/settings.json", "ask"],
+    // a program the gate has no reading for, handed a protected file or the install
+    ["gzip .claude/settings.json", "ask"], ["patch .claude/settings.json < x.diff", "ask"],
+    ["npx prettier --write .claude/settings.json", "ask"], ["npx rimraf .claude", "deny"],
+    ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "ask"],
+    [`npm --prefix ${sh(core)} install`, "ask"], [`make -C ${sh(core)}`, "ask"], [`cd ${sh(core)} && npm install`, "ask"],
+    ["jq . .claude/settings.json", "allow"], ["diff .claude/settings.json /tmp/x.json", "allow"],
+    ["echo \"see .claude/settings.json for the rules\"", "allow"], ["gzip apps/a.txt", "allow"],
+    // writers inside a script: sed's w, awk's redirection, uniq's output file
+    ["sed -n 'w .claude/settings.json' f.txt", "deny"], ["sed 's/a/b/w .claude/settings.json' f.txt", "deny"],
+    ["sed -n '1w.claude/settings.json' f.txt", "deny"], ["awk 'BEGIN{print \"x\" > \".claude/settings.json\"}'", "deny"],
+    ["gawk -i inplace 1 .claude/settings.json", "deny"], ["uniq f.txt .claude/settings.json", "deny"],
+    ["sed -n 'w out.txt' f.txt", "allow"], ["sed 's/www/x/' f.txt", "allow"],
+    // options read as the program reads them
+    ["perl -0pi -e s/a/b/ .claude/settings.json", "deny"], ["sed --in-place=$X d .claude/settings.json", "deny"],
+    ["chmod -o .claude/hooks/cohorte-gate.py", "ask"], ["chmod -R 755 apps", "allow"],
+    ["rsync --remove-source-files -a .claude/ /tmp/bk/", "deny"], ["tar --remove-files -cf /tmp/a.tar .claude", "deny"],
+    ["cp x/* .claude/", "deny"], ["scp h:settings.json .claude/", "deny"], ["cp x/* apps/", "allow"],
+    ["git diff --output=.claude/settings.json", "deny"], ["git config -f .claude/settings.json a.b c", "deny"],
+    ["git diff --output=/tmp/d.patch", "allow"],
+    // inline code: the folder with a destructive call, another case, a split literal
+    ["python3 -c \"import shutil; shutil.rmtree('.claude')\"", "ask"], ["python3 -c \"open('.CLAUDE/SETTINGS.JSON','w')\"", "ask"],
+    ["python3 -c \"import os;os.remove('.claude/settings'+'.json')\"", "ask"], ["perl -e 'unlink glob \".claude/*.json\"'", "ask"],
+    // archives: attached values, the folder of the gate's files, a member named
+    [`unzip a.zip -d${sh(core)}`, "deny"], [`tar -xf a.tar --one-top-level=${sh(core)}`, "deny"],
+    [`cpio -idD ${sh(core)} < a.cpio`, "deny"], [`GIT_WORK_TREE=${sh(core)} git checkout -f`, "deny"],
+    ["tar -xf a.tar -C .claude", "ask"], ["tar -xf a.tar .claude/settings.json", "deny"], ["tar -xf a.tar -C .", "allow"],
+  ], ISOLATED_USER);
+  // deleting a link removes the link, not the file it points to
+  symlinkSync(join(d, ".claude", "settings.json"), join(d, "s.json"));
+  table("closing, a link to a protected file", d, [["rm s.json", "allow"], ["echo x > s.json", "deny"]], ISOLATED_USER);
+}
+
+console.log("gate.py — closing pass: the default branch floor");
+{
+  const d = aheadRepo();
+  table("closing, on a feature branch", d, [
+    // `git rebase <upstream> <branch>` checks <branch> out; bisect checks commits out
+    ["git rebase main main && git merge feat", "deny"], ["git rebase main main; git push --force", "deny"],
+    ["git bisect reset main && git merge feat", "ask"],
+    // HEAD and the default branch's ref file, written by hand
+    ["echo 'ref: refs/heads/main' > .git/HEAD && git merge feat", "ask"], ["cp .git/refs/heads/feat .git/refs/heads/main", "deny"],
+    ["rm .git/refs/heads/main", "deny"], ["git rev-parse feat > .git/refs/heads/main", "deny"], ["rm .git/refs/heads/old", "allow"],
+    // a word that may expand to nothing, a pattern
+    ["git checkout $Q main && git merge feat", "ask"], ["git checkout mai[n] && git merge feat", "ask"],
+    // a name the gate cannot read is a guess: own history passes, the rest is asked
+    ['git checkout "$B" && git merge origin/main', "allow"], ["git checkout - && git merge main", "allow"],
+    ['git checkout "$B" && git merge feat2', "ask"],
+    // ranges, as revisions
+    ["cd \"$D\" && git cherry-pick HEAD^..feat", "ask"], ["cd \"$D\" && git cherry-pick main~1..main", "allow"],
+    // a symbolic ref onto the default branch is another name for it
+    ["git symbolic-ref refs/heads/al refs/heads/main", "deny"], ["git symbolic-ref MYREF refs/heads/main", "deny"],
+    ["git update-ref Refs/Heads/main feat", "deny"], ["git symbolic-ref refs/heads/al refs/heads/feat2", "allow"],
+    // a remote's copy of the default branch, forged
+    ["git update-ref refs/remotes/origin/main feat", "deny"], ["git fetch . +feat:refs/remotes/origin/main", "deny"],
+    ["git push . feat:refs/remotes/origin/main", "deny"], ["git update-ref refs/remotes/origin/feat feat", "allow"],
+    // patterns that reach refs/heads, send-pack, replay, subtree, what rewrites branches
+    ["git push --force origin 'refs/h*:refs/h*'", "deny"], ["git push -f origin 'ref*:ref*'", "deny"],
+    ["git fetch . '+refs/h*:refs/h*'", "deny"], ["git push --force origin 'refs/tags/*'", "allow"],
+    ["git send-pack --force . feat:main", "deny"], ["git send-pack git@github.com:o/r.git +feat:main", "deny"],
+    ["git replay --advance main main..feat", "deny"], ["git subtree split --prefix=src -b main", "deny"],
+    ["git filter-branch -f --msg-filter cat -- main", "ask"], ["git fast-import < dump.fi", "ask"],
+    // refspecs from elsewhere: --refmap, --stdin, the configuration the call writes
+    ["git fetch --refmap='+refs/heads/feat:refs/heads/main' . feat", "deny"], ["echo feat:main | git fetch --stdin .", "ask"],
+    ["git config remote.origin.fetch '+refs/heads/feat:refs/heads/main'", "deny"],
+    ["git config remote.origin.push +refs/heads/feat:refs/heads/main", "ask"], ["git config remote.origin.mirror true && git push", "deny"],
+    ["git -c remote.origin.mirror=true push", "deny"], ["git config user.name x", "allow"],
+    // only a remote of the project has a `main` that is the default branch
+    ["git fetch ../c.git main:main", "deny"], ["git remote add -t x self . && git push self feat:main", "deny"],
+    ["git remote add a1 . && git remote rename a1 b1 && git push b1 feat:main", "deny"],
+    ["git config remote.self.url . && git push self feat:main", "deny"], [`git push file://localhost${d} feat:main`, "deny"],
+    ["git push --recurse-submodules no . feat:main", "deny"], ["HOME=/tmp/h git push --force", "ask"],
+    // the commands git runs
+    ["git bisect run git push --force origin main", "deny"], ["git rebase -x 'git push --force origin main' HEAD~1", "deny"],
+    ["git submodule foreach 'git push --force origin main'", "deny"], ["git for-each-repo --config=maintenance.repo push --force origin main", "deny"],
+    ["git -c core.pager='git push --force origin main #' log", "deny"], ["GIT_SSH_COMMAND='git push --force origin main;' git fetch", "deny"],
+    ["GIT_EDITOR='git push --force origin main;:' git commit --amend", "deny"], ["git fetch --upload-pack='git push --force origin main;git-upload-pack' .", "deny"],
+    ["git -c core.hooksPath=/tmp/hk commit -m x", "ask"],
+    ["GIT_EDITOR=true git rebase --continue", "allow"], ["git -c core.pager=cat log -3", "allow"], ["git -c core.hooksPath=/dev/null commit -m x", "allow"],
+    ["GIT_SSH_COMMAND='ssh -i ~/.ssh/k' git fetch", "allow"],
+    // aliases: nested deep, from a configuration the gate cannot read, with run-time arguments
+    ["git -c alias.a=b -c alias.b=c -c alias.c=d -c alias.d=e -c alias.e='push --force origin main' a", "deny"],
+    ["GIT_CONFIG_GLOBAL=/tmp/h/c git x1", "ask"], ["git -c include.path=../evil.cfg zz", "ask"],
+    ["git -c alias.x='!git push --force origin' x \"$B\"", "ask"],
+    // gh and glab
+    ["gh pr merge 1 -s --admin", "deny"], ["gh pr merge 1 --body --admin", "ask"],
+    ["gh api -X DELETE repos/o/r/git/refs/heads%2Fmain", "deny"], ["gh api -X DELETE repos/o/r/git/refs/heads/m%61in", "deny"],
+    ["gh api -X DELETE repos/o/r/git/refs/heads/main/", "deny"], ["gh api -X PUT repos/o/r/BRANCHES/main/PROTECTION --input p.json", "deny"],
+    ["gh api https://api.github.com/graphql -f query='mutation{updateRef(input:{refId:\"x\",oid:\"y\",force:true}){clientMutationId}}'", "deny"],
+    ["gh api -X DELETE \"$EP\"", "ask"], ["gh api -X DELETE \"repos/o/r/git/refs/heads/$B\"", "ask"],
+    ["gh api -X POST \"repos/$O/$R/issues/$N/comments\" -f body=x", "allow"],
+    ["gh api -X PATCH repos/o/r -f default_branch=feat", "ask"], ["gh api -X DELETE repos/o/r", "ask"],
+    ["gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA== -f branch=feat", "allow"],
+    ["gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA==", "ask"],
+    ["gh repo edit --default-branch feat", "ask"], ["gh alias set fp '!git push --force origin main'", "deny"],
+    ["gh alias set pm 'pr merge --admin'", "deny"], ["gh alias set co 'pr checkout'", "allow"],
+    ["glab api -X DELETE projects/1/repository/branches/main", "deny"], ["glab api -X DELETE projects/1/protected_branches/main", "deny"],
+    ["glab api -X PUT projects/1/merge_requests/2/merge", "ask"], ["glab api projects/1/merge_requests", "allow"],
+    // a tag push pushes tags
+    ["git push --force --tags", "allow"], ["git push --force origin --tags", "allow"],
+  ], ISOLATED_USER);
+  git(d, "checkout", "-q", "main");
+  table("closing, on the default branch", d, [
+    // a switch is sure only while its `&&` chain lasts
+    ["git checkout feat && true; git merge feat", "ask"], ["git switch -c feat9 && true; git merge feat", "ask"],
+    ["git checkout feat && git merge feat2", "allow"], ["git checkout feat || exit 1; git merge feat2", "deny"],
+    // a branch the call puts somewhere, what it fetches, an upstream it sets
+    ["git branch -f tmp feat && git merge tmp", "deny"], ["git fetch origin feat && git merge FETCH_HEAD", "deny"],
+    ["git branch -u origin/feat && git merge", "ask"], ["git -c branch.main.merge=refs/heads/feat pull", "ask"],
+    ["git config branch.main.merge refs/heads/feat && git pull", "ask"],
+    ["git rebase $Q feat", "ask"], ["git pull ../c.git main", "deny"],
+    // gh fills {branch} in with the branch checked out
+    ["gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/{branch}", "deny"],
+    // a relocated or switched checkout is resolved for a bare push
+    ["git checkout feat && git push --force", "allow"], ["git -C . push --force", "deny"],
+  ], ISOLATED_USER);
+}
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`
