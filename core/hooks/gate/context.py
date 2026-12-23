@@ -97,7 +97,10 @@ class Ctx(object):
         self.has_rules = bool(merged["deny"] or merged["ask"] or merged["ask_on_default_branch"]
                               or self.errors)
         self._defaults = None
-        self._branches = {}
+        self._heads = {}
+        self._keys = {}
+        self._commons = {}
+        self._remotes = None
         self._aliases = {}
         self.owner = None             # Ownership, set by evaluate() for a surface agent
         self._approvals = None
@@ -176,11 +179,47 @@ class Ctx(object):
             any(os.path.dirname(g) + os.sep + "cohorte-" in t for g in self.core_globs)
 
     # git state, cached
+    def git_at(self, place, args):
+        """run_git for a place: (directory, git dir or None)."""
+        cwd, git_dir = place
+        return run_git((["--git-dir", git_dir] if git_dir else []) + list(args), cwd)
+
+    def head_at(self, place):
+        """The branch checked out at `place`: its name, "" when there is none (detached HEAD,
+        not a repository), None when git could not answer (budget spent)."""
+        if place not in self._heads:
+            r = self.git_at(place, ["symbolic-ref", "-q", "--short", "HEAD"])
+            self._heads[place] = None if r is None else (r[1].strip() if r[0] == 0 else "")
+        return self._heads[place]
+
     def current_branch(self, cwd):
-        if cwd not in self._branches:
-            r = run_git(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
-            self._branches[cwd] = r[1].strip() if r and r[0] == 0 and r[1].strip() else None
-        return self._branches[cwd]
+        return self.head_at((cwd, None)) or None
+
+    def checkout_key(self, place):
+        """One key per checkout (a worktree and every folder below it): its own git dir. What
+        a chain did to a checkout is remembered under it, wherever the chain `cd`s."""
+        if place not in self._keys:
+            r = self.git_at(place, ["rev-parse", "--absolute-git-dir"])
+            d = r[1].strip() if r and r[0] == 0 and r[1].strip() else None
+            # not a repository: the folder itself
+            self._keys[place] = os.path.normcase(os.path.realpath(d or place[1] or place[0]))
+        return self._keys[place]
+
+    def common_dir(self, d):
+        """The git dir shared by every worktree of the repository holding the folder `d`."""
+        if d not in self._commons:
+            r = run_git(["rev-parse", "--git-common-dir"], d)
+            out = r[1].strip() if r and r[0] == 0 else ""
+            self._commons[d] = os.path.realpath(os.path.join(d, out)) if out else None
+        return self._commons[d]
+
+    def remotes(self):
+        """The project's remote names (`origin` when git can't list them)."""
+        if self._remotes is None:
+            r = run_git(["remote"], self.cwd0) if self.cwd0 else None
+            names = r[1].split() if r and r[0] == 0 else []
+            self._remotes = set(names) | {"origin"}
+        return self._remotes
 
     def defaults(self):
         if self._defaults is None:

@@ -1341,6 +1341,19 @@ def is_assignment(w):
     return bool(ASSIGN_RE.match(w.raw))
 
 
+def assigned_word(w):
+    """The value of the assignment word `w` (`NAME=value`), as a word; None when the word
+    assigns something else than one plain value (`a[0]=…`, `a+=…`, a name built at run time)."""
+    name, eq, val = w.value.partition("=")
+    if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return None
+    t = Word(val, w.raw)
+    t.dynamic = w.dynamic
+    t.split = w.split
+    t.glob = w.glob
+    return t
+
+
 def is_flag_word(w):
     v = w.value
     return (not w.dynamic) and len(v) > 1 and v.startswith("-") and v != "--"
@@ -1387,7 +1400,7 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class Prefix(object):
     """What `command_prefix` found in front of a command."""
     __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
-                 "uncertain", "shell", "login")
+                 "uncertain", "shell", "login", "values", "chdirs")
 
     def __init__(self):
         self.argv = []          # the command and its arguments
@@ -1400,6 +1413,8 @@ class Prefix(object):
         self.uncertain = False  # an option no table knows: the command position is a guess
         self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
         self.login = False      # …`-i`: from the target user's home
+        self.values = {}        # name -> the word assigned to it in front of the command
+        self.chdirs = []        # the directories of `env -C dir`, in order (None: not given)
 
 
 def _is_reserved(w):
@@ -1459,6 +1474,7 @@ def command_prefix(words):
     while i < n:
         while i < n and is_assignment(words[i]):
             res.assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
+            res.values[res.assigns[-1]] = assigned_word(words[i])
             i += 1
         if i >= n or words[i].dynamic:
             break
@@ -1476,6 +1492,7 @@ def command_prefix(words):
                     # env's own argument: any `name=value`, however it is quoted
                     if ENV_NAME_RE.match(h.split("=", 1)[0]):
                         res.assigns.append(h.split("=", 1)[0])
+                        res.values[res.assigns[-1]] = assigned_word(w)
                     i += 1
                     continue
                 if w.dynamic:
@@ -1497,7 +1514,10 @@ def command_prefix(words):
                         res.env_rest = words[i + (1 if eq else 2):]
                         return res
                     if opt in ("unset", "argv0", "chdir"):
-                        res.relocated = res.relocated or opt == "chdir"
+                        if opt == "chdir":
+                            res.relocated = True
+                            res.chdirs.append(static_word(val) if eq else
+                                              (words[i + 1] if i + 1 < n else None))
                         i += 1 if eq else 2
                         continue
                     if opt not in ENV_LONG_FLAGS:
@@ -1515,8 +1535,11 @@ def command_prefix(words):
                             res.env_rest = words[i + (1 if rest else 2):]
                             return res
                         if c in "uCPa":
-                            res.relocated = res.relocated or c == "C"
                             takes_next = j + 1 == len(v)
+                            if c == "C":
+                                res.relocated = True
+                                res.chdirs.append((words[i + 1] if i + 1 < n else None)
+                                                  if takes_next else static_word(v[j + 1:]))
                             break
                         if c not in "i0v":
                             res.uncertain = True
@@ -1759,6 +1782,54 @@ PUSH_LONG = ["all", "branches", "mirror", "delete", "tags", "dry-run", "porcelai
              "exec", "ipv4", "ipv6"]
 PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec"}
 FORCE_LONG = {"force", "force-with-lease", "force-if-includes"}
+# The options of the subcommands whose arguments the default-branch floor reads, as `git <sub>
+# -h` lists them (git 2.54): which take a value decides which word is the revision or branch.
+GIT_SPECS = {sub: OptSpec(text) for sub, text in {
+    "merge": "n stat summary compact-summary log? squash commit e|edit cleanup= ff ff-only "
+             "rerere-autoupdate verify-signatures s|strategy= X|strategy-option= m|message= "
+             "F|file= into-name= v|verbose q|quiet abort quit continue "
+             "allow-unrelated-histories progress S?|gpg-sign? autostash overwrite-ignore signoff "
+             "no-verify verify",
+    "rebase": "onto= keep-base no-verify verify q|quiet v|verbose n|no-stat stat trailer= "
+              "signoff committer-date-is-author-date reset-author-date C= ignore-whitespace "
+              "whitespace= f|force-rebase no-ff ff continue skip abort quit edit-todo "
+              "show-current-patch apply m|merge i|interactive rerere-autoupdate empty= "
+              "autosquash update-refs S?|gpg-sign? autostash x|exec= r|rebase-merges? fork-point "
+              "s|strategy= X|strategy-option= root reschedule-failed-exec reapply-cherry-picks",
+    "cherry-pick": "quit continue abort skip cleanup= n|no-commit commit e|edit s|signoff "
+                   "m|mainline= rerere-autoupdate strategy= X|strategy-option= S?|gpg-sign? x ff "
+                   "allow-empty allow-empty-message keep-redundant-commits empty= stdin",
+    "reset": "q|quiet no-refresh refresh mixed soft hard merge keep recurse-submodules? p|patch "
+             "auto-advance U|unified= inter-hunk-context= N|intent-to-add pathspec-from-file= "
+             "pathspec-file-nul",
+    "pull": "v|verbose q|quiet progress recurse-submodules? r|rebase? n stat compact-summary "
+            "log? signoff? squash commit edit cleanup= ff ff-only verify verify-signatures "
+            "autostash s|strategy= X|strategy-option= S?|gpg-sign? allow-unrelated-histories all "
+            "a|append upload-pack= f|force t|tags p|prune j|jobs? dry-run k|keep depth= "
+            "shallow-since= shallow-exclude= deepen= unshallow update-shallow refmap= "
+            "o|server-option= 4|ipv4 6|ipv6 negotiation-tip= show-forced-updates set-upstream",
+    "fetch": "v|verbose q|quiet all set-upstream a|append atomic upload-pack= f|force "
+             "m|multiple t|tags n j|jobs= prefetch p|prune P|prune-tags recurse-submodules? "
+             "dry-run porcelain write-fetch-head k|keep u|update-head-ok progress depth= "
+             "shallow-since= shallow-exclude= deepen= unshallow refetch update-shallow refmap= "
+             "o|server-option= 4|ipv4 6|ipv6 negotiation-tip= negotiate-only filter= "
+             "auto-maintenance auto-gc show-forced-updates write-commit-graph stdin "
+             "recurse-submodules-default= submodule-prefix=",
+    "branch": "v|verbose q|quiet t|track? u|set-upstream-to= unset-upstream color? r|remotes "
+              "contains= no-contains= abbrev? a|all d|delete D m|move M omit-empty c|copy C "
+              "l|list show-current create-reflog edit-description f|force merged= no-merged= "
+              "column? sort= points-at= i|ignore-case recurse-submodules format=",
+    "checkout": "b= B= l guess overlay auto-advance q|quiet recurse-submodules? progress "
+                "m|merge conflict= d|detach t|track? f|force orphan= overwrite-ignore "
+                "ignore-other-worktrees 2|ours 3|theirs p|patch U|unified= inter-hunk-context= "
+                "ignore-skip-worktree-bits pathspec-from-file= pathspec-file-nul",
+    "switch": "c|create= C|force-create= guess discard-changes q|quiet recurse-submodules? "
+              "progress m|merge conflict= d|detach t|track? f|force orphan= overwrite-ignore "
+              "ignore-other-worktrees",
+    "update-ref": "m= d no-deref deref z stdin create-reflog 0|batch-updates",
+}.items()}
+# `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
+PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)
 BRANCH_SUBST_RE = re.compile(
     r'^"?\$\(\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|'
     r'symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD|branch\s+--show)\s*\)"?$')
@@ -1773,6 +1844,8 @@ class GitInv(object):
         self.places = []           # [(option, Word)] for each of them, in order
         self.dynamic_global = False
         self.c_aliases = {}
+        self.config = {}           # every `-c <key>=<value>`, by lower-case key
+        self.push_config = False   # `-c`/`--config-env` on push.*, remote.*, branch.*, url.*
 
 
 def parse_git(args):
@@ -1796,7 +1869,21 @@ def parse_git(args):
                 k, _, val = kv.partition("=")
                 if k.lower().startswith("alias."):
                     g.c_aliases[k[6:]] = val
+                k = k.lower()               # section and variable names ignore case
+                g.config[k] = val
+                if PUSH_CONFIG_RE.match(k):
+                    g.push_config = True
+            elif i + 1 < len(args) and PUSH_CONFIG_RE.match(args[i + 1].head):
+                g.push_config = True
+            elif i + 1 < len(args) and not args[i + 1].head:
+                g.push_config = True        # `-c "$X"`: any key
             i += 2
+            continue
+        if v == "--config-env" or v.startswith("--config-env="):
+            kv = v.split("=", 1)[1] if "=" in v else (args[i + 1].head if i + 1 < len(args) else "")
+            if PUSH_CONFIG_RE.match(kv) or not kv:
+                g.push_config = True
+            i += 1 if "=" in v else 2
             continue
         if v in ("--git-dir", "--work-tree"):
             g.relocated = True
@@ -1939,7 +2026,9 @@ def analyze_push_args(args):
     return pi
 
 
-def normalize_ref(name):
+def normalize_ref(name, dwim=False):
+    """The branch a ref spelling names (`main`, `refs/heads/main`), None for another ref.
+    `dwim`: the name is looked up among existing refs (a push destination, a revision)."""
     if name.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
     if name.startswith("refs/"):
@@ -2955,7 +3044,10 @@ class Ctx(object):
         self.has_rules = bool(merged["deny"] or merged["ask"] or merged["ask_on_default_branch"]
                               or self.errors)
         self._defaults = None
-        self._branches = {}
+        self._heads = {}
+        self._keys = {}
+        self._commons = {}
+        self._remotes = None
         self._aliases = {}
         self.owner = None             # Ownership, set by evaluate() for a surface agent
         self._approvals = None
@@ -3034,11 +3126,47 @@ class Ctx(object):
             any(os.path.dirname(g) + os.sep + "cohorte-" in t for g in self.core_globs)
 
     # git state, cached
+    def git_at(self, place, args):
+        """run_git for a place: (directory, git dir or None)."""
+        cwd, git_dir = place
+        return run_git((["--git-dir", git_dir] if git_dir else []) + list(args), cwd)
+
+    def head_at(self, place):
+        """The branch checked out at `place`: its name, "" when there is none (detached HEAD,
+        not a repository), None when git could not answer (budget spent)."""
+        if place not in self._heads:
+            r = self.git_at(place, ["symbolic-ref", "-q", "--short", "HEAD"])
+            self._heads[place] = None if r is None else (r[1].strip() if r[0] == 0 else "")
+        return self._heads[place]
+
     def current_branch(self, cwd):
-        if cwd not in self._branches:
-            r = run_git(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
-            self._branches[cwd] = r[1].strip() if r and r[0] == 0 and r[1].strip() else None
-        return self._branches[cwd]
+        return self.head_at((cwd, None)) or None
+
+    def checkout_key(self, place):
+        """One key per checkout (a worktree and every folder below it): its own git dir. What
+        a chain did to a checkout is remembered under it, wherever the chain `cd`s."""
+        if place not in self._keys:
+            r = self.git_at(place, ["rev-parse", "--absolute-git-dir"])
+            d = r[1].strip() if r and r[0] == 0 and r[1].strip() else None
+            # not a repository: the folder itself
+            self._keys[place] = os.path.normcase(os.path.realpath(d or place[1] or place[0]))
+        return self._keys[place]
+
+    def common_dir(self, d):
+        """The git dir shared by every worktree of the repository holding the folder `d`."""
+        if d not in self._commons:
+            r = run_git(["rev-parse", "--git-common-dir"], d)
+            out = r[1].strip() if r and r[0] == 0 else ""
+            self._commons[d] = os.path.realpath(os.path.join(d, out)) if out else None
+        return self._commons[d]
+
+    def remotes(self):
+        """The project's remote names (`origin` when git can't list them)."""
+        if self._remotes is None:
+            r = run_git(["remote"], self.cwd0) if self.cwd0 else None
+            names = r[1].split() if r and r[0] == 0 else []
+            self._remotes = set(names) | {"origin"}
+        return self._remotes
 
     def defaults(self):
         if self._defaults is None:
@@ -3128,12 +3256,13 @@ class RuleChecks(object):
     def branch_at(self, state):
         """The branch checked out at state.cwd: the one an earlier `git switch -c` of this
         chain created there, else HEAD on disk (None when detached / not a repo)."""
-        if state.branch is not None and state.branch[0] == state.cwd:
-            return state.branch[1]
+        made = self.made_here(state)
+        if made is not None:
+            return made[0]
         return self.ctx.current_branch(state.cwd)
 
     def branch_gated(self, state, here_unknown):
-        if here_unknown or state.sticky or not state.cwd_known:
+        if here_unknown or state.sticky or state.chain.moved or not state.cwd_known:
             return True
         b = self.branch_at(state)
         return b is None or self.ctx.is_default(b)
@@ -3142,14 +3271,18 @@ class RuleChecks(object):
     def push_targets(self, state, here_unknown):
         """Branch names a bare `git push` may update, and whether that is unknown."""
         if here_unknown:
-            return set(), True
+            # after `git checkout <b> && …` the branch is not the one on disk: the ones the
+            # chain may be on are known all the same
+            on = self.default_floor_branches(None, state, (state.cwd, None)) \
+                if state.cwd_known and state.chain.switched else None
+            return set(b for b in on or () if b), True
         cwd = state.cwd
         names = set()
         cur = self.branch_at(state)
         if cur is None:
             return set(), True
         names.add(cur)
-        if state.branch is not None and state.branch[0] == cwd:
+        if self.made_here(state) is not None:
             # created earlier in this chain: git keeps any branch.<name>.merge already in the
             # config, and a start point / --track may set one — where a bare push lands is not
             # known until it exists
@@ -3179,6 +3312,12 @@ class RuleChecks(object):
         inv.push = pi
         dests = set()
         unknown = False
+        # where a push without an explicit destination lands is read from the config: one set
+        # on this command line (`-c push.default=…`, GIT_CONFIG_*) or earlier in the call
+        # (`git config push.default …`) is not the one on disk
+        config = (inv.git.push_config or state.chain.push_config
+                  or any(a.startswith("GIT_CONFIG") for a in (inv.pre.assigns if inv.pre else ())))
+        made = None if here_unknown else self.made_here(state)
         touches = pi.all or pi.mirror
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
         skip = False
@@ -3208,16 +3347,17 @@ class RuleChecks(object):
             if dst in ("HEAD", "@") or (":" not in v and src in ("HEAD", "@")):
                 names, unk = self.push_targets(state, here_unknown)
                 dests |= names
-                unknown = unknown or unk is True
+                unknown = unknown or unk is True or config
                 touches = touches or unk == "ALL"
                 continue
-            n = normalize_ref(dst)
+            n = normalize_ref(dst, dwim=True)
             if n is None:
                 continue
             dests.add(n)
-            fresh = (state.branch is not None and state.branch[0] == state.cwd
-                     and state.branch[1] == src)
-            if fresh and ":" not in v and (state.branch[2] or self.fresh_upstream(src, state)):
+            fresh = made is not None and made[0] == src
+            if ":" not in v and config:
+                unknown = True     # `git push origin feat` maps through push.default / remote.*.push
+            elif fresh and ":" not in v and (made[1] or self.fresh_upstream(src, state)):
                 unknown = True     # just created, but it may already track something
             elif ":" not in v and not here_unknown and n == src and not fresh:
                 rr = run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name",
@@ -3227,8 +3367,20 @@ class RuleChecks(object):
         if not refs and not pi.all and not pi.mirror:
             names, unk = self.push_targets(state, here_unknown)
             dests |= names
-            unknown = unknown or unk is True
+            unknown = unknown or unk is True or config
             touches = touches or unk == "ALL"
+            # what `-c` itself says of a bare push: every matching branch, a push refspec,
+            # the upstream it names
+            for key, val in sorted(inv.git.config.items()):
+                if key == "push.default" and val.strip().lower() == "matching":
+                    touches = True
+                elif key.startswith("remote.") and key.endswith(".push") or \
+                        key.startswith("branch.") and key.endswith(".merge"):
+                    if val.startswith("+"):
+                        pi.plus_ref = True
+                    n = normalize_ref(val.lstrip("+").rpartition(":")[2], dwim=True)
+                    if n:
+                        dests.add(n)
         touches = touches or any(self.ctx.is_default(d) for d in dests)
         inv.push_touches = touches
         inv.push_unknown = unknown or (pi.wild and not dests)
@@ -4199,7 +4351,7 @@ class Indirection(object):
                 k += 2 if args[k].value in with_arg else 1
             rest = args[k + 1:]
             if rest:
-                remote = state.copy()
+                remote = state.copy(elsewhere=True)
                 remote.cwd_known = False
                 remote.sticky = True
                 if any(a.dynamic for a in rest):
@@ -4488,65 +4640,32 @@ class Indirection(object):
 
 # ══ core/hooks/gate/defaultbranch.py ═════════════════════════════════════════
 # ── the default branch ───────────────────────────────────────────────────────
-SWITCH_CREATE = {"switch": ({"-c", "-C", "--create", "--force-create", "--orphan"}, "cC", "dfmqt"),
-                 "checkout": ({"-b", "-B", "--orphan"}, "bB", "dfmqtl")}
-
-
-def created_branch(g):
-    """(name, may_track) for a `git switch -c|-C|--orphan <name>` / `git checkout -b|-B|--orphan
-    <name>` whose name is static, else None. may_track: a start point or --track was given, so
-    the new branch may have an upstream (and a bare push may go there)."""
-    spec = SWITCH_CREATE.get(g.sub)
-    if spec is None:
+def created_branch(g, o=None):
+    """(name word, may_track, forced) for a `git switch -c|-C|--orphan <name>` / `git checkout
+    -b|-B|--orphan <name>`, else None. may_track: a start point or --track was given, so the
+    new branch may have an upstream (and a bare push may go there). forced: `-B` / `-C`, which
+    resets a branch that exists."""
+    if g.sub not in ("switch", "checkout"):
         return None
-    longs, creators, plain = spec
-    a = g.args
-    for k, w in enumerate(a):
-        if w.dynamic:
-            return None
-        v = w.value
-        if v == "--":
-            return None
-        name = rest = None
-        if v in longs or (len(v) > 2 and v[0] == "-" and v[1] != "-" and v[-1] in creators
-                          and all(ch in plain for ch in v[1:-1])):
-            if k + 1 >= len(a) or a[k + 1].dynamic or a[k + 1].value.startswith("-"):
+    if o is None:
+        o = read_options(g.args, GIT_SPECS[g.sub])
+    for canon, forced in (("-b", False), ("-B", True), ("--create", False),
+                          ("--force-create", True), ("--orphan", False)):
+        w = o.value(canon)
+        if w is not None:
+            if not w.dynamic and (not w.value or w.value.startswith("-")):
                 return None
-            name, rest = a[k + 1].value, a[k + 2:]
-        else:
-            for o in longs:
-                if o.startswith("--") and v.startswith(o + "="):
-                    name, rest = v.split("=", 1)[1], a[k + 1:]
-        if name is not None:
-            if not name:
-                return None
-            track = any(not x.dynamic and (x.value in ("-t", "--track")
-                                           or x.value.startswith("--track="))
-                        for x in a[:k] + rest)
-            starts = [x for x in rest if x.dynamic or not x.value.startswith("-")]
-            return name, bool(track or starts)
+            return w, bool(o.has("--track") or o.positionals), forced
     return None
 
 
-BRANCH_LIST_FLAGS = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
-                     "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
-                     "--show-current", "--format", "--sort", "--column", "--no-column",
-                     "-u", "--set-upstream-to", "--unset-upstream", "--edit-description"}
-BRANCH_WITH_ARG = {"-u", "--set-upstream-to", "--contains", "--no-contains", "--merged",
-                   "--no-merged", "--points-at", "--format", "--sort"}
-BRANCH_MOVE_FLAGS = {"-f", "--force", "-m", "-M", "--move", "-c", "-C", "--copy", "-d", "-D",
-                     "--delete"}
-SEQUENCER_FLAGS = {"--abort", "--continue", "--quit", "--skip", "--edit-todo",
-                   "--show-current-patch"}
-MERGE_WITH_ARG = {"-m", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option",
-                  "--into-name", "--cleanup", "-S", "--gpg-sign"}
-REBASE_WITH_ARG = {"-s", "--strategy", "-X", "--strategy-option", "-x", "--exec", "--onto",
-                   "-C", "--empty", "--rebase-merges", "-S", "--gpg-sign", "--whitespace"}
-CHERRY_WITH_ARG = {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option", "-S",
-                   "--gpg-sign", "--cleanup"}
-PULL_WITH_ARG = {"-s", "--strategy", "-X", "--strategy-option", "--depth", "--deepen",
-                 "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
-                 "--negotiation-tip", "--recurse-submodules", "-o", "--server-option"}
+BRANCH_LIST_FLAGS = ("--list", "--all", "--remotes", "--verbose", "--contains", "--no-contains",
+                     "--merged", "--no-merged", "--points-at", "--show-current", "--format",
+                     "--sort", "--column", "--no-column", "--set-upstream-to", "--unset-upstream",
+                     "--edit-description")
+SEQUENCER_FLAGS = ("--abort", "--continue", "--quit", "--skip", "--edit-todo",
+                   "--show-current-patch")
+RESET_MODES = ("--soft", "--mixed", "--hard", "--merge", "--keep")
 # gh and glab: the options that take a value, so that it is not read as a subcommand
 GH_SPEC = OptSpec("R|repo= t|subject= b|body= F|body-file= author-email= match-head-commit= "
                   "H|head= B|base= title= a|assignee= l|label= m|milestone= p|project= "
@@ -4606,41 +4725,80 @@ def subcommand_at(vals, pair):
     return any(tuple(vals[k:k + 2]) in pair for k in range(0, min(len(vals), 3)))
 
 
-
-def positional_words(args, with_arg):
-    """The non-flag words of `args`, skipping the value of each option in `with_arg`."""
-    out = []
-    k = 0
-    end = False
-    while k < len(args):
-        w = args[k]
-        v = w.value
-        if not end and not w.dynamic and v == "--":
-            end = True
-        elif not end and is_flag_word(w):
-            if v in with_arg:
-                k += 1
-        else:
-            out.append(w)
-        k += 1
-    return out
-
-
 class DefaultBranch(object):
-    # -- which branch a git command works on ---------------------------------------
-    def default_floor_branches(self, inv, state, seg_unknown):
-        """The branch(es) a git command of this chain may be working on, or None when the gate
-        can't tell (a relocated git, an unresolvable cd, a detached HEAD after `checkout -`)."""
-        if seg_unknown or not state.cwd_known:
+    # -- where a git command works, and on which branch ----------------------------
+    def git_place(self, inv, state):
+        """(directory, git dir or None) of the checkout a git command works on — following
+        `env -C dir`, a literal `GIT_DIR=`, `git -C dir` and `--git-dir` — or None when the
+        gate can't tell (an unresolved `cd`, a path computed at run time)."""
+        if not state.cwd_known or state.git_env:
             return None
-        if inv.git is not None and inv.git.relocated:
+        cwd = state.cwd
+        git_dir = None
+
+        def step(base, w):
+            if w is None or w.dynamic:
+                return None
+            p = expand_home(w.value)
+            p = os.path.join(base, p) if p else base
+            return os.path.realpath(p) if os.path.exists(p) else None
+
+        pre = inv.pre
+        if pre is not None:
+            for w in pre.chdirs:
+                cwd = step(cwd, w)
+                if cwd is None or not os.path.isdir(cwd):
+                    return None
+            if "GIT_COMMON_DIR" in pre.assigns:
+                return None
+            if "GIT_DIR" in pre.assigns:
+                git_dir = pre.values.get("GIT_DIR")
+                if git_dir is None:
+                    return None
+        g = inv.git
+        if g is not None:
+            if g.dynamic_global:
+                return None
+            for opt, w in g.places:
+                if opt == "-C":
+                    cwd = step(cwd, w)
+                    if cwd is None or not os.path.isdir(cwd):
+                        return None
+                elif opt == "--git-dir":
+                    git_dir = w
+        if git_dir is not None:
+            git_dir = step(cwd, git_dir)
+            if git_dir is None:
+                return None
+        return (cwd, git_dir)
+
+    def made_here(self, state, place=None):
+        """(branch, may_track) an earlier `git switch -c` of this call created and checked out
+        in the checkout at `place` (default: the chain's directory) — HEAD on disk doesn't
+        show it yet."""
+        chain = state.chain
+        if not chain.made or (place is None and not state.cwd_known):
             return None
-        if state.switched is not None and state.switched[0] == state.cwd:
-            return state.switched[1]
-        if state.branch is not None and state.branch[0] == state.cwd:
-            return {state.branch[1]}
-        b = self.ctx.current_branch(state.cwd)
-        return {b} if b else None
+        return chain.made.get(self.ctx.checkout_key(place or (state.cwd, None)))
+
+    def default_floor_branches(self, inv, state, place=False):
+        """The branch(es) a git command may be working on — an empty set when no branch is
+        checked out (a detached HEAD) — or None when the gate can't tell."""
+        if place is False:
+            place = self.git_place(inv, state)
+        chain = state.chain
+        if place is None or chain.lost:
+            return None
+        if chain.switched or chain.made:
+            key = self.ctx.checkout_key(place)
+            if key in chain.switched:
+                return chain.switched[key]
+            if key in chain.made:
+                return {chain.made[key][0]}
+        b = self.ctx.head_at(place)
+        if b is None:
+            return None
+        return {b} if b else set()
 
     def default_message(self, what):
         defaults = "/".join("`%s`" % d for d in self.ctx.defaults()[:2])
@@ -4649,28 +4807,52 @@ class DefaultBranch(object):
                 "at their own terminal. The host's branch protection is the real boundary"
                 % (what, defaults))
 
-    def resolve_commit(self, rev, cwd):
-        r = run_git(["rev-parse", "--verify", "-q", "--end-of-options", rev + "^{commit}"], cwd)
+    def resolve_commit(self, rev, place):
+        r = self.ctx.git_at(place, ["rev-parse", "--verify", "-q", "--end-of-options",
+                                    rev + "^{commit}"])
         return r[1].strip() if r and r[0] == 0 and r[1].strip() else None
 
-    def in_default_history(self, rev, branch, cwd):
+    def in_default_history(self, rev, branch, place):
         """True when `rev` is already in `branch`'s history (an ancestor of the local branch or of
         a remote's copy of it): moving the branch there brings in no unreviewed work. False when
         it is not, None when git can't tell (unknown revision, budget spent)."""
-        sha = self.resolve_commit(rev, cwd)
+        if place is None:
+            return None
+        sha = self.resolve_commit(rev, place)
         if sha is None:
             return None
         bases = ["refs/heads/" + branch]
-        r = run_git(["for-each-ref", "--format=%(refname)", "refs/remotes/*/" + branch], cwd)
+        r = self.ctx.git_at(place, ["for-each-ref", "--format=%(refname)",
+                                    "refs/remotes/*/" + branch])
         if r and r[0] == 0:
             bases += [ln.strip() for ln in r[1].splitlines() if ln.strip()]
         for base in bases:
-            rr = run_git(["merge-base", "--is-ancestor", sha, base], cwd)
+            rr = self.ctx.git_at(place, ["merge-base", "--is-ancestor", sha, base])
             if rr is None:
                 return None
             if rr[0] == 0:
                 return True
         return False
+
+    def own_history(self, rev):
+        """Is `rev` in the default branch's history whichever branch is checked out? The
+        default branch itself, a remote's copy of it, or something relative to HEAD."""
+        base = re.split(r"[~^]", rev, 1)[0]
+        if base in ("HEAD", "@", "@{u}", "@{upstream}", "HEAD@{u}", "HEAD@{upstream}"):
+            return True
+        if base.startswith("refs/remotes/"):
+            base = base[len("refs/remotes/"):]
+        else:
+            n = normalize_ref(base, dwim=True)
+            if n and not any(c in n for c in "*?[") and self.ctx.is_default(n):
+                return True
+        remote, sep, name = base.partition("/")
+        return bool(sep) and remote in self.ctx.remotes() and self.ctx.is_default(name) \
+            and not any(c in name for c in "*?[")
+
+    def run_time(self, what):
+        self.unsure("%s is computed at run time and may be the default branch — write the name "
+                    "itself; confirm" % what)
 
     # -- the floor ----------------------------------------------------------------
     def default_floor(self, inv, state, seg_unknown):
@@ -4688,134 +4870,142 @@ class DefaultBranch(object):
             return
         sub, args = g.sub, g.args
         is_def = self.ctx.is_default
+        spec = GIT_SPECS.get(sub)
+        if spec is None:
+            if sub == "push":
+                self.local_push_floor(inv, state)
+            return
+        o = read_options(args, spec)
+        pos = o.positionals
         if sub == "branch":
-            fl = flag_names(args)
-            pos = positional_words(args, BRANCH_WITH_ARG)
-            moves = bool(fl & BRANCH_MOVE_FLAGS)
-            if not moves and (fl & BRANCH_LIST_FLAGS or not pos):
+            delete = o.has("--delete", "-D")
+            move = o.has("--move", "-M")
+            copy = o.has("--copy", "-C")
+            moves = delete or move or copy or o.has("--force")
+            if not moves and (o.has(*BRANCH_LIST_FLAGS) or not pos):
                 return
-            for w in pos:
+            # the branches that change: all those deleted, both ends of a rename (the old name
+            # goes), the copy made, the branch created or reset — never a start point
+            changed = pos if (delete or move) else (pos[-1:] if copy else pos[:1])
+            for w in changed:
                 if w.dynamic:
-                    self.ask("`git %s` names a branch computed at run time (`%s`), which may be the "
-                             "default branch — confirm" % (sub, w.raw))
+                    self.run_time("the branch `git branch` names (`%s`)" % w.raw)
                     return
                 n = normalize_ref(w.value)
                 if n and is_def(n):
                     self.deny(self.default_message("`git branch` would create, reset, rename, copy "
-                                                   "or delete `%s`" % w.value))
+                                                   "over or delete `%s`" % w.value))
                     return
-            if fl & {"-m", "-M", "--move", "-c", "-C", "--copy"} and len(pos) == 1:
-                # `git branch -M main` renames the current branch: from the default branch?
-                here = self.default_floor_branches(inv, state, seg_unknown)
-                if here and any(is_def(b) for b in here if b):
-                    self.deny(self.default_message("`git branch` would rename or copy the default "
-                                                   "branch"))
+            if move and len(pos) == 1:
+                # `git branch -M trunk` renames the current branch: from the default branch?
+                here = self.default_floor_branches(inv, state)
+                if here is None:
+                    self.unsure("`git branch -m %s` renames the branch checked out where the gate "
+                                "can't tell which one that is (maybe the default branch) — run it "
+                                "from the checkout itself, with literal paths; confirm" % pos[0].value)
+                elif any(is_def(b) for b in here if b):
+                    self.deny(self.default_message("`git branch` would rename the default branch"))
             return
         if sub == "update-ref":
-            if any(not w.dynamic and w.value == "--stdin" for w in args):
-                self.ask("`git update-ref --stdin` updates refs the gate can't see, maybe the "
-                         "default branch — confirm")
-                return
-            pos = positional_words(args, {"-m"})
+            if o.has("--stdin"):
+                self.unsure("`git update-ref --stdin` updates refs the gate can't see, maybe the "
+                            "default branch — name the ref on the command line; confirm")
             if not pos:
                 return
             w = pos[0]
             if w.dynamic:
-                self.ask("`git update-ref` of a ref computed at run time (`%s`), which may be the "
-                         "default branch — confirm" % w.raw)
+                self.run_time("the ref `git update-ref` moves (`%s`)" % w.raw)
                 return
             v = w.value
-            if v == "HEAD" and "--no-deref" not in flag_names(args):
-                here = self.default_floor_branches(inv, state, seg_unknown)
+            if v == "HEAD" and not o.has("--no-deref"):
+                here = self.default_floor_branches(inv, state)
                 if here is None or any(is_def(b) for b in here if b):
                     self.deny(self.default_message("`git update-ref HEAD` would move the branch "
                                                    "checked out, the default branch"))
                 return
-            n = v[len("refs/heads/"):] if v.startswith("refs/heads/") else (
-                v if not v.startswith("refs/") else None)
+            n = normalize_ref(v)
             if n and is_def(n):
                 self.deny(self.default_message("`git update-ref` would move `%s`" % v))
             return
         if sub in ("checkout", "switch"):
-            made = created_branch(g)
-            if made and is_def(made[0]):
+            made = created_branch(g, o)
+            if made and not made[0].dynamic and is_def(made[0].value):
                 self.deny(self.default_message("`git %s` would (re)create the default branch `%s`"
-                                               % (sub, made[0])))
+                                               % (sub, made[0].value)))
             return
-        if sub == "push":
-            self.local_push_floor(inv, state)
+        if sub in ("fetch", "pull"):
+            # (`-c remote.<r>.fetch=<refspec>` is a refspec of this command too)
+            specs = pos[1:] + [static_word(val) for key, val in sorted(g.config.items())
+                               if key.startswith("remote.") and key.endswith(".fetch")]
+            if self.refspec_lands(sub, pos[:1], specs) or sub == "fetch":
+                return
+        if o.has(*SEQUENCER_FLAGS):
             return
-        if sub == "fetch":
-            pos = positional_words(args, {"--depth", "--deepen", "--shallow-since", "-j", "--jobs",
-                                          "--upload-pack", "-o", "--server-option", "--refmap",
-                                          "--negotiation-tip", "--recurse-submodules-default"})
-            for w in pos[1:]:
-                if w.dynamic:
-                    continue
-                v = w.value.lstrip("+")
-                if ":" not in v:
-                    continue
-                src, dst = v.split(":", 1)
-                n = normalize_ref(dst)
-                srcn = normalize_ref(src)
-                if n and is_def(n) and not (srcn == n and pos[0].value != "."):
-                    self.deny(self.default_message("`git fetch` would write `%s` into the local "
-                                                   "default branch `%s`" % (src, n)))
-                    return
-            return
-        if sub not in ("merge", "rebase", "cherry-pick", "reset", "pull"):
-            return
-        fl = flag_names(args)
-        if fl & SEQUENCER_FLAGS:
-            return
-        here = self.default_floor_branches(inv, state, seg_unknown)
+        place = self.git_place(inv, state)
+        here = self.default_floor_branches(inv, state, place)
+        hidden = False
         if sub == "rebase":
-            pos = positional_words(args, REBASE_WITH_ARG)
-            if len(pos) >= 2 and not pos[1].dynamic:
-                here = {pos[1].value}           # `git rebase <upstream> <branch>` checks <branch> out
-            onto = [args[k + 1] for k, w in enumerate(args[:-1])
-                    if not w.dynamic and w.value == "--onto"]
-            onto += [static_word(w.value.split("=", 1)[1]) for w in args
-                     if not w.dynamic and w.value.startswith("--onto=")]
-            revs = onto + pos[:1]
+            root = o.has("--root")
+            branch = pos[0] if root and pos else (pos[1] if len(pos) >= 2 else None)
+            if branch is not None and not branch.dynamic:
+                here = {branch.value}           # `git rebase <upstream> <branch>` checks <branch> out
+            revs = o.values.get("--onto", []) + ([] if root else pos[:1])
         elif sub == "merge":
-            revs = positional_words(args, MERGE_WITH_ARG)
+            revs = pos
         elif sub == "cherry-pick":
-            revs = positional_words(args, CHERRY_WITH_ARG)
+            revs = pos
+            hidden = o.has("--stdin")
         elif sub == "reset":
-            pos = positional_words(args, set())
-            if any(not w.dynamic and w.value == "--" for w in args):
+            if o.has("--patch") or o.has("--pathspec-from-file"):
+                return
+            if o.after and not o.has(*RESET_MODES):
                 return                          # `git reset [<rev>] -- <paths>`: the index only
-            revs = pos[:1]
-            if revs and not revs[0].dynamic and self.pathish(revs[0], state):
-                return
+            revs = o.before[:1]
+            if revs and o.after is None and not revs[0].dynamic and self.pathish(revs[0], state) \
+                    and not (o.has(*RESET_MODES) and place is not None
+                             and self.resolve_commit(revs[0].value, place)):
+                return                          # `git reset <path>` (a mode flag takes a revision)
         else:                                   # pull
-            pos = positional_words(args, PULL_WITH_ARG)
-            if not here or not any(b and is_def(b) for b in here):
-                return
+            revs = []
             for w in pos[1:]:
                 if w.dynamic:
-                    self.ask("`git pull` of a branch computed at run time (`%s`) into the default "
-                             "branch — confirm" % w.raw)
-                    return
-                src = normalize_ref(w.value.lstrip("+").split(":", 1)[0])
+                    revs.append(w)
+                    continue
+                src = normalize_ref(w.value.lstrip("+").split(":", 1)[0], dwim=True)
                 if src is None or not is_def(src):
+                    revs.append(w)
+        if here is None:
+            # the branch can't be known: unsure, unless every revision is the default branch's
+            # own history whatever is checked out
+            risky = [w for w in revs if not w.dynamic and (sub == "pull" or not self.own_history(w.value))]
+            if risky or hidden:
+                self.unsure("`git %s %s` runs where the gate can't tell which branch is checked "
+                            "out (a directory or git dir it can't resolve): on the default branch "
+                            "it would bring in commits that are not in its history. Run it from "
+                            "the checkout itself (`cd <dir> && git %s …`, literal paths) — confirm"
+                            % (sub, risky[0].value if risky else "--stdin", sub))
+            return
+        targets = sorted(b for b in here if b and is_def(b))
+        if not targets:
+            return
+        if sub == "pull":
+            for w in revs:
+                if w.dynamic:
+                    self.run_time("the branch `git pull` merges into the default branch (`%s`)" % w.raw)
+                else:
                     self.deny(self.default_message("`git pull` would merge `%s` into the default "
                                                    "branch" % w.value))
-                    return
-            return
-        if not here:
-            return
-        targets = [b for b in here if b and is_def(b)]
-        if not targets:
+                return
             return
         for w in revs:
             if w.dynamic:
-                self.ask("`git %s` of a revision computed at run time (`%s`) on the default branch "
-                         "— confirm" % (sub, w.raw))
+                self.unsure("`git %s` of a revision computed at run time (`%s`) on the default "
+                            "branch — write the revision itself; confirm" % (sub, w.raw))
                 return
             for b in targets:
-                known = self.in_default_history(w.value, b, state.cwd)
+                known = self.in_default_history(w.value, b, place)
+                if known is None and place is None and self.own_history(w.value):
+                    continue
                 if known is not True:
                     self.deny(self.default_message(
                         "`git %s %s` on the default branch `%s` would bring in commits that are "
@@ -4823,23 +5013,97 @@ class DefaultBranch(object):
                                                   "" if known is False else
                                                   " (or that git can't resolve here)")))
                     return
+        if hidden:
+            self.unsure("`git cherry-pick --stdin` on the default branch applies commits the gate "
+                        "can't see — name them on the command line; confirm")
+
+    def refspec_lands(self, sub, repo, specs):
+        """`git fetch|pull <repo> <src>:<dst>` writes the local branch <dst>, whichever branch
+        is checked out. True when a finding was made."""
+        is_def = self.ctx.is_default
+        same = not repo or repo[0].value == "."
+        for w in specs:
+            v = w.value.lstrip("+")
+            if ":" not in v:
+                continue
+            src, dst = v.split(":", 1)
+            if DYN in dst:
+                continue
+            n = normalize_ref(dst)
+            srcn = None if DYN in src else normalize_ref(src)
+            if n and is_def(n) and not (srcn == n and not same):
+                self.deny(self.default_message("`git %s` would write `%s` into the local "
+                                               "default branch `%s`"
+                                               % (sub, src.replace(DYN, "$…"), n)))
+                return True
+        return False
+
+    def own_repository(self, repo, inv, state):
+        """Is the repository a push names this project's own (or the one the command runs
+        in)? True, False, or None when it is computed at run time."""
+        if repo.dynamic:
+            return None
+        v = repo.value
+        if (v.rstrip("/") or "/") in (".", ".git", "./.git", "~+"):
+            return True
+        place = self.git_place(inv, state)
+        urls = [v]
+        if re.match(r"^[\w.-]+$", v):
+            # maybe a remote's name: its URLs, from `-c`, an earlier `git remote add`, the config
+            for key, val in inv.git.config.items():
+                if key in ("remote.%s.url" % v.lower(), "remote.%s.pushurl" % v.lower()):
+                    urls.append(val)
+            w = state.chain.remotes.get(v)
+            if w is not None:
+                if w.dynamic:
+                    return None
+                urls.append(w.value)
+            if place is not None:
+                r = self.ctx.git_at(place, ["config", "--get-regexp",
+                                            r"^remote\.%s\.(push)?url$" % re.escape(v)])
+                if r and r[0] == 0:
+                    urls += [ln.split(" ", 1)[1].strip() for ln in r[1].splitlines() if " " in ln]
+        mine = set()
+        for d in (self.ctx.cwd0, place[0] if place else None):
+            c = self.ctx.common_dir(d) if d else None
+            if c:
+                mine.add(os.path.normcase(c))
+        for u in urls:
+            if u.lower().startswith("file://"):
+                u = u[len("file://"):]
+            u = expand_home(u)
+            if not os.path.isabs(u):
+                if place is None:
+                    continue
+                u = os.path.join(place[0], u)
+            if not os.path.exists(u):
+                continue
+            d = u if os.path.isdir(u) else os.path.dirname(u)
+            c = self.ctx.common_dir(d)
+            if c and os.path.normcase(c) in mine:
+                return True
+        return False
 
     def local_push_floor(self, inv, state):
-        """`git push . feat:main` (or to the checkout's own path) moves a local branch."""
+        """`git push . feat:main` — or to any path, `file://` URL or remote that is this
+        project's own repository — moves a local branch."""
         pi = inv.push
-        if pi is None or not inv.push_touches:
+        if pi is None:
             return
         repo = pi.repo if pi.repo is not None else (pi.positionals[0] if pi.positionals else None)
-        if repo is None or repo.dynamic:
+        if repo is None:
             return
-        v = repo.value.rstrip("/") or "/"
-        local = v in (".", "./", ".git", "./.git")
-        if not local and state.cwd_known and (v.startswith("/") or v.startswith(".")):
-            p = os.path.realpath(os.path.join(state.cwd, v))
-            top = self.ctx.top0
-            local = bool(top) and p in (top, os.path.join(top, ".git"))
-        if local:
+        if not inv.push_touches:
+            return
+        own = self.own_repository(repo, inv, state)
+        v = repo.raw if repo.dynamic else (repo.value.rstrip("/") or "/")
+        if own and inv.push_touches:
             self.deny(self.default_message("`git push %s` moves the local default branch" % v))
+        elif inv.push_touches and not pi.force_like and (own is None or (not own and inv.git.push_config)):
+            self.unsure("`git push %s` reaches the default branch of a repository the gate can't "
+                        "identify (computed at run time, or set with `-c`): if it is this "
+                        "project's own, the local default branch moves — name the remote; confirm"
+                        % v)
 
     def gh_floor(self, inv):
         args = inv.args
@@ -5321,31 +5585,47 @@ FOLLOW_WORDS = 10000        # …and words read for them; beyond either, the com
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 
 
+class Chain(object):
+    """What the call did so far to the repositories and files it touches. One object for the
+    whole call: every copy of the state shares it, so a `git checkout main` inside `sh -c`, a
+    substitution or a script still counts for the commands after it, and a `cd` loses nothing
+    (what is known of a checkout is kept under `Ctx.checkout_key`)."""
+    def __init__(self):
+        self.written = set()          # files written earlier in the call
+        self.made = {}                # checkout -> (branch, may_track): created and checked out
+        #                               by a `git switch -c` / `checkout -b` — not yet on disk
+        self.switched = {}            # checkout -> {branches}: where `git checkout <b>` / `git
+        #                               switch <b>` may have left HEAD (a `;` keeps the one before)
+        self.moved = False            # some checkout changed branch: HEAD on disk is not the answer
+        self.lost = False             # …in a checkout the gate could not identify
+        self.push_config = False      # a `git config` on push.*, remote.*, branch.*, url.*
+        self.remotes = {}             # remote name -> the URL word a `git remote add` gave it
+
+
 class State(object):
-    def __init__(self, cwd, env=None):
+    def __init__(self, cwd, env=None, chain=None):
         self.cwd = cwd
         self.cwd_known = cwd is not None
         self.sticky = False           # branch unknown for the rest of the chain
-        self.written = set()
+        self.git_env = False          # GIT_DIR & co. set for the rest of the chain
         self.git_aliases = {}
-        # (cwd, branch, may_track): the branch an earlier `git switch -c`/`checkout -b` of
-        # this chain created and checked out at cwd — HEAD on disk doesn't show it yet.
-        self.branch = None
-        # (cwd, {branch names}): where an earlier `git checkout <b>` / `git switch <b>` of this
-        # chain may have left HEAD — every name it may be on (a `;` keeps the one before too).
-        self.switched = None
+        self.chain = Chain() if chain is None else chain
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
 
-    def copy(self):
-        s = State(self.cwd, dict(self.env))
+    @property
+    def written(self):
+        return self.chain.written
+
+    def copy(self, elsewhere=False):
+        """A state for text another process runs (`sh -c`, a substitution): its own cwd and
+        variables, the same repositories. `elsewhere`: on another machine — nothing shared."""
+        s = State(self.cwd, dict(self.env), None if elsewhere else self.chain)
         s.cwd_known = self.cwd_known
         s.sticky = self.sticky
-        s.written = set(self.written)
+        s.git_env = self.git_env
         s.git_aliases = dict(self.git_aliases)
-        s.branch = self.branch
-        s.switched = self.switched
         s.rebound = set(self.rebound)
         s.scan = self.scan
         return s
@@ -5365,6 +5645,7 @@ class Inv(object):
         self.core = None
         self.cores = []
         self.prefixes = []
+        self.pre = None               # the Prefix in front of the command (shell.py)
 
 
 class Feeder(object):
@@ -5460,6 +5741,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
+            if not argv:
+                state.git_env = True     # `GIT_DIR=…; git …`: set for what follows
         if pre.env_s is not None:
             # `env -S 'cmd args' more…`: env splits the string and appends the other words
             if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
@@ -5518,6 +5801,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             name, args = "git", argv[1:]
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
+        inv.pre = pre
         self.run_guard(inv, assigns, seg)
         self.check_interpreter_write(inv, seg)
         self.guard_unwire(inv, seg)
@@ -5537,7 +5821,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             inv.core = runner_core(name, args)
             inv.cores = wrapper_cores(name, args)
 
-        here_unknown = seg_unknown or state.sticky or not state.cwd_known
+        here_unknown = seg_unknown or state.sticky or state.chain.moved or not state.cwd_known
         if inv.git and inv.git.sub == "push":
             self.eval_push(inv, state, here_unknown)
         self.match_config(inv, state, here_unknown)
@@ -5690,9 +5974,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 target = os.path.join(state.cwd, target)
             if os.path.isdir(target):
                 state.cwd = os.path.realpath(target)
-                state.cwd_known = True
-                state.branch = None
-                state.switched = None
+                state.cwd_known = True       # (what the chain did to each checkout stays known)
             else:
                 state.cwd_known = False
             return
@@ -5705,61 +5987,113 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 m = ASSIGN_RE.match(a.raw) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", a.raw)
                 if m and m.group(1) in GIT_ENV_VARS:
                     state.sticky = True
+                    state.git_env = True
+                if m and m.group(1).startswith("GIT_CONFIG"):
+                    state.chain.push_config = True
             return
         if name == "git" and inv.git:
-            g = inv.git
-            if g.relocated:
-                state.sticky = True
-            sub = g.sub
-            made = created_branch(g) if sub in ("switch", "checkout") else None
-            if sub in ("switch", "checkout") and not made and not g.relocated and not seg_unknown \
-                    and state.cwd_known:
-                self.track_switch(g, seg, state, prev)
-            if (made and seg.sep == "&&" and not g.relocated and not seg_unknown
-                    and state.cwd_known and (prev is None or prev.sep != "||")):
-                # `git switch -c feat && …`: the rest of the chain only runs once HEAD is on
-                # `feat`. Not after `;` (a failed switch leaves HEAD where it was) nor after
-                # `a || git switch -c x` (the switch may not run at all).
-                state.branch = (state.cwd, made[0], made[1])
-                state.switched = None
-            elif made and state.switched is not None and state.switched[0] == state.cwd:
-                state.switched = (state.cwd, state.switched[1] | {made[0]})
-                state.sticky = True
-            elif sub in ("switch", "bisect"):
-                state.sticky = True
-            elif sub == "checkout" and not any(w.value == "--" for w in g.args):
-                state.sticky = True
-            elif sub == "branch" and (flag_names(g.args) & {"-m", "-M", "--move"}):
-                state.sticky = True
+            self.update_git_state(inv, seg, state, prev)
 
-    def track_switch(self, g, seg, state, prev):
-        """`git checkout <b>` / `git switch <b>`: the rest of the chain may be on <b> — the default
-        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely <b>."""
-        a = g.args
-        if g.sub == "checkout" and any(not w.dynamic and w.value == "--" for w in a):
-            return                                # `git checkout [<rev>] -- <paths>`: files only
-        fl = flag_names(a)
-        pos = positional_words(a, {"--conflict", "--pathspec-from-file"})
-        if fl & {"--detach", "-d"} if g.sub == "switch" else fl & {"--detach"}:
-            target = None                         # detached: no branch moves with HEAD
-        elif not pos:
+    def update_git_state(self, inv, seg, state, prev):
+        g = inv.git
+        chain = state.chain
+        if g.relocated:
+            state.sticky = True
+        sub = g.sub
+        if sub == "config":
+            if any(PUSH_CONFIG_RE.match(w.head) or not w.head for w in g.args
+                   if not w.head.startswith("-")):
+                chain.push_config = True
             return
-        elif pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
-            target = "?"
-        elif g.sub == "checkout" and self.pathish(pos[0], state):
+        if sub == "remote":
+            pos = [w for w in g.args if w.dynamic or not w.value.startswith("-")]
+            if len(pos) >= 3 and not pos[0].dynamic and pos[0].value in ("add", "set-url") \
+                    and not pos[1].dynamic:
+                chain.remotes[pos[1].value] = pos[2]
             return
-        else:
-            target = pos[0].value
+        if sub == "branch":
+            o = read_options(g.args, GIT_SPECS["branch"])
+            if o.has("--move", "-M"):
+                state.sticky = True
+                chain.moved = True
+            if o.has("--set-upstream-to", "--unset-upstream"):
+                chain.push_config = True
+            return
+        if sub == "bisect":
+            state.sticky = True
+            chain.moved = True
+            return
+        if sub not in ("switch", "checkout"):
+            return
+        o = read_options(g.args, GIT_SPECS[sub])
+        made = created_branch(g, o)
+        place = self.git_place(inv, state)
+        key = self.ctx.checkout_key(place) if place is not None else None
+        if made is None:
+            target = self.switch_target(g, o, state)
+            if target is not False:
+                self.note_switch(inv, seg, state, prev, target, place)
+        elif made[0].dynamic:
+            pass
+        elif key is None:
+            chain.lost = True
+        elif seg.sep == "&&" and (prev is None or prev.sep != "||"):
+            # `git switch -c feat && …`: the rest of the chain only runs once HEAD is on
+            # `feat`. Not after `;` (a failed switch leaves HEAD where it was) nor after
+            # `a || git switch -c x` (the switch may not run at all).
+            chain.made[key] = (made[0].value, made[1])
+            chain.switched.pop(key, None)
+            return
+        elif key in chain.switched:
+            chain.switched[key] = chain.switched[key] | {made[0].value}
+        if sub == "switch" or o.after is None:
+            state.sticky = True
+            chain.moved = True
+
+    def switch_target(self, g, o, state):
+        """The branch `git checkout <b>` / `git switch <b>` leaves HEAD on: its name, "?" when
+        it is computed at run time (or `-`), None when HEAD is detached, False when the command
+        checks files out and HEAD stays (`git checkout <rev> <path>`, `-p`, `-- <paths>`)."""
+        pos = o.positionals
+        if g.sub == "checkout":
+            if o.after or o.has("--patch", "--pathspec-from-file"):
+                return False
+            if o.after is None and len(pos) >= 2 and not any(w.dynamic and w.split for w in pos[1:]):
+                return False                      # `git checkout <rev> <path>…` (not `main $X`)
+        if o.has("--detach"):
+            return None
+        if not pos:
+            return False
+        if pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
+            return "?"
+        if g.sub == "checkout" and o.after is None and self.pathish(pos[0], state):
+            return False
+        return pos[0].value
+
+    def note_switch(self, inv, seg, state, prev, target, place=False):
+        """HEAD of the checkout a git command works on may now be on `target` — the default
+        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely there."""
+        chain = state.chain
+        chain.moved = True
+        state.sticky = True
+        if place is False:
+            place = self.git_place(inv, state)
+        if place is None:
+            chain.lost = True
+            return
+        key = self.ctx.checkout_key(place)
         if seg.sep == "&&" and (prev is None or prev.sep != "||"):
             names = {target}
         else:
-            before = (state.switched[1] if state.switched is not None and state.switched[0] == state.cwd
-                      else {self.ctx.current_branch(state.cwd)})
+            before = chain.switched.get(key)
+            if before is None:
+                before = {chain.made[key][0]} if key in chain.made else {self.ctx.head_at(place) or None}
             names = {target} | set(before)
         if "?" in names:
             names.discard("?")
             names |= set(self.ctx.defaults())     # `git checkout -` may go back to it
-        state.switched = (state.cwd, names)
+        chain.switched[key] = names
+        chain.made.pop(key, None)
 
     def classify_dynamic_dir(self, w, state):
         t = w.raw

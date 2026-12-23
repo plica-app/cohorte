@@ -155,7 +155,7 @@ class Indirection(object):
                 k += 2 if args[k].value in with_arg else 1
             rest = args[k + 1:]
             if rest:
-                remote = state.copy()
+                remote = state.copy(elsewhere=True)
                 remote.cwd_known = False
                 remote.sticky = True
                 if any(a.dynamic for a in rest):

@@ -1066,6 +1066,19 @@ def is_assignment(w):
     return bool(ASSIGN_RE.match(w.raw))
 
 
+def assigned_word(w):
+    """The value of the assignment word `w` (`NAME=value`), as a word; None when the word
+    assigns something else than one plain value (`a[0]=…`, `a+=…`, a name built at run time)."""
+    name, eq, val = w.value.partition("=")
+    if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return None
+    t = Word(val, w.raw)
+    t.dynamic = w.dynamic
+    t.split = w.split
+    t.glob = w.glob
+    return t
+
+
 def is_flag_word(w):
     v = w.value
     return (not w.dynamic) and len(v) > 1 and v.startswith("-") and v != "--"
@@ -1112,7 +1125,7 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class Prefix(object):
     """What `command_prefix` found in front of a command."""
     __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
-                 "uncertain", "shell", "login")
+                 "uncertain", "shell", "login", "values", "chdirs")
 
     def __init__(self):
         self.argv = []          # the command and its arguments
@@ -1125,6 +1138,8 @@ class Prefix(object):
         self.uncertain = False  # an option no table knows: the command position is a guess
         self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
         self.login = False      # …`-i`: from the target user's home
+        self.values = {}        # name -> the word assigned to it in front of the command
+        self.chdirs = []        # the directories of `env -C dir`, in order (None: not given)
 
 
 def _is_reserved(w):
@@ -1184,6 +1199,7 @@ def command_prefix(words):
     while i < n:
         while i < n and is_assignment(words[i]):
             res.assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
+            res.values[res.assigns[-1]] = assigned_word(words[i])
             i += 1
         if i >= n or words[i].dynamic:
             break
@@ -1201,6 +1217,7 @@ def command_prefix(words):
                     # env's own argument: any `name=value`, however it is quoted
                     if ENV_NAME_RE.match(h.split("=", 1)[0]):
                         res.assigns.append(h.split("=", 1)[0])
+                        res.values[res.assigns[-1]] = assigned_word(w)
                     i += 1
                     continue
                 if w.dynamic:
@@ -1222,7 +1239,10 @@ def command_prefix(words):
                         res.env_rest = words[i + (1 if eq else 2):]
                         return res
                     if opt in ("unset", "argv0", "chdir"):
-                        res.relocated = res.relocated or opt == "chdir"
+                        if opt == "chdir":
+                            res.relocated = True
+                            res.chdirs.append(static_word(val) if eq else
+                                              (words[i + 1] if i + 1 < n else None))
                         i += 1 if eq else 2
                         continue
                     if opt not in ENV_LONG_FLAGS:
@@ -1240,8 +1260,11 @@ def command_prefix(words):
                             res.env_rest = words[i + (1 if rest else 2):]
                             return res
                         if c in "uCPa":
-                            res.relocated = res.relocated or c == "C"
                             takes_next = j + 1 == len(v)
+                            if c == "C":
+                                res.relocated = True
+                                res.chdirs.append((words[i + 1] if i + 1 < n else None)
+                                                  if takes_next else static_word(v[j + 1:]))
                             break
                         if c not in "i0v":
                             res.uncertain = True

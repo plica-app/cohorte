@@ -17,13 +17,14 @@ from .shell import (
     ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
     static_word,
 )
-from .git import GIT_BUILTINS, parse_git
-from .patterns import flag_names, READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
+from .git import GIT_BUILTINS, GIT_SPECS, parse_git, PUSH_CONFIG_RE
+from .options import read_options
+from .patterns import READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
 from .findings import Findings, norm_lower, short
 from .rules import RuleChecks
 from .protect import SelfProtection, WRITERS
 from .indirect import Indirection, SCRIPT_INTERPS
-from .defaultbranch import created_branch, DefaultBranch, positional_words
+from .defaultbranch import created_branch, DefaultBranch
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 
@@ -45,31 +46,47 @@ FOLLOW_WORDS = 10000        # …and words read for them; beyond either, the com
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 
 
+class Chain(object):
+    """What the call did so far to the repositories and files it touches. One object for the
+    whole call: every copy of the state shares it, so a `git checkout main` inside `sh -c`, a
+    substitution or a script still counts for the commands after it, and a `cd` loses nothing
+    (what is known of a checkout is kept under `Ctx.checkout_key`)."""
+    def __init__(self):
+        self.written = set()          # files written earlier in the call
+        self.made = {}                # checkout -> (branch, may_track): created and checked out
+        #                               by a `git switch -c` / `checkout -b` — not yet on disk
+        self.switched = {}            # checkout -> {branches}: where `git checkout <b>` / `git
+        #                               switch <b>` may have left HEAD (a `;` keeps the one before)
+        self.moved = False            # some checkout changed branch: HEAD on disk is not the answer
+        self.lost = False             # …in a checkout the gate could not identify
+        self.push_config = False      # a `git config` on push.*, remote.*, branch.*, url.*
+        self.remotes = {}             # remote name -> the URL word a `git remote add` gave it
+
+
 class State(object):
-    def __init__(self, cwd, env=None):
+    def __init__(self, cwd, env=None, chain=None):
         self.cwd = cwd
         self.cwd_known = cwd is not None
         self.sticky = False           # branch unknown for the rest of the chain
-        self.written = set()
+        self.git_env = False          # GIT_DIR & co. set for the rest of the chain
         self.git_aliases = {}
-        # (cwd, branch, may_track): the branch an earlier `git switch -c`/`checkout -b` of
-        # this chain created and checked out at cwd — HEAD on disk doesn't show it yet.
-        self.branch = None
-        # (cwd, {branch names}): where an earlier `git checkout <b>` / `git switch <b>` of this
-        # chain may have left HEAD — every name it may be on (a `;` keeps the one before too).
-        self.switched = None
+        self.chain = Chain() if chain is None else chain
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
         self.scan = False             # judging words picked after an unknown program (follow_words)
 
-    def copy(self):
-        s = State(self.cwd, dict(self.env))
+    @property
+    def written(self):
+        return self.chain.written
+
+    def copy(self, elsewhere=False):
+        """A state for text another process runs (`sh -c`, a substitution): its own cwd and
+        variables, the same repositories. `elsewhere`: on another machine — nothing shared."""
+        s = State(self.cwd, dict(self.env), None if elsewhere else self.chain)
         s.cwd_known = self.cwd_known
         s.sticky = self.sticky
-        s.written = set(self.written)
+        s.git_env = self.git_env
         s.git_aliases = dict(self.git_aliases)
-        s.branch = self.branch
-        s.switched = self.switched
         s.rebound = set(self.rebound)
         s.scan = self.scan
         return s
@@ -89,6 +106,7 @@ class Inv(object):
         self.core = None
         self.cores = []
         self.prefixes = []
+        self.pre = None               # the Prefix in front of the command (shell.py)
 
 
 class Feeder(object):
@@ -184,6 +202,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
+            if not argv:
+                state.git_env = True     # `GIT_DIR=…; git …`: set for what follows
         if pre.env_s is not None:
             # `env -S 'cmd args' more…`: env splits the string and appends the other words
             if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
@@ -242,6 +262,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             name, args = "git", argv[1:]
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
+        inv.pre = pre
         self.run_guard(inv, assigns, seg)
         self.check_interpreter_write(inv, seg)
         self.guard_unwire(inv, seg)
@@ -261,7 +282,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             inv.core = runner_core(name, args)
             inv.cores = wrapper_cores(name, args)
 
-        here_unknown = seg_unknown or state.sticky or not state.cwd_known
+        here_unknown = seg_unknown or state.sticky or state.chain.moved or not state.cwd_known
         if inv.git and inv.git.sub == "push":
             self.eval_push(inv, state, here_unknown)
         self.match_config(inv, state, here_unknown)
@@ -414,9 +435,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 target = os.path.join(state.cwd, target)
             if os.path.isdir(target):
                 state.cwd = os.path.realpath(target)
-                state.cwd_known = True
-                state.branch = None
-                state.switched = None
+                state.cwd_known = True       # (what the chain did to each checkout stays known)
             else:
                 state.cwd_known = False
             return
@@ -429,61 +448,113 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 m = ASSIGN_RE.match(a.raw) or re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", a.raw)
                 if m and m.group(1) in GIT_ENV_VARS:
                     state.sticky = True
+                    state.git_env = True
+                if m and m.group(1).startswith("GIT_CONFIG"):
+                    state.chain.push_config = True
             return
         if name == "git" and inv.git:
-            g = inv.git
-            if g.relocated:
-                state.sticky = True
-            sub = g.sub
-            made = created_branch(g) if sub in ("switch", "checkout") else None
-            if sub in ("switch", "checkout") and not made and not g.relocated and not seg_unknown \
-                    and state.cwd_known:
-                self.track_switch(g, seg, state, prev)
-            if (made and seg.sep == "&&" and not g.relocated and not seg_unknown
-                    and state.cwd_known and (prev is None or prev.sep != "||")):
-                # `git switch -c feat && …`: the rest of the chain only runs once HEAD is on
-                # `feat`. Not after `;` (a failed switch leaves HEAD where it was) nor after
-                # `a || git switch -c x` (the switch may not run at all).
-                state.branch = (state.cwd, made[0], made[1])
-                state.switched = None
-            elif made and state.switched is not None and state.switched[0] == state.cwd:
-                state.switched = (state.cwd, state.switched[1] | {made[0]})
-                state.sticky = True
-            elif sub in ("switch", "bisect"):
-                state.sticky = True
-            elif sub == "checkout" and not any(w.value == "--" for w in g.args):
-                state.sticky = True
-            elif sub == "branch" and (flag_names(g.args) & {"-m", "-M", "--move"}):
-                state.sticky = True
+            self.update_git_state(inv, seg, state, prev)
 
-    def track_switch(self, g, seg, state, prev):
-        """`git checkout <b>` / `git switch <b>`: the rest of the chain may be on <b> — the default
-        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely <b>."""
-        a = g.args
-        if g.sub == "checkout" and any(not w.dynamic and w.value == "--" for w in a):
-            return                                # `git checkout [<rev>] -- <paths>`: files only
-        fl = flag_names(a)
-        pos = positional_words(a, {"--conflict", "--pathspec-from-file"})
-        if fl & {"--detach", "-d"} if g.sub == "switch" else fl & {"--detach"}:
-            target = None                         # detached: no branch moves with HEAD
-        elif not pos:
+    def update_git_state(self, inv, seg, state, prev):
+        g = inv.git
+        chain = state.chain
+        if g.relocated:
+            state.sticky = True
+        sub = g.sub
+        if sub == "config":
+            if any(PUSH_CONFIG_RE.match(w.head) or not w.head for w in g.args
+                   if not w.head.startswith("-")):
+                chain.push_config = True
             return
-        elif pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
-            target = "?"
-        elif g.sub == "checkout" and self.pathish(pos[0], state):
+        if sub == "remote":
+            pos = [w for w in g.args if w.dynamic or not w.value.startswith("-")]
+            if len(pos) >= 3 and not pos[0].dynamic and pos[0].value in ("add", "set-url") \
+                    and not pos[1].dynamic:
+                chain.remotes[pos[1].value] = pos[2]
             return
-        else:
-            target = pos[0].value
+        if sub == "branch":
+            o = read_options(g.args, GIT_SPECS["branch"])
+            if o.has("--move", "-M"):
+                state.sticky = True
+                chain.moved = True
+            if o.has("--set-upstream-to", "--unset-upstream"):
+                chain.push_config = True
+            return
+        if sub == "bisect":
+            state.sticky = True
+            chain.moved = True
+            return
+        if sub not in ("switch", "checkout"):
+            return
+        o = read_options(g.args, GIT_SPECS[sub])
+        made = created_branch(g, o)
+        place = self.git_place(inv, state)
+        key = self.ctx.checkout_key(place) if place is not None else None
+        if made is None:
+            target = self.switch_target(g, o, state)
+            if target is not False:
+                self.note_switch(inv, seg, state, prev, target, place)
+        elif made[0].dynamic:
+            pass
+        elif key is None:
+            chain.lost = True
+        elif seg.sep == "&&" and (prev is None or prev.sep != "||"):
+            # `git switch -c feat && …`: the rest of the chain only runs once HEAD is on
+            # `feat`. Not after `;` (a failed switch leaves HEAD where it was) nor after
+            # `a || git switch -c x` (the switch may not run at all).
+            chain.made[key] = (made[0].value, made[1])
+            chain.switched.pop(key, None)
+            return
+        elif key in chain.switched:
+            chain.switched[key] = chain.switched[key] | {made[0].value}
+        if sub == "switch" or o.after is None:
+            state.sticky = True
+            chain.moved = True
+
+    def switch_target(self, g, o, state):
+        """The branch `git checkout <b>` / `git switch <b>` leaves HEAD on: its name, "?" when
+        it is computed at run time (or `-`), None when HEAD is detached, False when the command
+        checks files out and HEAD stays (`git checkout <rev> <path>`, `-p`, `-- <paths>`)."""
+        pos = o.positionals
+        if g.sub == "checkout":
+            if o.after or o.has("--patch", "--pathspec-from-file"):
+                return False
+            if o.after is None and len(pos) >= 2 and not any(w.dynamic and w.split for w in pos[1:]):
+                return False                      # `git checkout <rev> <path>…` (not `main $X`)
+        if o.has("--detach"):
+            return None
+        if not pos:
+            return False
+        if pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
+            return "?"
+        if g.sub == "checkout" and o.after is None and self.pathish(pos[0], state):
+            return False
+        return pos[0].value
+
+    def note_switch(self, inv, seg, state, prev, target, place=False):
+        """HEAD of the checkout a git command works on may now be on `target` — the default
+        branch floor (defaultbranch.py) needs to know. Only after `&&` is it surely there."""
+        chain = state.chain
+        chain.moved = True
+        state.sticky = True
+        if place is False:
+            place = self.git_place(inv, state)
+        if place is None:
+            chain.lost = True
+            return
+        key = self.ctx.checkout_key(place)
         if seg.sep == "&&" and (prev is None or prev.sep != "||"):
             names = {target}
         else:
-            before = (state.switched[1] if state.switched is not None and state.switched[0] == state.cwd
-                      else {self.ctx.current_branch(state.cwd)})
+            before = chain.switched.get(key)
+            if before is None:
+                before = {chain.made[key][0]} if key in chain.made else {self.ctx.head_at(place) or None}
             names = {target} | set(before)
         if "?" in names:
             names.discard("?")
             names |= set(self.ctx.defaults())     # `git checkout -` may go back to it
-        state.switched = (state.cwd, names)
+        chain.switched[key] = names
+        chain.made.pop(key, None)
 
     def classify_dynamic_dir(self, w, state):
         t = w.raw

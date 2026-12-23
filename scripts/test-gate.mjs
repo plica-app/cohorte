@@ -2393,6 +2393,151 @@ console.log("gate.py — gh api and gh/glab merges are read the way gh reads the
   }
 }
 
+console.log("gate.py — git options are read from each subcommand's table (audit R7)");
+{
+  const onMain = aheadRepo(); git(onMain, "checkout", "-q", "main");
+  table("options, on the default branch", onMain, [
+    // an option whose value is optional and attached does not take the revision (fuzz F4)
+    ["git merge -S feat", "deny"], ["git merge -Skey feat", "deny"], ["git cherry-pick -S feat", "deny"],
+    ["git rebase -S feat", "deny"], ["git rebase --rebase-merges feat", "deny"], ["git rebase -ri feat", "deny"],
+    ["git pull --recurse-submodules . feat", "deny"], ["git merge --gpg-sign feat", "deny"],
+    // an option that does take one still does
+    ["git merge -m feat origin/main", "allow"], ["git merge --into-name feat origin/main", "allow"],
+    ["git merge -m msg feat", "deny"], ["git merge --strategy=ours feat", "deny"], ["git merge -sours feat", "deny"],
+    ["git merge -S origin/main", "allow"], ["git rebase -S origin/main", "allow"],
+    // `--` with nothing after it is not a path form (fuzz F3)
+    ["git reset --hard feat --", "deny"], ["git reset feat --", "deny"], ["git reset --keep feat --", "deny"],
+    ["git reset -- f.txt", "allow"], ["git reset -q HEAD -- f.txt", "allow"], ["git reset f.txt", "allow"],
+    ["git reset --hard origin/main --", "allow"],
+    // unique prefixes are the option (fuzz F6)
+    ["git rebase --ont feat origin/main", "deny"], ["git branch --mov trunk", "deny"], ["git update-ref --stdi", "ask"],
+    ["git rebase --ont origin/main", "allow"], ["git branch --lis", "allow"], ["git merge --abor", "allow"],
+    // revisions the gate can't see (fuzz F14)
+    ["git cherry-pick --stdin", "ask"], ["git rev-list main..feat | git cherry-pick --stdin", "ask"],
+    ["git cherry-pick --abort", "allow"],
+  ], ISOLATED_USER);
+  const d = aheadRepo();
+  table("options, on a feature branch", d, [
+    // attached values and clusters (fuzz F5), prefixes (fuzz F6)
+    ["git checkout -Bmain feat", "deny"], ["git switch -Cmain feat", "deny"], ["git checkout -bmain", "deny"],
+    ["git checkout -qB main", "deny"], ["git checkout -tB main origin/feat", "deny"],
+    ["git switch --force-c main feat", "deny"], ["git switch --creat main", "deny"], ["git checkout --orph main", "deny"],
+    ["git checkout -bfeat2", "allow"], ["git switch --creat feat2", "allow"], ["git checkout -B feat2 main", "allow"],
+    ["git switch -c feat2 --track origin/main", "allow"], ["git checkout -b feat2 -t origin/main", "allow"],
+    ["git cherry-pick --stdin", "allow"], ["git merge -S main", "allow"],
+  ], ISOLATED_USER);
+  // the branch a chain created is known whatever the spelling: no ask on the new branch
+  const cfg = aheadRepo({ default_branch: "main", ask_on_default_branch: ["git commit"] }); git(cfg, "checkout", "-q", "main");
+  table("options, the ask tier after a creation", cfg, [
+    ["git commit -m x", "ask"], ["git checkout -bfeat2 && git commit -m x", "allow"],
+    ["git switch --creat feat2 && git commit -m x", "allow"], ["git checkout -b feat2 && git commit -m x", "allow"],
+    ["git checkout -bmain2; git commit -m x", "ask"],
+  ], ISOLATED_USER);
+}
+
+console.log("gate.py — where a git command works and which branch is checked out there (audit R8)");
+{
+  // the main checkout on the default branch, and a linked worktree of it on `feat`
+  const m = aheadRepo(); git(m, "checkout", "-q", "main");
+  const wt = join(tmpdir(), `gate-wtb-${process.pid}`); tmps.push(wt);
+  git(m, "worktree", "add", "-q", wt, "feat");
+  const M = sh(m);
+  table("a relocated git, on the default branch", m, [
+    // -C, --git-dir, env -C and GIT_DIR= are followed (fuzz F1, audit gate-default-floor-git-C)
+    ["git -C . merge feat", "deny"], ["git -C .claude/.. cherry-pick feat", "deny"], ["git -C . rebase feat", "deny"],
+    ["git -C . pull . feat", "deny"], ["git -C . branch -M trunk", "deny"], ["git --git-dir=.git branch -m trunk", "deny"],
+    ["env -C . git merge feat", "deny"], ["env --chdir=. git merge feat", "deny"], ["GIT_DIR=.git git cherry-pick feat", "deny"],
+    ["git -C . merge origin/main", "allow"], ["git -C . pull", "allow"], ["git -C . merge --abort", "allow"],
+    // a place the gate can't resolve: unsure, unless the revision is the default branch's own history
+    ["pushd . && git merge feat", "ask"], ['cd "$D" && git merge feat', "ask"], ['git -C "$D" cherry-pick feat', "ask"],
+    ['cd "$D" && git branch -m trunk', "ask"], ['cd "$D" && git pull origin feat', "ask"],
+    ["export GIT_DIR=.git; git merge feat", "ask"], ['cd "$D" && git cherry-pick --stdin', "ask"],
+    ['cd "$D" && git merge origin/main', "allow"], ['cd "$D" && git rebase main', "allow"], ['cd "$D" && git pull origin main', "allow"],
+    ['cd "$D" && git pull', "allow"], ['cd "$D" && git merge --continue', "allow"], ['cd "$D" && git rebase -i HEAD~2', "allow"],
+    ['cd "$D" && git merge', "allow"], ['cd "$D" && git merge "$B"', "allow"], ['cd "$D" && git commit -m x', "allow"],
+  ], ISOLATED_USER);
+  table("a relocated git, from a worktree on a feature branch", wt, [
+    [`git -C ${M} merge feat`, "deny"], [`git -C ${M} cherry-pick feat`, "deny"], [`git -C ${M} pull . feat`, "deny"],
+    [`GIT_DIR=${M}/.git GIT_WORK_TREE=${M} git merge feat`, "deny"], [`git --git-dir=${M}/.git --work-tree=${M} reset --hard feat`, "deny"],
+    [`env -C ${M} git merge feat`, "deny"], [`git -C ${M} checkout -q feat2 && git -C ${M} merge feat`, "allow"],
+    [`git -C ${M} merge origin/main`, "allow"], ["git -C . merge main", "allow"], ["git merge main", "allow"],
+    [`git -C ${M} status`, "allow"], [`git -C ${M} log --oneline -3`, "allow"],
+  ], ISOLATED_USER);
+  const d = aheadRepo();
+  table("what the chain did to a checkout stays known", d, [
+    // a cd does not forget the checkout (fuzz F2)
+    ["git checkout main && cd . && git merge feat", "deny"], ["git checkout main && cd .claude && git merge feat", "deny"],
+    ["git switch main && cd .claude && cd .. && git rebase feat", "deny"],
+    // a path checkout leaves HEAD where it was (fuzz F12)
+    ["git checkout main && git checkout HEAD f.txt && git merge feat", "deny"],
+    ["git checkout main && git checkout feat work.txt && git merge feat", "deny"],
+    ["git checkout main && git checkout -p HEAD && git merge feat", "deny"],
+    ["git checkout main -- && git merge feat", "deny"], ["git checkout main $(true) && git merge feat", "deny"],
+    // a checkout another process of the call runs counts (fuzz F13)
+    ["sh -c 'git checkout main' && git merge feat", "deny"], ["eval 'git checkout main'; git merge feat", "deny"],
+    ["echo main | xargs git checkout; git merge feat", "deny"], ["(git checkout main) && git merge feat", "deny"],
+    ["x=$(git checkout main 2>&1); git merge feat", "deny"],
+    // …and a bare push after it goes where that branch goes
+    ["git checkout main && git push --force", "deny"], ["git switch -q main; git push -f", "deny"],
+    ["git checkout feat2 && git push --force", "ask"],
+    ["git checkout main && cd . && git merge origin/main", "allow"],
+    ["git checkout main && git checkout -b feat2 && cd . && git merge feat", "allow"],
+    ["git checkout main && git checkout feat -- work.txt && git checkout feat && git merge main", "allow"],
+    ["sh -c 'git checkout -q main && git pull' && git checkout feat && git merge main", "allow"],
+    ["git checkout --detach && git merge feat", "allow"], ["git checkout feat -- work.txt && git merge main", "allow"],
+    ["cd .claude && git merge main", "allow"],
+  ], ISOLATED_USER);
+  // the ask tier sees a checkout made by another process of the call
+  const cfg = aheadRepo({ default_branch: "main", ask_on_default_branch: ["git commit"] });
+  table("the ask tier after a hidden checkout", cfg, [
+    ["sh -c 'git checkout main' && git commit -m x", "ask"], ["eval 'git switch main'; git commit -m x", "ask"],
+    ["git commit -m x", "allow"], ["sh -c 'git status' && git commit -m x", "allow"],
+  ], ISOLATED_USER);
+  // a detached HEAD is known: no branch moves with it
+  const det = aheadRepo(); git(det, "checkout", "-q", "--detach", "main");
+  table("a detached HEAD", det, [["git merge feat", "allow"], ["git cherry-pick feat", "allow"], ["git update-ref HEAD feat", "allow"],
+    ["git checkout main && git merge feat", "deny"]], ISOLATED_USER);
+  // which positional of `git branch` changes (fuzz F98): a start point does not
+  table("git branch, by role", d, [
+    ["git branch feat2 main", "allow"], ["git branch -f feat2 main", "allow"], ["git branch --no-track feat2 refs/heads/main", "allow"],
+    ["git branch --track feat2 main", "allow"], ["git branch -c main copy", "allow"], ["git branch feat2 master", "allow"],
+    ["git branch main feat", "deny"], ["git branch -f main feat", "deny"], ["git branch -m main old", "deny"], ["git branch -m old main", "deny"],
+    ["git branch -c feat main", "deny"], ["git branch -d feat2 main", "deny"], ["git branch -D main feat2", "deny"],
+  ], ISOLATED_USER);
+  // a refspec of `git pull` that lands on the default branch, whichever branch is checked out (fuzz F7)
+  table("git pull refspecs", d, [
+    ["git pull . feat:main", "deny"], ["git pull origin feat:main", "deny"], ["git pull --ff-only . feat:refs/heads/main", "deny"],
+    ["git pull . +feat:main", "deny"], ["git pull origin main:main", "allow"], ["git pull origin feat:feat2", "allow"],
+    ["git pull origin main", "allow"],
+  ], ISOLATED_USER);
+  // where a push lands: config given on the command line or earlier in the call (fuzz F9)
+  table("git push, config of the call", d, [
+    ["git -c push.default=matching push --force", "deny"], ["git -c PUSH.DEFAULT=matching push -f origin", "deny"],
+    ["git -c remote.origin.push=refs/heads/feat:refs/heads/main push -f", "deny"],
+    ["git -c remote.origin.push=+refs/heads/feat:refs/heads/main push", "deny"],
+    ["git -c branch.feat.merge=refs/heads/main -c push.default=upstream push -f", "deny"],
+    ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push --force", "ask"],
+    ["GIT_CONFIG_PARAMETERS=\"'push.default=matching'\" git push -f", "ask"],
+    ["git config push.default matching && git push --force", "ask"],
+    ["git config remote.origin.push refs/heads/feat:refs/heads/main && git push -f", "ask"],
+    ["git branch -u origin/main && git push -f", "ask"], ["git -c push.default=upstream push -f origin feat", "ask"],
+    ['git -c "$K" push --force', "ask"],
+    ["git push --force", "allow"], ["git -c user.name=x push --force", "allow"], ["git -c push.default=current push", "allow"],
+    ["git -c core.sshCommand=ssh push -f origin feat", "allow"], ["git config user.name x && git push --force", "allow"],
+    ["git -c push.default=upstream push -f origin feat:feat", "allow"],
+  ], ISOLATED_USER);
+  // a push to this project's own repository, however it is named (fuzz F10)
+  const other = scratch({ pointer: false }); gitRepo(other, "main");
+  table("git push to the project's own repository, from a worktree", wt, [
+    [`git push ${M} feat:main`, "deny"], [`git push ${M}/.git feat:main`, "deny"], [`git push file://${M} feat:main`, "deny"],
+    [`git push ../${basename(m)} feat:main`, "deny"], ["git push . feat:main", "deny"], ["git push ~+ feat:main", "deny"],
+    ["git remote add self . && git push self feat:main", "deny"], [`git -c remote.self.url=${M} push self feat:main`, "deny"],
+    ['git push "$PWD" feat:main', "ask"], ["git -c url.x.insteadOf=loc: push loc: feat:main", "ask"],
+    [`git push ${sh(other)} feat:main`, "allow"], [`git push ${M} feat:feat2`, "allow"], ["git push origin feat", "allow"],
+    ['git push "$REMOTE" feat', "allow"],
+  ], ISOLATED_USER);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {
