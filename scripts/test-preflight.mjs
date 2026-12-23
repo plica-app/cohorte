@@ -98,6 +98,7 @@ try {
   writeFileSync(join(main, "new é.txt"), "feature work\n");
   r = pf(main, [R, "node ok.js"]);
   check("an untracked file with a space and an accent in its name moves the digest", r.status === 0 && stampOf(main).trim().split(" ")[2] !== fields[2] && stampOf(main).trim().split(" ")[2] === L.treeDigest(main));
+  check("…and the real index is untouched: the file is still untracked, not staged", g(main, "status", "--porcelain", "-z", "--", ".", ":(exclude).claude", ":(exclude)specs").stdout === "?? new é.txt\0", JSON.stringify(g(main, "status", "--porcelain", "-z").stdout));
   rmSync(join(main, "new é.txt"));
 
   // ── order, counting, the report ──────────────────────────────────────────────────────────────────────────────
@@ -123,6 +124,22 @@ try {
     r.status === 1 && r.stderr.split("\n").slice(2, -1).length === 40 && r.stderr.includes("row 11\r\n") && !r.stderr.includes("row 10\r\n") && r.stderr.endsWith("row 50\r\n"), JSON.stringify(r.stderr.slice(0, 120)));
   r = pf(main, [R, "node ok.js\r\n"]);
   check("a command ending in CRLF (copied from a file saved on Windows) runs", r.status === 0, r.stderr);
+
+  {
+    const { tailBytes } = require("./preflight.cjs");
+    const f = join(outer, "tail.txt");
+    const want = (text, n) => { const l = text.split("\n"); const end = l[l.length - 1] === "" ? (l.pop(), "\n") : ""; const k = l.slice(-n); return k.length ? k.join("\n") + end : ""; };
+    const bad = [];
+    for (const text of ["", "\n", "a", "a\n", "a\nb", "\n\n\n", "one\ntwo\nthree\n", "é✓\r\nx\r\n\r\n", "x".repeat(50) + "\n" + "y".repeat(7) + "\n\nz"]) {
+      writeFileSync(f, text);
+      for (const n of [1, 2, 3, 40]) for (const chunk of [1, 2, 3, 5, 64 * 1024]) {
+        const got = tailBytes(f, n, chunk).toString("utf8");
+        if (got !== want(text, n)) bad.push(`${JSON.stringify(text)} n=${n} chunk=${chunk}: ${JSON.stringify(got)}`);
+      }
+    }
+    check("the tail is read from the end in chunks: the same lines whatever the chunk size, a line or a letter cut across two chunks included", bad.length === 0, bad.join(" · "));
+    check("…a report that is not there has an empty tail", tailBytes(join(outer, "absent.txt"), 40).length === 0);
+  }
 
   // ── one-string commands without a shell ──────────────────────────────────────────────────────────────────────
   unstamp(main);
@@ -159,6 +176,16 @@ try {
     r = pf(main, [R, cmd]);
     check(`…${what} too`, r.status === 2 && stampOf(main) === null && r.stdout === "", `${r.status} ${r.stderr}`);
   }
+  // two lines in one argument: a shell runs both; read as blanks they would be ONE program with the second line as arguments
+  unstamp(main);
+  r = pf(main, [R, "node ok.js\nnode fail3.js"]);
+  check("a command of two lines is refused (exit 2, no stamp), not run as one program that hides the second line's failure",
+    r.status === 2 && /a line break outside quotes/.test(r.stderr) && stampOf(main) === null && !/ok out/.test(read(report)), `${r.status} ${r.stderr}`);
+  check("…with CRLF between the lines, and with a `\\`+newline continuation, too",
+    pf(main, [R, "node ok.js\r\nnode fail3.js"]).status === 2 && pf(main, [R, "node ok.js \\\n  extra"]).status === 2 && stampOf(main) === null);
+  r = pf(main, [R, "\n  node -e \"console.log(1);\nconsole.log(2)\"\n"]);
+  check("…a line break inside quotes, or around the command, is not one", r.status === 0 && read(report).endsWith("\"\n\n1\n2\n"), `${r.status} ${r.stderr} ${JSON.stringify(read(report))}`);
+  unstamp(main);
   mkdirSync(join(main, "specs", "is-a-dir"), { recursive: true });
   r = pf(main, ["specs/is-a-dir", "node touch.js ran-nowrite.txt"]);
   check("a report that cannot be written ⇒ exit 2, nothing run, no stamp", r.status === 2 && /^preflight: cannot write the report specs\/is-a-dir: /.test(r.stderr) && !existsSync(join(main, "ran-nowrite.txt")) && stampOf(main) === null, `${r.status} ${r.stderr}`);

@@ -39,6 +39,7 @@
 //     exit 2 with the reason, nothing verified, no stamp. The .sh handed it to bash. Wrap such a check in a script
 //     (`node scripts/x.mjs`, `npm run x`). `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and
 //     the `: cohorte-security-scans` marker rely on — are run here, the same on every OS.
+//   - A command of several lines (a line break outside quotes) is refused the same way: the .sh ran each line.
 //   - No report file argument ⇒ exit 2 with the usage (bash-as-sh exited 1, dash 2).
 //   - A report that cannot be written ⇒ exit 2 with the reason, nothing run (the .sh died on the redirection, 1).
 //   - A command that is only blanks counts as empty (the .sh ran `bash -c " "` and counted a green check).
@@ -99,15 +100,49 @@ async function runCheck(steps, { cwd, env, fd }) {
   return 0;
 }
 
-/** The last `n` lines of a file, as bytes (what `tail -n` printed: nothing is decoded, nothing re-encoded). */
-function tailBytes(file, n) {
-  let buf;
-  try { buf = fs.readFileSync(file); } catch { return Buffer.alloc(0); }
-  let i = buf.length;
-  if (i > 0 && buf[i - 1] === 0x0a) i--; // the final newline ends the last line, it does not start one
-  let lines = 0;
-  for (i -= 1; i >= 0; i--) if (buf[i] === 0x0a && ++lines === n) break;
-  return buf.subarray(i + 1);
+/**
+ * A line break outside quotes, between two parts of the command. A shell runs each line as a command of its own (and
+ * `\`+newline joins two lines); parseCommandLine reads a line break as a blank, so `a\nb` would run `a b` — ONE
+ * program, the second line passed to it as arguments and never run: a red check stamped green. Refused instead.
+ * A line break at either end (a command copied with its CRLF) is no command separator and is left alone.
+ */
+function hasLineBreak(text) {
+  const s = String(text).trim();
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") { const end = s.indexOf("'", i + 1); if (end === -1) return false; i = end; continue; }
+    if (c === '"') { for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === '\\') i++; continue; }
+    if (c === '\\') { if (s[i + 1] === '\n' || s[i + 1] === '\r') return true; i++; continue; }
+    if (c === '\n') return true;
+  }
+  return false;
+}
+
+/**
+ * The last `n` lines of a file, as bytes (what `tail -n` printed: nothing is decoded, nothing re-encoded).
+ * Read from the end, a chunk at a time: a report of several gigabytes is not loaded to print forty lines.
+ */
+function tailBytes(file, n, chunk = 64 * 1024) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return Buffer.alloc(0); }
+  try {
+    const parts = [];
+    let pos = fs.fstatSync(fd).size;
+    let lines = 0; let last = true;
+    while (pos > 0) {
+      const len = Math.min(chunk, pos);
+      pos -= len;
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) { const k = fs.readSync(fd, buf, got, len - got, pos + got); if (k <= 0) break; got += k; }
+      const b = buf.subarray(0, got);
+      let i = b.length - 1;
+      if (last) { last = false; if (i >= 0 && b[i] === 0x0a) i--; } // the final newline ends the last line, it does not start one
+      for (; i >= 0; i--) if (b[i] === 0x0a && ++lines === n) { parts.unshift(b.subarray(i + 1)); return Buffer.concat(parts); }
+      parts.unshift(b);
+    }
+    return Buffer.concat(parts);
+  } catch { return Buffer.alloc(0); } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
 }
 
 // The checks are roots of their own process groups (so that a hung one can be killed with everything it started):
@@ -159,7 +194,9 @@ async function main(argv, io = {}) {
     // it after ten minutes of green tests would be the expensive way to say so.
     const parsed = [];
     for (const cmd of cmds) {
-      const p = parseCommandLine(cmd, env);
+      const p = hasLineBreak(cmd)
+        ? { ok: false, reason: 'a line break outside quotes (a shell runs each line as a command of its own: pass each line as its own argument, or join them with `&&`)' }
+        : parseCommandLine(cmd, env);
       if (!p.ok) {
         const why = `preflight: cannot run this command without a shell — ${p.reason}: ${cmd}\n`
           + 'preflight: wrap it in a script (node scripts/x.mjs, npm run x) and put that in the profile — nothing was verified\n';
@@ -223,7 +260,7 @@ async function main(argv, io = {}) {
   return 0;
 }
 
-module.exports = { main };
+module.exports = { main, tailBytes, hasLineBreak };
 // No process.exit() on the way out: on Windows it can cut what was just written to a pipe.
 if (require.main === module) {
   main(process.argv.slice(2)).then(
