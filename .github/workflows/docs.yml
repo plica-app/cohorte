@@ -16,10 +16,10 @@ on:
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
+# The build job runs `npm ci` and the site build on a pull request's own docs/: it only reads.
+# What can publish the site belongs to the deploy job alone (audit CI-DOCS-PR-PERMS).
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   # PR builds never queue behind (or cancel) a deploy.
@@ -47,8 +47,13 @@ jobs:
 
   deploy:
     needs: build
-    if: github.event_name != 'pull_request'
+    # Only main is deployed: the github-pages environment refuses any other branch, so a manual
+    # run started elsewhere builds and stops here instead of failing there.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write # deploy the site
+      id-token: write # actions/deploy-pages authenticates with OIDC
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

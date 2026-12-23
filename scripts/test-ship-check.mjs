@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSchema, validate } from "./ci/json-schema-lite.mjs";
+import { createRequire } from "node:module";
+const yaml = createRequire(import.meta.url)("../lib/yaml.js");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SHIP = join(root, "scripts", "ship-check.sh");
@@ -317,6 +319,20 @@ console.log("check-scanner-recipes.sh — its commands come from profile/schema/
   const dev = bare(false), ci = bare(true);
   check("no scanner installed, not in CI ⇒ SKIP lines, exit 0", dev.status === 0 && /SKIP gitleaks/.test(dev.stdout) && /SKIP npm/.test(dev.stdout), dev.stdout + dev.stderr);
   check("no scanner installed, CI=true ⇒ exit 1: nothing checked the recipes", ci.status === 1 && /gitleaks is not installed — its recipe was not checked/.test(ci.stdout) && !/SKIP/.test(ci.stdout), ci.stdout + ci.stderr);
+}
+
+// ── the workflows that publish: who holds what (audits CI-DOCS-PR-PERMS, …) ──────────────────
+// A workflow cannot run here. What is pinned is its shape, read with the repository's own YAML reader:
+// a job that runs a pull request's code holds no permission to publish.
+const workflow = (name) => yaml.parse(readFileSync(join(root, ".github", "workflows", `${name}.yml`), "utf8"));
+const canPublish = (perms) => Object.entries(perms || {}).filter(([k, v]) => v === "write" && ["pages", "id-token", "contents", "packages"].includes(k)).map(([k]) => k);
+console.log("docs.yml — the pull-request build cannot deploy");
+{
+  const docs = workflow("docs");
+  check("workflow-level permissions only read", canPublish(docs.permissions).length === 0 && docs.permissions.contents === "read", JSON.stringify(docs.permissions));
+  check("the build job (runs on pull_request) asks for nothing more", docs.jobs.build.permissions === undefined, JSON.stringify(docs.jobs.build.permissions));
+  check("the deploy job alone holds pages: write and id-token: write", JSON.stringify(canPublish(docs.jobs.deploy.permissions).sort()) === '["id-token","pages"]', JSON.stringify(docs.jobs.deploy.permissions));
+  check("the deploy job runs neither on a pull request nor off main", /github\.event_name != 'pull_request'/.test(docs.jobs.deploy.if) && /github\.ref == 'refs\/heads\/main'/.test(docs.jobs.deploy.if), docs.jobs.deploy.if);
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
