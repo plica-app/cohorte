@@ -2033,6 +2033,52 @@ console.log("gate.py — text the gate can't read is unsure in every active proj
     by.decision === "deny" && /literal paths and arguments/.test(by.reason || ""), by.reason);
 }
 
+console.log("gate.py — the lexer reads the shell's tokens (audit R2)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  table("tokens", d, [
+    // a carriage return is a word character, not a blank: `a\r#` is one word, no comment starts
+    ["echo a\r#; git push --force origin main", "deny"],           // fuzz F35
+    ["echo A\r#; rm -rf build", "deny"],                           // fuzz F40
+    ["echo a\r\ngit push --force origin main\r\n", "deny"],        // CRLF line ends are line ends
+    ["echo a\r\necho b\r\n", "allow"],
+    ["echo a #; git push --force origin main", "allow"],           // a real comment
+    // a heredoc delimiter is the word as written: `<<$X` ends at a line `$X`, not at an empty one
+    ["cat <<$X\nx\n$X\nmake deploy", "ask"],                       // fuzz F33, F41
+    ["cat <<\"$X\"\nx\n$X\nmake deploy", "ask"],
+    ["cat <<$X\nx\n$X\ngit push --force origin main", "deny"],     // …and a deny rule in that text is a deny
+    ["cat <<EOF\nx\nEOF\necho ok", "allow"],
+    ["cat <<'EOF'\n$(rm -rf build)\nEOF", "allow"],
+    // a NUL from $'…' cuts the word in bash: the word is not a literal
+    ["$'git\\0zz' push --force origin main", "ask"],               // fuzz F42
+    ["$'git' push --force origin main", "deny"],
+    ["echo $'a\\tb'", "allow"],
+    ["echo $'\\U99999999'", "allow"],                              // fuzz F37: was a fail-closed deny
+    ["echo $'\\ud800' $'\\U110000' $'\\x41'", "allow"],
+    // zsh's forced-write redirections
+    ["echo x >! .claude/settings.json", "deny"],                   // fuzz F74
+    ["echo x >>! .claude/gate-config.json", "deny"],
+    ["echo x &>! .claude/settings.json", "deny"],
+    ["echo x >>| .claude/settings.json", "deny"],
+    ["rm >! log .claude/settings.json", "deny"],                   // bash: `!` is the file, the rest are arguments
+    ["npm test >! out.log", "allow"],
+    ["echo x >| out.txt", "allow"],
+    // grammar that used to be refused as unparseable
+    ["for ((i=0;i<3;i++)); do echo $i; done", "allow"],            // fuzz F39
+    ["for ((i=0;i<$(git push --force origin main);i++)); do :; done", "deny"],
+    ["ls !(*.md)", "allow"],
+    ["ls src/@(a|b).ts *.+(ts|tsx)", "allow"],
+    ["!(git push --force origin main)", "deny"],                   // `(` ends the word: `! (cmd)`
+    ["ls *(e:'make deploy':)", "ask"],                             // a zsh glob qualifier that runs code stays unparsed
+    ["npm test > >(tee log)", "allow"],                            // fuzz F102
+    ["npm test 2> >(grep -v warn)", "allow"],
+    ["npm test > >(git push --force origin main)", "deny"],
+    ["cat < <(git push --force origin main)", "deny"],
+  ]);
+  const deep = run(bash("$(".repeat(3000) + "echo x" + ")".repeat(3000), d), { projectDir: d });
+  check("3000 nested $( ⇒ ask, not a crash (only a parse error leaves the lexer)", deep.decision === "ask" && !/failed closed/.test(deep.reason || ""), deep.reason);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

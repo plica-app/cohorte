@@ -419,11 +419,21 @@ class Seg(object):
         return self.src[self.start:self.end].strip()
 
 
+REDIR_OPS = ("&>>|", "&>>!", "&>>", "&>|", "&>!", "&>", "<<<", "<<-", "<<", "<>", "<&", "<",
+             ">>&|", ">>&!", ">>&", ">>|", ">>!", ">>", ">&|", ">&!", ">&", ">|", ">!", ">")
+# zsh's forced-write spellings (`>!`, `>>|`, `&>!`, …) and `>>&`, as the operator both shells share
+REDIR_SAME = {"&>>|": "&>>", "&>>!": "&>>", "&>|": "&>", "&>!": "&>", ">>&|": "&>>",
+              ">>&!": "&>>", ">>&": "&>>", ">>|": ">>", ">>!": ">>", ">&|": ">&", ">&!": ">&",
+              ">!": ">|"}
+EXT_GLOB_RE = re.compile(r"^[A-Za-z0-9_.*?|\[\]!^,@+~/()-]*$")
+
 SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
 def ansi_c(s):
+    """The value of `$'…'`. A NUL (`\\0`, `\\x00`, `\\c@`) is kept as it is: bash cuts the word
+    there and zsh keeps it, so the word is not a literal either way."""
     out = []
     i = 0
     n = len(s)
@@ -449,8 +459,8 @@ def ansi_c(s):
             if m:
                 try:
                     out.append(chr(int(m.group(), 16)))
-                except ValueError:
-                    pass
+                except (ValueError, OverflowError):
+                    pass                # beyond U+10FFFF: no character, never an exception
                 i += len(m.group())
             else:
                 out.append("\\" + d)
@@ -463,7 +473,7 @@ def ansi_c(s):
             i += 1
         else:
             out.append("\\" + d)
-    return "".join(out).replace("\x00", "")
+    return "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
 
 
 class Lexer(object):
@@ -505,7 +515,7 @@ class Lexer(object):
             if c == "\\" and self.peek(1) == "\n":
                 self.i += 2
                 continue
-            if c in " \t\r":
+            if c in " \t":
                 self.i += 1
                 continue
             if c == "#":
@@ -580,17 +590,14 @@ class Lexer(object):
                 continue
             if c in "<>":
                 if self.peek(1) == "(":
-                    start = self.i
-                    self.i += 2
-                    self.depth += 1
-                    inner = self.parse_list(")", False)
-                    self.depth -= 1
-                    w = Word(DYN, self.s[start:self.i])
-                    w.dynamic = True
-                    w.substs.append(inner)
-                    seg.words.append(w)
+                    seg.words.append(self._procsub())
                     continue
                 self._redir(seg, None)
+                continue
+            if c == "!" and self.peek(1) == "(" and not seg.redirs and self._only_reserved(seg.words):
+                # `!(cmd)` in command position: `(` ends the word, so this is `! (cmd)`
+                seg.words.append(static_word("!"))
+                self.i += 1
                 continue
             if c == "(":
                 if seg.words and not seg.redirs and self._only_reserved(seg.words):
@@ -606,6 +613,17 @@ class Lexer(object):
                     inner = self.parse_list(")", True)
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
+                    continue
+                head = self._command_words(seg.words)
+                if (self.peek(1) == "(" and len(head) == 1 and not head[0].quoted
+                        and head[0].value == "for"):
+                    # `for (( init; test; step ))`: the header is arithmetic
+                    w = Word(DYN, "((")
+                    w.dynamic = True
+                    self.i += 2
+                    if not self._scan_arith(w):
+                        raise ParseError("unexpected `(`")
+                    seg.words.append(w)
                     continue
                 fwords = seg.words[1:] if (seg.words and not seg.words[0].quoted
                                            and seg.words[0].value == "function") else seg.words
@@ -661,7 +679,7 @@ class Lexer(object):
         if self.peek() == "(":
             self.i += 1
         while True:
-            while self.peek() in (" ", "\t", "\r", "\n") and self.i < self.n:
+            while self.peek() in (" ", "\t", "\n") and self.i < self.n:
                 self.i += 1
             if self.peek() == "\\" and self.peek(1) == "\n":
                 self.i += 2
@@ -690,21 +708,45 @@ class Lexer(object):
         m.end = self.i
         return m
 
+    def _procsub(self):
+        """`<(…)` / `>(…)` at self.i: a run-time word that carries the inner command list."""
+        start = self.i
+        self.i += 2
+        self.depth += 1
+        inner = self.parse_list(")", False)
+        self.depth -= 1
+        w = Word(DYN, self.s[start:self.i])
+        w.dynamic = True
+        w.substs.append(inner)
+        return w
+
     def _redir(self, seg, fd):
         s, i = self.s, self.i
-        for op in ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&", ">|", ">"):
+        for op in REDIR_OPS:
             if s.startswith(op, i):
                 break
         self.i = i + len(op)
+        blank = self.peek() in (" ", "\t")
         while self.peek() in (" ", "\t"):
             self.i += 1
-        if self.i >= self.n or self.peek() in ";&|<>()\n":
+        if self.i < self.n and self.peek() in "<>" and self.peek(1) == "(" and op[:2] != "<<":
+            target = self._procsub()        # `> >(tee log)`, `< <(cmd)`
+        elif self.i >= self.n or self.peek() in ";&|<>()\n":
             raise ParseError("missing redirection target after `%s`" % op)
-        target = self.read_word()
+        else:
+            target = self.read_word()
         if op in ("<<", "<<-"):
+            # The delimiter is the word as written, quotes removed: the shell expands nothing in
+            # it. One that holds `$` or a backtick is not followed (`<<$X` ends at a line `$X`).
+            if target.dynamic or "$" in target.raw or "`" in target.raw:
+                raise ParseError("a heredoc delimiter with `$` or a backtick")
             quoted = target.quoted or any(ch in target.raw for ch in "'\"\\")
-            self.pending.append((target.value.replace(DYN, ""), op == "<<-", quoted, seg))
-        seg.redirs.append(Redir(op, fd, target))
+            self.pending.append((target.value, op == "<<-", quoted, seg))
+        seg.redirs.append(Redir(REDIR_SAME.get(op, op), fd, target))
+        if op.endswith("!") and blank:
+            # zsh reads `>! f` as a forced write to f; bash writes a file named `!` and hands
+            # f to the command as an argument: both readings are kept
+            seg.words.append(target)
 
     def _read_heredocs(self):
         while self.pending:
@@ -727,6 +769,76 @@ class Lexer(object):
             body = "\n".join(lines)
             substs = [] if quoted else expansions_in(body, self.env)
             seg.heredocs.append(Heredoc(body, quoted, substs))
+
+    def _ext_glob(self, w, buf):
+        """A pattern group glued to `?`, `*`, `+`, `@` or `!` (ksh/bash extglob, a zsh glob
+        qualifier): part of a glob word. Only pattern characters are accepted — quotes, `$`,
+        `:`, blanks or a leading `+` (zsh `(e:'code':)`, `(+cmd)` run code) stay unparsed."""
+        s = self.s
+        j = self.i
+        d = 0
+        while j < self.n:
+            if s[j] == "(":
+                d += 1
+            elif s[j] == ")":
+                d -= 1
+                if d == 0:
+                    break
+            j += 1
+        body = s[self.i + 1:j]
+        if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
+            raise ParseError("unexpected `(`")
+        buf.append(s[self.i:j + 1])
+        w.glob = True
+        self.i = j + 1
+
+    def _scan_arith(self, w):
+        """self.i is just after `((` or `$((`. Bash's rule: this is arithmetic only when the
+        `)` that closes the inner parenthesis is directly followed by the `)` that closes the
+        outer one. Then the text is read (not skipped): its command substitutions are added
+        to `w`, self.i ends after the `))`, and True is returned. Otherwise nothing is
+        consumed and False is returned: the caller parses `( (…) … )` as commands."""
+        s = self.s
+        save = self.i
+        t = Word()
+        d = 2
+        try:
+            while self.i < self.n:
+                c = s[self.i]
+                if c == "\\":
+                    self.i += 2
+                    continue
+                if c == "'":
+                    j = s.find("'", self.i + 1)
+                    if j < 0:
+                        break
+                    self.i = j + 1
+                    continue
+                if c == '"':
+                    self.i += 1
+                    self._read_dq(t, [], '"')
+                    continue
+                if c == "$":
+                    self._read_dollar(t, [], True)
+                    continue
+                if c == "`":
+                    self._read_backtick(t, [], True)
+                    continue
+                self.i += 1
+                if c == "(":
+                    d += 1
+                elif c == ")":
+                    d -= 1
+                    if d == 1:
+                        if self.peek() == ")":
+                            self.i += 1
+                            w.substs.extend(t.substs)
+                            return True
+                        break
+        except ParseError:
+            pass                    # not arithmetic as far as it can be read
+        self.i = save
+        return False
 
     def _skip_arith(self):
         d = 2
@@ -769,9 +881,10 @@ class Lexer(object):
         start = self.i
         buf = []
         s = self.s
+        plain_end = -1      # index just after the last unquoted ordinary character
         while self.i < self.n:
             c = s[self.i]
-            if c in " \t\r\n":
+            if c in " \t\n":
                 break
             if c in ";&|<>()":
                 if c == "(" and buf and "".join(buf).endswith("=") and not w.quoted:
@@ -779,8 +892,10 @@ class Lexer(object):
                     buf.append(DYN)
                     w.dynamic = True
                     continue
-                if c in "<>" and self.peek(1) == "(" and buf:
-                    break
+                if c == "(" and plain_end == self.i and self.i > start and s[self.i - 1] in "?*+@!":
+                    self._ext_glob(w, buf)      # `!(*.md)`, `@(a|b)`, zsh `*(.)`
+                    plain_end = -1
+                    continue
                 break
             if c == "\\":
                 nx = self.peek(1)
@@ -815,6 +930,7 @@ class Lexer(object):
                 w.glob = True
             buf.append(c)
             self.i += 1
+            plain_end = self.i
         w.value = "".join(buf)
         w.raw = s[start:self.i]
         if not w.quoted and "{" in w.raw and "," in w.raw and "}" in w.raw:
@@ -908,7 +1024,10 @@ class Lexer(object):
                 j += 2 if s[j] == "\\" else 1
             if j >= self.n:
                 raise ParseError("unterminated $'…'")
-            buf.append(ansi_c(s[self.i + 2:j]))
+            val = ansi_c(s[self.i + 2:j])
+            if DYN in val:
+                w.dynamic = True        # a NUL: not a literal word (see ansi_c)
+            buf.append(val)
             w.quoted = True
             self.i = j + 1
             return
@@ -1001,7 +1120,13 @@ def expansions_in(text, env=None):
 
 
 def parse_command(text, env=None):
-    return Lexer(text.replace("\x00", ""), env).parse()
+    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end is
+    read as LF (any other carriage return is an ordinary word character, as in bash and zsh).
+    Only ParseError leaves the lexer."""
+    try:
+        return Lexer(text.replace("\x00", "").replace("\r\n", "\n"), env).parse()
+    except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
+        raise ParseError("nested too deep")
 
 
 # ── command normalisation ────────────────────────────────────────────────────
