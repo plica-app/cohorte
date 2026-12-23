@@ -36,6 +36,10 @@ def lang_of(name):
     return "pl"
 
 
+# A script path that is the command's own standard input
+STDIN_FILES = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+
 class Indirection(object):
     def indirection(self, inv, seg, prev, prev_inv, state, depth):
         name, args = inv.name, inv.args
@@ -46,7 +50,7 @@ class Indirection(object):
                     self.opaque("`%s -c` runs a command string built at run time" % name, code.raw)
                 else:
                     self.analyze_text(code.value, state.copy(), depth + 1)
-            elif script is not None:
+            elif script is not None and script.value not in STDIN_FILES:
                 self.run_script(name, script, sargs, state, depth)
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
@@ -68,7 +72,9 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
-            if args:
+            if args and args[0].value in STDIN_FILES:
+                self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
+            elif args:
                 self.run_script(name, args[0], args[1:], state, depth)
             return
         if INTERP_RE.match(name):

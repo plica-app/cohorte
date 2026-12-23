@@ -91,6 +91,13 @@ class Inv(object):
         self.prefixes = []
 
 
+class Feeder(object):
+    """Stands for the command in front of a pipe, for the body of a `>(…)` it writes to."""
+    def __init__(self, seg):
+        self.sep = "|"
+        self.text = seg.text
+
+
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
@@ -112,15 +119,25 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return
         self.walk(segs, state, depth, text)
 
-    def walk(self, segs, state, depth, text=""):
+    def walk(self, segs, state, depth, text="", fed=None):
+        """`fed`: the (segment, invocation) whose output the first segment reads, when the
+        list is the body of a `>(…)`."""
         invs = []
         for idx, seg in enumerate(segs):
             prev = segs[idx - 1] if idx else None
             prev_inv = invs[-1] if invs else None
+            if not idx and fed is not None:
+                prev, prev_inv = Feeder(fed[0]), fed[1]
             if seg.subshell:
                 state.sticky = True
             self.walk_substs(seg, state, depth)
-            invs.append(self.eval_segment(seg, prev, prev_inv, state, depth))
+            inv = self.eval_segment(seg, prev, prev_inv, state, depth)
+            invs.append(inv)
+            # `cmd > >(sh)`, `cmd | tee >(sh)`: the body of `>(…)` reads what this command writes
+            for w in list(seg.words) + [r.target for r in seg.redirs]:
+                if w.raw.startswith(">("):
+                    for sub in w.substs:
+                        self.walk(sub, state.copy(), depth + 1, fed=(seg, inv))
         self.multi_patterns(segs, invs, state)
         for p in self.ctx.deny_pats + self.ctx.ask_pats:
             if not p.segs and p.norm in norm_lower(text):
@@ -130,6 +147,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
         for w in words:
+            if w.raw.startswith(">("):
+                continue                    # walked after the command that feeds it
             for sub in w.substs:
                 self.walk(sub, state.copy(), depth + 1)
         for h in seg.heredocs:
@@ -179,8 +198,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 self.opaque("`sudo -s` runs a command built at run time", seg.text)
             else:
                 inner = state.copy()
-                inner.cwd_known = False      # -i starts in another user's home
-                inner.sticky = True
+                if pre.login:                # -i starts in another user's home
+                    inner.cwd_known = False
+                    inner.sticky = True
                 self.analyze_text(" ".join(w.value for w in pre.shell), inner, depth + 1)
             return None
         if pre.lookup or not argv:

@@ -383,7 +383,7 @@ def rebound_vars(text, names):
     return out
 
 
-BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?(:?[-=?+])?")
+BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 
 
@@ -906,7 +906,8 @@ class Lexer(object):
         body = s[self.i + 1:j]
         if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
             raise ParseError("unexpected `(`")
-        buf.append(s[self.i:j + 1])
+        # judged as `*`, which matches every name the group can match
+        buf[-1] = "*"
         w.glob = True
         self.i = j + 1
 
@@ -995,10 +996,10 @@ class Lexer(object):
         self.i += 2
         start = self.i
         t = Word()
+        # inside double quotes (or a heredoc body), `'` quotes only in a pattern
+        # (`"${x//'}'/}"`); in the word of `"${x:-it's}"` it is an ordinary character
         m = BRACE_HEAD_RE.match(s, self.i)
-        # inside double quotes, `'` is an ordinary character in the word of `${x:-word}` and a
-        # quote in a pattern (`"${x//'}'/}"`)
-        sq = not (in_dq and m is not None and m.group(1))
+        sq = not in_dq or s[m.end():m.end() + 1] in ("#", "%", "/", "^", ",")
         while self.i < self.n:
             ch = s[self.i]
             if ch == "\\":
@@ -1300,11 +1301,14 @@ def expansions_in(text, env=None):
 
 
 def parse_command(text, env=None):
-    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end is
-    read as LF (any other carriage return is an ordinary word character, as in bash and zsh).
-    Only ParseError leaves the lexer."""
+    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end (and
+    a carriage return that ends the text) is read as a line end — any other carriage return is
+    an ordinary word character, as in bash and zsh. Only ParseError leaves the lexer."""
+    text = text.replace("\x00", "").replace("\r\n", "\n")
+    if text.endswith("\r"):
+        text = text[:-1]
     try:
-        return Lexer(text.replace("\x00", "").replace("\r\n", "\n"), env).parse()
+        return Lexer(text, env).parse()
     except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
         raise ParseError("nested too deep")
 
@@ -1375,7 +1379,7 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class Prefix(object):
     """What `command_prefix` found in front of a command."""
     __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
-                 "uncertain", "shell")
+                 "uncertain", "shell", "login")
 
     def __init__(self):
         self.argv = []          # the command and its arguments
@@ -1387,6 +1391,7 @@ class Prefix(object):
         self.names = []         # the wrappers seen, in order
         self.uncertain = False  # an option no table knows: the command position is a guess
         self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
+        self.login = False      # …`-i`: from the target user's home
 
 
 def _is_reserved(w):
@@ -1526,6 +1531,7 @@ def command_prefix(words):
             return res
         if name in ("sudo", "doas") and seen & {"s", "i", "shell", "login"} and i < n:
             res.shell = words[i:]
+            res.login = bool(seen & {"i", "login"})
             return res
         if name == "time":
             while i < n and _is_reserved(words[i]):     # `time { …; }`, `time ! cmd`
@@ -3878,6 +3884,10 @@ def lang_of(name):
     return "pl"
 
 
+# A script path that is the command's own standard input
+STDIN_FILES = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+
 class Indirection(object):
     def indirection(self, inv, seg, prev, prev_inv, state, depth):
         name, args = inv.name, inv.args
@@ -3888,7 +3898,7 @@ class Indirection(object):
                     self.opaque("`%s -c` runs a command string built at run time" % name, code.raw)
                 else:
                     self.analyze_text(code.value, state.copy(), depth + 1)
-            elif script is not None:
+            elif script is not None and script.value not in STDIN_FILES:
                 self.run_script(name, script, sargs, state, depth)
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
@@ -3910,7 +3920,9 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
-            if args:
+            if args and args[0].value in STDIN_FILES:
+                self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
+            elif args:
                 self.run_script(name, args[0], args[1:], state, depth)
             return
         if INTERP_RE.match(name):
@@ -5083,6 +5095,13 @@ class Inv(object):
         self.prefixes = []
 
 
+class Feeder(object):
+    """Stands for the command in front of a pipe, for the body of a `>(…)` it writes to."""
+    def __init__(self, seg):
+        self.sep = "|"
+        self.text = seg.text
+
+
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
@@ -5104,15 +5123,25 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return
         self.walk(segs, state, depth, text)
 
-    def walk(self, segs, state, depth, text=""):
+    def walk(self, segs, state, depth, text="", fed=None):
+        """`fed`: the (segment, invocation) whose output the first segment reads, when the
+        list is the body of a `>(…)`."""
         invs = []
         for idx, seg in enumerate(segs):
             prev = segs[idx - 1] if idx else None
             prev_inv = invs[-1] if invs else None
+            if not idx and fed is not None:
+                prev, prev_inv = Feeder(fed[0]), fed[1]
             if seg.subshell:
                 state.sticky = True
             self.walk_substs(seg, state, depth)
-            invs.append(self.eval_segment(seg, prev, prev_inv, state, depth))
+            inv = self.eval_segment(seg, prev, prev_inv, state, depth)
+            invs.append(inv)
+            # `cmd > >(sh)`, `cmd | tee >(sh)`: the body of `>(…)` reads what this command writes
+            for w in list(seg.words) + [r.target for r in seg.redirs]:
+                if w.raw.startswith(">("):
+                    for sub in w.substs:
+                        self.walk(sub, state.copy(), depth + 1, fed=(seg, inv))
         self.multi_patterns(segs, invs, state)
         for p in self.ctx.deny_pats + self.ctx.ask_pats:
             if not p.segs and p.norm in norm_lower(text):
@@ -5122,6 +5151,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
         for w in words:
+            if w.raw.startswith(">("):
+                continue                    # walked after the command that feeds it
             for sub in w.substs:
                 self.walk(sub, state.copy(), depth + 1)
         for h in seg.heredocs:
@@ -5171,8 +5202,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 self.opaque("`sudo -s` runs a command built at run time", seg.text)
             else:
                 inner = state.copy()
-                inner.cwd_known = False      # -i starts in another user's home
-                inner.sticky = True
+                if pre.login:                # -i starts in another user's home
+                    inner.cwd_known = False
+                    inner.sticky = True
                 self.analyze_text(" ".join(w.value for w in pre.shell), inner, depth + 1)
             return None
         if pre.lookup or not argv:

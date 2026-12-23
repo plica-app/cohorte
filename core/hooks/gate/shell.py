@@ -2,8 +2,9 @@
 
 `Lexer` turns a command line into `Seg`s (simple commands with their words, redirections,
 heredocs and separators) the way a POSIX shell / bash would: quotes, escapes, `$(…)`,
-backticks, `<(…)`, subshells, comments, heredocs. `strip_prefixes` then drops what runs in
-front of the real command (`VAR=val`, `env`, `sudo`, `nice`, `timeout`, …).
+backticks, `<(…)`, subshells, comments, heredocs, brace expansion. `command_prefix` then
+establishes the command position: it drops what runs in front of the real command (`VAR=val`,
+`env`, `sudo`, `nice`, `timeout`, …), from one option table per wrapper.
 """
 
 import os
@@ -107,7 +108,7 @@ def rebound_vars(text, names):
     return out
 
 
-BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?(:?[-=?+])?")
+BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 
 
@@ -630,7 +631,8 @@ class Lexer(object):
         body = s[self.i + 1:j]
         if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
             raise ParseError("unexpected `(`")
-        buf.append(s[self.i:j + 1])
+        # judged as `*`, which matches every name the group can match
+        buf[-1] = "*"
         w.glob = True
         self.i = j + 1
 
@@ -719,10 +721,10 @@ class Lexer(object):
         self.i += 2
         start = self.i
         t = Word()
+        # inside double quotes (or a heredoc body), `'` quotes only in a pattern
+        # (`"${x//'}'/}"`); in the word of `"${x:-it's}"` it is an ordinary character
         m = BRACE_HEAD_RE.match(s, self.i)
-        # inside double quotes, `'` is an ordinary character in the word of `${x:-word}` and a
-        # quote in a pattern (`"${x//'}'/}"`)
-        sq = not (in_dq and m is not None and m.group(1))
+        sq = not in_dq or s[m.end():m.end() + 1] in ("#", "%", "/", "^", ",")
         while self.i < self.n:
             ch = s[self.i]
             if ch == "\\":
@@ -1024,11 +1026,14 @@ def expansions_in(text, env=None):
 
 
 def parse_command(text, env=None):
-    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end is
-    read as LF (any other carriage return is an ordinary word character, as in bash and zsh).
-    Only ParseError leaves the lexer."""
+    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end (and
+    a carriage return that ends the text) is read as a line end — any other carriage return is
+    an ordinary word character, as in bash and zsh. Only ParseError leaves the lexer."""
+    text = text.replace("\x00", "").replace("\r\n", "\n")
+    if text.endswith("\r"):
+        text = text[:-1]
     try:
-        return Lexer(text.replace("\x00", "").replace("\r\n", "\n"), env).parse()
+        return Lexer(text, env).parse()
     except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
         raise ParseError("nested too deep")
 
@@ -1099,7 +1104,7 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class Prefix(object):
     """What `command_prefix` found in front of a command."""
     __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
-                 "uncertain", "shell")
+                 "uncertain", "shell", "login")
 
     def __init__(self):
         self.argv = []          # the command and its arguments
@@ -1111,6 +1116,7 @@ class Prefix(object):
         self.names = []         # the wrappers seen, in order
         self.uncertain = False  # an option no table knows: the command position is a guess
         self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
+        self.login = False      # …`-i`: from the target user's home
 
 
 def _is_reserved(w):
@@ -1250,6 +1256,7 @@ def command_prefix(words):
             return res
         if name in ("sudo", "doas") and seen & {"s", "i", "shell", "login"} and i < n:
             res.shell = words[i:]
+            res.login = bool(seen & {"i", "login"})
             return res
         if name == "time":
             while i < n and _is_reserved(words[i]):     # `time { …; }`, `time ! cmd`
