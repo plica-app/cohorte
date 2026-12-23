@@ -321,6 +321,30 @@ console.log("check-scanner-recipes.sh — its commands come from profile/schema/
   check("no scanner installed, CI=true ⇒ exit 1: nothing checked the recipes", ci.status === 1 && /gitleaks is not installed — its recipe was not checked/.test(ci.stdout) && !/SKIP/.test(ci.stdout), ci.stdout + ci.stderr);
 }
 
+// ── what the npm tarball carries (audit PKG-BUILD-TOOLING-SHIPPED) ──────────────────────────
+console.log("check-package-files.sh — scripts/ ships what an installed package runs, nothing else");
+{
+  const PKG = join(root, "scripts", "ci", "check-package-files.sh");
+  const pkgCheck = (...args) => spawnSync("bash", [PKG, ...args], { cwd: root, env: ENV, encoding: "utf8", timeout: 120000 });
+  const now = pkgCheck();
+  check("this checkout's tarball passes (package.json `files`)", now.status === 0 && /package contents: OK/.test(now.stdout), now.stdout + now.stderr);
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-pkg-"))); tmps.push(d);
+  const good = ["bin/cli.js", "lib/project.js", "lib/doctor.js", "core/hooks/gate.py", "engine/dist/src/engine.js", "engine/dist/tui.mjs", "engine/dist/tui-licenses.txt",
+    "scripts/ship-check.sh", "scripts/new-feature.sh.template", "scripts/metrics/collect.mjs", "scripts/metrics/prices.json"];
+  const listed = (extra, drop = []) => { W(d, "files.txt", [...good.filter((f) => !drop.includes(f)), ...extra].join("\n") + "\n"); return pkgCheck("--list", join(d, "files.txt")); };
+  check("a list of only what ships ⇒ exit 0", listed([]).status === 0);
+  for (const [label, file] of [["a builder", "scripts/build-engine.mjs"], ["a script nobody listed yet", "scripts/release-notes.mjs"], ["a test suite", "scripts/test-lib.mjs"],
+    ["a CI script", "scripts/ci/llm-e2e.sh"], ["the demo", "scripts/demo/run.sh"], ["this repo's rendered isolation script", "scripts/new-feature.sh"],
+    ["the engine's sources", "engine/src/flow.ts"], ["the gate's modules", "core/hooks/gate/rules.py"], ["Python bytecode", "core/hooks/__pycache__/gate.cpython-313.pyc"]]) {
+    const r = listed([file]);
+    check(`${label} in the tarball ⇒ exit 1, named`, r.status === 1 && r.stdout.includes(file), `${r.status} ${r.stdout}`);
+  }
+  const noEngine = listed([], ["engine/dist/tui.mjs"]);
+  check("the built engine missing ⇒ exit 1", noEngine.status === 1 && /lacks engine\/dist\/tui\.mjs/.test(noEngine.stdout), noEngine.stdout);
+  const ciYml = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+  check("ci.yml's Package contents job runs it", /^\s+bash scripts\/ci\/check-package-files\.sh$/m.test(ciYml));
+}
+
 // ── the workflows that publish: who holds what (audits CI-DOCS-PR-PERMS, …) ──────────────────
 // A workflow cannot run here. What is pinned is its shape, read with the repository's own YAML reader:
 // a job that runs a pull request's code holds no permission to publish.
