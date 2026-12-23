@@ -700,6 +700,22 @@ for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md"])
   }
 }
 
+// PKG-CURL-NO-CLI: install.sh / install.ps1 / `npx … install` lay down the commands and the core and leave no
+// `cohorte` binary (lib/install.js ships no bin/ and no engine). The commands of the company flow run that binary
+// in a plain session; installers.md said "they don't need it", and the commands had no word for
+// `command not found`.
+{
+  if (/path\.join\('bin'|engine\/dist|'engine'/.test(read("lib/install.js")))
+    fail("lib/install.js", "now installs the binary or the engine — re-read the PKG-CURL-NO-CLI ratchet below");
+  if (/so they don't need it/.test(docFlat("docs/reference/installers.md")) || !docFlat("docs/reference/installers.md").includes("The company flow does not"))
+    fail("docs/reference/installers.md", "must say the shell and npx routes leave no `cohorte` binary and that the company flow commands need it (npm i -g @plica/cohorte)");
+  if (!/leave \*\*no `cohorte` binary\*\*/.test(docFlat("docs/guide/getting-started.md")))
+    fail("docs/guide/getting-started.md", "must say next to the curl/irm route that it leaves no `cohorte` binary");
+  for (const c of ["plan", "ticket", "spec", "audit"])
+    if (!docFlat(`core/commands/cohorte-${c}.md`).includes("npm i -g @plica/cohorte"))
+      fail(`core/commands/cohorte-${c}.md`, "runs (or hands over) `cohorte …` with no word for a machine without the binary — name `npm i -g @plica/cohorte`");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

@@ -35,7 +35,9 @@ session start.
 
 No global npm install? `npx @plica/cohorte@latest install` does the same once. The shell scripts are
 thin wrappers that still need Node ≥ 20 (plus `git`) and install the **latest release tag**, not
-the tip of `main`:
+the tip of `main`. These routes install the slash commands and the core but leave **no `cohorte` binary**:
+the step-by-step pipeline works, while the tickets, `/cohorte-plan`, the autopilot and the screen need
+`npm i -g @plica/cohorte`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/plica-app/cohorte/main/install.sh | sh

@@ -13,7 +13,7 @@ verify **without needing them** — every question you leave open now becomes an
 > its card and tells you when the developer approves — the plain-session steps below do not apply. In a
 > **plain Claude Code session** (no context block), you do it with the CLI — one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole:
 >
-> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. Not found ⇒ ask the developer for the
+> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. Not found ⇒ ask the developer for the
 >    ticket id (`cohorte ticket list` shows them), or to paste the ticket, and wait.
 > 2. Its `feature` is null ⇒ take it, with yourself as the lead: `cohorte take $ARGUMENTS --no-lead --json`
 >    — a worktree and the feature record (its id is the ticket id), the card moved to Framing. Its
