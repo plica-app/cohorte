@@ -7,9 +7,12 @@ ask_on_default_branch patterns against one command or a run of commands; `branch
 whether the branch is the default one or can't be known.
 """
 
+import re
+
 from .runtime import run_git
 from .git import analyze_push_args, BRANCH_SUBST_RE, GIT_CONFIG_ENV_RE, normalize_ref
 from .patterns import FLAG_ALIASES, match_args, match_push
+from .shell import is_appended, static_word
 from .findings import short
 
 
@@ -192,6 +195,21 @@ class RuleChecks(object):
                 best = best or r
         return best
 
+    def end_of_options(self, pat_seg, inv):
+        """What to write when the words xargs appends are what might match: after a literal
+        `--` they cannot be options, so `xargs rm -f --` is no longer a possible `rm -rf`."""
+        if not inv.args or not is_appended(inv.args[-1]) or inv.git is not None or pat_seg.name != inv.name:
+            return ""
+        if re.search(r"\s(-[A-Za-z]*[Ii]|--replace)", inv.seg.text):
+            return ""              # `xargs -I{} rm {}`: the names are put where `{}` is, not at the end
+        ended = list(inv.args[:-1]) + [static_word("--"), inv.args[-1]]
+        if match_args(pat_seg.args, ended, aliases=FLAG_ALIASES.get(inv.name)) is not None:
+            return ""
+        run = " ".join(w.raw for w in [static_word(inv.name)] + list(inv.args[:-1]))
+        lead = "xargs" if re.match(r"xargs\s+%s(\s|$)" % re.escape(inv.name), inv.seg.text) else "xargs …"
+        return (", or write `%s %s --`: after `--` the names xargs reads cannot be options"
+                % (lead, short(run, 40)))
+
     def match_config(self, inv, state, here_unknown):
         ctx = self.ctx
         for p in ctx.deny_pats:
@@ -202,7 +220,7 @@ class RuleChecks(object):
                 self.deny("`%s` is forbidden by the project's gate (gate-config.json deny)" % p.text)
             elif r == "possible":
                 self.unsure("`%s` builds arguments at run time and might match the deny rule `%s` "
-                            "— confirm" % (short(inv.seg.text, 60), p.text))
+                            "— confirm%s" % (short(inv.seg.text, 60), p.text, self.end_of_options(p.segs[0], inv)))
         for p in ctx.ask_pats:
             if p.multi or not p.segs:
                 continue

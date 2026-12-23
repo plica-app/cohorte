@@ -10,7 +10,7 @@ import re
 
 from .runtime import warn
 from .shell import (
-    cmd_name, DYN, INTERP_RE, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
+    cmd_name, DYN, INTERP_RE, is_appended, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
     static_word, strip_prefixes,
 )
 from .git import analyze_push_args, parse_git
@@ -304,10 +304,13 @@ FLAG_ALIASES = {
 
 def is_wildcard(tokens, idx):
     """A run-time word that could be any word (or flag) — unless it is the value of the
-    flag right before it (`-m "$(cat <<EOF …)"`)."""
+    flag right before it (`-m "$(cat <<EOF …)"`). The words xargs appends are never that
+    value: they are as many words as xargs reads (`xargs rm -f` + names is not `rm -f=<name>`)."""
     w = tokens[idx]
     if not w.dynamic:
         return False
+    if is_appended(w):
+        return True
     h = w.head
     if h.startswith("-") and "=" in h:
         return False

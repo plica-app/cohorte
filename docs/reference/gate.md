@@ -409,7 +409,9 @@ The gate follows indirection when the inner text is static:
   (`['git', 'push', '--force']`): a forbidden one is a **deny** whatever starts it. Code that
   starts processes is **unsure**; code built at run time (`python3 -c "$(curl …)"`) too
 - `$(…)` and backticks, judged on their own
-- `find -exec`, `xargs`, `watch`, `timeout`, `env -S`
+- `find -exec`, `xargs`, `watch`, `timeout`, `env -S`. The names `xargs` appends may be options whatever the flags
+  already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
+  `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
 - `preflight.sh`'s check commands, which it runs through `bash -o pipefail -c`, and `verify-run.sh`'s
   `--dev` / `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below)

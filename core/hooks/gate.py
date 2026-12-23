@@ -344,11 +344,20 @@ def static_basename(w):
     return base or None
 
 
+APPENDED_RAW = "$…"
+
+
 def wildcard_word():
-    w = Word(DYN, "$…")
+    """The words a command receives at run time after the ones written (`xargs rm` + the
+    names it reads): any number of words, each one possibly an option."""
+    w = Word(DYN, APPENDED_RAW)
     w.dynamic = True
     w.split = True
     return w
+
+
+def is_appended(w):
+    return w.dynamic and w.raw == APPENDED_RAW
 
 
 # ── variables the gate resolves itself ────────────────────────────────────────
@@ -2692,10 +2701,13 @@ FLAG_ALIASES = {
 
 def is_wildcard(tokens, idx):
     """A run-time word that could be any word (or flag) — unless it is the value of the
-    flag right before it (`-m "$(cat <<EOF …)"`)."""
+    flag right before it (`-m "$(cat <<EOF …)"`). The words xargs appends are never that
+    value: they are as many words as xargs reads (`xargs rm -f` + names is not `rm -f=<name>`)."""
     w = tokens[idx]
     if not w.dynamic:
         return False
+    if is_appended(w):
+        return True
     h = w.head
     if h.startswith("-") and "=" in h:
         return False
@@ -3650,6 +3662,21 @@ class RuleChecks(object):
                 best = best or r
         return best
 
+    def end_of_options(self, pat_seg, inv):
+        """What to write when the words xargs appends are what might match: after a literal
+        `--` they cannot be options, so `xargs rm -f --` is no longer a possible `rm -rf`."""
+        if not inv.args or not is_appended(inv.args[-1]) or inv.git is not None or pat_seg.name != inv.name:
+            return ""
+        if re.search(r"\s(-[A-Za-z]*[Ii]|--replace)", inv.seg.text):
+            return ""              # `xargs -I{} rm {}`: the names are put where `{}` is, not at the end
+        ended = list(inv.args[:-1]) + [static_word("--"), inv.args[-1]]
+        if match_args(pat_seg.args, ended, aliases=FLAG_ALIASES.get(inv.name)) is not None:
+            return ""
+        run = " ".join(w.raw for w in [static_word(inv.name)] + list(inv.args[:-1]))
+        lead = "xargs" if re.match(r"xargs\s+%s(\s|$)" % re.escape(inv.name), inv.seg.text) else "xargs …"
+        return (", or write `%s %s --`: after `--` the names xargs reads cannot be options"
+                % (lead, short(run, 40)))
+
     def match_config(self, inv, state, here_unknown):
         ctx = self.ctx
         for p in ctx.deny_pats:
@@ -3660,7 +3687,7 @@ class RuleChecks(object):
                 self.deny("`%s` is forbidden by the project's gate (gate-config.json deny)" % p.text)
             elif r == "possible":
                 self.unsure("`%s` builds arguments at run time and might match the deny rule `%s` "
-                            "— confirm" % (short(inv.seg.text, 60), p.text))
+                            "— confirm%s" % (short(inv.seg.text, 60), p.text, self.end_of_options(p.segs[0], inv)))
         for p in ctx.ask_pats:
             if p.multi or not p.segs:
                 continue

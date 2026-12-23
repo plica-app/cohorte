@@ -1318,6 +1318,31 @@ console.log("gate.py — detached: each part of a call is covered by a grant of 
   check("detached, no grant: `git add -A && git status` ⇒ deny, unchanged", none.decision === "deny", none.reason);
 }
 
+// ── audit R12 (fuzz h090): the names xargs appends may be options whatever the flags already written ──
+console.log("gate.py — xargs: the appended names are never the value of the flag before them (audit R12)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  table("xargs", d, [
+    ["find . -name '*.orig' | xargs rm", "ask"],
+    ["find . -name '*.orig' | xargs rm -f", "ask"],        // was silent: one flag closer to `rm -rf` than `xargs rm`
+    ["find . -name '*.orig' | xargs rm -r", "ask"],
+    ["find . -name '*.orig' -print0 | xargs -0 rm -f", "ask"],
+    ["find . | xargs rm -rf", "deny"],
+    // after a literal `--` the names cannot be options: no longer a possible `rm -rf`
+    ["find . -name '*.orig' | xargs rm -f --", "allow"], ["find . -name '*.orig' -print0 | xargs -0 rm --", "allow"],
+    // commands no deny rule names stay free
+    ["find . -name '*.ts' | xargs grep -l foo", "allow"], ["cat f.txt | xargs wc -l", "allow"],
+    // a run-time word the command itself wrote keeps its reading: the value of the flag before it
+    ['git commit -m "$(cat msg.txt)"', "allow"], ['rm -f "$F"', "allow"],
+  ], ISOLATED_USER);
+  const r = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, ...ISOLATED_USER });
+  check("…the reason says what to write", /might match the deny rule `rm -rf`.*write `xargs rm -f --`/.test(r.reason || ""), r.reason);
+  const rb = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
+  check("…in a detached drive it is refused with that fix", rb.decision === "deny" && /write `xargs rm -f --`/.test(rb.reason || ""), rb.reason);
+  const ri = run(bash("ls | xargs -I{} rm -f {}", d), { projectDir: d, ...ISOLATED_USER });
+  check("xargs -I{}: asked, without the `--` advice (the names are not appended)", ri.decision === "ask" && !/write `xargs/.test(ri.reason || ""), ri.reason);
+}
+
 // ── COH-58: what checks the running app locally is allowed; its dangerous twins are not ─────────────────────────
 console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)");
 {

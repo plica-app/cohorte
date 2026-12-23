@@ -62,11 +62,20 @@ def static_basename(w):
     return base or None
 
 
+APPENDED_RAW = "$…"
+
+
 def wildcard_word():
-    w = Word(DYN, "$…")
+    """The words a command receives at run time after the ones written (`xargs rm` + the
+    names it reads): any number of words, each one possibly an option."""
+    w = Word(DYN, APPENDED_RAW)
     w.dynamic = True
     w.split = True
     return w
+
+
+def is_appended(w):
+    return w.dynamic and w.raw == APPENDED_RAW
 
 
 # ── variables the gate resolves itself ────────────────────────────────────────
