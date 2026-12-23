@@ -118,7 +118,48 @@ try {
     motif("last-wins", cl) === "motif\tlast-wins\tfeatures=2\tentries=2\tblocking=0\tcandidate=yes\tviolated=X-1,X-2", motif("last-wins", cl));
   check("an id with no suffix is its own feature; `###` is not a heading", motif("last-wins-again", cl) === "motif\tlast-wins-again\tfeatures=1\tentries=1\tblocking=0\tcandidate=no\tviolated=-", motif("last-wins-again", cl));
   check("rule ids split on spaces and commas, each cited once per mention", cl.includes("rule\tX-1\tfeatures=1\tentries=2") && cl.includes("rule\tX-2\tfeatures=1\tentries=1"), c.stdout);
-  check("the last line counts without a line break at the end of the file", !/indented-is-not-a-field/.test(c.stdout) && /A-2|last-wins\tfeatures=2/.test(c.stdout));
+  check("an indented `- motif:` is not a field", !/indented-is-not-a-field/.test(c.stdout), c.stdout);
+  check("the whole report of the corner file, byte for byte", c.stdout === [
+    "motif\tlast-wins\tfeatures=2\tentries=2\tblocking=0\tcandidate=yes\tviolated=X-1,X-2",
+    "motif\tlast-wins-again\tfeatures=1\tentries=1\tblocking=0\tcandidate=no\tviolated=-",
+    "motif\tpadded motif\tfeatures=1\tentries=1\tblocking=1\tcandidate=yes\tviolated=-",
+    "rule\tX-1\tfeatures=1\tentries=2", "rule\tX-2\tfeatures=1\tentries=1", "",
+  ].join("\n"), JSON.stringify(c.stdout));
+
+  const tail = join(d, "tail"); mkdirSync(tail);
+  writeFileSync(join(tail, "a-no-eol.md"), "## T-1-R1\n- severity: blocking\n- motif: on-the-last-line"); // no line break at the end
+  writeFileSync(join(tail, "b-next.md"), "- severity: minor\n- motif: leaked-from-the-file-before\n## T-2-R1\n- motif: second-file\n\n\n");
+  writeFileSync(join(tail, "only-heading.md"), "## \n- motif: under-an-empty-heading\n##\n- motif: under-a-bare-hashes-line\n");
+  writeFileSync(join(tail, "empty.md"), "");
+  check("a field on the last line counts without a line break at the end of the file",
+    run(join(tail, "a-no-eol.md")).stdout === "motif\ton-the-last-line\tfeatures=1\tentries=1\tblocking=1\tcandidate=yes\tviolated=-\n");
+  check("an entry ends with its file: the next file's first lines belong to no entry; an empty `## ` heading opens none",
+    run(join(tail, "a-no-eol.md"), join(tail, "b-next.md"), join(tail, "only-heading.md")).stdout === "motif\ton-the-last-line\tfeatures=1\tentries=1\tblocking=1\tcandidate=yes\tviolated=-\nmotif\tsecond-file\tfeatures=1\tentries=1\tblocking=0\tcandidate=no\tviolated=-\n");
+  check("files without a single entry print nothing and exit 0", (() => { const x = run(join(tail, "empty.md"), join(tail, "only-heading.md")); return x.status === 0 && x.stdout === "" && x.stderr === ""; })());
+
+  writeFileSync(join(tail, "c-padded-id.md"), "## P-1-R1 \t \n- motif: padded-id\n## P-1-R2\n- motif: padded-id\n");
+  check("spaces after a heading's id do not make it another feature", run(join(tail, "c-padded-id.md")).stdout === "motif\tpadded-id\tfeatures=1\tentries=2\tblocking=0\tcandidate=no\tviolated=-\n");
+  writeFileSync(join(tail, "UPPER.MD"), entry("U-1-R1", "upper-case-extension"));
+  check("`*.md` as written, on every OS: X.MD in a directory is not read, but is when given by name",
+    !run(tail).stdout.includes("upper-case-extension") && run(join(tail, "UPPER.MD")).stdout.startsWith("motif\tupper-case-extension\t"));
+
+  const sorted = join(d, "sorted"); mkdirSync(sorted);
+  writeFileSync(join(sorted, "s.md"), [
+    entry("S-1-R1", "one-feature-three-entries", "minor", "R-B"), entry("S-1-R2", "one-feature-three-entries", "minor", "R-B"), entry("S-1-R3", "one-feature-three-entries", "minor", "R-B"),
+    entry("S-1-R4", "two-features", "minor", "R-A"), entry("S-2-R1", "two-features"),
+    entry("S-3-R1", "a-one-feature-two-entries", "minor", "R-C"), entry("S-3-R2", "a-one-feature-two-entries"), entry("S-4-R1", "zz", "minor", "R-C"),
+  ].join("\n"));
+  const so = run(sorted).stdout.split("\n").map((l) => l.split("\t").slice(0, 4).join(" "));
+  check("motifs by features then entries, both descending, before the name; rules by features only, then by id — never by entries",
+    so.join(" | ") === "motif two-features features=2 entries=2 | motif one-feature-three-entries features=1 entries=3 | motif a-one-feature-two-entries features=1 entries=2 | motif zz features=1 entries=1"
+      + " | rule R-C features=2 entries=2 | rule R-A features=1 entries=1 | rule R-B features=1 entries=3 | ", so.join(" | "));
+
+  // the reader leaves before the report is written: not an error, the .sh ended 0 there too
+  const gone = spawnSync(process.execPath, ["-e", `
+    const c = require("child_process").spawn(process.execPath, [${JSON.stringify(SCRIPT)}, ${JSON.stringify(shared)}], { stdio: ["ignore", "pipe", "pipe"] });
+    c.stdout.destroy(); let e = ""; c.stderr.on("data", (x) => { e += x; });
+    c.on("close", (code, sig) => { process.stdout.write(JSON.stringify({ code, sig, e })); });`], { encoding: "utf8" });
+  check("a closed stdout is not a failure: exit 0, nothing on stderr", gone.stdout === '{"code":0,"sig":null,"e":""}', gone.stdout + gone.stderr);
 
   const twice = run(join(local, "2026-12-02-FEAT-2.md"), join(local, "2026-12-02-FEAT-2.md"));
   check("a path given twice is counted twice, as the .sh did", /features=1\tentries=2/.test(motif("missing-authz-check", twice.stdout.split("\n"))), twice.stdout);
@@ -126,7 +167,9 @@ try {
   // there is no option: nothing to parse, so nothing whose value can be missing
   const flag = runIn(d, "--help");
   check("a flag-like argument is a path that does not exist ⇒ nothing printed, exit 0", flag.status === 0 && flag.stdout === "" && flag.stderr === "", `${flag.status} ${flag.stderr}`);
-  check("an empty argument is skipped", run("").status === 0 && run("", shared).stdout.includes("secret-in-log"));
+  // run from a folder that holds journals: an empty argument must not be read as "the current folder"
+  const blank = runIn(local, "");
+  check("an empty argument is skipped, not read as the current folder", blank.status === 0 && blank.stdout === "" && runIn(local, "", shared).stdout === run(shared).stdout, blank.stdout);
 
   if (process.platform !== "win32") {
     const linkDir = join(d, "links"); mkdirSync(linkDir);
@@ -184,7 +227,7 @@ try {
       return x.status === y.status && x.stdout === y.stdout && usage(x.stderr) === y.stderr ? "" : `${JSON.stringify(args)}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)}`;
     };
     const cases = [[local, shared, join(d, "absent")], [shared, local], [join(d, "nothing-here")], [], [dir], ["specs/_journal", ".claude/journal"],
-      [join(local, "2026-12-02-FEAT-2.md")], [join(local, "2026-12-02-FEAT-2.md"), join(local, "2026-12-02-FEAT-2.md")], ["--help"], [""], [join(d, "links")], [join(d, "shared-link")]];
+      [join(local, "2026-12-02-FEAT-2.md")], [join(local, "2026-12-02-FEAT-2.md"), join(local, "2026-12-02-FEAT-2.md")], ["--help"], [""], [join(d, "links")], [join(d, "shared-link")], [tail], [sorted], [join(tail, "empty.md")]];
     const diffs = cases.map((c2) => same(d, c2)).filter(Boolean);
     check(`parity with journal-count.sh: same exit code, stdout and stderr on ${cases.length} calls`, diffs.length === 0, diffs.join("\n      "));
 

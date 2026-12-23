@@ -36,6 +36,8 @@
 //     ASCII-only or locale-aware depending on which awk the machine has.
 //   - a file whose name holds a line break is read; the .sh cut its list of files on line breaks.
 //   - counts beyond 999999 keep their order (the .sh's `%06d` sort key did not).
+// One limit, as before: a journal is read as UTF-8. Bytes that are not UTF-8 (a file saved in Latin-1 or UTF-16) come
+// out as U+FFFD where the .sh passed them through untouched.
 
 const fs = require('fs');
 const path = require('path');
@@ -146,4 +148,10 @@ function main(argv, io = {}) {
 
 module.exports = { main, count, report, journalFiles };
 // No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  // A reader that leaves early (`… | head -1`, a closed pipe) is not an error: the .sh ended 0 there too, awk and
+  // sort dying quietly behind its `exit 0`. Without this Node throws `write EPIPE` and ends 1 with a stack trace.
+  process.stdout.on('error', () => {});
+  process.stderr.on('error', () => {});
+  process.exitCode = main(process.argv.slice(2));
+}
