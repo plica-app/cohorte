@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// Tests for scripts/secret-scan.cjs — the secret scan of a feature's own diff as ONE plain command, in place of the
+// shell recipe of profile/schema/preflight.md (`P=…; feature-diff.sh … > "$P" || exit 2; grep '^+' … ; gitleaks
+// stdin … < "$P.added" && rm -f …`), which the shell-less preflight refuses.
+//
+// The scanner is a stand-in on PATH (a `gitleaks` / `trufflehog` that is a small Node program): it records the
+// arguments it was given and what it read on stdin, and fails when it reads SECRET_TOKEN=. No real scanner is
+// needed, and nothing outside the temp folders is touched.
+//
+// Side by side: while feature-diff.sh exists (and a POSIX sh), the old recipe is run on the same checkouts and its
+// exit code, the files it leaves and the bytes it hands the scanner are compared.
+//
+//   node scripts/test-secret-scan.mjs
+
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { devNull, tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const require = createRequire(import.meta.url);
+const SCAN = join(root, "scripts", "secret-scan.cjs");
+const PREFLIGHT = join(root, "scripts", "preflight.cjs");
+const FDIFF_SH = join(root, "scripts", "feature-diff.sh");
+const NODE = process.execPath;
+const WIN = process.platform === "win32";
+const HAS_SH = !WIN && existsSync(FDIFF_SH) && spawnSync("sh", ["-c", "exit 0"], { stdio: "ignore" }).status === 0;
+
+let failures = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) console.log(`  ✓ ${name}`);
+  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : ""}`); }
+};
+const section = (t) => console.log(`\n${t}`);
+
+const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-secret-scan-")));
+const bin = join(tmp, "bin"); mkdirSync(bin);
+const seen = join(tmp, "seen");
+
+// The stand-in: `<name> <args…>` writes { name, argv, stdin (base64) } to $SCAN_SEEN, prints one line, and exits
+// $SCAN_HIT_CODE (default 1) when stdin holds SECRET_TOKEN=, else 0.
+const fake = join(tmp, "fake-scanner.cjs");
+writeFileSync(fake, `const fs = require("fs"); const chunks = [];
+process.stdin.on("data", (c) => chunks.push(c)).on("end", () => {
+  const input = Buffer.concat(chunks);
+  fs.writeFileSync(process.env.SCAN_SEEN, JSON.stringify({ name: process.argv[2], argv: process.argv.slice(3), stdin: input.toString("base64"), cwd: process.cwd() }));
+  const hit = input.includes("SECRET_TOKEN=");
+  console.log(process.argv[2] + (hit ? ": leak SECRET_TOKEN" : ": no leaks"));
+  process.exitCode = hit ? Number(process.env.SCAN_HIT_CODE || 1) : 0;
+});\n`);
+for (const name of ["gitleaks", "trufflehog"]) {
+  if (WIN) writeFileSync(join(bin, `${name}.cmd`), `@echo off\r\n"${NODE}" "${fake}" ${name} %*\r\n`);
+  else { writeFileSync(join(bin, name), `#!/bin/sh\nexec "${NODE}" "${fake}" ${name} "$@"\n`); chmodSync(join(bin, name), 0o755); }
+}
+const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") || "PATH";
+const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "CLAUDE_PROJECT_DIR"));
+const ENV = { ...baseEnv, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", SCAN_SEEN: seen, [pathKey]: `${bin}${delimiter}${process.env[pathKey]}` };
+const git = (d, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...a], { cwd: d, env: ENV, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+const W = (d, rel, body) => { mkdirSync(dirname(join(d, rel)), { recursive: true }); writeFileSync(join(d, rel), body); };
+
+let n = 0;
+/** A checkout on a feature branch off `main`, with `files` as uncommitted feature work. */
+function repo(files = {}, committed = {}) {
+  const d = join(tmp, `repo ${++n}`); mkdirSync(d);
+  git(d, "init", "-q", "-b", "main");
+  W(d, ".gitignore", "specs/reports/\n.claude/preflight.ok\n"); W(d, "README.md", "x\n");
+  for (const [rel, body] of Object.entries(committed)) W(d, rel, body);
+  git(d, "add", "-A"); git(d, "commit", "-q", "-m", "init");
+  git(d, "checkout", "-q", "-b", "feature/x");
+  for (const [rel, body] of Object.entries(files)) { if (body === null) rmSync(join(d, rel)); else W(d, rel, body); }
+  return d;
+}
+const scan = (d, args, env = {}) => { rmSync(seen, { force: true }); return spawnSync(NODE, [SCAN, ...args], { cwd: d, env: { ...ENV, ...env }, encoding: "utf8" }); };
+const sawWhat = () => { try { const j = JSON.parse(readFileSync(seen, "utf8")); return { ...j, stdin: Buffer.from(j.stdin, "base64") }; } catch { return null; } };
+const left = (d) => ["security-scan.patch", "security-scan.patch.added"].filter((f) => existsSync(join(d, "specs", "reports", f)));
+
+try {
+  section("secret-scan.cjs — a clean feature, a leak, a removed secret");
+  {
+    const clean = repo({ "src/new.ts": "export const x = 1\n" });                 // untracked: a history scan misses it
+    let r = scan(clean, ["gitleaks", "--default", "main"]);
+    let s = sawWhat();
+    check("a clean feature ⇒ exit 0, the scanner's own line on stdout", r.status === 0 && r.stdout === "gitleaks: no leaks\n" && r.stderr === "", `${r.status} ${r.stdout} ${r.stderr}`);
+    check("gitleaks is given exactly the recipe's arguments: stdin --redact --no-banner", s && s.name === "gitleaks" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--redact", "--no-banner"]), s && s.argv);
+    check("it reads the ADDED lines of the feature's patch on stdin — the untracked file included", s && s.stdin.toString() === "+++ b/src/new.ts\n+export const x = 1\n", s && s.stdin.toString());
+    check("it runs at the top of the checkout", s && realpathSync.native(s.cwd) === realpathSync.native(clean));
+    check("a pass leaves no patch behind", left(clean).length === 0, left(clean));
+    check("the real index is untouched (nothing staged by the scan)", git(clean, "diff", "--cached", "--name-only") === "");
+
+    const leak = repo({ "config.ts": "const k = 'x'\nSECRET_TOKEN=abc123\n" });
+    r = scan(leak, ["gitleaks", "--default", "main"]);
+    check("a secret in an untracked feature file ⇒ the scanner's exit code (1), its report on stdout", r.status === 1 && /leak SECRET_TOKEN/.test(r.stdout), `${r.status} ${r.stdout}`);
+    check("…one line says what is kept and why", /^secret-scan: gitleaks exited 1 — what it read is kept: specs\/reports\/security-scan\.patch\.added/.test(r.stderr), r.stderr);
+    check("…and both files stay, so the hit can be located", left(leak).length === 2 && readFileSync(join(leak, "specs/reports/security-scan.patch.added"), "utf8").includes("+SECRET_TOKEN=abc123") && readFileSync(join(leak, "specs/reports/security-scan.patch"), "utf8").startsWith("diff --git"), left(leak));
+    W(leak, "config.ts", "const k = 'x'\n");
+    r = scan(leak, ["gitleaks", "--default", "main"]);
+    check("fixed and scanned again ⇒ exit 0, the stale evidence is gone", r.status === 0 && left(leak).length === 0, `${r.status} ${left(leak)}`);
+
+    const removal = repo({ "old.env.ts": "const a = 1\n" }, { "old.env.ts": "SECRET_TOKEN=legacy\nconst a = 1\n" });
+    r = scan(removal, ["gitleaks", "--default", "main"]);
+    check("a feature that REMOVES a secret is green: only added lines are scanned", r.status === 0 && !sawWhat().stdin.includes("SECRET_TOKEN"), `${r.status} ${sawWhat().stdin}`);
+
+    const sub = repo({ "pkg/a.ts": "SECRET_TOKEN=in-a-subfolder\n" });
+    r = spawnSync(NODE, [SCAN, "gitleaks", "--default", "main"], { cwd: join(sub, "pkg"), env: ENV, encoding: "utf8" });
+    check("run from a subfolder: the whole feature is scanned, the files are at the top's specs/reports", r.status === 1 && left(sub).length === 2 && !existsSync(join(sub, "pkg", "specs")), `${r.status} ${r.stderr}`);
+
+    const committedLeak = repo({});
+    W(committedLeak, "late.ts", "SECRET_TOKEN=committed-on-the-branch\n"); git(committedLeak, "add", "-A"); git(committedLeak, "commit", "-q", "-m", "wip");
+    check("a secret already COMMITTED on the feature branch is found too (the diff is against the merge-base)", scan(committedLeak, ["gitleaks", "--default", "main"]).status === 1);
+    const excluded = repo({ "specs/x.md": "SECRET_TOKEN=in-the-spec\n", ".claude/notes.md": "SECRET_TOKEN=pipeline-state\n", "src/a.ts": "ok\n" });
+    check("specs/ and .claude/ are not feature code: left out, as in every feature diff", scan(excluded, ["gitleaks", "--default", "main"]).status === 0);
+  }
+
+  section("secret-scan.cjs — trufflehog, --base, more arguments");
+  {
+    const leak = repo({ "a.ts": "SECRET_TOKEN=1\n" });
+    let r = scan(leak, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183" });
+    const s = sawWhat();
+    check("trufflehog is given: stdin --fail --no-update --results=verified,unknown", s && s.name === "trufflehog" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--fail", "--no-update", "--results=verified,unknown"]), s && s.argv);
+    check("…and its exit code on a result (183) is passed on, the files kept", r.status === 183 && left(leak).length === 2 && /trufflehog exited 183/.test(r.stderr), `${r.status} ${r.stderr}`);
+    const base = git(leak, "rev-parse", "main");
+    r = scan(leak, ["gitleaks", "--base", base]);
+    check("--base <sha> instead of --default <branch>", r.status === 1 && sawWhat().stdin.includes("+SECRET_TOKEN=1"));
+    r = scan(leak, ["gitleaks", "--default", "main", "--", "--config", "my rules.toml", "-v"]);
+    check("arguments after `--` are handed to the scanner after its own, each one whole", JSON.stringify(sawWhat().argv) === JSON.stringify(["stdin", "--redact", "--no-banner", "--config", "my rules.toml", "-v"]), sawWhat().argv);
+  }
+
+  section("secret-scan.cjs — bytes, not text");
+  {
+    const { addedLines } = require("./secret-scan.cjs");
+    const B = (...parts) => Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p, "latin1") : p)));
+    check("addedLines keeps the lines that start with `+`, byte for byte", addedLines(B("diff --git a b\n", "+++ b/x\n", "-old \xe9\n", "+new \xe9\x00\xff\n", " ctx\n", "+last")).equals(B("+++ b/x\n", "+new \xe9\x00\xff\n", "+last\n")));
+    check("…nothing added is an empty input, not an error", addedLines(B("-gone\n")).length === 0 && addedLines(Buffer.alloc(0)).length === 0);
+    const bin = repo({ "notes.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a, 0x53, 0x45, 0x43, 0x52, 0x45, 0x54, 0x5f, 0x54, 0x4f, 0x4b, 0x45, 0x4e, 0x3d, 0x31, 0x0a]), "blob.bin": Buffer.from([0, 1, 2, 255, 0, 10]) });
+    const r = scan(bin, ["gitleaks", "--default", "main"]);
+    check("a file that is not UTF-8 is scanned as it is (a Latin-1 line, then the secret); a binary file does not hide it", r.status === 1 && sawWhat().stdin.includes(Buffer.from([0x2b, 0x63, 0x61, 0x66, 0xe9, 0x0a])), `${r.status}`);
+  }
+
+  section("secret-scan.cjs — nothing scanned is exit 2, never a pass");
+  {
+    const d = repo({ "a.ts": "SECRET_TOKEN=1\n" });
+    let r = scan(d, ["gitleaks", "--default", "no-such-branch"]);
+    check("no base (an unknown default branch) ⇒ exit 2, feature-diff's reason, the scanner NOT run on an empty input", r.status === 2 && /no merge-base between HEAD and no-such-branch/.test(r.stderr) && /nothing was scanned\n$/.test(r.stderr) && sawWhat() === null && left(d).length === 0, `${r.status} ${r.stderr} ${left(d)}`);
+    const outside = join(tmp, "not-a-repo"); mkdirSync(outside);
+    r = scan(outside, ["gitleaks", "--default", "main"]);
+    check("not a git checkout ⇒ exit 2", r.status === 2 && /not inside a git work tree/.test(r.stderr) && sawWhat() === null, `${r.status} ${r.stderr}`);
+    const noScanner = { [pathKey]: (process.env[pathKey] || "").split(delimiter).filter((p) => !existsSync(join(p, "gitleaks")) && !existsSync(join(p, "gitleaks.exe"))).join(delimiter) };
+    r = scan(d, ["gitleaks", "--default", "main"], noScanner);
+    check("the scanner is not installed ⇒ exit 2 and one line that says so, no patch written", r.status === 2 && /^secret-scan: gitleaks is not on PATH/.test(r.stderr) && left(d).length === 0, `${r.status} ${r.stderr}`);
+    for (const [what, args, msg] of [["no argument", [], /^usage: secret-scan\.cjs/], ["an unknown scanner", ["semgrep", "--default", "main"], /unknown scanner semgrep/],
+      ["no base", ["gitleaks"], /give --default <branch> or --base <sha>/], ["--default without its value", ["gitleaks", "--default"], /--default needs a value/],
+      ["both --default and --base", ["gitleaks", "--default", "main", "--base", "HEAD"], /once/], ["an unknown option", ["gitleaks", "--default", "main", "--verbose"], /unknown argument --verbose/]]) {
+      r = scan(d, args);
+      check(`usage: ${what} ⇒ exit 2, nothing run`, r.status === 2 && msg.test(r.stderr) && /usage: secret-scan\.cjs/.test(r.stderr) && r.stdout === "" && sawWhat() === null, `${r.status} ${r.stderr}`);
+    }
+    const viaMain = spawnSync(NODE, ["-e", `let e = ""; const c = require(${JSON.stringify(SCAN)}).main(["gitleaks", "--default", "main"], { cwd: ${JSON.stringify(d)}, env: process.env, err: (t) => { e += t; } }); process.stdout.write(JSON.stringify({ c, e }));`], { env: ENV, encoding: "utf8" });
+    check("main(argv, io) returns the code and writes through io", (() => { try { const j = JSON.parse(viaMain.stdout.slice(viaMain.stdout.lastIndexOf("{"))); return j.c === 1 && /gitleaks exited 1/.test(j.e); } catch { return false; } })(), viaMain.stdout + viaMain.stderr);
+  }
+
+  section("in a profile — the line that replaces the recipe, run by preflight.cjs without a shell");
+  {
+    const L = require("./lib/index.cjs");
+    const line = `node ${SCAN.includes(" ") ? JSON.stringify(SCAN) : SCAN} gitleaks --default main`;
+    const shipped = "node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main";
+    const p = L.parseCommandLine(shipped, { HOME: "/home/u" });
+    check("the profile line is inside the shell-less subset (the old recipe is not)", p.ok && p.steps.length === 1 && p.steps[0].pipeline[0].argv.slice(2).join(" ") === "gitleaks --default main" && /cohorte[\\/]pipeline[\\/]scripts[\\/]secret-scan\.cjs$/.test(p.steps[0].pipeline[0].argv[1])
+      && !L.parseCommandLine(`P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`, {}).ok, p);
+    const pre = (d) => spawnSync(NODE, [PREFLIGHT, "specs/reports/f.preflight.txt", `${JSON.stringify(NODE)} -e 0`, ": cohorte-security-scans", line.replace(/^node /, `${JSON.stringify(NODE)} `)], { cwd: d, env: ENV, encoding: "utf8" });
+    const clean = repo({ "new.ts": "export const x = 1\n" });
+    let r = pre(clean);
+    const report = (d) => readFileSync(join(d, "specs", "reports", "f.preflight.txt"), "utf8");
+    check("a clean feature ⇒ PREFLIGHT PASS, stamped, the scanner's output in the security section of the report", r.status === 0 && existsSync(join(clean, ".claude", "preflight.ok")) && /\$ : cohorte-security-scans\n[\s\S]*gitleaks: no leaks/.test(report(clean)) && left(clean).length === 0, `${r.status} ${r.stderr}`);
+    const leak = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+    r = pre(leak);
+    check("a leak ⇒ PREFLIGHT FAIL (exit 1), no stamp, the hit and the kept files named in the tail", r.status === 1 && !existsSync(join(leak, ".claude", "preflight.ok")) && /leak SECRET_TOKEN/.test(r.stderr) && /security-scan\.patch\.added/.test(r.stderr) && left(leak).length === 2, `${r.status} ${r.stderr}`);
+    check("the kept patch does not move the stamp digest or the feature diff (specs/reports is outside both)", (() => {
+      const before = L.treeDigest(leak); rmSync(join(leak, "specs", "reports", "security-scan.patch")); rmSync(join(leak, "specs", "reports", "security-scan.patch.added")); return before !== null && before === L.treeDigest(leak);
+    })());
+  }
+
+  if (!HAS_SH) console.log("\nside by side with the shell recipe — skipped (no POSIX sh, or feature-diff.sh is gone)");
+  else {
+    section("side by side with the shell recipe of profile/schema/preflight.md");
+    const recipe = `P=specs/reports/security-scan.patch; ${JSON.stringify(FDIFF_SH)} --default "$BR" --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
+    const cases = [
+      ["a clean feature", { "new.ts": "export const x = 1\n" }, {}, "main"],
+      ["a leak in an untracked file", { "config.ts": "a\nSECRET_TOKEN=abc\n" }, {}, "main"],
+      ["a removed secret", { "old.ts": "a\n" }, { "old.ts": "SECRET_TOKEN=x\na\n" }, "main"],
+      ["a modified file with CRLF and an accent", { "é.txt": "une ligne\r\nSECRET_TOKEN=é\r\n" }, { "é.txt": "une ligne\r\n" }, "main"],
+      ["an empty feature", {}, {}, "main"],
+      ["no base", { "a.ts": "SECRET_TOKEN=1\n" }, {}, "nope"],
+    ];
+    for (const [what, files, committed, branch] of cases) {
+      const a = repo(files, committed); const b = repo(files, committed);
+      mkdirSync(join(a, "specs", "reports"), { recursive: true });
+      rmSync(seen, { force: true });
+      const sh = spawnSync("sh", ["-c", recipe], { cwd: a, env: { ...ENV, BR: branch, LC_ALL: "C" }, encoding: "utf8" });
+      const shSaw = sawWhat();
+      const mine = scan(b, ["gitleaks", "--default", branch]);
+      const mineSaw = sawWhat();
+      // on purpose: with no base the recipe left an empty security-scan.patch behind, the port leaves nothing
+      const sameLeft = what === "no base" ? left(a).join() === "security-scan.patch" && left(b).length === 0 : left(a).join() === left(b).join();
+      check(`${what}: same exit code (${sh.status}), ${what === "no base" ? "the scanner not run, no empty patch left by the port" : "same files left, the scanner read the same bytes"}`,
+        mine.status === sh.status && sameLeft && (shSaw === null) === (mineSaw === null) && (!shSaw || shSaw.stdin.equals(mineSaw.stdin)) && (!shSaw || JSON.stringify(shSaw.argv) === JSON.stringify(mineSaw.argv)),
+        `sh ${sh.status} [${left(a)}] ${shSaw && JSON.stringify(shSaw.stdin.toString())} / port ${mine.status} [${left(b)}] ${mineSaw && JSON.stringify(mineSaw.stdin.toString())} ${mine.stderr}`);
+    }
+  }
+} finally {
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+if (failures) { console.error(`\ntest-secret-scan: ${failures} check(s) failed`); process.exit(1); }
+console.log("\ntest-secret-scan: all checks passed");

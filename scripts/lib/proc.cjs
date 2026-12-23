@@ -115,7 +115,8 @@ const signalNumber = (sig) => (os.constants.signals[sig] || 0);
 
 /**
  * Run a command to completion. Never throws, never uses a shell.
- *   opts: cwd · env (added to process.env) · fullEnv (replaces it) · input · timeout (ms) · trim (strip the output's
+ *   opts: cwd · env (added to process.env) · fullEnv (replaces it) · input (a text for its stdin) · stdin (a file
+ *         descriptor to read instead: bytes, never decoded here) · timeout (ms) · trim (strip the output's
  *         surrounding whitespace) · stdout / stderr: a file descriptor or 'ignore' instead of capturing
  * → { status, stdout, stderr, signal, timedOut, error }
  *   status is always a number, the one a shell would report: 127 command not found, 126 not executable,
@@ -129,7 +130,7 @@ function run(cmd, args = [], opts = {}) {
   const r = spawnSync(plan.file, plan.args, {
     cwd: opts.cwd, env, input: opts.input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
     timeout: opts.timeout || undefined, killSignal: 'SIGKILL',
-    stdio: [opts.input === undefined ? 'ignore' : 'pipe', opts.stdout === undefined ? 'pipe' : opts.stdout, opts.stderr === undefined ? 'pipe' : opts.stderr],
+    stdio: [opts.input !== undefined ? 'pipe' : opts.stdin === undefined ? 'ignore' : opts.stdin, opts.stdout === undefined ? 'pipe' : opts.stdout, opts.stderr === undefined ? 'pipe' : opts.stderr],
     ...plan.options,
   });
   const clean = (s) => { const t = typeof s === 'string' ? s : ''; return opts.trim ? t.trim() : t; };

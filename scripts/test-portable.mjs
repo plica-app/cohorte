@@ -53,6 +53,10 @@ try {
     check("env is added to the environment, not put in its place", L.run(NODE, ["-e", "process.stdout.write(process.env.COHORTE_T+':'+(process.env.PATH||process.env.Path?'path':'none'))"], { env: { COHORTE_T: "1" } }).stdout === "1:path");
     const log = join(d, "run.log"); const fd = openSync(log, "w");
     L.run(NODE, ["-e", "console.log('out');console.error('err')"], { stdout: fd, stderr: fd }); closeSync(fd);
+    const inFile = join(d, "stdin.bin"); writeFileSync(inFile, Buffer.from([0x61, 0xe9, 0x00, 0xff, 0x0a]));
+    const inFd = openSync(inFile, "r");
+    const hex = L.run(NODE, ["-e", "const c=[];process.stdin.on('data',x=>c.push(x)).on('end',()=>process.stdout.write(Buffer.concat(c).toString('hex')))"], { stdin: inFd }); closeSync(inFd);
+    check("stdin: a file descriptor is read by the program as bytes (nothing decoded on the way)", hex.status === 0 && hex.stdout === "61e900ff0a", hex);
     check("stdout and stderr can go to a file descriptor instead", /out/.test(readFileSync(log, "utf8")) && /err/.test(readFileSync(log, "utf8")));
     if (WIN) {
       const bat = join(d, "shim dir", "echo args.cmd");
