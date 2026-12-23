@@ -50,4 +50,20 @@ describe('a pull into the local store', () => {
     expect(tr.get(other.id)?.key).toBeUndefined();
     expect(pulled.map((x) => x.key)).toEqual(['COH-50', 'COH-51', 'COH-52']);
   });
+  // audit pull-drops-local-links
+  it('local links to tickets Jira does not know yet survive; the links Jira holds replace the others', () => {
+    const tr = store();
+    const epic = tr.create({ title: 'Epic E', type: 'epic', need: 'goal' });
+    const b = tr.create({ title: 'B' });
+    const c = tr.create({ title: 'C' }, { key: 'COH-11' });
+    const d = tr.create({ title: 'D' }, { key: 'COH-12' });
+    const a = tr.create({ title: 'A', parent: epic.id, dependsOn: [b.id, c.id, 'gone'] }, { key: 'COH-10' });
+    upsert(tr, [remote({ key: 'COH-10', title: 'A', parent: null, dependsOn: ['COH-12'] })]);
+    // b has no key (never sent): kept. c has one and Jira no longer links it: dropped. d: what Jira links.
+    expect(tr.get(a.id)).toMatchObject({ parent: epic.id, dependsOn: [d.id, b.id] });
+    // once the epic is in Jira, what Jira says of the parent is the truth again
+    tr.update(epic.id, { key: 'COH-9' });
+    upsert(tr, [remote({ key: 'COH-10', title: 'A', parent: null, dependsOn: [] })]);
+    expect(tr.get(a.id)).toMatchObject({ parent: null, dependsOn: [b.id] });
+  });
 });

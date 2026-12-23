@@ -149,7 +149,7 @@ export class JiraProvider implements TicketProvider {
  * The tracker's tickets into the local store, matched by key (or, for a ticket with no key yet, by the label its push
  * gave the issue): a known key updates its note (the local status is kept
  * while the flow is working on it, it waits for its CP0, or the flow merged it), a new one gets a note whose id comes from its title. Parents and dependencies
- * arrive as keys and are written as local ids; a key the store does not hold is dropped. A ticket the canonical
+ * arrive as keys and are written as local ids; a key the store does not hold is dropped, a local link to a ticket with no key yet is kept. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
 export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
@@ -182,8 +182,12 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
   // then the links, now that every key has a local id
   return touched.map((t) => {
     const r = remote.find((x) => x.key === t.key)!;
-    const parent = r.parent ? byKey.get(r.parent)?.id || null : null;
-    const dependsOn = r.dependsOn.map((k) => byKey.get(k)?.id).filter((id): id is string => !!id && id !== t.id);
+    // A local link to a ticket Jira does not know yet (no key: its push failed, or is still to come) was never sent, so
+    // Jira not having it says nothing: it is kept. Dropped, the ticket could start before what it depends on and left
+    // its epic (audit pull-drops-local-links).
+    const unsent = (id: string | null): id is string => { const o = id ? tr.get(id) : null; return !!o && !o.key; };
+    const parent = (r.parent ? byKey.get(r.parent)?.id : null) || (unsent(t.parent) ? t.parent : null);
+    const dependsOn = [...new Set([...r.dependsOn.map((k) => byKey.get(k)?.id), ...t.dependsOn.filter(unsent)])].filter((id): id is string => !!id && id !== t.id);
     const ok = !ticketProblems({ id: t.id, title: t.title, type: t.type, need: t.need, parent: t.type === 'epic' ? null : parent, dependsOn }).length;
     return (ok ? tr.update(t.id, { parent: t.type === 'epic' ? null : parent, dependsOn }) : null) || t;
   });
