@@ -763,6 +763,14 @@ if (/finish\(130\)/.test(read("bin/flow.js")) && /code = 130/.test(read("bin/flo
     if (!/130[`| ]{1,4}(you )?stopped|Ctrl-C\) leaves its drives running and exits `130`/.test(read(p)))
       fail(p, "its exit codes stop at 5 — Ctrl-C/SIGTERM exits 130 (and a foreground driving verb rests the feature at CP2 first)");
 
+// DOC-TUI-VERB-NOTTY: with no terminal, bare `cohorte` falls through to the usage; `cohorte tui` prints the reason
+// on stderr and exits 1 (bin/cli.js). The reference gave the usage for both.
+if (/if \(wantsTui\) \{ console\.error\(`error: \$\{why\}`\); process\.exit\(1\); \}/.test(read("bin/cli.js"))) {
+  const row = read("docs/reference/commands.md").split("\n").find((l) => l.startsWith("| `cohorte` (or `cohorte tui`)")) || "";
+  if (!/`cohorte tui` says why the screen cannot open and exits 1/.test(row))
+    fail("docs/reference/commands.md", "`cohorte tui` without a terminal exits 1 with the reason — only bare `cohorte` prints the usage");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

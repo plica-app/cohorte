@@ -64,7 +64,7 @@ decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, a
 
 | Verb | Does |
 | --- | --- |
-| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI or for an agent: the usage |
+| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI, for an agent or outside a cohorte project: `cohorte` alone prints the usage (exit 0); `cohorte tui` says why the screen cannot open and exits 1 |
 | `cohorte ticket list [--status S]` | the tickets with their feature's phase, and the specs a plain session wrote that the flow does not follow yet |
 | `cohorte ticket show <id>` | a ticket and its feature (phase, checkpoint, stages, driver) |
 | `cohorte ticket create --title T [--body-file F \| --need …] [--type epic\|feature\|bug\|tech] [--criteria C]… [--value] [--out-of-scope X]… [--priority] [--size] [--parent ID] [--depends-on ID]… [--requester] [--key KEY] [--status validate]` | to the backlog (a tech ticket), or `--status validate` for the requester's CP0; `--key` links an issue that already exists in the tracker |
