@@ -7,6 +7,24 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.8.1 — 2026-12-23
+
+- **Pipeline stages can read Figma.** A run started by the flow loads only the project's `.mcp.json`, never a
+  claude.ai connector, so an agent rendered with the connector's tool names had no design tool at all and built
+  from the written brief. The design server is now one entry of the project's `.mcp.json` (`design.mcp_server`,
+  default `figma`); `cohorte sync` writes it and allows its read tools. **Existing Figma projects:**
+  `cohorte sync`, `/cohorte-update`, commit `.mcp.json`, then `claude mcp login figma` once per machine.
+- **A design nobody can open is said before the build, not after.** `cohorte doctor`'s Design system row is red
+  when no run can open a design (no entry, an agent with a connector's tool names, a server not signed in), with
+  the command that fixes it. CP1 lists it first under "To look at before approving". The build opens the first
+  design link before it starts anything.
+- **An item no stage can do stops at CP2 at once.** A finding or a correction that needs a tool, an access or a
+  credential the runs do not have, or something only you can do, is no longer sent round the fix loop: CP2 opens
+  the first time with the item, why, and what it needs. `correct` once you gave it, or `defer` to leave it open
+  until CP3, which names it. No model escalation, no second round.
+- **"The review is not converging" says what is still open** (`1 HIGH finding still open — …, after 2 fix
+  rounds`), never `0 blocking findings, not going down`.
+
 ## 1.8.0 — 2026-12-23
 
 A full audit of the engine, the CLI, the prompts and the release chain: about a hundred fixes, each with a test.
