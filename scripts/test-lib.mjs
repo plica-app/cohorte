@@ -307,6 +307,36 @@ console.log("doctor.js — the /cohorte-check port");
   }
 }
 
+// ── versions.js ──────────────────────────────────────────────────────────────
+console.log("versions.js — the npm lookup");
+if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
+else {
+  // Audit NPM-VIEW-WRONG-PACKAGE: where the direct fetch fails but npm works (a proxy), the fallback asked npm for
+  // `cohorte` — the package's name up to 4.3.0 — and doctor reported 4.3.0 as the latest, for ever.
+  const { chmodSync } = require("node:fs");
+  const bin = scratch();
+  const log = join(bin, "npm.args");
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n[ "$2" = "@plica/cohorte" ] && echo 9.9.9 || echo 4.3.0\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  const saved = { path: process.env.PATH, fetch: globalThis.fetch, off: process.env.COHORTE_NO_VERSION_CHECK };
+  const asked = [];
+  process.env.PATH = `${bin}:${saved.path}`;
+  delete process.env.COHORTE_NO_VERSION_CHECK;
+  globalThis.fetch = async (url) => { asked.push(String(url)); throw new Error("blocked by the proxy"); };
+  try {
+    const file = require.resolve(join(root, "lib/versions.js"));
+    delete require.cache[file];                       // its cache of the last answer is module state
+    const latest = await require(file).latestNpm();
+    delete require.cache[file];
+    eq("the fetch asks the registry for @plica/cohorte", asked, ["https://registry.npmjs.org/@plica/cohorte/latest"]);
+    eq("the `npm view` fallback asks for the same package", readFileSync(log, "utf8").trim(), "view @plica/cohorte version");
+    eq("…and its answer is the latest version", latest, "9.9.9");
+  } finally {
+    process.env.PATH = saved.path; globalThis.fetch = saved.fetch;
+    if (saved.off !== undefined) process.env.COHORTE_NO_VERSION_CHECK = saved.off;
+  }
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-lib: ${failures} failure(s)`); process.exit(1); }
