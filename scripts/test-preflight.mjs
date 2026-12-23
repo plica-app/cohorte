@@ -1,0 +1,344 @@
+#!/usr/bin/env node
+// Behavioural tests for scripts/preflight.cjs — the deterministic phase gate of /cohorte-review, the Node port of
+// preflight.sh. preflight.sh has no suite of its own: its cases live in test-e2e.mjs (§4 red / red through
+// `| tail` / green), test-gate.mjs (the stamp the gate accepts, the worktree, the commands.security recipe),
+// test-ship-check.mjs (the stamp as a fixture) and test-portable.mjs (the digest). They are replayed here against
+// the port, then the two are run side by side while the .sh still exists.
+//
+//   node scripts/test-preflight.mjs
+
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { devNull, tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const PF = join(root, "scripts", "preflight.cjs");
+const SH = join(root, "scripts", "preflight.sh");
+const GATE = join(root, "core", "hooks", "gate.py");
+const require = createRequire(import.meta.url);
+const L = require("./lib/index.cjs");
+const WIN = process.platform === "win32";
+
+let failures = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) console.log(`  ✓ ${name}`);
+  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
+};
+
+console.log("preflight.cjs");
+if (spawnSync("git", ["--version"]).status !== 0) { console.log("  - skipped (git not found)"); process.exit(0); }
+
+const outer = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-pf-")));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "CLAUDE_PROJECT_DIR"));
+const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
+env[pathKey] = `${dirname(process.execPath)}${delimiter}${env[pathKey] || ""}`; // the checks below run `node …`
+Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { cwd, env, encoding: "utf8" });
+const pf = (cwd, args, extra = {}) => spawnSync(process.execPath, [PF, ...args], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
+const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
+const stampOf = (dir) => read(join(dir, ".claude", "preflight.ok"));
+const unstamp = (...dirs) => { for (const d of dirs) rmSync(join(d, ".claude", "preflight.ok"), { force: true }); };
+const repo = (dir) => {
+  mkdirSync(dir, { recursive: true });
+  g(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "f.txt"), "x\n");
+  // the check scripts: files, so that no test depends on how a quote survives a command line
+  writeFileSync(join(dir, "ok.js"), "console.log('ok out'); console.error('ok err');\n");
+  writeFileSync(join(dir, "fail3.js"), "console.log('about to fail'); console.error('boom'); process.exit(3);\n");
+  writeFileSync(join(dir, "lines.js"), "for (let i = 1; i <= 100; i++) console.log('line ' + i); process.exit(Number(process.argv[2] || 0));\n");
+  writeFileSync(join(dir, "crlf.js"), "for (let i = 1; i <= 50; i++) process.stdout.write('row ' + i + '\\r\\n'); process.exit(1);\n");
+  writeFileSync(join(dir, "touch.js"), "require('fs').writeFileSync(process.argv[2], (process.env.MARK || 'ran') + ' ' + process.cwd() + '\\n');\n");
+  writeFileSync(join(dir, ".gitignore"), "ran-*.txt\n");
+  g(dir, "add", "-A"); g(dir, "commit", "-qm", "init");
+  return dir;
+};
+
+try {
+  const main = repo(join(outer, "my repo é")); // a space and a non-ASCII letter, as under C:\Users\Zoé Martin
+  const head = g(main, "rev-parse", "HEAD").stdout.trim();
+  const R = "specs/reports/f.preflight.txt";
+  const report = join(main, "specs", "reports", "f.preflight.txt");
+
+  // ── usage: nothing ran ⇒ exit 2 ──────────────────────────────────────────────────────────────────────────────
+  let r = pf(main, []);
+  check("no argument ⇒ the usage on stderr, exit 2", r.status === 2 && r.stderr === 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n' && r.stdout === "", `${r.status} ${r.stderr}`);
+  check("an empty report-file argument ⇒ the same", pf(main, ["", "node ok.js"]).status === 2);
+  r = pf(main, [R]);
+  check("no command ⇒ `preflight: no commands given`, exit 2, the report not even created",
+    r.status === 2 && r.stderr === "preflight: no commands given\n" && !existsSync(report), `${r.status} ${r.stderr}`);
+  r = pf(main, [R, "", ""]);
+  check("every command empty ⇒ `…nothing was verified`, exit 2, no stamp",
+    r.status === 2 && r.stderr === "preflight: every command argument was empty — nothing was verified\n" && stampOf(main) === null && read(report) === "", `${r.status} ${r.stderr}`);
+  check("the two messages are the ones core/workflows/review.js reads as `pipeline-misconfigured`",
+    /preflight: (no commands given|every command argument was empty)/.test(pf(main, [R]).stderr + pf(main, [R, ""]).stderr));
+
+  // ── test-e2e §4: red aborts, green stamps ────────────────────────────────────────────────────────────────────
+  r = pf(main, [R, "node fail3.js"]);
+  check("a red check exits 1 and writes no stamp", r.status === 1 && stampOf(main) === null && r.stdout === "", `${r.status} ${r.stdout}`);
+  check("…stderr is the failing command, the tail header and the report's last lines, raw",
+    r.stderr === `PREFLIGHT FAIL — node fail3.js\n--- last 40 lines of ${R} ---\n${read(report)}`, JSON.stringify(r.stderr));
+  check("…the report holds `$ <cmd>` then both streams of the check", /^\n\$ node fail3\.js\n/.test(read(report)) && /about to fail\n/.test(read(report)) && /boom\n/.test(read(report)), JSON.stringify(read(report)));
+  r = pf(main, [R, "node fail3.js 2>&1 | tail -5"]);
+  check("a red check piped into `| tail` is still red (pipefail)", r.status === 1 && stampOf(main) === null && /^PREFLIGHT FAIL — node fail3\.js 2>&1 \| tail -5\n/.test(r.stderr), `${r.status} ${r.stderr}`);
+  check("…and the report was started again, not appended to", read(report).split("$ ").length === 2, read(report));
+  r = pf(main, [R, "node ok.js"]);
+  check("a green run exits 0 and says so on stdout, nothing on stderr",
+    r.status === 0 && r.stdout === `PREFLIGHT PASS (1 checks green) — full log: ${R}\n` && r.stderr === "", `${r.status} ${r.stdout} ${r.stderr}`);
+
+  // ── test-gate: the stamp ─────────────────────────────────────────────────────────────────────────────────────
+  const raw = stampOf(main) || "";
+  const fields = raw.trim().split(/\s+/);
+  check("a green run stamps .claude/preflight.ok with three fields on ONE LF line", fields.length === 3 && /^\d+ [0-9a-f]{40} [0-9a-f]{40}\n$/.test(raw), JSON.stringify(raw));
+  check("…<epoch> is now, <sha> is HEAD, <digest> is the working tree's (lib treeDigest)",
+    Math.abs(Number(fields[0]) - Date.now() / 1000) < 120 && fields[1] === head && fields[2] === L.treeDigest(main), raw);
+  check("…the real index is untouched and the report and stamp are outside the digest", g(main, "status", "--porcelain", "--", ".", ":(exclude).claude", ":(exclude)specs").stdout === "" && L.treeDigest(main) === fields[2]);
+  writeFileSync(join(main, "new é.txt"), "feature work\n");
+  r = pf(main, [R, "node ok.js"]);
+  check("an untracked file with a space and an accent in its name moves the digest", r.status === 0 && stampOf(main).trim().split(" ")[2] !== fields[2] && stampOf(main).trim().split(" ")[2] === L.treeDigest(main));
+  check("…and the real index is untouched: the file is still untracked, not staged", g(main, "status", "--porcelain", "-z", "--", ".", ":(exclude).claude", ":(exclude)specs").stdout === "?? new é.txt\0", JSON.stringify(g(main, "status", "--porcelain", "-z").stdout));
+  rmSync(join(main, "new é.txt"));
+
+  // ── order, counting, the report ──────────────────────────────────────────────────────────────────────────────
+  unstamp(main);
+  r = pf(main, [R, "node ok.js", "", "node fail3.js", "node touch.js ran-after.txt"]);
+  check("the first failure stops the run: what follows is not run", r.status === 1 && !existsSync(join(main, "ran-after.txt")) && stampOf(main) === null, `${r.status}`);
+  r = pf(main, [R, "node ok.js", "", "   ", "node ok.js"]);
+  check("empty arguments are skipped and not counted", r.status === 0 && r.stdout === `PREFLIGHT PASS (2 checks green) — full log: ${R}\n`, r.stdout);
+  check("the report is `\\n$ <cmd>\\n<output>` per check, LF", read(report) === "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n"
+    || read(report).replace(/ok err\nok out/g, "ok out\nok err") === "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n", JSON.stringify(read(report)));
+  const deep = "out dir/é/deep/r.txt";
+  r = pf(main, [deep, "node ok.js"]);
+  check("the report's folders are created (a space and an accent in them)", r.status === 0 && read(join(main, "out dir", "é", "deep", "r.txt")).includes("ok out") && r.stdout.endsWith(`full log: ${deep}\n`), r.stdout + r.stderr);
+  rmSync(join(main, "out dir"), { recursive: true, force: true });
+  r = pf(main, [join(main, "specs", "reports", "abs.txt"), "node ok.js"]);
+  check("an absolute report path is used and printed as given", r.status === 0 && r.stdout.endsWith(`full log: ${join(main, "specs", "reports", "abs.txt")}\n`) && existsSync(join(main, "specs", "reports", "abs.txt")));
+
+  r = pf(main, [R, "node lines.js 1"]);
+  const tail = r.stderr.split("\n").slice(2, -1);
+  check("a failure prints the LAST 40 lines of the report, no more", r.status === 1 && tail.length === 40 && tail[0] === "line 61" && tail[39] === "line 100", `${tail.length} ${tail[0]}`);
+  r = pf(main, [R, "node crlf.js"]);
+  check("output with CRLF line ends (a Windows tool) is tailed raw: 40 lines, their \\r kept",
+    r.status === 1 && r.stderr.split("\n").slice(2, -1).length === 40 && r.stderr.includes("row 11\r\n") && !r.stderr.includes("row 10\r\n") && r.stderr.endsWith("row 50\r\n"), JSON.stringify(r.stderr.slice(0, 120)));
+  r = pf(main, [R, "node ok.js\r\n"]);
+  check("a command ending in CRLF (copied from a file saved on Windows) runs", r.status === 0, r.stderr);
+
+  {
+    const { tailBytes } = require("./preflight.cjs");
+    const f = join(outer, "tail.txt");
+    const want = (text, n) => { const l = text.split("\n"); const end = l[l.length - 1] === "" ? (l.pop(), "\n") : ""; const k = l.slice(-n); return k.length ? k.join("\n") + end : ""; };
+    const bad = [];
+    for (const text of ["", "\n", "a", "a\n", "a\nb", "\n\n\n", "one\ntwo\nthree\n", "é✓\r\nx\r\n\r\n", "x".repeat(50) + "\n" + "y".repeat(7) + "\n\nz"]) {
+      writeFileSync(f, text);
+      for (const n of [1, 2, 3, 40]) for (const chunk of [1, 2, 3, 5, 64 * 1024]) {
+        const got = tailBytes(f, n, chunk).toString("utf8");
+        if (got !== want(text, n)) bad.push(`${JSON.stringify(text)} n=${n} chunk=${chunk}: ${JSON.stringify(got)}`);
+      }
+    }
+    check("the tail is read from the end in chunks: the same lines whatever the chunk size, a line or a letter cut across two chunks included", bad.length === 0, bad.join(" · "));
+    check("…a report that is not there has an empty tail", tailBytes(join(outer, "absent.txt"), 40).length === 0);
+  }
+
+  // ── one-string commands without a shell ──────────────────────────────────────────────────────────────────────
+  unstamp(main);
+  r = pf(main, [R, "node ok.js", ": cohorte-security-scans", "node ok.js"]);
+  check("the `: cohorte-security-scans` marker is a green no-op on every OS and opens the security section in the report",
+    r.status === 0 && read(report).split("\n").includes("$ : cohorte-security-scans") && /\(3 checks green\)/.test(r.stdout), r.stderr);
+  check("`true` is green, `false` is red, whatever the machine has on PATH", pf(main, [R, "true"]).status === 0 && pf(main, [R, "false"]).status === 1);
+  mkdirSync(join(main, "pkg a"), { recursive: true });
+  r = pf(main, [R, 'cd "pkg a" && node ../touch.js ../ran-cd.txt', "node touch.js ran-next.txt"]);
+  check("`cd <dir> && <cmd>` runs the command there; the next check is back at the start",
+    r.status === 0 && realpathSync((read(join(main, "ran-cd.txt")) || "").trim().slice(4)) === join(main, "pkg a") && realpathSync((read(join(main, "ran-next.txt")) || "").trim().slice(4)) === main, `${r.status} ${r.stderr} ${read(join(main, "ran-cd.txt"))}`);
+  r = pf(main, [R, "cd no-such-dir && node ok.js"]);
+  check("`cd` to a folder that is not there is red, the reason in the report", r.status === 1 && /cd: no-such-dir: No such file or directory/.test(r.stderr), r.stderr);
+  r = pf(main, [R, "echo hello  'two  words'"]);
+  check("`echo` writes to the report", r.status === 0 && read(report) === "\n$ echo hello  'two  words'\nhello two  words\n", JSON.stringify(read(report)));
+  r = pf(main, [R, 'MARK="from env" node touch.js "ran-$WHO.txt"'], { WHO: "me" });
+  check("a KEY=value prefix and $NAME are honoured", r.status === 0 && (read(join(main, "ran-me.txt")) || "").startsWith("from env "), `${r.status} ${r.stderr}`);
+  r = pf(main, [R, "node ok.js && node fail3.js && node touch.js ran-and.txt"]);
+  check("`a && b && c` stops at the first red step", r.status === 1 && !existsSync(join(main, "ran-and.txt")));
+  r = pf(main, [R, "no-such-program-xyz --version"]);
+  check("a program that is not installed is red, and the report says which", r.status === 1 && /no-such-program-xyz: command not found/.test(r.stderr), r.stderr);
+  r = pf(main, [R, "node lines.js 0 | tail -3"]);
+  check("`| tail -N` filters what reaches the report", r.status === 0 && read(report) === "\n$ node lines.js 0 | tail -3\nline 98\nline 99\nline 100\n", JSON.stringify(read(report)));
+
+  // the profile/schema/preflight.md secret-scan recipe, as test-gate.mjs hands it to preflight.sh: it needs a shell
+  const recipe = `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; fake-scan < "$P.added" && rm -f "$P" "$P.added"`;
+  unstamp(main);
+  r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe]);
+  check("a command that needs a shell (`;`, `>`, `||`, `<`) is refused: exit 2, the reason and the command on stderr",
+    r.status === 2 && r.stderr.startsWith("preflight: cannot run this command without a shell — ") && r.stderr.includes(recipe) && /nothing was verified\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+  check("…BEFORE anything ran: the checks ahead of it were not started, no stamp, the reason is in the report",
+    !existsSync(join(main, "ran-before.txt")) && stampOf(main) === null && read(report) === r.stderr, JSON.stringify(read(report)));
+  for (const [what, cmd] of [["`||`", "node ok.js || true"], ["a redirection", "node ok.js > out.txt"], ["a glob", "node ok.js src/*.js"], ["`$( )`", 'node ok.js "$(pwd)"'], ["an unclosed quote", "node 'ok.js"]]) {
+    r = pf(main, [R, cmd]);
+    check(`…${what} too`, r.status === 2 && stampOf(main) === null && r.stdout === "", `${r.status} ${r.stderr}`);
+  }
+  // two lines in one argument: a shell runs both; read as blanks they would be ONE program with the second line as arguments
+  unstamp(main);
+  r = pf(main, [R, "node ok.js\nnode fail3.js"]);
+  check("a command of two lines is refused (exit 2, no stamp), not run as one program that hides the second line's failure",
+    r.status === 2 && /a line break outside quotes/.test(r.stderr) && stampOf(main) === null && !/ok out/.test(read(report)), `${r.status} ${r.stderr}`);
+  check("…with CRLF between the lines, and with a `\\`+newline continuation, too",
+    pf(main, [R, "node ok.js\r\nnode fail3.js"]).status === 2 && pf(main, [R, "node ok.js \\\n  extra"]).status === 2 && stampOf(main) === null);
+  r = pf(main, [R, "\n  node -e \"console.log(1);\nconsole.log(2)\"\n"]);
+  check("…a line break inside quotes, or around the command, is not one", r.status === 0 && read(report).endsWith("\"\n\n1\n2\n"), `${r.status} ${r.stderr} ${JSON.stringify(read(report))}`);
+  unstamp(main);
+  mkdirSync(join(main, "specs", "is-a-dir"), { recursive: true });
+  r = pf(main, ["specs/is-a-dir", "node touch.js ran-nowrite.txt"]);
+  check("a report that cannot be written ⇒ exit 2, nothing run, no stamp", r.status === 2 && /^preflight: cannot write the report specs\/is-a-dir: /.test(r.stderr) && !existsSync(join(main, "ran-nowrite.txt")) && stampOf(main) === null, `${r.status} ${r.stderr}`);
+
+  // ── where the stamp lands ────────────────────────────────────────────────────────────────────────────────────
+  const wt = join(outer, "wt é");
+  g(main, "worktree", "add", "-q", "-b", "feature/w", wt);
+  writeFileSync(join(wt, "new.ts"), "green feature work\n");
+  unstamp(main);
+  r = pf(wt, [R, "node ok.js"]);
+  check("in a worktree: the worktree AND the main checkout are stamped, with the worktree's digest (test-gate)",
+    r.status === 0 && stampOf(wt) !== null && stampOf(wt) === stampOf(main) && stampOf(wt).trim().split(" ")[2] === L.treeDigest(wt) && L.treeDigest(wt) !== L.treeDigest(main), `${r.status} ${r.stderr} ${stampOf(wt)} / ${stampOf(main)}`);
+  const sub = join(main, "pkg a");
+  writeFileSync(join(sub, "ok.js"), "console.log('sub');\n");
+  unstamp(main, wt);
+  r = pf(sub, ["r.txt", "node ok.js"]);
+  check("from a subfolder: the report is relative to it; the main checkout and the subfolder are stamped, as by the .sh",
+    r.status === 0 && read(join(sub, "r.txt")).includes("sub\n") && stampOf(main) !== null && stampOf(sub) === stampOf(main), `${r.status} ${r.stderr}`);
+  rmSync(join(sub, ".claude"), { recursive: true, force: true }); rmSync(join(sub, "r.txt"), { force: true }); rmSync(join(sub, "ok.js"));
+  const proj = join(outer, "session root"); mkdirSync(proj);
+  unstamp(main);
+  r = pf(main, [R, "node ok.js"], { CLAUDE_PROJECT_DIR: proj });
+  check("CLAUDE_PROJECT_DIR set: the stamp goes there and to the current folder, not to git's main checkout guess",
+    r.status === 0 && stampOf(proj) !== null && stampOf(proj) === stampOf(main), `${r.status} ${stampOf(proj)}`);
+  const plain = join(outer, "not a repo"); mkdirSync(plain);
+  writeFileSync(join(plain, "ok.js"), "console.log('ok');\n");
+  r = pf(plain, ["r.txt", "node ok.js"]);
+  check("outside a git repository: green, the stamp is `<epoch> none none` in the current folder (the gate then asks)",
+    r.status === 0 && /^\d+ none none\n$/.test(stampOf(plain) || ""), `${r.status} ${r.stderr} ${stampOf(plain)}`);
+  const empty = join(outer, "empty repo"); mkdirSync(empty); g(empty, "init", "-q", "-b", "main");
+  writeFileSync(join(empty, "ok.js"), "console.log('ok');\n");
+  r = pf(empty, ["r.txt", "node ok.js"]);
+  check("a repository with no commit yet: `<epoch> none <digest>` on one line (the .sh wrote `HEAD\\nnone`)",
+    r.status === 0 && /^\d+ none [0-9a-f]{40}\n$/.test(stampOf(empty) || ""), JSON.stringify(stampOf(empty)));
+
+  // ── the gate accepts the port's stamp (test-gate's phase-gate cases, on gate.py itself) ─────────────────────────
+  const python = ["python3", "py", "python"].find((c) => { try { return spawnSync(c, ["--version"], { stdio: "ignore" }).status === 0; } catch { return false; } });
+  if (python && existsSync(GATE)) {
+    const d = repo(join(outer, "gated"));
+    g(d, "checkout", "-qb", "feat");
+    mkdirSync(join(d, ".claude"), { recursive: true });
+    writeFileSync(join(d, ".claude", "pipeline.json"), '{"pipeline":"cohorte"}');
+    writeFileSync(join(d, ".claude", "gate-config.json"), JSON.stringify({ default_branch: "main", preflight: { enabled: true, agents: ["cohorte-review"], max_age_minutes: 30 } }));
+    writeFileSync(join(d, "src.txt"), "code v1\n");
+    const gate = (cwd, projectDir = d) => {
+      const o = spawnSync(python, ["-B", GATE], { cwd, encoding: "utf8", env: { ...env, PYTHONDONTWRITEBYTECODE: "1", CLAUDE_PROJECT_DIR: projectDir },
+        input: JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "cohorte-review", prompt: "x", description: "x" }, cwd }) });
+      const text = (o.stdout || "").trim();
+      if (!text) return { decision: "allow", reason: "" };
+      try { const h = JSON.parse(text).hookSpecificOutput; return { decision: h.permissionDecision, reason: h.permissionDecisionReason || "" }; } catch { return { decision: "UNPARSEABLE", reason: text }; }
+    };
+    let v = gate(d);
+    check("gate.py: no stamp ⇒ ask", v.decision === "ask" && /no preflight stamp/.test(v.reason), v.reason);
+    r = pf(d, [join(d, "specs", "reports", "r.txt"), "true"]);
+    v = gate(d);
+    check("gate.py: a fresh preflight.cjs stamp ⇒ the dispatch passes", r.status === 0 && v.decision === "allow", `${r.status} ${r.stderr} ${v.reason}`);
+    g(d, "add", "-A"); g(d, "commit", "-qm", "wip");
+    check("gate.py: committing the verified code ⇒ still passes", gate(d).decision === "allow", gate(d).reason);
+    writeFileSync(join(d, "specs", "s.md"), "ticks\n"); writeFileSync(join(d, ".claude", "pipeline-metrics.jsonl"), "{}\n");
+    check("gate.py: pipeline writes (specs/, .claude/) ⇒ still passes", gate(d).decision === "allow", gate(d).reason);
+    writeFileSync(join(d, "src.txt"), "code v2\n");
+    v = gate(d);
+    check("gate.py: an uncommitted edit ⇒ ask, code changed", v.decision === "ask" && /code changed/.test(v.reason), v.reason);
+    writeFileSync(join(d, "src.txt"), "code v1\n");
+    check("gate.py: reverting ⇒ passes again", gate(d).decision === "allow", gate(d).reason);
+    const dw = join(outer, "gated-wt");
+    g(d, "worktree", "add", "-q", "-b", "feature/w", dw);
+    writeFileSync(join(dw, "new.ts"), "green feature work\n");
+    pf(dw, [join(dw, "specs", "reports", "r.txt"), "true"]);
+    v = gate(dw, dw);
+    check("gate.py: a dispatch from the worktree preflight.cjs verified ⇒ passes", v.decision === "allow", v.reason);
+    v = gate(d, d);
+    check("gate.py: that stamp does NOT green a dispatch from another checkout with other content", v.decision === "ask" && /another checkout|code changed/.test(v.reason), v.reason);
+  } else console.log("  - the gate.py cases skipped (no python on PATH)");
+
+  // ── in process: main(argv, io) resolves to the exit code ─────────────────────────────────────────────────────
+  const { main: run } = require("./preflight.cjs");
+  const io = (cwd, now) => { const o = { cwd, env, text: "", errText: "", now: () => now }; o.out = (s) => { o.text += s; }; o.err = (s) => { o.errText += String(s); }; return o; };
+  const a = io(main, 1_800_000_000_999);
+  unstamp(main);
+  const code = await run([R, "node ok.js"], a);
+  check("main() is callable in process: the exit code, the output through io, the clock injectable",
+    code === 0 && a.text === `PREFLIGHT PASS (1 checks green) — full log: ${R}\n` && a.errText === "" && (stampOf(main) || "").startsWith("1800000000 "), `${code} ${a.text} ${a.errText} ${stampOf(main)}`);
+  const b = io(main, 0);
+  check("…a red run resolves to 1, a usage error to 2", await run([R, "node fail3.js"], b) === 1 && /^PREFLIGHT FAIL — node fail3\.js\n/.test(b.errText) && await run([], io(main, 0)) === 2);
+
+  // ── stopped from outside: the check goes with everything it started ──────────────────────────────────────────
+  if (!WIN) {
+    const pids = join(outer, "pids.txt");
+    writeFileSync(join(main, "tree.js"), [
+      "const { spawn } = require('child_process');",
+      "const kid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      "require('fs').writeFileSync(process.argv[2], process.pid + ' ' + kid.pid);",
+      "setInterval(() => {}, 1000);", ""].join("\n"));
+    unstamp(main);
+    const child = spawn(process.execPath, [PF, R, `node tree.js "${pids}"`], { cwd: main, env, stdio: "ignore" });
+    const exited = new Promise((res) => child.once("exit", (c, s) => res({ c, s })));
+    const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await L.sleep(100); } return fn(); };
+    const started = await until(() => (read(pids) || "").split(" ").length === 2, 30000);
+    const [p1, p2] = (read(pids) || "0 0").split(" ").map(Number);
+    child.kill("SIGTERM");
+    const end = await Promise.race([exited, L.sleep(30000).then(() => null)]);
+    const gone = await until(() => !L.sameProcess(p1) && !L.sameProcess(p2), 10000);
+    check("SIGTERM while a check runs: preflight exits 143 and the check's whole tree (its child included) is gone, no stamp",
+      started && end && end.c === 143 && gone && stampOf(main) === null, `started ${started} exit ${JSON.stringify(end)} alive ${L.pidAlive(p1)} ${L.pidAlive(p2)}`);
+    if (!gone) for (const p of [p1, p2]) { try { process.kill(p, "SIGKILL"); } catch { /* gone */ } }
+    rmSync(join(main, "tree.js"));
+  } else console.log("  - the SIGTERM case skipped on Windows (the checks share the console and get Ctrl-C themselves)");
+
+  // ── side by side with the .sh, while it exists (the switch-over removes it, and this block with it) ───────────
+  if (!WIN && existsSync(SH) && spawnSync("sh", ["-c", "true"]).status === 0) {
+    const sh = (cwd, args) => spawnSync("sh", [SH, ...args], { cwd, env, encoding: "utf8" });
+    const cases = [
+      ["no command", main, [R]],
+      ["every command empty", main, [R, "", ""]],
+      ["green", main, [R, "node ok.js"]],
+      ["green, several, an empty one between", main, [R, "node ok.js 2>&1", "", "node lines.js 0 2>&1 | tail -3"]],
+      ["the security marker", main, [R, "true", ": cohorte-security-scans", "node ok.js 2>&1"]],
+      ["red", main, [R, "node fail3.js 2>&1"]],
+      ["red through | tail", main, [R, "node fail3.js 2>&1 | tail -5"]],
+      ["red after a green one", main, [R, "node ok.js 2>&1", "node fail3.js 2>&1", "node touch.js ran-x.txt"]],
+      ["red with more than 40 lines", main, [R, "node lines.js 1"]],
+      ["false", main, [R, "false"]],
+      ["cd && cmd", main, [R, 'cd "pkg a" && node ../ok.js 2>&1']],
+      ["KEY=value and $NAME", main, [R, 'MARK="from env" node touch.js "ran-$HOME_X.txt"']],
+      ["a report in folders to create", main, ["out dir/é/r.txt", "node ok.js 2>&1"]],
+      ["in a worktree", wt, [R, "node ok.js 2>&1"]],
+      ["outside a repository", plain, ["r.txt", "node ok.js 2>&1"]],
+    ];
+    const diffs = [];
+    for (const [name, cwd, args] of cases) {
+      const reportAt = join(cwd, ...args[0].split("/"));
+      const dirs = [cwd, main];
+      unstamp(...dirs); rmSync(reportAt, { force: true });
+      const y = sh(cwd, args); const yRep = read(reportAt); const yStamp = dirs.map(stampOf);
+      unstamp(...dirs); rmSync(reportAt, { force: true });
+      const x = pf(cwd, args); const xRep = read(reportAt); const xStamp = dirs.map(stampOf);
+      const noEpoch = (s) => (s === null ? null : s.replace(/^\d+ /, "T "));
+      if (x.status !== y.status || x.stdout !== y.stdout || x.stderr !== y.stderr || xRep !== yRep || JSON.stringify(xStamp.map(noEpoch)) !== JSON.stringify(yStamp.map(noEpoch))) {
+        diffs.push(`${name}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} report ${JSON.stringify(xRep)} stamp ${JSON.stringify(xStamp)} / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)} report ${JSON.stringify(yRep)} stamp ${JSON.stringify(yStamp)}`);
+      }
+    }
+    check(`parity with preflight.sh: same exit code, stdout, stderr, report file and stamp (but its epoch) on ${cases.length} runs`, diffs.length === 0, `\n      ${diffs.join("\n      ")}`);
+    unstamp(main);
+    const viaSh = sh(main, [R, "true"]);
+    const shStamp = stampOf(main);
+    unstamp(main);
+    pf(main, [R, "true"]);
+    check("the stamp of the .sh and of the port are the same line for the same tree", viaSh.status === 0 && shStamp !== null && shStamp.replace(/^\d+/, "") === (stampOf(main) || "").replace(/^\d+/, ""), `${shStamp} / ${stampOf(main)}`);
+  } else console.log("  - parity with preflight.sh skipped (no POSIX sh, or the .sh is gone)");
+} finally {
+  rmSync(outer, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+if (failures) { console.error(`\ntest-preflight: ${failures} check(s) failed`); process.exit(1); }
+console.log("\ntest-preflight: all checks passed");
