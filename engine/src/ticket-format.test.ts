@@ -42,6 +42,26 @@ describe('the canonical ticket format', () => {
     expect(parse(block.replace('  - cohorte-ticket', '  - meeting'), 'x')).toBeNull();
     expect(parse(serialize({ ...t, dependsOn: [] }).replace('depends_on: []', 'depends_on:'), 'x')?.dependsOn).toEqual([]);
   });
+  // audit ticket-note-format-markers-in-content
+  it('content holding the note format\'s own markers comes back as it was written', () => {
+    const t: Ticket = { id: 'export', title: 'Export fails', type: 'bug', status: 'backlog', requester: '', priority: 'medium', size: '?', created: '2026-12-11', updated: '2026-12-11T10:00:00.000Z',
+      parent: null, pr: null, conversation: null, dependsOn: [],
+      need: 'The export fails.\n\n## Steps to reproduce\n1. go\n\n## Need\nreal need', value: 'v',
+      criteria: ['line1\nline2', 'a list:\n- one\n- two', 'plain'], outOfScope: ['not this\n\nnor that'],
+      notes: 'some\n## Value\nnot the value\n\\## already escaped', feedback: ['f1\nf2', 'f3'] };
+    const note = serialize(t);
+    expect(parse(note, 'x')).toEqual(t);
+    expect(note.match(/^## .*$/gm)).toEqual(['## Need', '## Value', '## Acceptance criteria', '## Out of scope', '## Notes', '## Feedback']);
+    expect(parse(serialize(parse(note, 'x')!), 'x')).toEqual(t);
+  });
+  it('a hand-edited note still reads: an unknown section goes to notes, a repeated heading continues, indented bullets are items', () => {
+    const note = ['---', 'id: a', 'title: "A"', 'tags: [cohorte-ticket]', '---', '# A', '', '## Need', 'first', '', '## Ideas', 'later', '', '## Need', 'second', '',
+      '## Acceptance criteria', '  - C1 — one', '  - two', '    more of two', '  3. three', 'stray text', '  not an item', ''].join('\n');
+    const t = parse(note, 'x')!;
+    expect(t.need).toBe('first\n\nsecond');
+    expect(t.notes).toBe('### ideas\nlater');
+    expect(t.criteria).toEqual(['one', 'two\nmore of two', 'three']);
+  });
   it('names a dependency loop, from a ticket back to itself', () => {
     expect(dependencyLoop([{ id: 'a', dependsOn: [] }, { id: 'b', dependsOn: ['a'] }])).toBeNull();
     expect(dependencyLoop([{ id: 'a', dependsOn: ['c'] }, { id: 'b', dependsOn: ['a'] }, { id: 'c', dependsOn: ['b'] }])).toEqual(['a', 'c', 'b', 'a']);
