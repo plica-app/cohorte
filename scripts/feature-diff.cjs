@@ -54,6 +54,9 @@
 //     this checkout. The .sh compared the two strings. The path is printed with `/` on every OS.
 //   - git runs with LC_ALL=C and GIT_OPTIONAL_LOCKS=0 (the shared helper): the answer no longer depends on the
 //     caller's locale.
+//   - --out into a folder of specs/reports that leads outside the checkout is refused BEFORE any folder is made.
+//     The .sh ran `mkdir -p` first, then refused: the missing folders had been created where the link led.
+//   - a temporary folder that cannot be created, or any other unforeseen failure, is exit 3 with one line.
 
 const fs = require('fs');
 const path = require('path');
@@ -115,13 +118,24 @@ function outRelative(top, given) {
   return /^specs\/reports\/./.test(rel) ? { rel } : refuse;
 }
 
-/** The folder of the --out file really is under <top>/specs/reports: the report buffer may not lead out of the checkout. */
-function outFolderInside(top, dir) {
+/**
+ * The folder of the --out file really is under <top>/specs/reports: the report buffer may not lead out of the checkout.
+ * With `before` (the folder is not created yet): the deepest part of `dir` that exists is where the missing folders
+ * would be made — it must be under <top>/specs/reports too, or be <top> or <top>/specs themselves.
+ */
+function outFolderInside(top, dir, before = false) {
   let physTop; let physDir;
-  try { physTop = fs.realpathSync.native(top); physDir = fs.realpathSync.native(dir); } catch { return false; }
+  try {
+    physTop = fs.realpathSync.native(top);
+    let at = dir;
+    if (before) while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+    physDir = fs.realpathSync.native(at);
+  } catch { return false; }
   const fold = caseInsensitive(physTop) ? (s) => s.normalize('NFC').toLowerCase() : (s) => s;
   const reports = fold(path.join(physTop, 'specs', 'reports'));
-  return fold(physDir) === reports || fold(physDir).startsWith(reports + path.sep);
+  const d = fold(physDir);
+  if (d === reports || d.startsWith(reports + path.sep)) return true;
+  return before && (d === fold(physTop) || d === fold(path.join(physTop, 'specs')));
 }
 
 /** The merge-base with <branch> and origin/<branch>, the newer of the two · '' when there is none. */
@@ -208,15 +222,26 @@ function main(argv, io = {}) {
   const top = repoTop(cwd);
   if (!top) { err('feature-diff: not inside a git work tree\n'); return 3; }
 
-  let outRel = ''; let outFd = null;
-  const scratch = tempDir('cohorte-fdiff-');
+  let scratch;
+  try { scratch = tempDir('cohorte-fdiff-'); } catch (e) { err(`feature-diff: cannot create a temporary folder: ${e.code || e.message}\n`); return 3; }
+  const st = { outFd: null };
   const done = (code) => {
-    if (outFd !== null) { try { fs.closeSync(outFd); } catch { /* already closed */ } outFd = null; }
+    if (st.outFd !== null) { try { fs.closeSync(st.outFd); } catch { /* already closed */ } st.outFd = null; }
     try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* cleared at exit */ }
     return code;
   };
+  // Anything unforeseen (a full disk, a scratch file that cannot be read back) is exit 3 with its reason — "no diff
+  // was computed" — never a stack trace and exit 1, and never an exception thrown at a port that calls main().
+  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done }); } catch (e) {
+    err(`feature-diff: ${e && e.message ? e.message : e}\n`);
+    return done(3);
+  }
+}
+
+function compute(a, top, scratch, st, { out, err, piped, done }) {
+  let outRel = '';
   /** The answer, to the --out file when there is one, else to stdout. */
-  const answer = (text) => { if (outFd !== null) fs.writeSync(outFd, text); else out(text); };
+  const answer = (text) => { if (st.outFd !== null) fs.writeSync(st.outFd, text); else out(text); };
 
   if (a.out) {
     const o = outRelative(top, a.out);
@@ -226,12 +251,16 @@ function main(argv, io = {}) {
     let link = false;
     try { link = fs.lstatSync(file).isSymbolicLink(); } catch { /* not there yet */ }
     if (link) { err('feature-diff: --out is a symlink\n'); return done(2); }
+    // Checked before the folders are made (the .sh made them first, so a link in specs/reports got folders created
+    // wherever it led) and again after, on the folder that will hold the file.
+    const outside = () => { err('feature-diff: specs/reports leads outside this checkout\n'); return done(2); };
+    if (!outFolderInside(top, path.dirname(file), true)) return outside();
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch (e) { err(`feature-diff: cannot create ${path.posix.dirname(outRel)}: ${e.code || e.message}\n`); return done(3); }
-    if (!outFolderInside(top, path.dirname(file))) { err('feature-diff: specs/reports leads outside this checkout\n'); return done(2); }
+    if (!outFolderInside(top, path.dirname(file))) return outside();
     // Opened now, as the .sh redirected now: a run that fails further down leaves an empty file, never an old answer.
     try {
       const c = fs.constants;
-      outFd = fs.openSync(file, c.O_WRONLY | c.O_CREAT | c.O_TRUNC | (c.O_NOFOLLOW || 0), 0o666);
+      st.outFd = fs.openSync(file, c.O_WRONLY | c.O_CREAT | c.O_TRUNC | (c.O_NOFOLLOW || 0), 0o666);
     } catch (e) { err(`feature-diff: cannot write ${outRel}: ${e.code || e.message}\n`); return done(3); }
   }
 
@@ -260,9 +289,9 @@ function main(argv, io = {}) {
   const args = ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', ...DIFF_FLAGS[a.mode], base, '--', ...pathspecs];
   const env = { GIT_INDEX_FILE: idx, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
   // Where git writes: the --out file, this process's own stdout, or a scratch file (to hash, or to hand to io.out).
-  const direct = a.mode !== '--digest' && (outFd !== null || !io.out);
+  const direct = a.mode !== '--digest' && (st.outFd !== null || !piped);
   const patchFile = path.join(scratch, 'patch');
-  let target = outFd !== null ? outFd : 1;
+  let target = st.outFd !== null ? st.outFd : 1;
   if (!direct) target = fs.openSync(patchFile, 'w');
   const r = run('git', args, { cwd: top, env, stdout: target });
   if (!direct) fs.closeSync(target);
@@ -276,7 +305,7 @@ function main(argv, io = {}) {
   }
   if (r.status === 0 && outRel) {
     const file = path.join(top, ...outRel.split('/'));
-    fs.closeSync(outFd); outFd = null;
+    fs.closeSync(st.outFd); st.outFd = null;
     out(`${outRel} · ${lineCount(file)} lines\n`);
   }
   return done(r.status);

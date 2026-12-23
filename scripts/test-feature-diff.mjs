@@ -209,7 +209,13 @@ try {
     const away = fd("--default", "main", "--numstat", "--out", "specs/reports/away/x.txt");
     check("a folder of specs/reports that leads outside the checkout ⇒ exit 2, nothing written there",
       away.status === 2 && away.stderr === "feature-diff: specs/reports leads outside this checkout\n" && !existsSync(join(elsewhere, "x.txt")), JSON.stringify(away));
+    const deeper = fd("--default", "main", "--numstat", "--out", "specs/reports/away/made/here/x.txt");
+    check("…and no folder is made there first (the .sh ran mkdir -p through the link, then refused)",
+      deeper.status === 2 && deeper.stderr === "feature-diff: specs/reports leads outside this checkout\n" && !existsSync(join(elsewhere, "made")), JSON.stringify([deeper.status, deeper.stderr, readdirSync(elsewhere)]));
   } else console.log("  - symlink cases skipped (no right to create one)");
+  const noTmp = join(outer, "no such folder");
+  const tmpless = spawnSync(process.execPath, [FD, "--default", "main", "--numstat"], { cwd: dir, env: { ...env, TMPDIR: noTmp, TEMP: noTmp, TMP: noTmp }, encoding: "utf8" });
+  check("a temp folder that cannot be created ⇒ exit 3 and one line, not a stack trace", tmpless.status === 3 && tmpless.stdout === "" && /^feature-diff: cannot create a temporary folder: \w+\n$/.test(tmpless.stderr), JSON.stringify(tmpless.stderr));
 
   // ── the throwaway index ───────────────────────────────────────────────────────────────────────────────────────
   check("nothing is left in the temp folder: the throwaway index is removed on success, refusal and failure", readdirSync(scratch).length === 0, readdirSync(scratch).join(" "));
@@ -221,9 +227,11 @@ try {
   const snap3 = snap();
   fd("--default", "main", "--patch"); fd("--default", "main", "--digest");
   check("…and the real index is still untouched after every mode", snap() === snap3);
-  // an edit made in the same second as the last index write: the racy case the copied mtime is there for
   g("add", "-A"); put("apps/api/a.ts", "racy 1\n"); g("add", "apps/api/a.ts"); put("apps/api/a.ts", "racy 2\n");
-  check("an edit made right after `git add`, same size, same second, is seen", /\+racy 2/.test(fd("--default", "main", "--patch", "--", "apps/api/a.ts").stdout));
+  check("an edit made right after `git add` is seen", /\+racy 2/.test(fd("--default", "main", "--patch", "--", "apps/api/a.ts").stdout));
+  // (The copied index keeps the real one's mtime for git's racy-entry check. No check here can fail on it: when git
+  // wrongly trusts a racy entry, `git diff --cached` reads that file from the working tree anyway and prints the
+  // right content.)
   g("reset", "-q");
 
   // A fleet worktree branches off origin/<default>, and the local default can lag it:
