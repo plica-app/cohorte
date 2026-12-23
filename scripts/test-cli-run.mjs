@@ -235,6 +235,42 @@ try {
     writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
   }
 
+  console.log("a ticket `take` refuses is said once, never taken again at every tick (audit run-respawn-loop-untakeable-ticket)");
+  {
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const v = make({ title: "Not validated yet", type: "feature", need: "The office wants a monthly export", criteria: ["a file is produced"], status: "validate" });
+    const ok = make({ title: "Beside it", type: "tech" });
+    // 20 s: before the fix the run never ended (a `take` child a second, each refused)
+    const r = spawnSync(process.execPath, [cliPath, "run", v.id, ok.id, "--parallel", "1", "--json", "--project", proj], { env, input: "", encoding: "utf8", timeout: 20000 });
+    let run = null; try { run = JSON.parse(r.stdout).run; } catch { /* killed by the timeout */ }
+    const row = (id) => run?.tickets.find((t) => t.id === id);
+    check("a ticket still at CP0 (validate): the run ends by itself, exit 2 — it waits on a person", r.status === 2, `${r.status} ${r.signal} ${String(r.stderr).slice(-300)}`);
+    check("…it was never taken: no feature, no `take` event, and its line says what to do", !eng.flow.features.get(pid, v.id) && row(v.id)?.state === "you" && /CP0/.test(row(v.id).error || "") && !run.events.some((e) => e.ticket === v.id && /take/.test(e.what)), JSON.stringify([row(v.id), run?.events.slice(-6)]));
+    check("…and it holds no place: with --parallel 1 the ticket beside it was started", row(ok.id)?.phase === "cp1", JSON.stringify(row(ok.id)));
+    tr.update(v.id, { status: "pr" }); // as pulled from the team's tracker: under way there, no feature here
+    const s = cli(["run", v.id, "--json"]);
+    check("a ticket the tracker shows under way with no feature here: failed, said, exit 1", s.code === 1 && s.json?.run.tickets[0].state === "failed" && /no feature here/.test(s.json.run.tickets[0].error || "") && !eng.flow.features.get(pid, v.id), `${s.code} ${JSON.stringify(s.json?.run.tickets[0])}`);
+    tr.update(v.id, { status: "backlog" });
+    const st = cli(["run", v.id, "--status", "--json"]).json?.run.tickets[0];
+    check("validated since: ready, the old reason is not carried over it", st?.state === "ready" && st.error === null, JSON.stringify(st));
+
+    // a take that is refused and leaves the ticket as it was (exit 1 or 5, no feature): once, then failed in this run
+    const t = make({ title: "Refused take", type: "tech" });
+    const takes = []; const lines = [];
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const go = (exit) => Promise.race([
+      runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask: { interactive: false }, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-refused"), history, confirm: async () => {}, UsageError: Error,
+        detach: async ({ args }) => { takes.push(args.join(" ")); return exit; }, drive: async () => ({}), restOf, parked, whatOf }),
+      new Promise((res) => setTimeout(() => res("still looping"), 8000))]);
+    const c1 = await go(1);
+    check("a take that failed and left no feature: tried once, the run exits 1", c1 === 1 && takes.length === 1, JSON.stringify({ c1, takes: takes.length }));
+    takes.length = 0;
+    const c5 = await go(5);
+    check("a take the gate asks a person for (exit 5): tried once, said, the run exits 1", c5 === 1 && takes.length === 1 && lines.some((l) => /take needs you at a terminal/.test(l)), JSON.stringify({ c5, takes: takes.length, last: lines.slice(-3) }));
+  }
+
   console.log("COH-33: an answer that leaves a ticket at the same checkpoint is not asked again");
   {
     const t = make({ title: "Stuck at CP2", type: "tech" });
