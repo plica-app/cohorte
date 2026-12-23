@@ -118,7 +118,7 @@ describe('actions', () => {
     expect(of(row(feature(cp('cp3'))), 'approve').confirm).toMatch(/opens the PR/);
     expect(of(pr('success'), 'merge').confirm).toMatch(/#7/);
     expect(of(pr(null), 'merge').confirm).toMatch(/checks unknown/);
-    expect(names(pr('failure'))).toEqual([]);
+    expect(names(pr('failure'))).toEqual(['resume']); // red checks: a drive reads what failed (the fix round, or its CP2)
     expect(of(row(null, { status: 'validate' }), 'validate').confirm).toBeTruthy();
     expect(of(row(feature()), 'cancel').confirm).toBeTruthy();
     expect(of(row(feature(cp('cp2'))), 'correct').input?.required).toBe(true);

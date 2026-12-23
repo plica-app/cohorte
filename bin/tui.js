@@ -360,6 +360,7 @@ function createHost({ globalDir, version, scope }) {
           return { ok: true, message: req.name === 'pause' ? 'It will stop when this stage ends' : 'Stopping' };
         case 'resume':
           if (f && f.phase === 'autopilot' && flow.clearControl(p.id, id)) return { ok: true, message: 'The pause is withdrawn' };
+          if (f && f.phase === 'pr') return drive(p, id, ['autopilot', id], 'Reading what failed: the fix, or its question, comes up here');
           return drive(p, id, ['autopilot', id], 'Resumed');
         case 'merge':
           flow.merge(p.id, id, { defer: true });

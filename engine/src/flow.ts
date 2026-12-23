@@ -24,10 +24,10 @@ import path from 'path';
 import { registry, doctor, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
 import { deniedLog, deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
-import { FeatureStore, type Feature } from './features';
+import { FeatureStore, type Before, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
-import { incrementalNote, snapshotTree, writeRound } from './rounds';
+import { changedSince, incrementalNote, snapshotTree, writeRound } from './rounds';
 import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
 import { lastOf, proposalsOf, slug, toPlan } from '../shared/blocks';
@@ -46,10 +46,11 @@ import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { outOfReachOf } from './outofreach';
-import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
-  AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
+  AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, PullInfo, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
@@ -307,7 +308,7 @@ export class Flow {
   }
 
   /** features.ts calls it when another process rewrote `f`: what it claims a person did must be on file. */
-  private checkIntegrity(before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string>; shipOnClean?: string | null }, f: Feature): void {
+  private checkIntegrity(before: Before, f: Feature): void {
     if (f.integrity || this.readOnly) return; // an observer flags nothing: the next driver to read the record will
     const why: string[] = [];
     const PAST_CP3 = ['shipping', 'pr', 'merging', 'closing', 'done'];
@@ -321,7 +322,10 @@ export class Flow {
       const approvedAt = before.shipOnClean ? new Date(new Date(before.shipOnClean).getTime() - 120000).toISOString() : null;
       const ok = this.human.has(f.projectId, f.id, 'cp3-approve', { since: before.updatedAt })
         || (!!approvedAt && this.human.has(f.projectId, f.id, 'cp3-approve', { since: approvedAt }))
-        || (['abandoned', 'failed'].includes(before.phase) && f.phase === 'pr' && this.human.has(f.projectId, f.id, 'adopt', { since: before.updatedAt }));
+        || (['abandoned', 'failed'].includes(before.phase) && f.phase === 'pr' && this.human.has(f.projectId, f.id, 'adopt', { since: before.updatedAt }))
+        // its PR was open already, in a fix round for its red checks (or at that round's CP2): back to `pr` is the end
+        // of that round — the push to the same PR on the approval that opened it, or checks that went green meanwhile
+        || (!!before.prFix && f.phase === 'pr');
       if (!ok) why.push(`it jumped from ${before.phase} to ${f.phase} without CP3`);
     }
     if (before.phase === 'pr' && f.phase === 'merging' && !this.human.has(f.projectId, f.id, 'merge', { since: before.updatedAt }))
@@ -1110,6 +1114,9 @@ export class Flow {
         this.replyLead(p.id, id, text);
       } else throw new FlowError('CP1 takes approve, reply or abandon');
     } else if (cp === 'cp2') {
+      // a fix round for the PR's red checks that a person steers on its way (a correction, findings or an item left
+      // open) is no longer the mechanical repair their first approval covers: it ends at CP3
+      if (f.prFix?.active && (action === 'correct' || action === 'defer')) f.prFix.look = action === 'correct' ? 'you corrected it on the way' : 'something was left open on the way';
       // COH-37: continuing would only open the same CP2 again (a `cohorte run` would loop on it)
       if (action === 'continue' && f.checkpoint?.cause === 'security')
         throw new FlowError('continue does not clear a security finding: correct it (correct --note "…"), or abandon', 409);
@@ -1131,6 +1138,13 @@ export class Flow {
         const input = `${f.id} DEFER-REST: the developer deferred every remaining non-security finding at CP2 (the review was not converging) — do not review again: follow /cohorte-review §Autopilot rounds (DEFER-REST)`;
         if (later) pend('review', 'cp2-defer', input, 'the developer deferred the rest at CP2');
         else this.startStage(p, f, 'review', this.settings.get(p.id).models.review, input, 'the developer deferred the rest at CP2');
+      } else if ((action === 'continue' || action === 'correct') && f.checkpoint?.cause === 'pr-checks' && f.prFix && f.pr?.state === 'OPEN') {
+        // the PR's checks are red: the fix round, briefed with what failed (specs/reports/<id>.pr-checks.md). Its end is
+        // the push to the same PR — with no second CP3 when it stayed the small repair the approval covers (prFixLook)
+        if (action === 'correct' && !text) throw new FlowError('say what to correct');
+        if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        if (f.prFix.rounds >= policyOf(this.profileOf(p.root)).prFixRounds) f.prFix.rounds = 0; // at the cap: the person gives a fresh budget
+        this.startPrFix(p, f, text, later ? (action === 'correct' ? 'cp2-correct' : 'cp2-continue') : null);
       } else if (action === 'continue' && Flow.closingInterrupted(f)) {
         // COH-45: merged already (or its learn/reconcile was cut short): continue finishes the close-out — never the
         // build path again, which would send a merged feature back to CP3
@@ -1212,6 +1226,7 @@ export class Flow {
       } else if (action === 'correct') {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp3', text });
+        if (f.prFix?.active) f.prFix.look = 'you corrected it on the way';
         this.features.phase(f, 'autopilot');
         f.rounds = 0; // a human correction starts a fresh loop budget
         if (later) pend('fix', 'cp3-correct', `${f.id} ${text.replace(/\s+/g, ' ')}`, 'correction from the developer at CP3');
@@ -1313,6 +1328,17 @@ export class Flow {
       const sig = this.signals(f, spec);
       const policy = policyOf(this.profileOf(p.root));
       const step = nextStep(f.id, sig, mem, s, policy);
+      if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.prFix?.active && f.pr?.state === 'OPEN') {
+        // the fix round for the PR's red checks is reviewed (SHIP) and verified. The person approved shipping this
+        // feature; what they must not lose is seeing a materially different change go out — so it is pushed to the
+        // same PR on that approval only while it stayed the small repair of what failed (prchecks.ts secondLook)
+        const look = this.prFixLook(p, f, s, /still open, left to you/.test(step.reason));
+        if (!look && this.repush(p, f, `the fix for the red checks (round ${f.prFix.rounds})`)) return;
+        f.shipOnClean = null;
+        this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the fix for the red checks of PR #${f.pr.number} is reviewed and verified, but it is not pushed on your first approval: ${look || 'it could not be pushed'} — approve pushes it to the same PR`, openedAt: now() });
+        this.setTicket(p, f.id, { status: 'checkpoint' });
+        return;
+      }
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
         f.shipOnClean = null;
@@ -1329,6 +1355,9 @@ export class Flow {
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
       }
+      // the first fix of a PR fix round, started again (it stopped, it died): its brief is still the CI's report
+      if (step.stage === 'fix' && f.prFix?.active && !mem.stages.some((x) => x.stage === 'review' && x.status === 'done' && x.startedAt >= (f.prFix?.at || '')))
+        step.args = `${f.id} ${fixBrief(f.id, f.prFix.pr, f.prFix.jobs, '')} (${step.args.split(' ').slice(1).join(' ') || 'started again'})`;
       if (step.stage === 'fix') {
         f.rounds += 1;
         // audit lastblocking-self-compare: what this round starts from, kept for the review AFTER it to be compared
@@ -1529,8 +1558,11 @@ export class Flow {
 
   private mergeHeld(p: Project, id: string, defer: boolean): Job | null {
     const f = this.mustFeature(p.id, id);
+    // the PR's red checks are being dealt with: say where, never "there is no open PR"
+    if (f.pr && f.checkpoint?.cause === 'pr-checks') throw new FlowError(`the PR checks are red — answer the checkpoint first: \`cohorte checkpoint ${id} continue\` starts the fix round that is pushed to the same PR (or \`cohorte autopilot ${id}\` at a terminal)`, 409);
+    if (f.pr && f.prFix?.active && f.phase !== 'pr') throw new FlowError(`the PR checks are red — their fix is under way (${f.phase}): follow it with \`cohorte autopilot ${id}\`, merge once it is pushed and green`, 409);
     if (f.phase !== 'pr' || !f.pr) throw new FlowError('there is no open PR for this feature', 409);
-    if (f.pr.checks === 'failure') throw new FlowError('the PR checks are red — fix them first', 409);
+    if (f.pr.checks === 'failure') throw new FlowError(`the PR checks are red — \`cohorte autopilot ${id}\` reads what failed and opens the fix (a checkpoint, or the fix round at once); a job that was only cancelled or timed out is run again on the forge`, 409);
     this.noteHuman(p, f, 'merge');
     f.integrity = null;
     if (defer) { f.pending = { stage: 'merge', at: now(), by: this.by }; this.features.phase(f, 'merging'); this.changed(p.id); return null; }
@@ -1612,17 +1644,35 @@ export class Flow {
     return f;
   }
 
+  /** At its PR — or at the CP2 its red checks opened, which closes by itself when they are green again (or it merged). */
+  static atPR(f: Pick<Feature, 'phase' | 'checkpoint'>): boolean { return f.phase === 'pr' || (f.phase === 'cp2' && f.checkpoint?.cause === 'pr-checks'); }
+
   private async pollPR(p: Project, f: Feature): Promise<void> {
-    if (f.phase !== 'pr' || !f.branch) return;
+    if (!Flow.atPR(f) || !f.branch) return;
     if (this.leases.acquire(p.id, f.id, this.by)) return; // another process drives it
     try { await this.pollPRHeld(p, f); } finally { this.release(p.id, f.id); }
   }
 
   private async pollPRHeld(p: Project, f: Feature): Promise<void> {
     this.features.get(p.id, f.id);
-    if (f.phase !== 'pr' || !f.branch || f.integrity) return;
+    if (!Flow.atPR(f) || !f.branch || f.integrity) return;
     const read = await gitinfo.pullRead(p.root, f.branch);
     if (!read.ok) return;
+    if (f.phase === 'cp2') {
+      // the CP2 of red checks: a job run again on the forge (a flaky one) or a push by hand made them green, or the PR
+      // merged — the question no longer stands, the feature is back at its PR. Still red or running: it stays yours
+      this.features.get(p.id, f.id); // as it is now: gh took a moment, and the person may have answered meanwhile
+      const pull = read.pull;
+      if (!pull || !Flow.atPR(f) || f.phase !== 'cp2') return;
+      f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks };
+      if (pull.state !== 'MERGED' && pull.checks !== 'success') { this.features.save(f); return; }
+      f.warning = pull.state === 'MERGED' ? null : `the checks of PR #${pull.number} are green again: the checkpoint about them is closed`;
+      this.features.phase(f, 'pr');
+      this.setTicket(p, f.id, { status: 'pr' });
+      if (pull.state === 'MERGED') await this.onMerged(p, f);
+      this.changed(p.id);
+      return;
+    }
     // audit ship-gh-failure-read-as-no-pr: the ship ended while gh could not say — it says now: the PR, or none (COH-44)
     const ship = f.pr ? undefined : [...f.stages].reverse().find((x) => x.stage === 'ship');
     const unread = !!ship && (ship.note || '').startsWith(Flow.PR_UNREAD);
@@ -1632,7 +1682,137 @@ export class Flow {
     if (unread) { (ship as Feature['stages'][number]).note = ''; f.warning = null; this.setTicket(p, f.id, { pr: `#${pull.number}` }); }
     this.features.save(f);
     if (pull.state === 'MERGED') await this.onMerged(p, f);
+    else if (pull.state === 'OPEN') await this.redChecks(p, f, pull);
     this.changed(p.id);
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // After the PR: its checks went red (prchecks.ts)
+
+  /** A PR fix round that stays this small is pushed on the approval already given: lines added plus removed. */
+  static readonly PR_FIX_SMALL = 80;
+  /** How many failing jobs' logs are read for the report. */
+  static readonly PR_FIX_LOGS = 5;
+  private prChecksFile(f: Feature): string { return path.join(f.worktree as string, 'specs', 'reports', `${f.id}.pr-checks.md`); }
+
+  /**
+   * Whether a look at this PR would act on its red checks: a job failed on the code, none is still running, the
+   * profile allows fix rounds, and it is not a red head cohorte already left alone. Cheap and synchronous: what a
+   * process that only watches (the epic's orchestrator) asks before it starts a drive for it.
+   */
+  prFixDue(projectId: string, id: string, pull: PullInfo): boolean {
+    const f = this.features.get(projectId, id);
+    if (!f || f.phase !== 'pr' || f.integrity || pull.state !== 'OPEN' || pull.checks !== 'failure' || !pull.survey || !fixable(pull.survey)) return false;
+    let p: Project;
+    try { p = this.project(projectId); } catch { return false; }
+    if (!policyOf(this.profileOf(p.root)).prFixRounds) return false;
+    return (f.prFix?.idle || null) !== (pull.head || 'unknown');
+  }
+
+  /**
+   * The PR is open and its checks are red. Only a job that ran to its end and failed is a fix's to repair (pending:
+   * wait for the whole picture; cancelled, timed out…: a warning, re-run on the forge). Then: what failed and a bounded
+   * excerpt of each failing log go to specs/reports/<id>.pr-checks.md, and the feature leaves the `pr` rest — for the
+   * fix round at once when the project's autonomy allows it, else for a CP2 (cause `pr-checks`) that names the job and
+   * its first error. Past `autopilot.pr_fix_rounds` rounds, always the CP2, which says it stops.
+   *   prudent     every red PR is a CP2 (and every fix is approved again at CP3 before it is pushed)
+   *   balanced    the first red is fixed at once; a PR red again after a fix was pushed is a CP2
+   *   autonomous  fixed at once, round after round, up to the cap
+   */
+  private async redChecks(p: Project, f: Feature, pull: PullInfo): Promise<void> {
+    const s = pull.survey;
+    const cap = policyOf(this.profileOf(p.root)).prFixRounds;
+    const keep = (patch: { warning?: string | null; idle?: string | null }): void => {
+      const idle = patch.idle === undefined ? f.prFix?.idle || null : patch.idle;
+      if ((f.prFix?.idle || null) === idle && (patch.warning === undefined || f.warning === patch.warning)) return;
+      if (patch.warning !== undefined) f.warning = patch.warning;
+      if (f.prFix) f.prFix.idle = idle; else if (idle) f.prFix = { rounds: 0, head: null, pr: pull.number, jobs: [], active: false, idle };
+      this.features.save(f);
+    };
+    const RED = /^the checks of PR #\d+ are red/;
+    if (pull.checks !== 'failure' || !s) { if (f.warning && RED.test(f.warning)) keep({ warning: null }); return; }
+    if (!cap || !f.worktree || !fs.existsSync(f.worktree) || Flow.unpushed(f)) return;
+    if (s.pending) return; // the whole picture first: a second job may fail too, and one round should see both
+    if (!s.failed.length) { keep({ warning: notTheCode({ pr: pull.number, other: s.other }) }); return; }
+    const head = headSha(f.worktree);
+    if (pull.head && head && pull.head !== head) {
+      // the forge has not taken the last push yet (it still shows the commit the last round fixed): the next look
+      if (f.prFix?.head === pull.head && f.prFix.rounds > 0) return;
+      keep({ idle: pull.head, warning: `the checks of PR #${pull.number} are red on a commit this worktree does not have (${pull.head.slice(0, 8)}, pushed from elsewhere): cohorte fixes only what it pushed — pull it into ${f.worktree}, or fix it where it was pushed` });
+      return;
+    }
+    const rounds = f.prFix?.rounds || 0;
+    const at = head || pull.head || null;
+    // the same commit is red again after a round: that round pushed nothing new — another one would do the same
+    const same = rounds > 0 && !!at && f.prFix?.head === at;
+    const failed: ChecksReport['failed'] = [];
+    for (const c of s.failed.slice(0, Flow.PR_FIX_LOGS)) {
+      const g = c.jobId ? await gitinfo.failedLog(p.root, c.jobId) : { log: null, why: 'this check is not a GitHub Actions job' };
+      failed.push({ ...c, log: g.log ? excerpt(g.log) : null, error: g.log ? firstError(g.log) : null, why: g.why });
+    }
+    for (const c of s.failed.slice(Flow.PR_FIX_LOGS)) failed.push({ ...c, log: null, error: null, why: `only the first ${Flow.PR_FIX_LOGS} failing jobs' logs are read` });
+    this.features.get(p.id, f.id); // the record as it is now: the logs took a moment
+    if (f.phase !== 'pr' || !f.worktree) return;
+    const stop = rounds >= cap ? 'cap' as const : same ? 'same' as const : null;
+    const report: ChecksReport = { pr: pull.number, url: pull.url, head: at, round: Math.min(rounds + 1, cap), cap, failed, other: s.other };
+    try { fs.mkdirSync(path.dirname(this.prChecksFile(f)), { recursive: true }); fs.writeFileSync(this.prChecksFile(f), reportText(f.id, report, now())); } catch { /* the reason still names the job */ }
+    f.prFix = { rounds, head: at, pr: pull.number, jobs: failed.map((c) => c.name), active: false, idle: null };
+    f.warning = null;
+    const settings = this.settings.get(p.id);
+    const alone = !stop && settings.autopilot && (settings.autonomy === 'autonomous' || (settings.autonomy === 'balanced' && rounds === 0));
+    let reason = redReason(f.id, report, stop);
+    if (alone) {
+      try { this.startPrFix(p, f, '', null); return; } catch (e) { reason += ` (the fix round could not start by itself: ${String((e as Error).message || e)})`; if (f.prFix) { f.prFix.active = false; f.prFix.rounds = rounds; } }
+    }
+    this.features.phase(f, 'cp2', { kind: 'cp2', reason, openedAt: now(), cause: 'pr-checks' });
+    this.setTicket(p, f.id, { status: 'building' });
+  }
+
+  /**
+   * Starts a fix round for the PR's red checks (`later`: the person's typed decision it rests on, left `pending` for
+   * the background drive). The review and the verify certified the tree before it: both run again after the fix, and
+   * the spec leaves `shipped` for the round (the pipeline reads a shipped spec as done) — the push puts it back.
+   */
+  private startPrFix(p: Project, f: Feature, note: string, later: HumanKind | null): void {
+    const x = f.prFix;
+    if (!x || !f.worktree || !f.pr) throw new FlowError('no red checks were read for this PR', 409);
+    x.rounds += 1; x.active = true; x.steered = !!note; x.look = null; x.idle = null; x.at = now();
+    x.dirtyStart = isDirty(f.worktree) === true;
+    x.head = headSha(f.worktree) || x.head;
+    x.tree = snapshotTree(f.worktree);
+    f.rounds = 0; f.lastBlocking = null; f.failures = {}; f.shipOnClean = null; f.error = null;
+    Flow.staleReview(f); Flow.staleVerify(f);
+    Flow.specStatus(f, 'in-review', ['shipped']);
+    const input = `${f.id} ${fixBrief(f.id, x.pr, x.jobs, note.replace(/\s+/g, ' '))}`;
+    const why = `PR checks red — fix round ${x.rounds} (${x.jobs.slice(0, 2).join(', ')}${x.jobs.length > 2 ? '…' : ''})`.slice(0, 200);
+    this.features.phase(f, 'autopilot');
+    this.setTicket(p, f.id, { status: 'building' });
+    if (later) { f.pending = { stage: 'fix', at: now(), by: this.by, decision: later, input, why }; this.features.save(f); }
+    else this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, input, why);
+  }
+
+  /** Why the round's result needs the person again before it is pushed (null: it goes out on the approval they gave). */
+  private prFixLook(p: Project, f: Feature, s: ProjectSettings, leftOpen: boolean): string | null {
+    const x = f.prFix as NonNullable<Feature['prFix']>;
+    const wt = f.worktree as string;
+    const ch = x.tree ? changedSince(wt, x.tree) : null;
+    const approved = ch && x.head ? filesOfBranch(wt, this.defaultBranch(p), x.head) : null;
+    return secondLook({ autonomy: s.autonomy, steered: !!x.steered, look: x.look || null, dirtyStart: !!x.dirtyStart, changed: ch?.files || [], approved, lines: ch?.lines || 0, maxLines: Flow.PR_FIX_SMALL, leftOpen });
+  }
+
+  /** The spec's front-matter `status`, rewritten in place — only from one of `from`. */
+  static specStatus(f: Feature, to: string, from: string[]): boolean {
+    if (!f.worktree) return false;
+    const file = path.join(f.worktree, 'specs', `${f.id}.md`);
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const m = /^---\r?\n[\s\S]*?\r?\n---/.exec(text);
+      if (!m) return false;
+      const head = m[0].replace(/^(status:[ \t]*)(\S+)/m, (all: string, k: string, v: string) => (from.includes(v) ? `${k}${to}` : all));
+      if (head === m[0]) return false;
+      fs.writeFileSync(file, head + text.slice(m[0].length));
+      return true;
+    } catch { return false; }
   }
 
   private async onMerged(p: Project, f: Feature): Promise<void> {
@@ -1895,7 +2075,7 @@ export class Flow {
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
-    f.freezeOpen = false;
+    f.freezeOpen = false; f.prFix = null;
   }
 
   /**
@@ -1956,6 +2136,7 @@ export class Flow {
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
   static newPlan(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
+    if (f.prFix) f.prFix.active = false; // a new plan is no repair of the red checks: what it builds is approved at CP3
     Flow.staleReadiness(f, true);
   }
 
@@ -2021,13 +2202,24 @@ export class Flow {
    */
   private repush(p: Project, f: Feature, why: string): boolean {
     if (!f.pr || f.pr.state !== 'OPEN' || !f.worktree || !f.branch) return false;
-    const r = pushBranch(f.worktree, f.branch);
+    // what the stages left in the worktree since the PR opened (a fix round's work is never committed by its stage) is
+    // committed first — the push of a branch whose work sits uncommitted would send nothing. The PR is open: the spec
+    // says `shipped` in that commit, as the release commit did
+    Flow.specStatus(f, 'shipped', ['in-review', 'in-progress', 'frozen', 'blocked']);
+    const fixed = f.prFix?.active ? f.prFix : null;
+    const made = fixed?.tree ? changedSince(f.worktree, fixed.tree) : null;
+    const c = commitWork(f.worktree, fixed ? `fix(ci): make the PR checks pass — ${fixed.jobs.slice(0, 3).join(', ') || 'red checks'}`.slice(0, 120) : `fix: what changed since PR #${f.pr.number} opened (${f.id})`,
+      [...(made?.files || []), `specs/${f.id}.md`]);
+    const r = c.ok ? pushBranch(f.worktree, f.branch) : { ok: false, detail: `the commit failed: ${c.detail}` };
     const at = now();
-    f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at, note: `${why} — ${r.ok ? `pushed to PR #${f.pr.number}` : `the push failed: ${r.detail}`}`.slice(0, 200) });
+    f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
+      note: `${why} — ${r.ok ? `${c.committed ? `${c.detail}, ` : ''}pushed to PR #${f.pr.number}` : c.ok ? `the push failed: ${r.detail}` : r.detail}`.slice(0, 200) });
     if (!r.ok) {
-      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `not pushed to PR #${f.pr.number}: ${r.detail}`, openedAt: at });
+      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `not pushed to PR #${f.pr.number}: ${r.detail} — approve tries again`, openedAt: at });
+      this.setTicket(p, f.id, { status: 'checkpoint' });
       return true;
     }
+    if (fixed) { fixed.active = false; fixed.look = null; fixed.steered = false; fixed.tree = null; f.warning = `the fix for the red checks was pushed to PR #${f.pr.number}${c.committed ? ` (${c.files.length} file${c.files.length === 1 ? '' : 's'})` : ' — nothing new to commit'}: its checks run again`; }
     f.pr = { ...f.pr, checks: 'pending' };
     f.error = null;
     this.features.phase(f, 'pr');

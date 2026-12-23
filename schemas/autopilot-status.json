@@ -330,7 +330,8 @@
                 "environment",
                 "not-ready",
                 "conflict",
-                "out-of-reach"
+                "out-of-reach",
+                "pr-checks"
               ]
             }
           },

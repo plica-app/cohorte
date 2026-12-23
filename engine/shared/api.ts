@@ -56,7 +56,9 @@ export interface GitInfo {
   diff: { files: number; insertions: number; deletions: number };
   error?: string;
 }
-export interface PullInfo { number: number; state: string; url: string; title: string; draft: boolean; review: string | null; checks: 'success' | 'failure' | 'pending' | null }
+export interface PullInfo { number: number; state: string; url: string; title: string; draft: boolean; review: string | null; checks: 'success' | 'failure' | 'pending' | null;
+  /** The PR's head commit, and its checks sorted into failed / red for another reason / pending (engine/src/prchecks.ts). */
+  head?: string | null; survey?: { failed: { name: string; url: string; runId: string | null; jobId: string | null }[]; other: { name: string; conclusion: string }[]; pending: number } }
 
 // ---- company flow: tickets (business) → features (lead + autopilot) → PR → done ----
 
@@ -106,7 +108,9 @@ export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
  *  a review that does not converge offers `defer`, an environmental failure is fixed by hand before `continue`. */
 /** `out-of-reach`: a stage named an item no stage can do (a tool, an access the runs do not have) — the person gives
  *  what is missing and corrects, or defers it to CP3. */
-export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach';
+/** `pr-checks`: the checks of the open PR went red on a job that failed — continue (or correct) starts the fix round
+ *  that is reviewed, verified and pushed to the same PR. */
+export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach' | 'pr-checks';
 export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
 export interface StageRecord {
   stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;

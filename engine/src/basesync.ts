@@ -172,6 +172,42 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   return true;
 }
 
+/** The worktree's HEAD commit, or null. */
+export function headSha(wt: string): string | null {
+  const r = git(wt, ['rev-parse', 'HEAD']);
+  return r.code === 0 && r.out.trim() ? r.out.trim() : null;
+}
+/** Whether the worktree holds a change git would commit or add (ignored files aside). Null: git could not say. */
+export function isDirty(wt: string): boolean | null {
+  const r = git(wt, ['status', '--porcelain']);
+  return r.code === 0 ? r.out.trim() !== '' : null;
+}
+/**
+ * The work a stage left in the worktree after the PR opened, in one commit, before it is pushed to that PR: every
+ * change to a tracked file, plus `files` (what a fix round created — never the other untracked files of the
+ * worktree: a local env file, a tool's cache). `committed: false` with `ok`: nothing to commit.
+ */
+export function commitWork(wt: string, message: string, files: string[] = []): { ok: boolean; committed: boolean; files: string[]; detail: string } {
+  const add = git(wt, ['add', '-u']);
+  if (add.code !== 0) return { ok: false, committed: false, files: [], detail: (add.err || 'git add failed').trim().split('\n').pop() || 'git add failed' };
+  const fresh = files.filter((f) => f && !f.split('/').includes('..') && fs.existsSync(path.join(wt, f)));
+  for (let i = 0; i < fresh.length; i += 100) git(wt, ['add', '--', ...fresh.slice(i, i + 100)]);
+  const staged = lines(git(wt, ['diff', '--cached', '--name-only']).out);
+  if (!staged.length) return { ok: true, committed: false, files: staged, detail: 'nothing to commit' };
+  const c = git(wt, [...identity(wt), 'commit', '-q', '-m', message]);
+  if (c.code !== 0) return { ok: false, committed: false, files: staged, detail: ((c.err || c.out).trim().split('\n').slice(-2).join(' ') || 'git commit failed').slice(0, 300) };
+  return { ok: true, committed: true, files: staged, detail: `committed ${staged.length} file${staged.length === 1 ? '' : 's'}` };
+}
+/** The files a PR changed: from where `head` left the default branch to `head` (specs/ and .claude/ aside). Null: git could not say. */
+export function filesOfBranch(wt: string, def: string, head: string): string[] | null {
+  const ref = defaultRef(wt, def, false);
+  if (!ref) return null;
+  const mb = git(wt, ['merge-base', ref, head]);
+  if (mb.code !== 0 || !mb.out.trim()) return null;
+  const d = git(wt, ['diff', '--name-only', mb.out.trim(), head, '--', '.', ':(exclude)specs', ':(exclude).claude']);
+  return d.code === 0 ? lines(d.out) : null;
+}
+
 /** COH-64: the feature's branch pushed to its open PR as it is now (never forced). */
 export function pushBranch(wt: string, branch: string): { ok: boolean; detail: string } {
   const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], 60000);
