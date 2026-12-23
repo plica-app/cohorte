@@ -350,6 +350,26 @@ console.log("doctor.js — the /cohorte-check port");
   }
 }
 
+if (process.platform !== "win32") {
+  // Audit PKG-DOCTOR-CI-SCRIPT: the fix shown for a Claude Code newer than the checked one named a script the npm
+  // package does not ship.
+  const { chmodSync, existsSync } = require("node:fs");
+  const { checkClaude } = require(join(root, "lib/doctor.js"));
+  const bin = scratch();
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho '99.0.0 (Claude Code)'\n");
+  chmodSync(join(bin, "claude"), 0o755);
+  const saved = process.env.COHORTE_CLAUDE_BIN;
+  process.env.COHORTE_CLAUDE_BIN = join(bin, "claude");
+  try {
+    const installed = checkClaude(scratch());          // an npm install: no scripts/ci next to lib/
+    check("a newer Claude Code, from the npm package ⇒ warn whose fix names no script the package lacks",
+      installed.status === "warn" && !/claude-contract/.test(installed.fix) && /cohorte update/.test(installed.fix), JSON.stringify(installed));
+    const checkout = checkClaude(root);
+    const named = (checkout.fix.match(/node (\S+claude-contract\.mjs)/) || [])[1];
+    check("…from a checkout ⇒ the contract script, by a path that exists", !!named && existsSync(named), checkout.fix);
+  } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
+}
+
 // ── versions.js ──────────────────────────────────────────────────────────────
 console.log("versions.js — the npm lookup");
 if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
