@@ -23,8 +23,8 @@ const SETTLED: readonly DecisionSource['kind'][] = ['spec', 'plan', 'decision', 
 
 /** `failed`: the vote never happened (no reply, an error, nothing parseable) — it says nothing about the question. */
 export interface Vote { choice: string | null; category: Category; source: DecisionSource; rationale: string; failed?: true }
-/** `failed`: how many of `votes` never happened. */
-export interface Tally { choice: string | null; agreement: number; votes: number; failed: number; category: Category; source: DecisionSource; rationale: string }
+/** `failed`: how many of `votes` never happened. `cited`: how many named a source, whatever they picked. */
+export interface Tally { choice: string | null; agreement: number; votes: number; failed: number; cited: number; category: Category; source: DecisionSource; rationale: string }
 export type Outcome =
   | { decided: true; choice: string; tally: Tally; model: string }
   | { decided: false; advice: DecisionAdvice };
@@ -66,7 +66,7 @@ export function tally(votes: Vote[]): Tally {
   const backing = votes.filter((v) => v.choice === choice);
   const cited = backing.find((v) => v.source.kind !== 'none') || backing[0];
   const failed = votes.filter((v) => v.failed).length;
-  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, failed, category, source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
+  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, failed, cited: votes.filter((v) => v.source.kind !== 'none').length, category, source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
 }
 
 /** Whether a tally may be acted on at this autonomy. `null` = yes; otherwise why not. */
@@ -86,10 +86,12 @@ export function refusal(t: Tally, autonomy: Autonomy): string | null {
  * A reversible choice nothing written settles (every vote said `reversible`, none could cite a source): not worth a
  * person's attention. Outside `prudent`, the asking agent's own recommended option is taken — and listed at CP3 like
  * any other decision, so it can still be contested. A vote that never happened (model unavailable, rate limit,
- * timeout, an unreadable reply) said nothing: one is enough for the question to stay the developer's.
+ * timeout, an unreadable reply) said nothing: one is enough for the question to stay the developer's. So is one vote
+ * that cites a source: something written may settle it, and votes that split over it go to the next model up, then
+ * to the developer — the recommendation never overrides what a vote found written (audit T07).
  */
 export function reversibleDefault(t: Tally, q: PendingQuestion, autonomy: Autonomy): Outcome | null {
-  if (autonomy === 'prudent' || t.category !== 'reversible' || t.votes === 0 || t.failed) return null;
+  if (autonomy === 'prudent' || t.category !== 'reversible' || t.votes === 0 || t.failed || t.cited) return null;
   const rec = q.options.find((o) => /\(recommended\)\s*$/i.test(o.label));
   if (!rec) return null;
   return { decided: true, choice: rec.label, model: 'recommendation',

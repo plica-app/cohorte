@@ -124,6 +124,73 @@ describe('decider', () => {
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+  // audit T07-decider-decide-orchestration: decide() itself — which round runs, on which model, and when it stops
+  describe('decide', () => {
+    const ctx = { plan: null, spec: '', decisions: '', conventions: '', preferences: [], stage: 'build', feature: 'f1' };
+    const split = [v('yup'), v('yup'), v('zod (Recommended)')];
+    const agreed = [v('yup'), v('yup'), v('yup')];
+    const nothing = [v(null, 'reversible', 'none'), v(null, 'reversible', 'none'), v(null, 'reversible', 'none')];
+    /** A decider whose rounds are scripted, one list of votes per round; `models` records which model each ran on. */
+    const scripted = (...rounds: Vote[][]) => {
+      const models: string[] = [];
+      const d = new (class extends Decider {
+        async round(_p: string, model: string) { models.push(model); return tally(rounds[models.length - 1] || []); }
+      })();
+      return { models, decide: (header: string, autonomy: 'prudent' | 'balanced' | 'autonomous' = 'balanced', escalation = 'sonnet', q: Partial<typeof NAME> = {}) =>
+        d.decide({ ...NAME, header, ...q }, ctx, { autonomy, votes: 3, model: 'haiku', escalation }, '.') };
+    };
+    it('unanimous on the light model: settled there, one round', async () => {
+      const d = scripted(agreed);
+      expect(await d.decide('reversible')).toMatchObject({ decided: true, choice: 'yup', model: 'haiku' });
+      expect(d.models).toEqual(['haiku']);
+    });
+    it('a split goes to the next model up, and what that one agrees on is the answer', async () => {
+      const d = scripted(split, agreed);
+      expect(await d.decide('reversible')).toMatchObject({ decided: true, choice: 'yup', model: 'sonnet', tally: { agreement: 1 } });
+      expect(d.models).toEqual(['haiku', 'sonnet']);
+    });
+    it('a refusal on the category is not escalated: a bigger model would say the same', async () => {
+      const d = scripted([v('yup', 'security'), v('yup'), v('yup')], agreed);
+      expect(await d.decide('visible')).toMatchObject({ decided: false, advice: { choice: 'yup', category: 'security', escalated: 'a security decision is yours' } });
+      expect(d.models).toEqual(['haiku']);
+    });
+    it('a split with no model above stays split: one round, the developer gets the majority as advice', async () => {
+      const d = scripted(split, agreed);
+      expect(await d.decide('reversible', 'balanced', 'haiku')).toMatchObject({ decided: false, advice: { choice: 'yup', escalated: 'the votes split (2/3)' } });
+      expect(d.models).toEqual(['haiku']);
+    });
+    it('a question the agent marked as a human\'s, a multi-select or an open one: no vote at all', async () => {
+      for (const h of ['behavior', 'contract', 'cost', 'security', 'Irreversible']) {
+        const d = scripted(agreed);
+        expect(await d.decide(h), h).toMatchObject({ decided: false, advice: { choice: null, escalated: `the agent marked it ${h.toLowerCase()}` } });
+        expect(d.models, h).toEqual([]);
+      }
+      for (const q of [{ multiSelect: true }, { options: [] }]) {
+        const d = scripted(agreed);
+        expect(await d.decide('reversible', 'autonomous', 'sonnet', q)).toMatchObject({ decided: false, advice: { escalated: 'multi-select or open question' } });
+        expect(d.models).toEqual([]);
+      }
+    });
+    it('split on both models: the developer decides, with the second round\'s reading — a cited source is never overridden by the recommendation', async () => {
+      const d = scripted(split, split);
+      expect(await d.decide('reversible')).toMatchObject({ decided: false, advice: { choice: 'yup', escalated: 'the votes split (2/3)' } });
+      expect(d.models).toEqual(['haiku', 'sonnet']);
+    });
+    it('nothing written settles a reversible choice: the recommendation, at once — but never when prudent', async () => {
+      const d = scripted(nothing, agreed);
+      expect(await d.decide('reversible')).toMatchObject({ decided: true, choice: 'zod (Recommended)', model: 'recommendation' });
+      expect(d.models).toEqual(['haiku']);
+      const p = scripted(nothing, nothing);
+      expect(await p.decide('reversible', 'prudent')).toMatchObject({ decided: false, advice: { choice: null, escalated: 'no option was picked' } });
+      expect(p.models).toEqual(['haiku', 'sonnet']);
+    });
+    it('a failed first round escalates, and the second round\'s real votes decide', async () => {
+      const dead = [parseVote('', opts), parseVote('', opts), parseVote('', opts)];
+      const d = scripted(dead, nothing);
+      expect(await d.decide('reversible')).toMatchObject({ decided: true, choice: 'zod (Recommended)', model: 'recommendation' });
+      expect(d.models).toEqual(['haiku', 'sonnet']);
+    });
+  });
   it('reads a declared category from the header', () => { expect(headerCategory(' Security ')).toBe('security'); expect(headerCategory('DB')).toBeNull(); });
   it('builds a prompt with the settled context', () => {
     const p = promptFor({ question: 'Which validator?', header: 'visible', multiSelect: false, options: [{ label: 'zod', description: '' }] },
