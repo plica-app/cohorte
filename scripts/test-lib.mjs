@@ -269,7 +269,7 @@ console.log("doctor.js — the /cohorte-check port");
   // The git identity row. Unset, git signs commits <os user>@<hostname> (enzo@Mac.lan): the code host cannot
   // link them and the fix is a history rewrite — a founded project's first three commits went out that way.
   const { spawnSync } = require("node:child_process");
-  const keys = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
+  const keys = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "CI"];
   const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   for (const k of keys) delete process.env[k];
   const g = scratch(); const d = scratch();
@@ -284,6 +284,13 @@ console.log("doctor.js — the /cohorte-check port");
     check("no user.email ⇒ bad, with the exact repo-local fix",
       by(s).status === "bad" && /no user\.email/.test(by(s).detail)
         && /^git config user\.name ".+" && git config user\.email ".+"/.test(by(s).fix || ""), JSON.stringify(by(s)));
+    // A CI runner has no identity and authors no commit: the row must not fail the job (COH-70).
+    process.env.CI = "true";
+    s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+    check("CI + no identity ⇒ skipped, not bad", by(s).status === "skip" && /^CI: /.test(by(s).detail), JSON.stringify(by(s)));
+    delete process.env.CI;
+    s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+    eq("outside CI ⇒ bad again", by(s).status, "bad");
     spawnSync("git", ["-C", d, "config", "user.name", "Enzo"]);
     spawnSync("git", ["-C", d, "config", "user.email", "enzo@Enzos-MBP.lan"]);
     s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });

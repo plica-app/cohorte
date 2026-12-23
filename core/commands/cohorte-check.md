@@ -126,6 +126,7 @@ fix only with the human's go-ahead (or hand them the command).
    `.local`/`.lan`/`.localdomain` ⇒ ⚠️ (a hostname, not a mailbox). fix:
    `git config user.name "<name>" && git config user.email "<email>"` (repo-local; with `gh` signed in,
    `<id>+<login>@users.noreply.github.com` from `gh api user`). Never invent the values.
+   In CI (`CI` set) an unset or hostname identity is skipped: a runner authors no commit.
 
 ## Report
 

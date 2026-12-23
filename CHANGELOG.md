@@ -7,6 +7,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.7.2 — 2026-12-23
+
+- **`cohorte doctor` no longer fails in CI for a missing git identity (COH-70).** A runner has no `user.name` or
+  `user.email` and authors no commit: with `CI` set, the "Git identity" row is skipped. On your machine nothing
+  changes.
+
 ## 1.7.1 — 2026-12-21
 
 - **The lead checks its plan holds together before asking for your approval (COH-69).** Every criterion has a task,
