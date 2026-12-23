@@ -778,7 +778,8 @@ async function run(argv, globalDir) {
     out.result('take-over', { feature: r.feature, was: r.was }, `${id}: lease cleared${r.was ? ` (was pid ${r.was.pid})` : ''} · ${r.feature.phase}`);
     return finish(EXIT.ok);
   }
-  if (o.detach && DRIVING.includes(verb)) {
+  // audit detach-eq-true-spawn-chain: the background half (`--driven`) never detaches again, however --detach reached it
+  if (o.detach && !driven && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
     // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
@@ -795,7 +796,9 @@ async function run(argv, globalDir) {
       flow.merge(p.id, id, { defer: true });
       return finish(await detach({ args: ['autopilot', id], id, p, eng, out, drives, history }));
     }
-    if (!confirmed) return finish(await detach({ args: argv.filter((a) => a !== '--detach' && a !== '--json'), id, p, eng, out, drives, history }));
+    // (`--detach=true`, `--json=false`: the forms parse() accepts are dropped as the bare ones — left in, the child
+    // detached a child of its own, which did the same, without end, and the feature was never driven)
+    if (!confirmed) return finish(await detach({ args: argv.filter((a) => !/^--(detach|json)(=|$)/.test(a)), id, p, eng, out, drives, history }));
     out.line('(this decision runs here, in the foreground)'); // abandon and the rest: short, and the person's
   }
   if (verb === 'autopilot' && (o.follow || o.status)) {

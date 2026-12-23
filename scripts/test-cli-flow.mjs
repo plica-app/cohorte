@@ -557,6 +557,18 @@ try {
     check("cohorte autopilot: exit 4, driven elsewhere — named by the lease's holder, not a crash on the missing driver", r.code === 4 && r.json?.rest?.waiting === "elsewhere" && r.json.rest.reason === `driven by another process (pid ${process.pid})`, `${r.code} ${JSON.stringify(r.json?.rest || r.json?.error)} ${r.err.slice(-200)}`);
   }
 
+  console.log("--detach=true is --detach: one background drive, which does not detach again (audit detach-eq-true-spawn-chain)");
+  {
+    const E = "closed-terminal"; // rests on a reply to the lead: its drive has nothing to run and ends at once
+    const t0 = Date.now();
+    const r = cli(["autopilot", E, "--detach=true", "--json"]);
+    const log = join(globalDir, "cohorte-ui", "drives", id, `${E}.log`);
+    await sleep(1500); // a chain would have rewritten the log by now
+    const head = readFileSync(log, "utf8").split("\n")[0];
+    check("the background drive ran the verb itself: it ended where the feature rests (exit 2), at once", r.code === 2 && r.json?.detached === null && r.json.exitCode === 2 && Date.now() - t0 < 15000, `${r.code} ${Date.now() - t0}ms ${JSON.stringify(r.json?.detached)} ${r.err.slice(-200)}`);
+    check("…started without --detach, and nothing detached after it", /^# cohorte autopilot closed-terminal — /.test(head), head);
+  }
+
   console.log("ticket providers (markdown)");
   {
     const pl = cli(["ticket", "pull", "--json"]);
