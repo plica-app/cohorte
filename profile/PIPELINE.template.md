@@ -179,7 +179,9 @@ verify:
                                               #   shared = others use it ⇒ migrations refused unless
                                               #   isolation.db_per_worktree and run in a feature worktree
   ready_timeout_seconds: 90
-  check_timeout_seconds: 600
+  check_timeout_seconds: 600                  # per check — and never more than what is left of the whole run's
+                                              #   540 s (migrate + server start + every check): raising it past
+                                              #   that changes nothing, a longer suite does not fit /cohorte-verify
   screenshots: auto                           # auto = with a local Playwright CLI (node_modules/.bin/playwright) · off
   surfaces: {}                                # per-surface hints, keyed by surfaces[].key, e.g.
                                               #   frontend: { base_url: "http://localhost:{port}", paths: [/, /settings], smoke: "",

@@ -771,6 +771,22 @@ if (/if \(wantsTui\) \{ console\.error\(`error: \$\{why\}`\); process\.exit\(1\)
     fail("docs/reference/commands.md", "`cohorte tui` without a terminal exits 1 with the reason — only bare `cohorte` prints the usage");
 }
 
+// VERIFY-CHECK-TIMEOUT-ABOVE-DEADLINE: verify-run.sh caps the whole run at 540 s and each check at what is left of
+// it; /cohorte-verify passes --check-timeout from the profile and never --deadline. The profile reference gave
+// 600 as "the per-check limit" with no word of the ceiling, so a 12-minute e2e set to 900 was still killed and
+// read as a failing feature.
+{
+  const sh = read("scripts/verify-run.sh"), cmd = read("core/commands/cohorte-verify.md");
+  if (/deadline=540/.test(sh) && !/--deadline/.test(cmd)) {
+    const row = read("profile/schema/profile-block.md").split("\n").find((l) => l.includes("verify.ready_timeout_seconds")) || "";
+    if (!/540/.test(row)) fail("profile/schema/profile-block.md", "verify.check_timeout_seconds: say it is capped by the run's 540 s deadline");
+    const tl = read("profile/PIPELINE.template.md").split("\n");
+    const at = tl.findIndex((l) => /^  check_timeout_seconds:/.test(l));
+    if (at < 0 || !/540/.test(tl.slice(at, at + 3).join(" "))) fail("profile/PIPELINE.template.md", "check_timeout_seconds: say next to the key that the whole run has 540 s");
+    if (!/540 s/.test(cmd) || !/never as a defect in the feature's code/.test(cmd)) fail("core/commands/cohorte-verify.md", "must tell the lead that a check cut by the run's 540 s deadline is not a defect in the code");
+  }
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
