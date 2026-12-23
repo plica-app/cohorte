@@ -566,7 +566,7 @@ try {
     await sleep(1500); // a chain would have rewritten the log by now
     const head = readFileSync(log, "utf8").split("\n")[0];
     check("the background drive ran the verb itself: it ended where the feature rests (exit 2), at once", r.code === 2 && r.json?.detached === null && r.json.exitCode === 2 && Date.now() - t0 < 15000, `${r.code} ${Date.now() - t0}ms ${JSON.stringify(r.json?.detached)} ${r.err.slice(-200)}`);
-    check("…started without --detach, and nothing detached after it", /^# cohorte autopilot closed-terminal — /.test(head), head);
+    check("…started without --detach, and nothing detached after it", /^# cohorte autopilot closed-terminal /.test(head) && !/--detach/.test(head) && !/--driven/.test(head), head.slice(0, 300));
   }
 
   console.log("ticket providers (markdown)");
