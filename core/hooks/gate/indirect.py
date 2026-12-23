@@ -84,9 +84,6 @@ class Indirection(object):
         if name in SCRIPT_INTERPS:
             self.interp_script(name, args, state, depth)
             return
-        if inv.core and (INTERP_RE.match(inv.core[0]) or inv.core[0] in SCRIPT_INTERPS):
-            # `npx tsx x.ts`, `uv run python x.py`, `pnpm exec node x.js`
-            self.interp_script(inv.core[0], inv.core[1], state, depth)
         if name in ("xargs",):
             k = 0
             with_arg = {"-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e", "-a",
@@ -169,12 +166,18 @@ class Indirection(object):
                     else:
                         self.analyze_text(c.value, state.copy(), depth + 1)
 
-    def synthetic(self, words, seg, state, depth):
+    def synthetic(self, words, seg, state, depth, noscan=False):
+        """Judge `words` as a command of their own (what xargs, find -exec, a package runner or
+        an unknown wrapper runs). `noscan`: the words were picked by follow_words, which does
+        not look again inside them."""
         s = Seg(seg.src, seg.start, False)
         s.end = seg.end
         s.words = list(words)
         s.sep = seg.sep
-        self.eval_segment(s, None, None, state.copy(), depth + 1)
+        s.noscan = noscan
+        st = state.copy()
+        st.scan = st.scan or noscan
+        self.eval_segment(s, None, None, st, depth + 1)
 
     def shell_args(self, args):
         code_next = False

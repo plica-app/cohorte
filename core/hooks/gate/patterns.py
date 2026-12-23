@@ -11,9 +11,19 @@ import re
 from .runtime import warn
 from .shell import (
     cmd_name, DYN, INTERP_RE, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
-    strip_prefixes,
+    static_word, strip_prefixes,
 )
 from .git import analyze_push_args, parse_git
+
+# Commands that only read (safe.py allows them outright, within its limits) — and whose
+# arguments are data, never a command to run (analyze.py `ARGS_ARE_DATA`).
+READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
+             "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
+             "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
+             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
+             # COH-51: read-only too, and what background stages were denied for
+             "nl", "which", "lsof", "sed"}
+
 
 # ── patterns ─────────────────────────────────────────────────────────────────
 class PatSeg(object):
@@ -60,13 +70,73 @@ def compile_pattern(text):
     return Pattern(text)
 
 
-def runner_core(name, args, depth=0):
-    """(name, args) of the program a package runner / launcher runs, or None."""
-    if depth > 3:
-        return None
-    a = list(args)
+# ── package runners ───────────────────────────────────────────────────────────
+# Options that take a value, per runner (npm's `-w api` names a workspace, pnpm's `-w` is a flag).
+_NPM_OPTS = {"-p", "--package", "-c", "--call", "-w", "--workspace", "--prefix", "--node-options",
+             "--cache", "--registry", "--userconfig", "--loglevel", "--script-shell"}
+_PY_OPTS = {"--with", "--python", "-p", "--env", "-e", "--env-file", "--project", "--directory",
+            "--group", "--extra", "--with-requirements", "--with-editable", "--index",
+            "--index-url", "--extra-index-url", "--config-file", "--cache-dir", "--package",
+            "--only-group", "--no-group", "--from", "-C", "-P", "--data-dir", "--pyproject"}
+RUNNER_OPTS = {
+    "npx": _NPM_OPTS, "npm": _NPM_OPTS, "bunx": {"-p", "--package"}, "pnpx": {"--package"},
+    "pnpm": {"--filter", "-F", "-C", "--dir", "--prefix", "--package", "--loglevel", "--reporter",
+             "--workspace-concurrency", "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern"},
+    "yarn": {"--cwd", "--cache-folder", "--modules-folder", "--mutex", "--use-yarnrc",
+             "--include", "--exclude", "--from", "-j", "--jobs", "-p", "--package"},
+    "bun": {"--cwd", "--filter", "-F", "--config", "-c", "--env-file", "--elide-lines"},
+    "uv": _PY_OPTS, "uvx": _PY_OPTS, "poetry": _PY_OPTS, "pipenv": _PY_OPTS, "rye": _PY_OPTS,
+    "pdm": _PY_OPTS, "hatch": _PY_OPTS, "bundle": {"--gemfile"},
+}
+# Options after which the program runs in another folder (its branch and paths are not the cwd's).
+RUNNER_ELSEWHERE = {"-w", "--workspace", "--prefix", "-C", "--dir", "--cwd", "--filter", "-F",
+                    "--project", "--directory", "-P", "--filter-prod"}
+# Flags (no value) the runners are known to take: any other option makes the split uncertain.
+RUNNER_FLAGS = {"-y", "--yes", "-n", "--no", "-q", "--quiet", "--no-install", "--ignore-existing",
+                "--bun", "-s", "--silent", "--if-present", "--ignore-scripts", "-r", "--recursive",
+                "-w", "--workspace-root", "--parallel", "--no-bail", "--stream", "--aggregate-output",
+                "--offline", "--frozen", "--locked", "--no-sync", "--isolated", "--no-project",
+                "--verbose", "-v", "--no-cache", "--active", "--all-extras", "--all-groups",
+                "--no-dev", "--dev", "--exact", "--native-tls", "--managed-python",
+                "--no-managed-python", "--no-interaction", "--no-plugins", "--no-ansi", "--ansi",
+                "--watch", "--hot", "--smol", "-b", "--shell-mode", "--workspaces", "-ws",
+                "--include-workspace-root", "--prefer-offline", "--color", "--no-color", "-A",
+                "--all", "-t", "--topological", "-i", "--interlaced", "-R", "-W", "--worktree"}
+# The package managers' own subcommands: after `pnpm` / `yarn` / `bun`, not a program to run.
+PM_VERBS = set("""add install i remove rm uninstall un update up upgrade upgrade-interactive link ln
+unlink import rebuild rb prune fetch install-test it dedupe patch patch-commit patch-remove audit
+list ls ll la outdated why licenses publish pack init create config c store cache server root bin
+setup env self-update test t start stop restart help version versions login logout whoami deploy
+doctor approve-builds ignored-builds recursive multi m dist-tag owner ping search view info show
+prefix completion team token access adduser profile pkg docs bugs repo home ci global policies
+plugin set constraints explain stage unplug check autoclean generate-lock-entry tag pm build repl
+npm workspaces workspace""".split())
+PKG_VERSION_RE = re.compile(r"(?<=[^@/])@[^@/]*$")     # `prisma@5`, `@scope/pkg@1.2` → the package
+SCRIPT_EXT = {".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "tsx",
+              ".mts": "tsx", ".tsx": "tsx"}
 
-    def skip_opts(k, with_arg=()):
+
+class Runner(object):
+    """What a package runner / launcher runs: `argv` (the program and its arguments), `kind`
+    — "command" (a program: `npx prisma`, `pnpm exec`, `uv run`), "script" (a package.json
+    script: `npm run build`), "verb" (the manager's own subcommand: `pnpm install`), "module"
+    (`python -m`) — whether it runs in another folder, and whether an option the tables do not
+    know came before it (the program's position is then a guess)."""
+    __slots__ = ("argv", "kind", "relocated", "uncertain")
+
+    def __init__(self):
+        self.argv = []
+        self.kind = "command"
+        self.relocated = False
+        self.uncertain = False
+
+
+def runner_split(name, args):
+    a = list(args)
+    r = Runner()
+    opts = RUNNER_OPTS.get(name, ())
+
+    def skip(k):
         while k < len(a):
             if a[k].dynamic:
                 return None
@@ -74,24 +144,64 @@ def runner_core(name, args, depth=0):
             if v == "--":
                 return k + 1
             if v.startswith("-") and len(v) > 1:
-                k += 2 if v in with_arg else 1
+                base, eq, _ = v.partition("=")
+                if base in RUNNER_ELSEWHERE and (eq or base in opts):
+                    r.relocated = True
+                if base in opts and not eq:
+                    k += 2
+                    continue
+                if not eq and base not in RUNNER_FLAGS:
+                    r.uncertain = True
+                k += 1
                 continue
             return k
         return None
 
+    def word(k):
+        return a[k].value if k is not None and k < len(a) and not a[k].dynamic else None
+
+    package = False         # the program is named by a package spec (`prisma@5`)
     k = None
-    if name in ("npx", "bunx", "pnpx"):
-        k = skip_opts(0, ("-p", "--package", "-c", "--call"))
+    if name in ("npx", "bunx", "pnpx", "uvx"):
+        k = skip(0)
+        package = True
     elif name in ("pnpm", "yarn", "npm", "bun"):
-        k = skip_opts(0, ("--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--cwd"))
-        if k is not None and k < len(a) and a[k].value in ("exec", "dlx", "x", "run"):
-            k = skip_opts(k + 1, ("--filter", "-F", "-C", "--dir", "--prefix"))
+        k = skip(0)
+        if name == "yarn" and word(k) == "workspace":           # yarn workspace <name> <cmd…>
+            r.relocated = True
+            k = skip(k + 2)
+        elif name == "yarn" and word(k) == "workspaces" and word(k + 1) == "foreach":
+            r.relocated = True
+            k = skip(k + 2)
+        v = word(k)
+        if v is None:
+            return None
+        if v in ("exec", "dlx", "x"):
+            k = skip(k + 1)
+            package = True
+        elif v in ("run", "run-script"):
+            k = skip(k + 1)
+            r.kind = "command" if name == "yarn" else "script"
         elif name == "npm":
             return None
-    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch") and a and a[0].value == "run":
-        k = skip_opts(1, ("--with", "--python", "-p", "--env", "-e"))
-    elif name == "bundle" and a and a[0].value == "exec":
-        k = skip_opts(1)
+        elif v in PM_VERBS:
+            r.kind = "verb"
+        elif name == "bun":
+            r.kind = "script"       # `bun x.ts`, `bun dev`: a file or a script (bun is read as an interpreter)
+        else:
+            package = True
+    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch"):
+        k = skip(0)
+        if name == "uv" and word(k) == "tool":
+            k += 1
+        if word(k) != "run":
+            return None
+        k = skip(k + 1)
+    elif name == "bundle":
+        k = skip(0)
+        if word(k) != "exec":
+            return None
+        k = skip(k + 1)
     elif name in ("cross-env", "env-cmd", "dotenv"):
         k = 0
         while k < len(a) and (is_assignment(a[k]) or a[k].value.startswith("-")):
@@ -100,16 +210,43 @@ def runner_core(name, args, depth=0):
                 break
             k += 2 if a[k].value in ("-e", "-f", "-c") else 1
     elif INTERP_RE.match(name) and name.startswith("py"):
-        for j, w in enumerate(a):
-            if w.value == "-m" and j + 1 < len(a):
+        r.kind = "module"
+        j = 0
+        while j < len(a):
+            if a[j].dynamic:
+                return None
+            v = a[j].value
+            if v == "-m" and j + 1 < len(a):
                 k = j + 1
                 break
-            if not w.value.startswith("-"):
+            if v.startswith("-m") and len(v) > 2:               # `-mpytest`
+                a = a[:j] + [static_word(v[2:])] + a[j + 1:]
+                k = j
                 break
+            if not v.startswith("-") or v == "-" or (not v.startswith("--") and "c" in v):
+                return None
+            j += 2 if v in ("-W", "-X") else 1
+    else:
+        return None
     if k is None or k >= len(a) or a[k].dynamic:
         return None
-    inner = cmd_name(a[k].value)
-    rest = a[k + 1:]
+    r.argv = a[k:]
+    if package and r.kind == "command":
+        bare = PKG_VERSION_RE.sub("", r.argv[0].value)
+        if bare != r.argv[0].value:
+            r.argv = [static_word(bare)] + r.argv[1:]
+    return r
+
+
+def runner_core(name, args, depth=0):
+    """(name, args) of the program a package runner / launcher runs, or None."""
+    if depth > 3:
+        return None
+    r = runner_split(name, args)
+    if r is None:
+        return None
+    inner = cmd_name(r.argv[0].value)
+    rest = r.argv[1:]
     deeper = runner_core(inner, rest, depth + 1)
     return deeper or (inner, rest)
 

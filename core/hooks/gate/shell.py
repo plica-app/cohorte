@@ -220,7 +220,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src")
+                 "src", "noscan")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -232,6 +232,7 @@ class Seg(object):
         self.start = start
         self.end = start
         self.src = src
+        self.noscan = False     # built from the later words of a command (analyze.py follow_words)
 
     @property
     def text(self):

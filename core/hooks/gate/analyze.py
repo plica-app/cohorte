@@ -13,21 +13,35 @@ import shlex
 
 from .runtime import expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, is_flag_word, parse_command, ParseError,
-    KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, static_env, static_word,
+    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_flag_word, parse_command,
+    ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
+    static_word,
 )
 from .git import GIT_BUILTINS, parse_git
-from .patterns import flag_names, runner_core, wrapper_cores
+from .patterns import flag_names, READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
 from .findings import Findings, norm_lower, short
 from .rules import RuleChecks
-from .protect import SelfProtection
-from .indirect import Indirection
+from .protect import SelfProtection, WRITERS
+from .indirect import Indirection, SCRIPT_INTERPS
 from .defaultbranch import created_branch, DefaultBranch, positional_words
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 
 
 MAX_DEPTH = 6
+# ── what the later words of a command may run (follow_words) ──────────────────
+# Commands whose arguments are data: nothing after them is a command to run.
+ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set export declare typeset
+local readonly unset read pgrep pkill killall kill whereis""".split())
+# Commands that run what they are given, each followed in its own way (indirect.py).
+FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
+mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+rye pdm hatch bundle cross-env env-cmd dotenv""".split())
+# Names worth judging when they appear after a program the gate does not know (`arch git push`).
+GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
+doas xargs npx bunx pnpx uvx npm pnpm yarn bun uv""".split())
+FOLLOW_MAX = 40             # names judged after one unknown program…
+FOLLOW_WORDS = 10000        # …and words read for them; beyond either, the command is unsure
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 
 
@@ -46,6 +60,7 @@ class State(object):
         self.switched = None
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
+        self.scan = False             # judging words picked after an unknown program (follow_words)
 
     def copy(self):
         s = State(self.cwd, dict(self.env))
@@ -56,6 +71,7 @@ class State(object):
         s.branch = self.branch
         s.switched = self.switched
         s.rebound = set(self.rebound)
+        s.scan = self.scan
         return s
 
 
@@ -189,7 +205,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                         "itself — confirm" % (short(cmd.raw, 40), short(cmd.value[1:], 40)))
             cmd = static_word(cmd.value[1:])
         # a path as the command name (`./x.sh`, `scripts/gen`, `/tmp/x`): the file itself runs
-        path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob) else None
+        path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob
+                           and not seg.noscan) else None
         if cmd.dynamic:
             base = static_basename(cmd)
             if base is None:
@@ -231,11 +248,78 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         self.default_floor(inv, state, seg_unknown)
         self.ship_gate(inv, state, seg_unknown)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
+        if not seg.noscan:
+            self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:
             self.judge_script(path_cmd, state, depth, None, "`%s`" % short(path_cmd.raw, 60))
         self.protect(inv, state, seg_unknown)
         self.update_state(inv, seg, state, assigns, prev, seg_unknown)
         return inv
+
+    def guarded_names(self):
+        """GUARDED plus the command each config pattern starts with."""
+        names = self.__dict__.get("_guarded")
+        if names is None:
+            names = set(GUARDED)
+            for pats in (self.ctx.deny_pats, self.ctx.ask_pats, self.ctx.branch_pats):
+                for p in pats:
+                    for ps in p.segs:
+                        names.add(ps.name)
+                        if ps.core:
+                            names.add(ps.core[0])
+            self._guarded = names
+        return names
+
+    def follow_words(self, inv, seg, state, depth, uncertain):
+        """What the later words of this command may run. A package runner's program
+        (`pnpm exec sh -c …`, `npx prisma@5 …`) is judged as a command of its own. After a
+        program the gate does not know (`arch git push …`), a container wrapper (`docker
+        compose exec api sh -c …`) or a wrapper option no table knows, every later literal word
+        that names a guarded command is judged with the words after it — those do not look
+        further themselves."""
+        name, args = inv.name, inv.args
+        if name == "git":
+            return
+        scan = None
+        there = state
+        run = runner_split(name, args)
+        if run is not None:
+            if run.kind == "command":
+                argv = run.argv
+                ext = os.path.splitext(argv[0].value)[1].lower()
+                if ext in SCRIPT_EXT:
+                    # `uv run x.py`, `npx ./x.ts`: the runner starts the file's interpreter
+                    argv = [static_word(SCRIPT_EXT[ext])] + argv
+                there = state.copy()
+                if run.relocated:
+                    there.cwd_known = False
+                    there.sticky = True
+                self.synthetic(argv, seg, there, depth)
+            if run.uncertain:
+                scan = args
+        elif name in WRAPPERS:
+            scan = args
+            there = state.copy()            # inside the container: neither this cwd nor this branch
+            there.cwd_known = False
+            there.sticky = True
+        elif uncertain or not (name in ARGS_ARE_DATA or name in FOLLOWED or INTERP_RE.match(name)):
+            scan = args
+        if not scan:
+            return
+        guarded = self.guarded_names()
+        found = cost = 0
+        for k, w in enumerate(scan):
+            if w.dynamic or w.glob or w.value.startswith("-"):
+                continue
+            n = cmd_name(w.value)
+            if n not in guarded and not INTERP_RE.match(n):
+                continue
+            found += 1
+            cost += len(scan) - k
+            if found > FOLLOW_MAX or cost > FOLLOW_WORDS:
+                self.opaque("too many command names after `%s` to check each" % name, seg.text)
+                break
+            self.synthetic(scan[k:], seg, there, depth, noscan=True)
 
     def expand_git(self, args, state, depth):
         for _ in range(4):

@@ -2211,6 +2211,74 @@ console.log("gate.py — the command position is established from each wrapper's
   ]);
 }
 
+console.log("gate.py — what a runner, a container or an unknown program runs is judged as a command (audit R5)");
+{
+  const d = scratch({ config: { default_branch: "main", deny: ["rm -rf", "node ace migration:fresh", "prisma migrate reset"], ask: ["psql"] } });
+  gitRepo(d, "feat");
+  table("followed words", d, [
+    // a package runner's program is a command of its own: floor, rules, `sh -c`, inline code
+    ["pnpm exec sh -c 'rm -rf build'", "deny"],                    // fuzz F83
+    ["pnpm exec bash -c 'node ace migration:fresh'", "deny"],
+    ["pnpm exec git push --force origin main", "deny"],
+    ["uv run python -c \"import os; os.system('rm -rf build')\"", "deny"],
+    // …and so is what a container wrapper runs
+    ["docker compose exec api sh -c 'node ace migration:fresh'", "deny"],   // fuzz F84
+    ["docker exec -it api bash -lc 'node ace migration:fresh'", "deny"],
+    ["kubectl exec pod -- sh -c 'prisma migrate reset'", "deny"],
+    // a package spec loses its @version
+    ["npx -y prisma@5 migrate reset", "deny"],                     // fuzz F85
+    ["pnpm dlx prisma@5.1.0 migrate reset", "deny"],
+    ["npx -y @prisma/cli@5 --help", "allow"],
+    // the runners' options that take a value
+    ["npx -w api prisma migrate reset", "deny"],                   // fuzz F86
+    ["npm exec --workspace api -- prisma migrate reset", "deny"],
+    ["npx --prefix apps/api prisma migrate reset", "deny"],
+    ["yarn workspace api prisma migrate reset", "deny"],
+    ["uv --project svc run prisma migrate reset", "deny"],
+    ["python -mprisma migrate reset", "deny"],
+    ["npx --no-such-option api prisma migrate reset", "deny"],     // an unknown option: every later word is looked at
+    // after a program the gate does not know, a later guarded name is judged with what follows it
+    ["arch -arm64 git push --force origin main", "deny"],          // fuzz F16 (wrappers in no table)
+    ["xcrun git push --force origin main", "deny"],
+    ["doppler run -- git push --force origin main", "deny"],
+    ["busybox rm -rf build", "deny"],
+    ["caffeinate -x git push --force origin main", "deny"],        // an option caffeinate's table does not know
+    ["op run -- psql -c 'select 1'", "ask"],
+    // …and ordinary commands stay as they were
+    ["npx prisma migrate status", "allow"],
+    ["pnpm install lodash dayjs", "allow"],
+    ["pnpm rm lodash", "allow"],
+    ["npm install git rm", "allow"],
+    ["brew install git gh", "allow"],
+    ["pip install requests flask", "allow"],
+    ["mkdir -p packages/env packages/git", "allow"],
+    ["docker rm -f c1", "allow"],
+    ["make install", "allow"],
+    ["npm run build", "allow"],
+    ["uv run pytest tests", "allow"],
+    ["bun run dev", "allow"],
+    ["yarn build", "allow"],
+    ["docker run --rm alpine sh", "allow"],
+    ["echo git push --force origin main", "allow"],                // arguments that are data
+    ["grep -rn 'rm -rf' scripts", "allow"],
+    ["pgrep psql", "allow"],
+  ]);
+  const crowd = run(bash(`arch ${"git status ".repeat(41)}git push --force origin main`, d), { projectDir: d });
+  check("more command names after an unknown program than the gate follows ⇒ ask", crowd.decision === "ask", crowd.reason);
+  // Surface ownership is not applied to a word picked after an unknown program (`pip install a b`
+  // is no `install`); what a runner does run is still a Bash write.
+  const o = scratch(); gitRepo(o, "feat");
+  mkdirSync(join(o, "apps", "api"), { recursive: true });
+  writeProfile(o, { name: "p", surfaces: [{ key: "backend", path: "apps/api", agent: "backend" }] });
+  const who = { agent_id: "agent-1", agent_type: "backend" };
+  for (const cmd of ["pip install requests flask", "pnpm install lodash dayjs", "cargo install ripgrep fd-find", "pnpm rm lodash"]) {
+    const r = run(bash(cmd, o, who), { projectDir: o });
+    check(`surface agent: ${JSON.stringify(cmd)} is not read as a file write`, r.decision !== "deny", r.reason);
+  }
+  check("surface agent: `pnpm exec cp a b` is a Bash write like `cp a b`",
+    run(bash("pnpm exec cp apps/api/a apps/api/b", o, who), { projectDir: o }).decision === "deny");
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

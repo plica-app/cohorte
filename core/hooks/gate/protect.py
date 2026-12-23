@@ -20,6 +20,11 @@ from .context import CORE_TAIL_RE, CORE_TEXT_RE
 from .findings import short
 
 
+# The commands `protect` reads a write, move, delete or chmod from (keep in step with it).
+WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync scp ditto touch
+mkdir mkfifo mknod tar bsdtar gtar unzip 7z cpio tee truncate sed gsed perl ruby dd curl wget chmod
+chown chgrp chflags chattr setfacl find""".split())
+
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR")
@@ -217,7 +222,9 @@ class SelfProtection(object):
             self.deny("`%s` runs an inline script that writes files — %s" % (inv.name, BASH_WRITE_MSG))
 
     def check_path(self, w, state, mode, via, relocated=False, existing=False):
-        if self.ctx.owner is not None:
+        if self.ctx.owner is not None and not state.scan:
+            # (not for words follow_words picked after an unknown program — `pip install a b`
+            # is no `install`: ownership is best effort and must not refuse on a guess)
             self.check_owner(w, state, mode, via, relocated, existing)
         kind = self.classify_path(w, state, mode, relocated)
         if kind is None:

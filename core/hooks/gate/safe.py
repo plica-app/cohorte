@@ -50,16 +50,12 @@ from .context import config_dirs
 from .runtime import expand_home
 from .config import git_top_and_common
 from .shell import ASSIGN_RE, cmd_name, parse_command, ParseError, RESERVED_HEADER, RESERVED_SKIP, Word
+from .patterns import READ_ONLY
 from .analyze import WRITE_OPS
 from .approve import norm_cmd, QUIET_SUFFIX, rule_matches
 
 # ── commands allowed without asking ──────────────────────────────────────────
-READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
-             "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
-             "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
-             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
-             # COH-51: read-only too, and what background stages were denied for
-             "nl", "which", "lsof", "sed"}
+# (READ_ONLY, the commands that only read, lives in patterns.py: analyze.py uses it too)
 # Options that make an otherwise read-only command run something or write a file.
 BAD_FLAGS = {
     "find": {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",

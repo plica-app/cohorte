@@ -496,7 +496,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src")
+                 "src", "noscan")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -508,6 +508,7 @@ class Seg(object):
         self.start = start
         self.end = start
         self.src = src
+        self.noscan = False     # built from the later words of a command (analyze.py follow_words)
 
     @property
     def text(self):
@@ -2070,6 +2071,16 @@ class Ownership(object):
 
 
 # ══ core/hooks/gate/patterns.py ══════════════════════════════════════════════
+# Commands that only read (safe.py allows them outright, within its limits) — and whose
+# arguments are data, never a command to run (analyze.py `ARGS_ARE_DATA`).
+READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
+             "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
+             "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
+             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
+             # COH-51: read-only too, and what background stages were denied for
+             "nl", "which", "lsof", "sed"}
+
+
 # ── patterns ─────────────────────────────────────────────────────────────────
 class PatSeg(object):
     def __init__(self, name, args, sep):
@@ -2115,13 +2126,73 @@ def compile_pattern(text):
     return Pattern(text)
 
 
-def runner_core(name, args, depth=0):
-    """(name, args) of the program a package runner / launcher runs, or None."""
-    if depth > 3:
-        return None
-    a = list(args)
+# ── package runners ───────────────────────────────────────────────────────────
+# Options that take a value, per runner (npm's `-w api` names a workspace, pnpm's `-w` is a flag).
+_NPM_OPTS = {"-p", "--package", "-c", "--call", "-w", "--workspace", "--prefix", "--node-options",
+             "--cache", "--registry", "--userconfig", "--loglevel", "--script-shell"}
+_PY_OPTS = {"--with", "--python", "-p", "--env", "-e", "--env-file", "--project", "--directory",
+            "--group", "--extra", "--with-requirements", "--with-editable", "--index",
+            "--index-url", "--extra-index-url", "--config-file", "--cache-dir", "--package",
+            "--only-group", "--no-group", "--from", "-C", "-P", "--data-dir", "--pyproject"}
+RUNNER_OPTS = {
+    "npx": _NPM_OPTS, "npm": _NPM_OPTS, "bunx": {"-p", "--package"}, "pnpx": {"--package"},
+    "pnpm": {"--filter", "-F", "-C", "--dir", "--prefix", "--package", "--loglevel", "--reporter",
+             "--workspace-concurrency", "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern"},
+    "yarn": {"--cwd", "--cache-folder", "--modules-folder", "--mutex", "--use-yarnrc",
+             "--include", "--exclude", "--from", "-j", "--jobs", "-p", "--package"},
+    "bun": {"--cwd", "--filter", "-F", "--config", "-c", "--env-file", "--elide-lines"},
+    "uv": _PY_OPTS, "uvx": _PY_OPTS, "poetry": _PY_OPTS, "pipenv": _PY_OPTS, "rye": _PY_OPTS,
+    "pdm": _PY_OPTS, "hatch": _PY_OPTS, "bundle": {"--gemfile"},
+}
+# Options after which the program runs in another folder (its branch and paths are not the cwd's).
+RUNNER_ELSEWHERE = {"-w", "--workspace", "--prefix", "-C", "--dir", "--cwd", "--filter", "-F",
+                    "--project", "--directory", "-P", "--filter-prod"}
+# Flags (no value) the runners are known to take: any other option makes the split uncertain.
+RUNNER_FLAGS = {"-y", "--yes", "-n", "--no", "-q", "--quiet", "--no-install", "--ignore-existing",
+                "--bun", "-s", "--silent", "--if-present", "--ignore-scripts", "-r", "--recursive",
+                "-w", "--workspace-root", "--parallel", "--no-bail", "--stream", "--aggregate-output",
+                "--offline", "--frozen", "--locked", "--no-sync", "--isolated", "--no-project",
+                "--verbose", "-v", "--no-cache", "--active", "--all-extras", "--all-groups",
+                "--no-dev", "--dev", "--exact", "--native-tls", "--managed-python",
+                "--no-managed-python", "--no-interaction", "--no-plugins", "--no-ansi", "--ansi",
+                "--watch", "--hot", "--smol", "-b", "--shell-mode", "--workspaces", "-ws",
+                "--include-workspace-root", "--prefer-offline", "--color", "--no-color", "-A",
+                "--all", "-t", "--topological", "-i", "--interlaced", "-R", "-W", "--worktree"}
+# The package managers' own subcommands: after `pnpm` / `yarn` / `bun`, not a program to run.
+PM_VERBS = set("""add install i remove rm uninstall un update up upgrade upgrade-interactive link ln
+unlink import rebuild rb prune fetch install-test it dedupe patch patch-commit patch-remove audit
+list ls ll la outdated why licenses publish pack init create config c store cache server root bin
+setup env self-update test t start stop restart help version versions login logout whoami deploy
+doctor approve-builds ignored-builds recursive multi m dist-tag owner ping search view info show
+prefix completion team token access adduser profile pkg docs bugs repo home ci global policies
+plugin set constraints explain stage unplug check autoclean generate-lock-entry tag pm build repl
+npm workspaces workspace""".split())
+PKG_VERSION_RE = re.compile(r"(?<=[^@/])@[^@/]*$")     # `prisma@5`, `@scope/pkg@1.2` → the package
+SCRIPT_EXT = {".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "tsx",
+              ".mts": "tsx", ".tsx": "tsx"}
 
-    def skip_opts(k, with_arg=()):
+
+class Runner(object):
+    """What a package runner / launcher runs: `argv` (the program and its arguments), `kind`
+    — "command" (a program: `npx prisma`, `pnpm exec`, `uv run`), "script" (a package.json
+    script: `npm run build`), "verb" (the manager's own subcommand: `pnpm install`), "module"
+    (`python -m`) — whether it runs in another folder, and whether an option the tables do not
+    know came before it (the program's position is then a guess)."""
+    __slots__ = ("argv", "kind", "relocated", "uncertain")
+
+    def __init__(self):
+        self.argv = []
+        self.kind = "command"
+        self.relocated = False
+        self.uncertain = False
+
+
+def runner_split(name, args):
+    a = list(args)
+    r = Runner()
+    opts = RUNNER_OPTS.get(name, ())
+
+    def skip(k):
         while k < len(a):
             if a[k].dynamic:
                 return None
@@ -2129,24 +2200,64 @@ def runner_core(name, args, depth=0):
             if v == "--":
                 return k + 1
             if v.startswith("-") and len(v) > 1:
-                k += 2 if v in with_arg else 1
+                base, eq, _ = v.partition("=")
+                if base in RUNNER_ELSEWHERE and (eq or base in opts):
+                    r.relocated = True
+                if base in opts and not eq:
+                    k += 2
+                    continue
+                if not eq and base not in RUNNER_FLAGS:
+                    r.uncertain = True
+                k += 1
                 continue
             return k
         return None
 
+    def word(k):
+        return a[k].value if k is not None and k < len(a) and not a[k].dynamic else None
+
+    package = False         # the program is named by a package spec (`prisma@5`)
     k = None
-    if name in ("npx", "bunx", "pnpx"):
-        k = skip_opts(0, ("-p", "--package", "-c", "--call"))
+    if name in ("npx", "bunx", "pnpx", "uvx"):
+        k = skip(0)
+        package = True
     elif name in ("pnpm", "yarn", "npm", "bun"):
-        k = skip_opts(0, ("--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--cwd"))
-        if k is not None and k < len(a) and a[k].value in ("exec", "dlx", "x", "run"):
-            k = skip_opts(k + 1, ("--filter", "-F", "-C", "--dir", "--prefix"))
+        k = skip(0)
+        if name == "yarn" and word(k) == "workspace":           # yarn workspace <name> <cmd…>
+            r.relocated = True
+            k = skip(k + 2)
+        elif name == "yarn" and word(k) == "workspaces" and word(k + 1) == "foreach":
+            r.relocated = True
+            k = skip(k + 2)
+        v = word(k)
+        if v is None:
+            return None
+        if v in ("exec", "dlx", "x"):
+            k = skip(k + 1)
+            package = True
+        elif v in ("run", "run-script"):
+            k = skip(k + 1)
+            r.kind = "command" if name == "yarn" else "script"
         elif name == "npm":
             return None
-    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch") and a and a[0].value == "run":
-        k = skip_opts(1, ("--with", "--python", "-p", "--env", "-e"))
-    elif name == "bundle" and a and a[0].value == "exec":
-        k = skip_opts(1)
+        elif v in PM_VERBS:
+            r.kind = "verb"
+        elif name == "bun":
+            r.kind = "script"       # `bun x.ts`, `bun dev`: a file or a script (bun is read as an interpreter)
+        else:
+            package = True
+    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch"):
+        k = skip(0)
+        if name == "uv" and word(k) == "tool":
+            k += 1
+        if word(k) != "run":
+            return None
+        k = skip(k + 1)
+    elif name == "bundle":
+        k = skip(0)
+        if word(k) != "exec":
+            return None
+        k = skip(k + 1)
     elif name in ("cross-env", "env-cmd", "dotenv"):
         k = 0
         while k < len(a) and (is_assignment(a[k]) or a[k].value.startswith("-")):
@@ -2155,16 +2266,43 @@ def runner_core(name, args, depth=0):
                 break
             k += 2 if a[k].value in ("-e", "-f", "-c") else 1
     elif INTERP_RE.match(name) and name.startswith("py"):
-        for j, w in enumerate(a):
-            if w.value == "-m" and j + 1 < len(a):
+        r.kind = "module"
+        j = 0
+        while j < len(a):
+            if a[j].dynamic:
+                return None
+            v = a[j].value
+            if v == "-m" and j + 1 < len(a):
                 k = j + 1
                 break
-            if not w.value.startswith("-"):
+            if v.startswith("-m") and len(v) > 2:               # `-mpytest`
+                a = a[:j] + [static_word(v[2:])] + a[j + 1:]
+                k = j
                 break
+            if not v.startswith("-") or v == "-" or (not v.startswith("--") and "c" in v):
+                return None
+            j += 2 if v in ("-W", "-X") else 1
+    else:
+        return None
     if k is None or k >= len(a) or a[k].dynamic:
         return None
-    inner = cmd_name(a[k].value)
-    rest = a[k + 1:]
+    r.argv = a[k:]
+    if package and r.kind == "command":
+        bare = PKG_VERSION_RE.sub("", r.argv[0].value)
+        if bare != r.argv[0].value:
+            r.argv = [static_word(bare)] + r.argv[1:]
+    return r
+
+
+def runner_core(name, args, depth=0):
+    """(name, args) of the program a package runner / launcher runs, or None."""
+    if depth > 3:
+        return None
+    r = runner_split(name, args)
+    if r is None:
+        return None
+    inner = cmd_name(r.argv[0].value)
+    rest = r.argv[1:]
     deeper = runner_core(inner, rest, depth + 1)
     return deeper or (inner, rest)
 
@@ -2997,6 +3135,11 @@ class RuleChecks(object):
 
 
 # ══ core/hooks/gate/protect.py ═══════════════════════════════════════════════
+# The commands `protect` reads a write, move, delete or chmod from (keep in step with it).
+WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync scp ditto touch
+mkdir mkfifo mknod tar bsdtar gtar unzip 7z cpio tee truncate sed gsed perl ruby dd curl wget chmod
+chown chgrp chflags chattr setfacl find""".split())
+
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR")
@@ -3194,7 +3337,9 @@ class SelfProtection(object):
             self.deny("`%s` runs an inline script that writes files — %s" % (inv.name, BASH_WRITE_MSG))
 
     def check_path(self, w, state, mode, via, relocated=False, existing=False):
-        if self.ctx.owner is not None:
+        if self.ctx.owner is not None and not state.scan:
+            # (not for words follow_words picked after an unknown program — `pip install a b`
+            # is no `install`: ownership is best effort and must not refuse on a guess)
             self.check_owner(w, state, mode, via, relocated, existing)
         kind = self.classify_path(w, state, mode, relocated)
         if kind is None:
@@ -3781,9 +3926,6 @@ class Indirection(object):
         if name in SCRIPT_INTERPS:
             self.interp_script(name, args, state, depth)
             return
-        if inv.core and (INTERP_RE.match(inv.core[0]) or inv.core[0] in SCRIPT_INTERPS):
-            # `npx tsx x.ts`, `uv run python x.py`, `pnpm exec node x.js`
-            self.interp_script(inv.core[0], inv.core[1], state, depth)
         if name in ("xargs",):
             k = 0
             with_arg = {"-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e", "-a",
@@ -3866,12 +4008,18 @@ class Indirection(object):
                     else:
                         self.analyze_text(c.value, state.copy(), depth + 1)
 
-    def synthetic(self, words, seg, state, depth):
+    def synthetic(self, words, seg, state, depth, noscan=False):
+        """Judge `words` as a command of their own (what xargs, find -exec, a package runner or
+        an unknown wrapper runs). `noscan`: the words were picked by follow_words, which does
+        not look again inside them."""
         s = Seg(seg.src, seg.start, False)
         s.end = seg.end
         s.words = list(words)
         s.sep = seg.sep
-        self.eval_segment(s, None, None, state.copy(), depth + 1)
+        s.noscan = noscan
+        st = state.copy()
+        st.scan = st.scan or noscan
+        self.eval_segment(s, None, None, st, depth + 1)
 
     def shell_args(self, args):
         code_next = False
@@ -4873,6 +5021,19 @@ class ShipGate(object):
 
 # ══ core/hooks/gate/analyze.py ═══════════════════════════════════════════════
 MAX_DEPTH = 6
+# ── what the later words of a command may run (follow_words) ──────────────────
+# Commands whose arguments are data: nothing after them is a command to run.
+ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set export declare typeset
+local readonly unset read pgrep pkill killall kill whereis""".split())
+# Commands that run what they are given, each followed in its own way (indirect.py).
+FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
+mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+rye pdm hatch bundle cross-env env-cmd dotenv""".split())
+# Names worth judging when they appear after a program the gate does not know (`arch git push`).
+GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
+doas xargs npx bunx pnpx uvx npm pnpm yarn bun uv""".split())
+FOLLOW_MAX = 40             # names judged after one unknown program…
+FOLLOW_WORDS = 10000        # …and words read for them; beyond either, the command is unsure
 WRITE_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
 
 
@@ -4891,6 +5052,7 @@ class State(object):
         self.switched = None
         self.env = static_env() if env is None else env   # variables the lexer resolves
         self.rebound = set()          # KNOWN_VARS this command may assign (never substituted)
+        self.scan = False             # judging words picked after an unknown program (follow_words)
 
     def copy(self):
         s = State(self.cwd, dict(self.env))
@@ -4901,6 +5063,7 @@ class State(object):
         s.branch = self.branch
         s.switched = self.switched
         s.rebound = set(self.rebound)
+        s.scan = self.scan
         return s
 
 
@@ -5034,7 +5197,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                         "itself — confirm" % (short(cmd.raw, 40), short(cmd.value[1:], 40)))
             cmd = static_word(cmd.value[1:])
         # a path as the command name (`./x.sh`, `scripts/gen`, `/tmp/x`): the file itself runs
-        path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob) else None
+        path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob
+                           and not seg.noscan) else None
         if cmd.dynamic:
             base = static_basename(cmd)
             if base is None:
@@ -5076,11 +5240,78 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         self.default_floor(inv, state, seg_unknown)
         self.ship_gate(inv, state, seg_unknown)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
+        if not seg.noscan:
+            self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:
             self.judge_script(path_cmd, state, depth, None, "`%s`" % short(path_cmd.raw, 60))
         self.protect(inv, state, seg_unknown)
         self.update_state(inv, seg, state, assigns, prev, seg_unknown)
         return inv
+
+    def guarded_names(self):
+        """GUARDED plus the command each config pattern starts with."""
+        names = self.__dict__.get("_guarded")
+        if names is None:
+            names = set(GUARDED)
+            for pats in (self.ctx.deny_pats, self.ctx.ask_pats, self.ctx.branch_pats):
+                for p in pats:
+                    for ps in p.segs:
+                        names.add(ps.name)
+                        if ps.core:
+                            names.add(ps.core[0])
+            self._guarded = names
+        return names
+
+    def follow_words(self, inv, seg, state, depth, uncertain):
+        """What the later words of this command may run. A package runner's program
+        (`pnpm exec sh -c …`, `npx prisma@5 …`) is judged as a command of its own. After a
+        program the gate does not know (`arch git push …`), a container wrapper (`docker
+        compose exec api sh -c …`) or a wrapper option no table knows, every later literal word
+        that names a guarded command is judged with the words after it — those do not look
+        further themselves."""
+        name, args = inv.name, inv.args
+        if name == "git":
+            return
+        scan = None
+        there = state
+        run = runner_split(name, args)
+        if run is not None:
+            if run.kind == "command":
+                argv = run.argv
+                ext = os.path.splitext(argv[0].value)[1].lower()
+                if ext in SCRIPT_EXT:
+                    # `uv run x.py`, `npx ./x.ts`: the runner starts the file's interpreter
+                    argv = [static_word(SCRIPT_EXT[ext])] + argv
+                there = state.copy()
+                if run.relocated:
+                    there.cwd_known = False
+                    there.sticky = True
+                self.synthetic(argv, seg, there, depth)
+            if run.uncertain:
+                scan = args
+        elif name in WRAPPERS:
+            scan = args
+            there = state.copy()            # inside the container: neither this cwd nor this branch
+            there.cwd_known = False
+            there.sticky = True
+        elif uncertain or not (name in ARGS_ARE_DATA or name in FOLLOWED or INTERP_RE.match(name)):
+            scan = args
+        if not scan:
+            return
+        guarded = self.guarded_names()
+        found = cost = 0
+        for k, w in enumerate(scan):
+            if w.dynamic or w.glob or w.value.startswith("-"):
+                continue
+            n = cmd_name(w.value)
+            if n not in guarded and not INTERP_RE.match(n):
+                continue
+            found += 1
+            cost += len(scan) - k
+            if found > FOLLOW_MAX or cost > FOLLOW_WORDS:
+                self.opaque("too many command names after `%s` to check each" % name, seg.text)
+                break
+            self.synthetic(scan[k:], seg, there, depth, noscan=True)
 
     def expand_git(self, args, state, depth):
         for _ in range(4):
@@ -5254,12 +5485,7 @@ def static_basename(w):
 
 # ══ core/hooks/gate/safe.py ══════════════════════════════════════════════════
 # ── commands allowed without asking ──────────────────────────────────────────
-READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
-             "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
-             "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
-             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
-             # COH-51: read-only too, and what background stages were denied for
-             "nl", "which", "lsof", "sed"}
+# (READ_ONLY, the commands that only read, lives in patterns.py: analyze.py uses it too)
 # Options that make an otherwise read-only command run something or write a file.
 BAD_FLAGS = {
     "find": {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
