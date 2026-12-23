@@ -727,12 +727,16 @@ export class Flow {
 
   private takeHeld(p: Project, t: Ticket, ticketId: string, confirmed: boolean, lead: boolean): Feature {
     const existing = this.features.get(p.id, ticketId);
-    if (existing && !['abandoned', 'failed'].includes(existing.phase)) throw new FlowError('this ticket is already being worked on', 409);
+    // audit reopened-ticket-untakeable: delivered, then moved back to the backlog (a defect found: `cohorte ticket move
+    // <id> backlog`, which reopens its epic too) — it is taken again, as a new attempt on the same record
+    const reopened = !!existing && Flow.reopened(t, existing);
+    if (existing && !['abandoned', 'failed'].includes(existing.phase) && !reopened) throw new FlowError(existing.phase === 'done' ? `this ticket is done — move it back first (cohorte ticket move ${ticketId} backlog) to work on it again` : 'this ticket is already being worked on', 409);
     if (!['backlog', 'framing'].includes(t.status) && !existing) throw new FlowError(`only a backlog ticket can be taken (this one is ${t.status})`, 409);
     const wt = this.worktreeFor(p, ticketId);
     const f = existing || this.features.create(p.id, ticketId, t.title);
     f.error = null; f.checkpoint = null; f.sessionLead = !lead;
     if (existing) Flow.newAttempt(f);
+    if (reopened) { f.pr = null; f.plan = null; } // the merged PR and the plan of its first delivery are not this attempt's
     if (wt) {
       f.worktree = wt.path; f.branch = wt.branch;
       this.features.save(f);
@@ -1708,6 +1712,11 @@ export class Flow {
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
+  }
+
+  /** A ticket whose feature closed (merged, done) and that was moved back to the backlog since: open again. */
+  static reopened(t: Pick<Ticket, 'status'> | null | undefined, f: Pick<Feature, 'phase'> | null | undefined): boolean {
+    return !!t && !!f && f.phase === 'done' && ['backlog', 'framing'].includes(t.status);
   }
 
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */

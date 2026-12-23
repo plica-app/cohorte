@@ -120,10 +120,13 @@ function survey(h, plan) {
   const { eng, p, drives, history, restOf, parked, whatOf } = h;
   const { flow } = eng;
   const tr = flow.tracker(flow.project(p.id));
+  // audit reopened-ticket-untakeable: a ticket moved back from done is open again — the record of its first delivery
+  // (phase done) neither counts it done nor in flight: it is taken again like a ticket nobody took
+  const reopened = (t, f) => flow.constructor.reopened(t, f);
   const mergedTicket = (id) => {
     const t = tr.get(id); const f = flow.features.get(p.id, id);
     if (!t && !f) return true; // nothing on record to wait for
-    return (t && t.status === 'done') || (f && f.phase === 'done');
+    return (t && t.status === 'done') || (f && f.phase === 'done' && !reopened(t, f));
   };
   const rows = []; const waits = [];
   for (const id of plan.order) {
@@ -141,9 +144,9 @@ function survey(h, plan) {
       startedAt: prev.startedAt || null, startedTick: prev.startedTick ?? null, waitingOn: [], state: 'waiting',
       // COH-42: a feature's state is read from it now — an error the plan kept (a take that failed once) is not carried over it
       error: f ? null : prev.error || null };
-    if ((t && t.status === 'done') || (f && f.phase === 'done')) row.state = 'done';
+    if ((t && t.status === 'done') || (f && f.phase === 'done' && !reopened(t, f))) row.state = 'done';
     else if ((t && t.status === 'rejected') || (f && f.phase === 'abandoned')) row.state = 'abandoned';
-    else if (!f) {
+    else if (!f || reopened(t, f)) {
       row.waitingOn = deps.filter((d) => !mergedTicket(d));
       row.state = row.waitingOn.length ? 'waiting' : 'ready';
     } else if (driveLive || elsewhere || flow.active(p.id, id)) {

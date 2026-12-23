@@ -252,3 +252,25 @@ describe('audit freezing-recover-loop — a freeze cut short goes back to CP1, n
     } finally { s.done(); }
   });
 });
+
+describe('audit reopened-ticket-untakeable — a delivered ticket moved back to the backlog is taken again', () => {
+  it('done stays refused (with the way to reopen it); once moved back, take starts a new attempt on the same record', () => {
+    const s = setup();
+    try {
+      const f = s.feature('r');
+      f.stages.push(stage('build'), stage('ship'), stage('learn'), stage('reconcile'));
+      f.pr = { number: 7, url: 'u', state: 'MERGED', checks: 'success' };
+      s.flow.features.phase(f, 'done');
+      const tr = s.flow.tracker(s.project);
+      tr.update('r', { status: 'done' });
+      (s.flow as unknown as { worktreeFor: unknown }).worktreeFor = () => ({ path: f.worktree, branch: f.branch });
+      expect(() => s.flow.take(s.project.id, 'r', { lead: false })).toThrow(/this ticket is done — move it back first/);
+
+      tr.update('r', { status: 'backlog' }); // cohorte ticket move r backlog
+      const g = s.flow.take(s.project.id, 'r', { lead: false });
+      expect(g).toMatchObject({ phase: 'framing', pr: null, epoch: 4, rounds: 0 });
+      expect(Flow.closingInterrupted(g)).toBe(false); // a CP2 continue builds, it does not close it again
+      expect(tr.get('r')!.status).toBe('framing');
+    } finally { s.done(); }
+  });
+});

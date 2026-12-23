@@ -227,6 +227,11 @@ try {
     check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));
     cli(["run", ep.id, "--cancel", "--json"]);
     check("--cancel ends the detached run", await wait(() => status()?.running === false));
+    // audit reopened-ticket-untakeable: a delivered ticket moved back to the backlog is open again for the run
+    tr.update(second.id, { status: "backlog" });
+    const again = status()?.tickets.find((t) => t.id === second.id);
+    check("a done ticket moved back to the backlog is ready to be taken again, not counted done", again?.state === "ready" && again.phase === "done" && status().state !== "done", JSON.stringify(again));
+    tr.update(second.id, { status: "done" });
     writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
   }
 
