@@ -111,7 +111,7 @@ cohorte sync [project]              wire one repo (run by /cohorte-setup and /co
 cohorte uninstall [--purge] | --project [project]
 cohorte doctor [project] [--porcelain|--json]     the /cohorte-check checks; exits 1 on a bad one (CI)
 cohorte specs  [project] [--porcelain|--json]     the spec board
-cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]
+cohorte metrics [project] [--days=N] [--since=ISO] [--json [--runs]]
 cohorte version
 
 cohorte                        one screen over the flow: tickets, what waits on you, live log, approve, ship (cohorte tui)

@@ -119,7 +119,7 @@ the flow. These are not a person's decisions: stopping is always safe, and going
 | 4 | another process (another terminal, a detached drive, a host) is driving this feature |
 | 5 | a person's decision — CP0, shipping at CP3, merging, abandoning, a ticket straight to the backlog, take-over — was asked of something that is not a person (no terminal, or an agent of a cohorte run): refused, nothing done |
 
-`specs` and `metrics` exit 0; `doctor` exits 1 when any check is `bad`.
+`specs` exits 0; `metrics` exits 0, or 2 on a malformed `--days` / `--since`; `doctor` exits 1 when any check is `bad`.
 
 ## The shapes
 

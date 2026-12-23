@@ -36,7 +36,7 @@ Usage:
   cohorte uninstall --project [project]   Remove what sync wrote in one repo
   cohorte doctor    [project] [--porcelain | --json]
   cohorte specs     [project] [--porcelain | --json]
-  cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
+  cohorte metrics   [project] [--days=N] [--since=ISO] [--json [--runs]]
   cohorte version
 
 The company flow on one screen

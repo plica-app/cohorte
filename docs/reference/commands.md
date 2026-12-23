@@ -333,5 +333,5 @@ or closed).
 | `cohorte uninstall [--purge]` / `--project [project]` | remove what install wrote / what sync wrote in one repo |
 | `cohorte doctor [project] [--porcelain\|--json]` | the `/cohorte-check` file-level checks, no agent; exits 1 on a bad check |
 | `cohorte specs [project] [--porcelain\|--json]` | the spec board: id · status · branch · title |
-| `cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]` | cost and runtime per command, from Claude Code's transcripts |
+| `cohorte metrics [project] [--days=N] [--since=ISO] [--json [--runs]]` | cost and runtime per command, from Claude Code's transcripts; `--runs` adds every run to the JSON (the table is unchanged by it); exits 2 on a malformed `--days` / `--since` |
 | `cohorte version` | the installed version |

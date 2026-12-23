@@ -731,6 +731,21 @@ if (existsSync(join(root, "bin/flow-talk.js"))) {
     if (!read(p).includes("cohorte ticket ask")) fail(p, "does not list `cohorte ticket ask` (the product owner from a terminal)");
 }
 
+// DOC-METRICS-EXIT-RUNS: collect.mjs exits 2 on a malformed --days/--since, and reads --runs only under --json
+// (the table ignores it). json.md said `metrics` exits 0, and every usage showed `[--runs] [--json]` as two
+// independent flags.
+{
+  const collect = read("scripts/metrics/collect.mjs");
+  const runsOnlyInJson = /if \(flag\('json'\)\) \{[\s\S]*?flag\('runs'\)[\s\S]*?return 0;/.test(collect) && collect.split("flag('runs')").length === 2;
+  if (!runsOnlyInJson || !/must be a positive number`\); process\.exit\(2\)/.test(collect))
+    fail("scripts/metrics/collect.mjs", "--runs or the exit code changed — re-read the DOC-METRICS-EXIT-RUNS ratchet below");
+  else {
+    if (/`specs` and `metrics` exit 0/.test(read("docs/reference/json.md"))) fail("docs/reference/json.md", "`metrics` exits 2 on a malformed --days / --since");
+    for (const p of ["README.md", "bin/cli.js", "docs/reference/commands.md", "docs/reference/installers.md"])
+      if (/\[--runs\] \[--json\]/.test(read(p))) fail(p, "shows `--runs` as a flag of its own — it only adds `runs[]` to `--json`: write `[--json [--runs]]`");
+  }
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

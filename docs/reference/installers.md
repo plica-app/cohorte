@@ -33,7 +33,7 @@ cohorte uninstall [--purge]              # remove what install wrote (--purge al
 cohorte uninstall --project [project]    # remove what sync wrote in one repo
 cohorte doctor    [project] [--porcelain | --json]
 cohorte specs     [project] [--porcelain | --json]
-cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
+cohorte metrics   [project] [--days=N] [--since=ISO] [--json [--runs]]
 cohorte version
 ```
 
