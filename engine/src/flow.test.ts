@@ -508,3 +508,56 @@ describe('audit DETAIL-LISTS-MISREAD — the DoD and the assumptions a host read
     } finally { s.done(); }
   });
 });
+
+describe('audit take-leaves-orphan-provisioning-record — a take the gate or an existing folder refuses records nothing', () => {
+  /** A project whose isolation script exists and whose gate answers `ask` (exit 1) for it. */
+  const gated = (s: ReturnType<typeof setup>): void => {
+    write(path.join(s.proj, 'scripts', 'new-feature.sh'), 'exit 0\n');
+    write(path.join(s.proj, '.claude', 'hooks', 'cohorte-gate.py'), 'import sys\nprint("the isolation script is asked about")\nsys.exit(1)\n');
+  };
+
+  it('the gate asks: nothing is recorded, and the confirmed retry takes the ticket', () => {
+    const s = setup();
+    try {
+      gated(s);
+      s.flow.tracker(s.project).create({ title: 'G' }, { id: 'g', status: 'backlog' });
+      let asked: (Error & { needsConfirmation?: boolean }) | null = null;
+      try { s.flow.take(s.project.id, 'g'); } catch (e) { asked = e as Error; }
+      expect(asked).toMatchObject({ needsConfirmation: true });
+      expect(s.flow.features.get(s.project.id, 'g')).toBeNull();
+      expect(s.flow.tracker(s.project).get('g')!.status).toBe('backlog');
+      // the person said yes: the same take, confirmed — before the fix "this ticket is already being worked on"
+      const f = s.flow.take(s.project.id, 'g', { confirmed: true });
+      expect(f).toMatchObject({ phase: 'provisioning', driver: { pid: process.pid } });
+      expect(s.flow.tracker(s.project).get('g')!.status).toBe('framing');
+    } finally { s.done(); }
+  });
+
+  it('the worktree folder already exists: nothing is recorded — not for a new ticket, not over an abandoned record', () => {
+    const s = setup();
+    try {
+      fs.mkdirSync(`${s.proj}-n`); fs.mkdirSync(`${s.proj}-old`);
+      s.flow.tracker(s.project).create({ title: 'N' }, { id: 'n', status: 'backlog' });
+      expect(() => s.flow.take(s.project.id, 'n')).toThrow(/already exists/);
+      expect(s.flow.features.get(s.project.id, 'n')).toBeNull();
+      const old = s.feature('old');
+      old.worktree = null; old.stages.push(stage('build'));
+      s.flow.features.phase(old, 'abandoned', null, 'left as it was');
+      expect(() => s.flow.take(s.project.id, 'old')).toThrow(/already exists/);
+      expect(s.flow.features.get(s.project.id, 'old')).toMatchObject({ phase: 'abandoned', error: 'left as it was' });
+      expect(s.flow.features.get(s.project.id, 'old')!.epoch).toBeUndefined(); // no new attempt was opened on it
+    } finally { s.done(); }
+  });
+
+  it('a record an earlier refused take left provisioning (no worktree, no driver) is taken again', () => {
+    const s = setup();
+    try {
+      gated(s);
+      s.flow.tracker(s.project).create({ title: 'O' }, { id: 'o', status: 'backlog' });
+      s.flow.features.create(s.project.id, 'o', 'O'); // what 1.7.2 left behind
+      expect(s.flow.take(s.project.id, 'o', { confirmed: true })).toMatchObject({ phase: 'provisioning', driver: { pid: process.pid } });
+      // …but never one that is being provisioned: its job runs in this process
+      expect(() => s.flow.take(s.project.id, 'o', { confirmed: true })).toThrow(/already being worked on/);
+    } finally { s.done(); }
+  });
+});

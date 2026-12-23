@@ -749,9 +749,16 @@ export class Flow {
     // audit reopened-ticket-untakeable: delivered, then moved back to the backlog (a defect found: `cohorte ticket move
     // <id> backlog`, which reopens its epic too) — it is taken again, as a new attempt on the same record
     const reopened = !!existing && Flow.reopened(t, existing);
-    if (existing && !['abandoned', 'failed'].includes(existing.phase) && !reopened) throw new FlowError(existing.phase === 'done' ? `this ticket is done — move it back first (cohorte ticket move ${ticketId} backlog) to work on it again` : 'this ticket is already being worked on', 409);
+    // audit take-leaves-orphan-provisioning-record: a record left `provisioning` by a take that was refused after it
+    // was written (before this fix) — no worktree, no driver, no job of ours: nothing will ever move it, it is taken again
+    const orphan = !!existing && existing.phase === 'provisioning' && !existing.worktree && !existing.driver && !this.mine(p.id, ticketId);
+    if (existing && !['abandoned', 'failed'].includes(existing.phase) && !reopened && !orphan) throw new FlowError(existing.phase === 'done' ? `this ticket is done — move it back first (cohorte ticket move ${ticketId} backlog) to work on it again` : 'this ticket is already being worked on', 409);
     if (!['backlog', 'framing'].includes(t.status) && !existing) throw new FlowError(`only a backlog ticket can be taken (this one is ${t.status})`, 409);
     const wt = this.worktreeFor(p, ticketId);
+    // audit take-leaves-orphan-provisioning-record: the worktree job first — the gate's ask or deny, a folder already
+    // there throw OpError here, before the record exists (or, for a new attempt, is touched). Created first, the record
+    // stayed `provisioning` with no driver: the confirmed retry, and every later take, read "already being worked on"
+    if (!wt) ops.createWorktree(this.jobs, p, ticketId, { confirmed });
     const f = existing || this.features.create(p.id, ticketId, t.title);
     f.error = null; f.checkpoint = null; f.sessionLead = !lead;
     if (existing) Flow.newAttempt(f);
@@ -761,7 +768,6 @@ export class Flow {
       this.features.save(f);
       if (lead) this.startLead(p, f); else this.features.phase(f, 'framing');
     } else {
-      ops.createWorktree(this.jobs, p, ticketId, { confirmed }); // throws OpError (gate ask, bad id) before anything is recorded
       this.own(f);
       this.features.phase(f, 'provisioning');
     }
