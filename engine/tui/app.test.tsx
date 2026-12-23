@@ -20,7 +20,14 @@ function screen(rows: TuiRow[], act: (id: string, r: ActionRequest) => Outcome =
     pull: async () => ({ ok: true, message: '3 tickets pulled' }),
   };
   const app = render(<App host={host} onExit={(e) => exits.push(e)} everyMs={30} />);
-  const tick = () => new Promise((r) => setTimeout(r, 60));
+  // A fixed 60 ms was not enough on a loaded machine (the suite runs beside others): wait 60 ms, then until the
+  // frame has stopped changing for three polls, 3 s at most.
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const tick = async () => {
+    const t0 = Date.now(); let prev: string | undefined; let same = 0;
+    await sleep(60);
+    while (same < 3 && Date.now() - t0 < 3000) { await sleep(20); const f = app.lastFrame(); same = f === prev ? same + 1 : 0; prev = f; }
+  };
   const press = async (...keys: string[]) => { for (const k of keys) { app.stdin.write(k); await tick(); } };
   return { app, acts, exits, host, press, tick, frame: () => app.lastFrame() || '' };
 }
