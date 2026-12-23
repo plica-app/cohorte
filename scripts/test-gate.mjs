@@ -2079,6 +2079,42 @@ console.log("gate.py — the lexer reads the shell's tokens (audit R2)");
   check("3000 nested $( ⇒ ask, not a crash (only a parse error leaves the lexer)", deep.decision === "ask" && !/failed closed/.test(deep.reason || ""), deep.reason);
 }
 
+console.log("gate.py — nothing the shell executes is skipped unscanned (audit R1)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  table("substitutions inside other expansions", d, [
+    // ${…}: the default / alternate / replacement word runs its command substitutions
+    ["echo ${x:-$(git push --force origin main)}", "deny"],        // fuzz F28
+    [": ${x-$(rm -rf build)}", "deny"],                            // fuzz F46
+    ["echo \"${x/$(rm -rf build)/}\"", "deny"],
+    ["echo \"${x:-`rm -rf build`}\"", "deny"],
+    ["echo ${HOME:+$(echo hi > .claude/settings.json)}", "deny"],  // audit gate-nested-subst-invisible
+    ["echo \"${x:-{}\"; rm -rf build; echo \"}\"", "deny"],        // a bare `{` does not nest: the first `}` closes
+    ["cat <<EOF\n${x:-$(rm -rf build)}\nEOF", "deny"],
+    ["echo ${x:-y} \"${y//\\\"/}\" ${#x} ${x%%.*}", "allow"],
+    ["echo \"${v//'\"'/}\"", "allow"],
+    // arithmetic: read, not skipped
+    [": $(($(git push --force origin main)))", "deny"],            // fuzz F29
+    ["echo $(( $(rm -rf build) + 1 ))", "deny"],                   // fuzz F45
+    ["(( $(git push --force origin main) ))", "deny"],
+    ["((i++)); echo $(( (1+2)*3 )) $(((1+2)*3))", "allow"],
+    ["if (( n > 3 )); then echo big; fi", "allow"],
+    // `((` that is not arithmetic is two subshells, as in bash
+    ["((rm -rf build);:)", "deny"],                                // fuzz F44
+    ["echo $((echo a); rm -rf build)", "deny"],
+    ["((git push --force origin main)&&(true))", "deny"],
+    // an array literal's words are read
+    ["a=( $(git push --force origin main) )", "deny"],             // fuzz F30
+    ["a=($(rm -rf build))", "deny"],                               // fuzz F47
+    ["declare -a b=( \"$(rm -rf build)\" <(rm -rf build) )", "deny"],
+    ["a=(1 2 3); echo ${#a[@]} \"${a[@]}\"", "allow"],
+    // a process substitution inside [[ ]] still runs; zsh's =(cmd) too
+    ["[[ -e <(git push --force origin main) ]]", "deny"],          // fuzz F31
+    ["[[ $a == b && ( $c < d || -n $e ) ]] && echo ok", "allow"],
+    ["cat =(rm -rf x)", "deny"],                                   // audit gate-nested-subst-invisible
+  ]);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

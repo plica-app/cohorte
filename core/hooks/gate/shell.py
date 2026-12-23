@@ -106,6 +106,7 @@ def rebound_vars(text, names):
     return out
 
 
+BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?(:?[-=?+])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 
 
@@ -275,7 +276,11 @@ class Lexer(object):
                 seg = Seg(self.s, self.i, subshell)
                 continue
             if c in "()|&<>" and self._in_test(seg):
-                # inside `[[ … ]]` these are operators of the test, not shell syntax
+                # inside `[[ … ]]` these are operators of the test, not shell syntax — but a
+                # process substitution still runs
+                if c in "<>" and self.peek(1) == "(":
+                    seg.words.append(self._procsub())
+                    continue
                 start = self.i
                 while self.i < self.n and self.s[self.i] in "()|&<>":
                     self.i += 1
@@ -330,10 +335,21 @@ class Lexer(object):
                     seg = Seg(self.s, self.i, subshell)
                 if not seg.words and not seg.redirs:
                     self.i += 1
-                    if self.peek() == "(":          # (( arithmetic ))
+                    if self.peek() == "(":          # (( arithmetic )) — or `( (cmd); … )`
                         self.i += 1
-                        self._skip_arith()
-                        continue
+                        w = Word(DYN, "((")
+                        w.dynamic = True
+                        if self._scan_arith(w):
+                            if w.substs:
+                                # its command substitutions run: a segment of its own, headed
+                                # by a reserved word so that it is walked and never judged
+                                m = Seg(self.s, self.i, subshell)
+                                m.words = [static_word("in"), w]
+                                m.sep = ";"
+                                m.end = self.i
+                                segs.append(m)
+                            continue
+                        self.i -= 1
                     inner = self.parse_list(")", True)
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
@@ -564,41 +580,78 @@ class Lexer(object):
         self.i = save
         return False
 
-    def _skip_arith(self):
-        d = 2
-        while self.i < self.n:
+    def _scan_array(self, w):
+        """self.i is on the `(` of `name=( … )`: read the element words up to the `)`, and add
+        the substitutions they run to `w`."""
+        self.i += 1
+        while True:
+            while self.i < self.n and self.s[self.i] in " \t\n":
+                self.i += 1
+            if self.i >= self.n:
+                raise ParseError("unterminated `(`")
             c = self.s[self.i]
-            self.i += 1
-            if c == "(":
-                d += 1
-            elif c == ")":
-                d -= 1
-                if d == 0:
-                    return
-        raise ParseError("unterminated arithmetic expression")
-
-    def _skip_balanced(self):
-        """Skip `( … )` (array assignments), honouring quotes."""
-        d = 0
-        while self.i < self.n:
-            c = self.s[self.i]
-            if c == "\\":
+            if c == "\\" and self.peek(1) == "\n":
                 self.i += 2
                 continue
-            if c in "'\"":
-                j = self.s.find(c, self.i + 1)
-                if j < 0:
-                    raise ParseError("unterminated quote")
-                self.i = j + 1
+            if c == ")":
+                self.i += 1
+                return
+            if c == "#":
+                j = self.s.find("\n", self.i)
+                self.i = self.n if j < 0 else j
+                continue
+            if c in "<>" and self.peek(1) == "(":
+                el = self._procsub()
+            else:
+                at = self.i
+                el = self.read_word()
+                if self.i == at:
+                    raise ParseError("unexpected `%s` in an array" % c)
+            w.substs.extend(el.substs)
+
+    def _scan_brace(self, w, in_dq):
+        """self.i is on the `$` of `${…}`: read up to the closing `}` and return the text
+        between the braces. Nothing in it is skipped: the command substitutions of a default
+        or replacement word (`${x:-$(cmd)}`, `${x/$(cmd)/}`) are added to `w`."""
+        s = self.s
+        self.i += 2
+        start = self.i
+        t = Word()
+        m = BRACE_HEAD_RE.match(s, self.i)
+        # inside double quotes, `'` is an ordinary character in the word of `${x:-word}` and a
+        # quote in a pattern (`"${x//'}'/}"`)
+        sq = not (in_dq and m is not None and m.group(1))
+        while self.i < self.n:
+            ch = s[self.i]
+            if ch == "\\":
+                self.i += 2
+                continue
+            if ch == "}":
+                body = s[start:self.i]
+                self.i += 1
+                w.substs.extend(t.substs)
+                return body
+            if ch == "'" and sq:
+                k = s.find("'", self.i + 1)
+                if k < 0:
+                    raise ParseError("unterminated quote in ${…}")
+                self.i = k + 1
+                continue
+            if ch == '"':
+                self.i += 1
+                self._read_dq(t, [], '"')
+                continue
+            if ch == "$":
+                self._read_dollar(t, [], not sq)
+                continue
+            if ch == "`":
+                self._read_backtick(t, [], True)
+                continue
+            if ch in "<>" and self.peek(1) == "(" and not in_dq:
+                t.substs.extend(self._procsub().substs)
                 continue
             self.i += 1
-            if c == "(":
-                d += 1
-            elif c == ")":
-                d -= 1
-                if d == 0:
-                    return
-        raise ParseError("unterminated `(`")
+        raise ParseError("unterminated ${…}")
 
     def read_word(self):
         w = Word()
@@ -611,10 +664,19 @@ class Lexer(object):
             if c in " \t\n":
                 break
             if c in ";&|<>()":
-                if c == "(" and buf and "".join(buf).endswith("=") and not w.quoted:
-                    self._skip_balanced()
+                if c == "(" and buf and buf[-1].endswith("=") and plain_end == self.i:
+                    if self.i - start == 1:
+                        # zsh `=(cmd)`: the command runs, the word is a temporary file's name
+                        self.i += 1
+                        self.depth += 1
+                        w.substs.append(self.parse_list(")", False))
+                        self.depth -= 1
+                        buf[-1] = ""
+                    else:
+                        self._scan_array(w)     # `name=( … )`: its words are read, not skipped
                     buf.append(DYN)
                     w.dynamic = True
+                    plain_end = -1
                     continue
                 if c == "(" and plain_end == self.i and self.i > start and s[self.i - 1] in "?*+@!":
                     self._ext_glob(w, buf)      # `!(*.md)`, `@(a|b)`, zsh `*(.)`
@@ -697,11 +759,10 @@ class Lexer(object):
         s = self.s
         nx = self.peek(1)
         if nx == "(":
-            if self.peek(2) == "(":
-                self.i += 3
-                self._skip_arith()
-            else:
-                self.i += 2
+            self.i += 3
+            if self.peek(-1) != "(" or not self._scan_arith(w):
+                # `$(cmd)` — or `$((cmd); cmd)`, which is not arithmetic
+                self.i -= 1
                 self.depth += 1
                 inner = self.parse_list(")", False)
                 self.depth -= 1
@@ -711,30 +772,7 @@ class Lexer(object):
             w.split = w.split or not in_dq
             return
         if nx == "{":
-            j = self.i + 2
-            d = 1
-            while j < self.n:
-                ch = s[j]
-                if ch == "\\":
-                    j += 2
-                    continue
-                if ch in "'\"" and not in_dq:
-                    k = s.find(ch, j + 1)
-                    if k < 0:
-                        raise ParseError("unterminated quote in ${…}")
-                    j = k + 1
-                    continue
-                if ch == "{":
-                    d += 1
-                elif ch == "}":
-                    d -= 1
-                    if d == 0:
-                        break
-                j += 1
-            if j >= self.n:
-                raise ParseError("unterminated ${…}")
-            known = self._static_brace(s[self.i + 2:j])
-            self.i = j + 1
+            known = self._static_brace(self._scan_brace(w, in_dq))
             if known or (known is not None and in_dq):
                 buf.append(known)
                 return
@@ -836,10 +874,7 @@ def expansions_in(text, env=None):
         return []
     lx = Lexer(text, env)
     w = Word()
-    try:
-        lx._read_dq(w, [], None)
-    except ParseError:
-        return [[]]
+    lx._read_dq(w, [], None)        # a ParseError goes up: what can't be read is not ignored
     return w.substs
 
 
