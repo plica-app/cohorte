@@ -25,9 +25,9 @@ import re
 import time
 
 from .runtime import expand_home, run_git
-from .shell import is_flag_word, parse_command, ParseError, static_word
+from .shell import SCRIPT_INTERPS, static_word
 from .config import git_top_and_common
-from .indirect import PROTECTED_NAME_RE, SCRIPT_INTERPS, SPAWN_RE, STRING_LIT_RE
+from .indirect import SPAWN_RE
 
 # ── scripts written in the session ───────────────────────────────────────────
 SCRIPT_MAX_BYTES = 256 * 1024
@@ -173,75 +173,30 @@ class ScriptFiles(object):
             self.findings[i] = (lv, "%s runs `%s` (%s), whose content is checked like a command: %s"
                                 % (how, label, why, msg))
 
-    INTERP_WITH_ARG = {"py": {"-W", "-X", "-Q", "-c", "-m"},
-                       "js": {"-r", "--require", "--import", "--loader", "-C", "--conditions",
-                              "--env-file", "--config", "-c", "--tsconfig", "--cwd"},
-                       "pl": {"-I", "-M", "-e", "-E", "-r"}}
-
-    def interp_script(self, name, args, state, depth):
-        """`node x.js`, `python x.py`, `deno run x.ts`, `bun run x.ts`, `tsx x.ts`, `uv run python
-        x.py` (through a runner): the script file the interpreter runs, judged when unreviewed."""
-        lang = lang_of_interp(name)
-        if lang is None or lang == "sh":
-            return
-        with_arg = self.INTERP_WITH_ARG.get(lang, set())
-        k = 0
-        sub_done = False
-        while k < len(args):
-            w = args[k]
-            if w.dynamic:
-                return
-            v = w.value
-            if v == "--":
-                k += 1
-                break
-            if is_flag_word(w):
-                if lang == "py" and (v == "-m" or v.startswith("-m") or
-                                     (v.startswith("-") and not v.startswith("--") and "c" in v[1:])):
-                    return                      # a module or inline code, not a file
-                k += 2 if v in with_arg and "=" not in v else 1
-                continue
-            if name in ("deno", "bun") and not sub_done and v in ("run", "x", "test", "eval"):
-                if v in ("x", "eval"):
-                    return
-                sub_done = True
-                k += 1
-                continue
-            break
-        if k < len(args) and not args[k].dynamic:
-            self.judge_script(args[k], state, depth, lang, "`%s %s`" % (name, args[k].value))
-
     def script_code_check(self, lang, code, state, depth):
         """A Python/JS/Perl/Ruby file: the checks of inline code, minus the blanket "ask" for code
         that starts processes — a file that does is asked about only when it names git, gh,
         cohorte or a command a gate rule names."""
         if self.unwire_text(code):
             return
-        if PROTECTED_NAME_RE.search(code):
+        if self.names_protected(code, state):
             self.ask("the code references a file the Cohorte gate depends on (gate config, settings "
                      "or preflight stamp) — confirm it only reads it")
         elif self.ctx.mentions_core(code):
             self.ask("the code references the machine-wide cohorte install, which agents never "
                      "write — confirm it only reads it")
-        if not SPAWN_RE[lang].search(code):
-            return
+        spawns = bool(SPAWN_RE[lang].search(code))
+        if not spawns:
+            return                      # (a file's strings are data: tests, messages, fixtures)
         if self.raw_deny(code):
             return
-        joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
-        for m in STRING_LIT_RE.finditer(joined):
-            lit = m.group(1) if m.group(1) is not None else m.group(2)
-            if not lit or " " not in lit or "\n" in lit:
-                continue
-            try:
-                parse_command(lit)
-            except ParseError:
-                continue                        # prose (`can't …`), not a command
-            self.analyze_text(lit, state.copy(), depth + 1)
+        self.literal_commands(code, state, depth, True)
         names = {"git", "gh", "glab", "cohorte"}
         for pats in (self.ctx.deny_pats, self.ctx.ask_pats, self.ctx.branch_pats):
             for p in pats:
                 names.update(s.name for s in p.segs if s.name)
-        hit = sorted(n for n in names if re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(n), code))
+        # (`node:child_process` is an import specifier, not the command `node`)
+        hit = sorted(n for n in names if re.search(r"(?<![\w.-])%s(?![\w.:-])" % re.escape(n), code))
         if hit:
             self.ask("the code starts processes and names `%s`, whose arguments the gate can't "
                      "follow — confirm" % "`, `".join(hit[:3]))

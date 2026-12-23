@@ -13,7 +13,7 @@ import os
 import re
 
 from .runtime import expand_home, home_dir, run_git, warn
-from .shell import cmd_name, DYN, is_flag_word, static_word
+from .shell import cmd_name, DYN, INTERP_RE, is_flag_word, SCRIPT_INTERPS, static_word
 from .config import git_top_and_common
 from .patterns import flag_names
 from .options import OptSpec, read_options
@@ -106,19 +106,22 @@ PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\
 READ_VERBS = {"doctor", "specs", "metrics", "version", "--version", "-v", "help", "--help", "-h",
               "sync"}  # sync re-wires the project's own files, never the flow's state
 PTY_TOOLS = {"script", "expect", "unbuffer", "socat", "empty", "ttyrec", "tmux", "screen", "faketty", "pty"}
-ENV_TAMPER_RE = re.compile(r"(^|[\s;&|(])env\s+(?:\S+\s+)*?(-u\b|--unset\b|-i\b|--ignore-environment\b|-\s)|"
-                           r"(^|[\s;&|(])(unset|export|declare|typeset|readonly)\b[^;&|]*\bCOHORTE_|\bCOHORTE_\w*\+?=")
+# The builtins that set, export or drop a variable of the shell that goes on
+ENV_BUILTINS = {"unset", "export", "declare", "typeset", "readonly", "local"}
 PTY_CODE_RE = re.compile(r"\bpty\b|node-pty|openpty|forkpty|posix_openpt")
 RUNNERS = {"npx", "bunx", "pnpx"}
 DLX = {"pnpm", "yarn", "bun"}
 BASH_WRITE_MSG = ("write files with Write/Edit (the gate checks ownership on them), not Bash. Bash is for the "
                   "project's commands (test, lint, typecheck, build, generate, install, migrations, git read-only)")
-INTERPRETERS = {"python", "python3", "node", "bun", "deno", "perl", "ruby"}
 INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][rbt+]*[wax]|\.write_(?:text|bytes)\s*\(|"
                              r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|mkdirSync|rmSync|unlinkSync|"
                              r"renameSync|copyFileSync|createWriteStream)\s*\(|\bshutil\.(?:copy\w*|move|rmtree)\s*\(|"
                              r"\bos\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir)\s*\(|\bBun\.write\s*\(|"
-                             r"\bDeno\.write\w*\s*\(|\bFile\.(?:write|open\s*\([^)]*['\"][wa])")
+                             r"\bDeno\.write\w*\s*\(|\bFile\.(?:write|open\s*\([^)]*['\"][wa])|"
+                             r"\bfs(?:\.promises|/promises)?\.(?:rm|cp|rename|unlink|mkdir|truncate|symlink)\w*\s*\(|"
+                             r"\.(?:unlink|touch|rmdir|write_text|write_bytes|rename|replace)\s*\(|\bos\.truncate\s*\(|"
+                             r"\bFileUtils\.\w+|\bfile_put_contents\s*\(|\bfopen\s*\([^)]*,\s*['\"][waxc]|"
+                             r"\bopen\s*\(?[^;,]*,\s*['\"]\+?>")
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
                       "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
@@ -354,7 +357,7 @@ class SelfProtection(object):
     def check_interpreter_write(self, inv, seg):
         """COH-34: a surface agent's inline script (`python3 - <<EOF`, `python -c`, `node -e`, …)
         that writes files — best effort, on the script text only (a script file is the project's)."""
-        if self.ctx.owner is None or inv.name not in INTERPRETERS:
+        if self.ctx.owner is None or not (INTERP_RE.match(inv.name) or inv.name in SCRIPT_INTERPS):
             return
         code = [w.value for w in inv.args if not w.dynamic or w.value] + [h.body for h in seg.heredocs]
         if any(INTERP_WRITE_RE.search(c or "") for c in code):
@@ -695,13 +698,10 @@ class SelfProtection(object):
         if os.environ.get("COHORTE_RUN_ID") is None:
             return
         name, args = inv.name, inv.args
-        text = seg.text
-        if any(a.startswith("COHORTE_") for a in assigns) or ENV_TAMPER_RE.search(text):
-            self.deny("an agent of a cohorte run may not unset or override COHORTE_* (`%s`) — that is how the "
-                      "`cohorte` CLI knows it is called from a run" % text.strip()[:120])
+        if self.run_tamper(inv.pre, seg, name, args):
             return
-        if name in PTY_TOOLS or PTY_TOOLS.intersection(inv.prefixes or []) or (name in ("python", "python3", "node", "perl", "ruby", "bun", "deno")
-                                 and PTY_CODE_RE.search(text)):
+        if name in PTY_TOOLS or PTY_TOOLS.intersection(inv.prefixes or []) or (
+                (INTERP_RE.match(name) or name in SCRIPT_INTERPS) and PTY_CODE_RE.search(seg.text)):
             self.deny("an agent of a cohorte run may not drive a pseudo-terminal (`%s`) — a person's decisions "
                       "are typed at a real one" % name)
             return
@@ -716,6 +716,22 @@ class SelfProtection(object):
             self.deny("an agent of a cohorte run may read the company flow (`cohorte ticket list|show`, "
                       "`cohorte autopilot <id> --status`), never move it (`cohorte %s`) — say what you need in your "
                       "answer: the developer decides" % verb)
+
+    def run_tamper(self, pre, seg, name=None, args=()):
+        """Inside a cohorte run: does this command unset or override a COHORTE_* variable? Read
+        from the parsed words — an assignment (`COHORTE_X=… cmd`, `env COHORTE_X=…`, alone on
+        its line), env's own `-i`, `-` and `-u`, and what `unset`/`export`/`declare`/… name —
+        never from the text: `grep -rn 'COHORTE_DETACHED=' src`, `grep -rn env src -i` and a
+        commit message that quotes a variable change nothing."""
+        if os.environ.get("COHORTE_RUN_ID") is None or pre is None:
+            return False
+        hit = any(a.startswith("COHORTE_") for a in pre.assigns) or pre.env_clear or bool(pre.env_unset)
+        if not hit and name in ENV_BUILTINS:
+            hit = any("COHORTE_" in a.raw for a in args)
+        if hit:
+            self.deny("an agent of a cohorte run may not unset or override COHORTE_* (`%s`) — that is how the "
+                      "`cohorte` CLI knows it is called from a run" % seg.text.strip()[:120])
+        return hit
 
     def guard_unwire(self, inv, seg):
         """`cohorte uninstall` (global or `--project`) and `<core>/lib/project.js unsync` remove the gate's hook,

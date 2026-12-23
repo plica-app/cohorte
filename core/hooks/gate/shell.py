@@ -49,6 +49,19 @@ def static_word(v):
     return Word(v, v)
 
 
+def static_basename(w):
+    """The program a run-time command name runs, when only its directory is computed:
+    `"$S/smoke.sh"` runs `smoke.sh`. None when the basename itself is computed, a glob, or the
+    word is unquoted (field splitting could make the command name any word)."""
+    if w.split or w.glob:
+        return None
+    tail = w.value.split(DYN)[-1]
+    if "/" not in tail:
+        return None
+    base = tail.rsplit("/", 1)[1]
+    return base or None
+
+
 def wildcard_word():
     w = Word(DYN, "$…")
     w.dynamic = True
@@ -1053,6 +1066,8 @@ RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "i
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh"}
 INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
+# Interpreters that run a TypeScript/JavaScript file given as their first argument.
+SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 
 
 def cmd_name(v):
@@ -1125,7 +1140,7 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class Prefix(object):
     """What `command_prefix` found in front of a command."""
     __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
-                 "uncertain", "shell", "login", "values", "chdirs")
+                 "uncertain", "shell", "login", "values", "chdirs", "env_clear", "env_unset")
 
     def __init__(self):
         self.argv = []          # the command and its arguments
@@ -1140,6 +1155,8 @@ class Prefix(object):
         self.login = False      # …`-i`: from the target user's home
         self.values = {}        # name -> the word assigned to it in front of the command
         self.chdirs = []        # the directories of `env -C dir`, in order (None: not given)
+        self.env_clear = False  # `env -i`, `env -`: the command starts from an empty environment
+        self.env_unset = []     # the words of `env -u NAME` (None: not given)
 
 
 def _is_reserved(w):
@@ -1227,6 +1244,7 @@ def command_prefix(words):
                         continue
                     break
                 if v == "-":                    # the same as -i
+                    res.env_clear = True
                     i += 1
                     continue
                 if v == "--":
@@ -1238,7 +1256,12 @@ def command_prefix(words):
                         res.env_s = static_word(val) if eq else (words[i + 1] if i + 1 < n else None)
                         res.env_rest = words[i + (1 if eq else 2):]
                         return res
+                    if opt and "ignore-environment".startswith(opt):
+                        res.env_clear = True
                     if opt in ("unset", "argv0", "chdir"):
+                        if opt == "unset":
+                            res.env_unset.append(static_word(val) if eq else
+                                                 (words[i + 1] if i + 1 < n else None))
                         if opt == "chdir":
                             res.relocated = True
                             res.chdirs.append(static_word(val) if eq else
@@ -1259,8 +1282,13 @@ def command_prefix(words):
                             res.env_s = static_word(rest) if rest else (words[i + 1] if i + 1 < n else None)
                             res.env_rest = words[i + (1 if rest else 2):]
                             return res
+                        if c == "i":
+                            res.env_clear = True
                         if c in "uCPa":
                             takes_next = j + 1 == len(v)
+                            if c == "u":
+                                res.env_unset.append((words[i + 1] if i + 1 < n else None)
+                                                     if takes_next else static_word(v[j + 1:]))
                             if c == "C":
                                 res.relocated = True
                                 res.chdirs.append((words[i + 1] if i + 1 < n else None)

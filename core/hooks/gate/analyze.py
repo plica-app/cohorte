@@ -13,9 +13,9 @@ import shlex
 
 from .runtime import expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, assigned_word, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_flag_word, parse_command,
+    ASSIGN_RE, assigned_word, cmd_name, command_prefix, GIT_ENV_VARS, INTERP_RE, is_flag_word, parse_command,
     ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
-    static_word,
+    SCRIPT_INTERPS, static_basename, static_word,
 )
 from .git import (
     CONFIG_READS, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE,
@@ -25,7 +25,7 @@ from .patterns import READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_
 from .findings import Findings, norm_lower, short
 from .rules import RuleChecks
 from .protect import SelfProtection, WRITERS
-from .indirect import Indirection, SCRIPT_INTERPS
+from .indirect import Indirection
 from .defaultbranch import created_branch, DefaultBranch
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
@@ -226,6 +226,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             seg_unknown = True
             if not argv:
                 state.git_env = True     # `GIT_DIR=…; git …`: set for what follows
+        if not argv and self.run_tamper(pre, seg):
+            return None
         if not argv and not pre.names:
             # `F=value` alone: the variable keeps it for the commands that follow — when this
             # shell is the one that goes on (not a subshell, not one side of a pipe)
@@ -627,16 +629,3 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if "$" in t or "`" in t or "'" in t or '"' in t or "\\" in t:
             return None
         return t
-
-
-def static_basename(w):
-    """The program a run-time command name runs, when only its directory is computed:
-    `"$S/smoke.sh"` runs `smoke.sh`. None when the basename itself is computed, a glob, or the
-    word is unquoted (field splitting could make the command name any word)."""
-    if w.split or w.glob:
-        return None
-    tail = w.value.split(DYN)[-1]
-    if "/" not in tail:
-        return None
-    base = tail.rsplit("/", 1)[1]
-    return base or None

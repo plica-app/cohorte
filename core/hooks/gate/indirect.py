@@ -9,29 +9,229 @@ again one level deeper; text built at run time goes to `opaque`.
 import os
 import re
 
-from .shell import cmd_name, INTERP_RE, parse_command, ParseError, Seg, SHELLS, static_word, wildcard_word
+from .shell import (
+    cmd_name, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS, static_basename, static_word,
+    wildcard_word,
+)
 from .findings import short
-
 
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
                                r"cohorte-gate\.py|\.claude/profile\.json")
+# Code that starts a process, per language: a call shape, not a bare word (`/v(\d+)/.exec(s)`,
+# `print "exec time"` and `/system error/` start nothing).
 SPAWN_RE = {
-    "py": re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*)|\bsubprocess\b|\bpty\.spawn|"
-                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\("),
-    "js": re.compile(r"child_process|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|\bexecFile\(|"
-                     r"\bexec\(|\bspawn\(|Bun\.spawn|Deno\.(Command|run)|\$`|zx"),
-    "pl": re.compile(r"\bsystem\b|\bexec\b|`|\bqx\b|IO\.popen|Open3|\bspawn\b|%x|\bpopen\b|"
-                     r"\bshell_exec\b|\bpassthru\b|\bproc_open\b"),
+    "py": re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)|subprocess|\bpty\.spawn|"
+                     r"\bcommands\.getoutput|\bpexpect\b|\bsh\.\w+\(|\bsystem\s*\(|\bpopen\s*\(|"
+                     r"\bposix_spawnp?\s*\(|\b(exec|spawn)[lv]p?e?\s*\("),
+    "js": re.compile(r"child_process|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|(?<![.\w$])execFile\(|"
+                     r"(?<![.\w$])exec\(|(?<![.\w$])spawn\(|Bun\.spawn|Deno\.(Command|run)|\bexeca\b|"
+                     r"(?:\bawait|[=(;,]|^)\s*\$`|['\"]zx['\"/]"),
+    "pl": re.compile(r"\b(system|exec|spawn)\s*(\(|[\"'`$@\[%])|`|\bqx\b|IO\.popen|Open3|%x[\[({<!/|]|"
+                     r"\bpopen\b|\bshell_exec\b|\bpassthru\b|\bproc_open\b|"
+                     r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
 }
-# Interpreters that run a TypeScript/JavaScript file given as their first argument.
-SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
+# `'git', ['push', '--force']`: the words of a command given one by one
+ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[^'\\\n]*'|"[^"\\\n]*"))+""")
+# A file the gate depends on, named in pieces (`Path('.claude') / 'settings.json'`) or from
+# inside its folder (`cd .claude && … open('settings.json', 'w')`).
+PROTECTED_BASE_RE = re.compile(r"(?<![\w.-])(settings(\.local)?\.json|profile\.json|pipeline\.json|"
+                               r"gate-config\.json|cohorte-gate\.py|preflight\.ok|ship\.ok)(?![\w-])")
+DOT_CLAUDE_RE = re.compile(r"(?<![\w-])\.claude(?![\w-])")
+# The options of each interpreter: letters that take the code, a module, a value (attached or
+# the next word), a value that is only ever attached, and plain flags. Any other letter makes
+# the reading uncertain.
+INTERP_OPTS = {
+    "python": {"code": "c", "module": "m", "value": "WXQ", "attached": "", "flags": "bBdEhiIOPqRsSuvVx3",
+               "long_value": {"--check-hash-based-pycs"}, "long_flags": {"--version", "--help", "--help-all",
+                                                                           "--help-env", "--help-xoptions"}},
+    "perl": {"code": "eE", "module": "", "value": "I", "attached": "MmFiCDVlx0", "flags": "acdfhnpsStTuUvwWX",
+             "long_value": set(), "long_flags": {"--version", "--help"}},
+    "ruby": {"code": "e", "module": "", "value": "rIECF", "attached": "KiWTx0", "flags": "acdhlnpsSvwy",
+             "long_value": {"--encoding", "--external-encoding", "--internal-encoding", "--backtrace-limit"},
+             "long_flags": {"--version", "--help", "--verbose", "--debug", "--yydebug", "--copyright", "--jit",
+                            "--yjit", "--disable-gems", "--disable-all"}},
+    "php": {"code": "rBRE", "module": "", "value": "dczfFS t", "attached": "", "flags": "aCehHilmnqsvw",
+            "long_value": {"--define", "--php-ini", "--file", "--zend-extension"},
+            "long_flags": {"--version", "--help", "--no-php-ini", "--interactive"},
+            "long_code": {"--run", "--process-begin", "--process-code", "--process-end"}},
+}
+JS_VALUE = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+            "--env-file", "--env-file-if-exists", "--title", "--watch-path", "--test-name-pattern",
+            "--test-reporter", "--test-reporter-destination", "--redirect-warnings", "--disable-warning",
+            "--input-type", "--inspect-port", "--config", "-c", "--tsconfig", "--cwd", "--project", "-P",
+            "--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-run", "--import-map",
+            "--lock", "--cert", "--preload", "--define", "--loader", "--port", "--seed", "--reload"}
+JS_FLAGS = {"-i", "-v", "-h", "-A", "-q", "-b", "-w"}
+JS_CODE = {"-e", "--eval", "-p", "--print", "-pe", "-ep"}
+JS_SUBCOMMANDS = {"deno": {"run": "script", "test": "script", "eval": "code", "x": None, "task": None,
+                           "bench": "script", "serve": "script", "compile": None, "install": None,
+                           "fmt": None, "lint": None, "check": None, "cache": None, "info": None,
+                           "doc": None, "repl": None, "upgrade": None, "add": None, "remove": None},
+                  "bun": {"run": "script", "test": None, "x": None, "install": None, "add": None,
+                          "remove": None, "build": None, "pm": None, "link": None, "update": None,
+                          "create": None, "init": None, "upgrade": None, "exec": "code", "i": None}}
+
+
+class InterpArgs(object):
+    """How an interpreter's arguments read: `codes` (the words of -c/-e), `script` (the file
+    it runs), `stdin` (it reads its program from its input), `uncertain` (an option no table
+    knows came first, with `after`: the words behind it), `other` (a module, a subcommand that
+    runs no file of the call: nothing to read)."""
+    __slots__ = ("codes", "script", "stdin", "uncertain", "after", "other")
+
+    def __init__(self):
+        self.codes = []
+        self.script = None
+        self.stdin = False
+        self.uncertain = False
+        self.after = []
+        self.other = False
+
+
+def interp_family(name):
+    n = cmd_name(name)
+    if re.match(r"^(python|pypy)[0-9.]*$", n):
+        return "python"
+    if re.match(r"^perl[0-9.]*$", n):
+        return "perl"
+    if n in ("ruby", "php"):
+        return n
+    return "js"
+
+
+def interp_args(name, args):
+    """Read the arguments of python, perl, ruby, php (short options, in clusters) and of
+    node, deno, bun, tsx, ts-node (long options) — see InterpArgs."""
+    r = InterpArgs()
+    fam = interp_family(name)
+    n = len(args)
+    k = 0
+
+    def unknown(at):
+        if not r.uncertain:
+            r.uncertain = True
+            r.after = args[at:]
+
+    if fam == "js":
+        sub = JS_SUBCOMMANDS.get(cmd_name(name))
+        sub_done = sub is None
+        as_code = False
+        while k < n:
+            a = args[k]
+            v = a.value
+            if a.dynamic:
+                break
+            if v == "--":
+                k += 1
+                break
+            if v == "-":
+                r.stdin = True
+                return r
+            if v.startswith("-") and len(v) > 1:
+                opt, eq, val = v.partition("=")
+                if opt in JS_CODE:
+                    r.codes.append(static_word(val) if eq else (args[k + 1] if k + 1 < n else static_word("")))
+                    k += 1 if eq else 2
+                    continue
+                if opt in ("-c", "--check") and cmd_name(name) in ("node", "nodejs"):
+                    r.other = True          # a syntax check: nothing runs
+                    return r
+                if opt in JS_VALUE and not eq:
+                    k += 2
+                    continue
+                if not eq and not opt.startswith("--") and opt not in JS_FLAGS:
+                    unknown(k + 1)          # a short option the table does not know
+                k += 1
+                continue
+            if not sub_done:
+                sub_done = True
+                if v in sub:
+                    if sub[v] is None:
+                        r.other = True
+                        return r
+                    as_code = sub[v] == "code"
+                    k += 1
+                    continue
+            break
+        if r.codes:
+            return r
+        if k < n:
+            if as_code:
+                r.codes.append(args[k])
+            else:
+                r.script = args[k]
+        else:
+            r.stdin = not r.other
+        return r
+    t = INTERP_OPTS[fam]
+    while k < n:
+        a = args[k]
+        v = a.value
+        if a.dynamic:
+            break
+        if v == "--":
+            k += 1
+            break
+        if v == "-":
+            if not r.codes:
+                r.stdin = True
+            return r
+        if v.startswith("--"):
+            opt, eq, val = v.partition("=")
+            if opt in t.get("long_code", ()):
+                r.codes.append(static_word(val) if eq else (args[k + 1] if k + 1 < n else static_word("")))
+                k += 1 if eq else 2
+            elif opt in t["long_value"] and not eq:
+                k += 2
+            else:
+                if opt not in t["long_flags"] and opt not in t["long_value"] and not eq \
+                        and not (fam == "ruby" and re.match(r"^--(en|dis)able", opt)):
+                    unknown(k + 1)
+                k += 1
+            continue
+        if not v.startswith("-"):
+            break
+        j = 1
+        step = 1
+        while j < len(v):
+            c = v[j]
+            rest = v[j + 1:]
+            if c in t["code"]:
+                if rest:
+                    r.codes.append(static_word(rest))
+                else:
+                    r.codes.append(args[k + 1] if k + 1 < n else static_word(""))
+                    step = 2
+                if fam == "python":
+                    return r                # python stops reading options at -c
+                break
+            if c in t["module"]:
+                r.other = True              # `-m module`: no file of the call
+                return r
+            if c in t["value"]:
+                step = 1 if rest else 2
+                break
+            if c in t["attached"]:
+                break
+            if c not in t["flags"]:
+                unknown(k + 1)
+                break
+            j += 1
+        k += step
+    if r.codes:
+        return r
+    if k < n:
+        r.script = args[k]
+    else:
+        r.stdin = True
+    return r
 
 
 def lang_of(name):
     if name.startswith("py"):
         return "py"
-    if name in ("node", "nodejs", "deno", "bun"):
+    if name in ("node", "nodejs", "deno", "bun") or name in SCRIPT_INTERPS:
         return "js"
     return "pl"
 
@@ -79,18 +279,8 @@ class Indirection(object):
             elif args:
                 self.run_script(name, args[0], args[1:], state, depth)
             return
-        if INTERP_RE.match(name):
-            lang = lang_of(name)
-            code, has_script = self.interp_code(name, args)
-            if code is not None:
-                self.code_check(lang, code.raw if code.dynamic else code.value, state, depth)
-            elif not has_script:
-                self.stdin_code(name, lang, seg, prev, prev_inv, state, depth)
-            else:
-                self.interp_script(name, args, state, depth)
-            return
-        if name in SCRIPT_INTERPS:
-            self.interp_script(name, args, state, depth)
+        if INTERP_RE.match(name) or name in SCRIPT_INTERPS:
+            self.interpreter(name, args, seg, prev, prev_inv, state, depth)
             return
         if name in ("xargs",):
             k = 0
@@ -370,73 +560,103 @@ class Indirection(object):
                  "command of the project's profile (.claude/profile.json) nor covered by a "
                  "permissions.allow rule — confirm it" % (script, short(cmd)))
 
-    def interp_code(self, name, args):
+    def interpreter(self, name, args, seg, prev, prev_inv, state, depth):
+        """`python -c …`, `node -e …`, `perl -pe …`, `ruby x.rb`, `python3 < x.py`: the code an
+        interpreter is given is read (code_check), the file it runs is read when it is not yet
+        reviewed code (judge_script), and what the gate cannot read is unsure."""
         lang = lang_of(name)
-        k = 0
-        while k < len(args):
-            a = args[k]
-            v = a.value
-            if a.dynamic:
-                return None, True
-            if lang == "py":
-                if v.startswith("-") and not v.startswith("--") and "c" in v[1:]:
-                    i = v.index("c", 1)
-                    rest = v[i + 1:]
-                    if rest:
-                        return static_word(rest), False
-                    return (args[k + 1] if k + 1 < len(args) else static_word("")), False
-                if v in ("-m",) or (v.startswith("-m") and len(v) > 2):
-                    return None, True
-                if v in ("-W", "-X", "-Q"):
-                    k += 2
-                    continue
-                if v == "-":
-                    return None, False
-            elif lang == "js":
-                if v in ("-e", "--eval", "-p", "--print") or v.startswith("--eval=") \
-                        or v.startswith("--print="):
-                    if "=" in v:
-                        return static_word(v.split("=", 1)[1]), False
-                    return (args[k + 1] if k + 1 < len(args) else static_word("")), False
-                if name == "deno" and v == "eval":
-                    return (args[k + 1] if k + 1 < len(args) else static_word("")), False
-                if v in ("-r", "--require", "--import", "--loader", "-C", "--conditions"):
-                    k += 2
-                    continue
-                if name in ("deno", "bun") and not v.startswith("-"):
-                    return None, True
+        r = interp_args(name, args)
+        for code in r.codes:
+            if code.dynamic:
+                # (`python3 -c "$(curl …)"`, `node -e "$CODE"`)
+                self.opaque("`%s` runs code built at run time" % name, code.raw)
             else:
-                letters = {"php": "r", "ruby": "e"}.get(name, "eE")
-                if v.startswith("-") and not v.startswith("--") and any(c in v[1:] for c in letters):
-                    j = min(v.index(c, 1) for c in letters if c in v[1:])
-                    rest = v[j + 1:]
-                    if rest and not rest.startswith("."):
-                        return static_word(rest), False
-                    return (args[k + 1] if k + 1 < len(args) else static_word("")), False
-            if v == "--":
-                return None, k + 1 < len(args)
-            if not v.startswith("-"):
-                return None, True
-            k += 1
-        return None, False
+                self.code_check(lang, code.value, state, depth)
+        if r.uncertain:
+            # an option no table knows: any later word may be the code, or the file
+            for w in r.after[:12]:
+                if w.dynamic:
+                    continue
+                if not w.value.startswith("-"):
+                    self.code_check(lang, w.value, state, depth)
+                    if w is not r.script:
+                        self.judge_script(w, state, depth, lang, "`%s … %s`" % (name, short(w.value, 40)))
+        if r.codes or r.other:
+            return
+        if r.stdin or (r.script is not None and not r.script.dynamic and r.script.value in STDIN_FILES):
+            self.stdin_code(name, lang, seg, prev, prev_inv, state, depth)
+        elif r.script is not None:
+            self.interp_file(name, lang, r.script, state, depth)
+
+    def interp_file(self, name, lang, script, state, depth):
+        """The file an interpreter runs. Its path computed at run time: read when the gate can
+        resolve it; let through when only its folder is computed (`node "$S/smoke.mjs"` runs
+        the project's own smoke.mjs); unsure when the file itself is unknown (`python3 $F`,
+        `python3 <(curl …)`)."""
+        if script.dynamic:
+            known = self.known_words(script, state)
+            if known is None:
+                if static_basename(script) is None:
+                    self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
+                return
+            for w in known:
+                self.judge_script(w, state, depth, lang, "`%s %s`" % (name, w.value))
+            return
+        self.judge_script(script, state, depth, lang, "`%s %s`" % (name, script.value))
+
+    def names_protected(self, code, state):
+        """Does a piece of code name a file the gate depends on — in one piece, in pieces
+        (`Path('.claude') / 'settings.json'`, `path.join('.claude', 'settings.json')`), or by
+        its bare name from inside its folder (`cd .claude && … open('settings.json', 'w')`)?"""
+        if PROTECTED_NAME_RE.search(code):
+            return True
+        if not PROTECTED_BASE_RE.search(code):
+            return False
+        if DOT_CLAUDE_RE.search(code):
+            return True
+        return bool(state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
+                                            for p in self.ctx.delete_protected))
+
+    def literal_commands(self, code, state, depth, spawns):
+        """The string literals of a piece of code that read as commands are judged as commands
+        — also the words of one given one by one (`'git', ['push', '--force']`). When the code
+        shows no sign of starting a process, only what they are refused for is kept: a
+        forbidden command in a literal is a deny, a question about one is not asked."""
+        joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
+        lits = []
+        for m in STRING_LIT_RE.finditer(joined):
+            lit = m.group(1) if m.group(1) is not None else m.group(2)
+            if lit and " " in lit and "\n" not in lit:
+                lits.append(lit)
+        for m in ARGV_LIT_RE.finditer(joined):
+            words = [x.group(1) if x.group(1) is not None else x.group(2)
+                     for x in STRING_LIT_RE.finditer(m.group(0))]
+            if all(w and not re.search(r"\s", w) for w in words):
+                lits.append(" ".join(words))
+        n = len(self.findings)
+        for lit in lits[:200]:
+            try:
+                parse_command(lit)
+            except ParseError:
+                continue                    # prose (`can't …`), not a command
+            self.analyze_text(lit, state.copy(), depth + 1)
+        if not spawns:
+            self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
+        return joined
 
     def code_check(self, lang, code, state, depth):
         if self.unwire_text(code):
             return
-        if PROTECTED_NAME_RE.search(code):
+        if self.names_protected(code, state):
             self.ask("inline code references a file the Cohorte gate depends on (gate config, "
                      "settings or preflight stamp) — confirm it only reads it")
         elif self.ctx.mentions_core(code) or (state.cwd_known and self.ctx.in_core(state.cwd)):
             self.ask("inline code references (or runs inside) the machine-wide cohorte install, "
                      "which agents never write — confirm it only reads it")
-        if not SPAWN_RE[lang].search(code):
-            return
-        joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
-        for m in STRING_LIT_RE.finditer(joined):
-            lit = m.group(1) if m.group(1) is not None else m.group(2)
-            if lit and " " in lit:
-                self.analyze_text(lit, state.copy(), depth + 1)
-        self.opaque("inline code starts processes", joined)
+        spawns = bool(SPAWN_RE[lang].search(code))
+        joined = self.literal_commands(code, state, depth, spawns)
+        if spawns:
+            self.opaque("inline code starts processes", joined)
 
     def stdin_code(self, name, lang, seg, prev, prev_inv, state, depth):
         """What a shell or an interpreter reads from its input. The text is read when it is
