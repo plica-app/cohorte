@@ -224,7 +224,7 @@ exactly the leak this step closes. Append each merged `## Deferred` item to
 `file:line` (create the file and/or heading if absent — same grouping `/cohorte-audit` writes):
 
 ```
-- [ ] <SEVERITY> · <file:line> · <quality|security|rule|complexity> · <concrete fix> · deferred:$ARGUMENTS
+- [ ] <SEVERITY> · <file:line> · <quality|security|complexity> · <concrete fix> · deferred:$ARGUMENTS
 ```
 
 - **Never into the spec's `## Remediation`** — that list is what `/cohorte-fix` re-dispatches, so a

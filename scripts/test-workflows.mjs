@@ -345,6 +345,52 @@ for (const script of ["audit.js", "review.js"]) {
     !text.includes('<core> = "${CLAUDE_CONFIG_DIR'), "the gate denies a computed command name");
 }
 
+// ── the merged report is read back by the engine (audit WORKFLOW-REPORT-FORMAT) ──
+// specs/reports/<id>.md has two writers (the review agent, this workflow) and one reader:
+// engine/src/findings.ts, which feeds the checkpoint's "deferred by the review" list and the
+// screen. The workflow wrote `- [HIGH] …` where the reader matches the agent's `- **[HIGH]** …`,
+// so a workflow review showed a verdict and counts over zero findings. Parse what the workflow
+// stages with the real parser (needs engine/dist: npm run build:engine).
+console.log("review.js report ⇄ findings parser");
+{
+  const { createRequire } = await import("node:module");
+  const { parseReviewReport } = createRequire(import.meta.url)(join(root, "engine/dist/src/findings.js"));
+  const deferred = [{
+    severity: "MEDIUM", file: "apps/api/legacy.ts", line: 9, kind: "quality",
+    problem: "old helper swallows errors", fix: "rethrow", outOfScope: "predates this feature",
+  }];
+  const { prompts } = await run("review.js", (prompt, opts) => {
+    const label = opts.label || "";
+    if (label === "review:backend") return { verdict: "REVISE", findings: [finding({ problem: "no test for the new route", fix: "add one" })], deferred };
+    if (label.startsWith("review:")) return { verdict: "SHIP", findings: [] };
+    return replier(BASE_REVIEW)(prompt, opts);
+  });
+  const body = (/<<<REPORT\n([\s\S]*?)\nREPORT\n/.exec(prompts["stage-report"]) || [])[1] || "";
+  const parsed = parseReviewReport(body);
+  check("the staged report's finding is read back by the engine's parser",
+    parsed.findings.length === 1 && parsed.findings[0].severity === "HIGH" && parsed.findings[0].file === "apps/api/a.ts"
+      && parsed.findings[0].line === 3 && parsed.findings[0].category === "quality"
+      && parsed.findings[0].problem === "no test for the new route" && parsed.findings[0].fix === "add one",
+    JSON.stringify(parsed.findings));
+  check("…and so is the deferred one, with its out-of-scope reason alone (no `deferred:<id>` folded in)",
+    parsed.deferred.length === 1 && parsed.deferred[0].category === "quality"
+      && parsed.deferred[0].outOfScope === "predates this feature",
+    JSON.stringify(parsed.deferred));
+  check("…and the verdict", parsed.verdict === "SHIP", String(parsed.verdict));
+  // One category list for a deferred line: the agent's template. `rule` is the audit's word; the
+  // parser does not know it and would read it as the start of the problem.
+  const wfText = readFileSync(join(root, "core/workflows/review.js"), "utf8");
+  const agentKinds = (/^## Deferred\n\n- \*\*\[<SEVERITY>\]\*\* `<file>:<line>` · <([a-z|-]+)>/m.exec(
+    readFileSync(join(root, "core/agents/cohorte-review.md"), "utf8")) || [])[1] || "";
+  const wfKinds = (/const DEFERRED = \{[\s\S]*?kind: \{ enum: \[([^\]]+)\]/.exec(wfText) || [])[1] || "";
+  check("the workflow's deferred kinds are the review agent's",
+    agentKinds !== "" && wfKinds.replace(/['\s]/g, "").split(",").sort().join("|") === agentKinds.split("|").sort().join("|"),
+    `${wfKinds} vs ${agentKinds}`);
+  const cmd = readFileSync(join(root, "core/commands/cohorte-review.md"), "utf8");
+  check("…and so are the ones /cohorte-review §3.5 routes to the backlog",
+    cmd.includes(`· <${agentKinds}> · <concrete fix> · deferred:$ARGUMENTS`), agentKinds);
+}
+
 // ── the dead-agent family, swept across every terminal/staging agent ─────────
 // `agent()` returns null when a subagent dies. Any call whose result is turned
 // into a CLAIM (a verdict, a path, "it is on disk") must distinguish "died" from
