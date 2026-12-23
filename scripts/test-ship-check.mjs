@@ -151,6 +151,9 @@ console.log("ship-check.sh — a failing condition is named, exit 1");
     ["no spec", "spec", (f) => rmSync(join(f.d, "specs", `${ID}.md`))],
     // COH-53: a follow-main merge that left conflict markers (an autostash pop) or a merge still in progress never ships
     ["conflict markers in a feature file", "conflicts", (f) => W(f.d, "src/orders.js", "<<<<<<< HEAD\nexport const list = () => [];\n=======\nexport const list = () => [1];\n>>>>>>> origin/main\n")],
+    // audit ship-check-quoted-paths-skip-marker-scan: git C-quotes such a name unless asked not to — staged (no longer unmerged) or untracked
+    ["conflict markers in a staged file with a non-ASCII name", "conflicts", (f) => { W(f.d, "docs/résumé.md", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> origin/main\n"); git(f.d, "add", "-A"); }],
+    ["conflict markers in an untracked file with a quote and a space in its name", "conflicts", (f) => W(f.d, 'src/my "orders".js', "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> origin/main\n")],
     ["a merge still in progress", "conflicts", (f) => W(f.d, ".git/MERGE_HEAD", `${f.base}\n`)],
     ["verify FAIL", "verify", (f) => { J(f.d, ".claude/profile.json", { ...PROFILE, commands: { smoke: "curl -sf http://x" } });
       J(f.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "FAIL", digest: f.digest, checks: [{ name: "smoke", status: "FAIL" }] }); }],
