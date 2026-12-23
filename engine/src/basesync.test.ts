@@ -142,6 +142,87 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
   });
 });
 
+describe('audit sibling-stage-orphaned — a process that drives one ticket never runs a sibling\'s stage', () => {
+  const frozen = (wt: string, id: string): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: frozen\n---\n# ${id}\n`);
+  /** A sibling resting at CP3 on clean reports, and the merged ticket `a`. */
+  const atCp3 = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, body: string) => {
+    const wt = r.worktree(id); frozen(wt, id);
+    write(path.join(wt, 'app.txt'), body);
+    for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, severity: {} }, verify: { verdict: 'PASS' } }))
+      write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+    const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`; f.reservationsAck = true;
+    f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+    flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'review and verification are clean — ready to ship', openedAt: iso() });
+    return { wt, a: flow.features.create(projectId, 'a', 'A') };
+  };
+
+  it('with handOff set (a CLI verb, a detached drive): the sibling is marked and handed over, nothing starts here; its own drive follows', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt, a } = atCp3(r, flow, project.id, 'b', 'one\ntwo\nthree\nfour from b\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      const handed: string[] = [];
+      flow.handOff = (_p, id) => { handed.push(id); };
+      r.landOnMain({ 'a.txt': 'a\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      await new Promise((res) => setTimeout(res, 50));
+      let g = flow.features.get(project.id, 'b')!;
+      expect(handed).toEqual(['b']);
+      expect(started).toEqual([]); // no run of b in the process that closes a
+      expect(g.phase).toBe('cp3');
+      expect(g.baseStale).toMatchObject({ after: 'a' });
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
+      expect(flow.leases.holder(project.id, 'b')).toBeNull(); // free for its own drive
+
+      // b's own drive (bin/flow.js drive → followBase): the default branch is taken there, and the review runs there
+      flow.handOff = null;
+      flow.followBase(project.id, 'b');
+      await new Promise((res) => setTimeout(res, 50));
+      g = flow.features.get(project.id, 'b')!;
+      expect(git(wt, 'merge-base', '--is-ancestor', git(r.proj, 'rev-parse', 'HEAD'), 'HEAD')).toBe('');
+      expect(g.baseStale).toBeNull();
+      expect(g.phase).toBe('autopilot');
+      expect(started.map((x) => x.stage)).toEqual(['review']);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('…a conflict too: the fix that resolves it starts in the sibling\'s own drive', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt, a } = atCp3(r, flow, project.id, 'c', 'one\nTWO from c\nthree\n');
+      git(wt, 'add', 'app.txt'); git(wt, 'commit', '-q', '-m', 'c');
+      flow.handOff = () => {};
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      expect(started).toEqual([]);
+      expect(flow.features.get(project.id, 'c')!.phase).toBe('cp3');
+      expect(git(wt, 'status', '--porcelain', '--untracked-files=no')).toBe(''); // no merge left in progress by a process that leaves
+      flow.followBase(project.id, 'c');
+      expect(started.map((x) => x.stage)).toEqual(['fix']);
+      expect(flow.features.get(project.id, 'c')!.phase).toBe('autopilot');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('followBase does nothing on a feature no merge left behind, or one in flight', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt } = atCp3(r, flow, project.id, 'd', 'one\ntwo\nthree\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      r.landOnMain({ 'a.txt': 'a\n' });
+      expect(flow.followBase(project.id, 'd').phase).toBe('cp3'); // not marked: left as it is
+      const f = flow.features.get(project.id, 'd')!;
+      f.baseStale = { at: iso(), after: 'a' };
+      flow.features.phase(f, 'shipping'); // its PR is being opened: the default branch is taken before its merge (COH-62)
+      flow.followBase(project.id, 'd');
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-62 — a PR behind the default branch is never merged as it is', () => {
   const pr = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, file: string, body: string) => {
     const wt = r.worktree(id);

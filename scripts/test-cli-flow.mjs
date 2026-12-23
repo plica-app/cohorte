@@ -528,6 +528,51 @@ try {
     check("an incomplete proposal for CP0 is refused, saying what is missing", bad.code === 1 && /criterion/.test(bad.json?.error?.message || bad.err), bad.err);
   }
 
+  console.log("a ticket merges: an open sibling's re-review runs in a drive of its own (audit sibling-stage-orphaned)");
+  {
+    const A = "sib-merged"; const B = "sib-waiting";
+    const fl = host.flow;
+    const rec = (fid, title) => {
+      fl.createTicket(id, { title });
+      const wt = join(home, `app-${fid}`);
+      spawnSync("git", ["-C", proj, "worktree", "add", "-q", "-b", `feature/${fid}`, wt]);
+      const f = fl.features.create(id, fid, title);
+      f.worktree = wt; f.branch = `feature/${fid}`; f.reservationsAck = true;
+      return f;
+    };
+    const stg = (stage) => ({ stage, runId: `${stage}-by-hand`, model: "sonnet", status: "done", costUsd: 0, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    // A: its PR is open; B: resting at CP3 on clean reports, its next review slow enough to outlast A's close-out
+    const fa = rec(A, "Sib merged");
+    writeFileSync(join(fa.worktree, "specs", `${A}.md`), `---\nfeature_id: ${A}\ntitle: Sib merged\nstatus: shipped\n---\n`);
+    fa.pr = { number: 7, url: "https://example.test/pr/7", state: "OPEN", checks: "success" }; fa.stages.push(stg("ship"));
+    fl.features.phase(fa, "pr");
+    const fb = rec(B, "Sib waiting");
+    writeFileSync(join(fb.worktree, "specs", `${B}.md`), `---\nfeature_id: ${B}\ntitle: Sib waiting\nstatus: frozen\n---\n## 9. DoD\n- [x] C1 works\n`);
+    mkdirSync(join(fb.worktree, "specs", "reports"), { recursive: true });
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: B, surfaces: { api: "ok" }, dead: [] }, verdict: { verdict: "SHIP", blocking: 0, severity: {} }, verify: { verdict: "PASS" } }))
+      writeFileSync(join(fb.worktree, "specs", "reports", `${B}.${k}.json`), JSON.stringify(v));
+    writeFileSync(join(fb.worktree, "specs", "reports", ".slow-review"), "");
+    fb.stages.push(stg("build"));
+    fl.features.phase(fb, "cp3", { kind: "cp3", reason: "review and verification are clean — ready to ship", openedAt: new Date().toISOString() });
+    // A's PR merges on the forge: the default branch moves, and only A's PR reads MERGED
+    writeFileSync(join(proj, "merged-by-a.txt"), "a\n");
+    spawnSync("git", ["-C", proj, "add", "merged-by-a.txt"]);
+    spawnSync("git", ["-C", proj, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a merged"]);
+    writeFileSync(ghState, JSON.stringify({ state: "OPEN", branches: { [`feature/${A}`]: "MERGED" } }));
+    const t0 = Date.now();
+    const done = cli(["autopilot", A, "--json"]);
+    check("cohorte autopilot on the merged ticket closes it, and says its sibling follows in the background", done.code === 0 && done.json?.feature?.phase === "done" && new RegExp(`${B}: follows the merge in the background`).test(done.err), `${done.code} ${done.err.slice(-500)}`);
+    const mid = fl.features.get(id, B);
+    check("…it left before the sibling's review ended, and the sibling is not lost", Date.now() - t0 < 60000 && !fl.lostDriver(mid), JSON.stringify({ phase: mid.phase, driver: mid.driver, stages: mid.stages.map((x) => `${x.stage}:${x.status}`) }));
+    const end = await until("the sibling is reviewed and verified again on the new default branch, back at CP3", async () => {
+      const f = fl.features.get(id, B);
+      return f.phase === "cp3" && f.stages.some((x) => x.stage === "review" && x.status === "done") ? f : null;
+    }, 60000);
+    check("…its stages ran to their end (sync → review → verify), none stopped, no 'cohorte restarted' CP2", end && end.stages.map((x) => `${x.stage}:${x.status}`).join() === "build:done,sync:done,review:done,verify:done" && !end.baseStale, JSON.stringify(end && { s: end.stages.map((x) => `${x.stage}:${x.status}`), c: end.checkpoint }));
+    check("…in a detached drive of its own (its log)", existsSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`)) && /▶ review/.test(readFileSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`), "utf8")));
+    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
+  }
+
   console.log("json contract");
   for (const n of ["ticket", "ticket-list", "ticket-show", "flow-step", "autopilot-status", "autopilot-control", "detached", "take-over", "watch-event", "error"])
     check(`a ${n} output was produced and checked against schemas/${n}.json`, seenSchemas.has(n), [...seenSchemas].join(","));

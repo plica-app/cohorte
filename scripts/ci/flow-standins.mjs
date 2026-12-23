@@ -33,7 +33,8 @@ writeFileSync(storePath, JSON.stringify({ projects: { [home]: { hasTrustDialogAc
 for (const c of ["ticket", "plan", "build", "review", "fix", "verify", "ship", "journal", "product"])
   write(join(globalDir, "commands", `cohorte-${c}.md`), `---\ndescription: stub ${c}\n---\nSTUB ${c} ARGS=$ARGUMENTS END\n`);
 
-// ---- fake gh: one PR per branch, merged on `gh pr merge` ----
+// ---- fake gh: one PR per branch, merged on `gh pr merge`; `branches: { "<branch>": "MERGED" }` in its state file
+// overrides the state for that branch alone (one ticket merged while its siblings stay open) ----
 const bin = join(home, "bin");
 const ghState = join(home, "gh-state.json");
 writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
@@ -41,7 +42,7 @@ write(join(bin, "gh"), `#!/usr/bin/env node
 const fs = require("fs"); const st = ${JSON.stringify(ghState)};
 const a = process.argv.slice(2); const s = JSON.parse(fs.readFileSync(st, "utf8"));
 if (a[0] === "--version") { console.log("gh version 9.9.9"); process.exit(0); }
-if (a[0] === "pr" && a[1] === "list") { console.log(JSON.stringify([{ number: 7, state: s.state, url: "https://example.test/pr/7", title: "feat", isDraft: false, reviewDecision: null, statusCheckRollup: [{ conclusion: "SUCCESS", state: "SUCCESS", status: "COMPLETED" }] }])); process.exit(0); }
+if (a[0] === "pr" && a[1] === "list") { const head = a[a.indexOf("--head") + 1]; console.log(JSON.stringify([{ number: 7, state: (s.branches && s.branches[head]) || s.state, url: "https://example.test/pr/7", title: "feat", isDraft: false, reviewDecision: null, statusCheckRollup: [{ conclusion: "SUCCESS", state: "SUCCESS", status: "COMPLETED" }] }])); process.exit(0); }
 if (a[0] === "api" && a[1] === "user") { console.log(a.includes("--jq") ? "octo" : JSON.stringify({ login: "octo", id: 583231, name: "Octo Cat" })); process.exit(0); }
 if (a[0] === "repo" && a[1] === "create") { require("child_process").spawnSync("git", ["remote", "add", "origin", "https://github.com/octo/" + a[2] + ".git"], { cwd: process.cwd() }); s.created = a; fs.writeFileSync(st, JSON.stringify(s)); console.log("created"); process.exit(0); }
 if (a[0] === "pr" && a[1] === "merge") { s.state = "MERGED"; s.merged = a; fs.writeFileSync(st, JSON.stringify(s)); console.log("merged"); process.exit(0); }
@@ -185,6 +186,12 @@ rl.on("line", (line) => {
       W("specs/reports/" + id + ".notes.md", "## api · build\\n- assumed UTF-8 output\\n");
       text("built with " + JSON.stringify(r.updatedInput && r.updatedInput.answers)); done("built", 0.5);
     });
+  }
+  if (cmd === "cohorte-review" && fs.existsSync(path.join(process.cwd(), "specs/reports/.slow-review"))) {   // a review that outlasts a sibling's close-out
+    fs.unlinkSync(path.join(process.cwd(), "specs/reports/.slow-review"));
+    W("specs/reports/" + id + ".verdict.json", JSON.stringify({ verdict: "SHIP", blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] }));
+    setTimeout(() => { text("slow review"); done("reviewed", 0.3); }, 4000);
+    return;
   }
   if (cmd === "cohorte-review") {
     const n = Number(R("specs/reports/.reviews") || "0") + 1; W("specs/reports/.reviews", String(n));

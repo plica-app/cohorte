@@ -109,6 +109,14 @@ export class Flow {
   private talksDir = '';
   /** Projects a read-only engine was shown without registering them (registry.resolve): read, never added. */
   private transient = new Map<string, Project>();
+  /**
+   * Audit sibling-stage-orphaned: set by a process that drives ONE ticket and then exits (a CLI verb, a detached drive).
+   * When that ticket merges, a sibling's re-review or conflict fix must not start in it — the run would die with the
+   * process, nobody would hear its end, and the sibling would read "lost". The sibling is only marked (`baseStale`) and
+   * handed to a drive of its own, which takes the default branch there (followBase). Unset (a host, which stays): the
+   * sibling's stage starts in this process.
+   */
+  handOff: ((projectId: string, id: string) => void) | null = null;
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
@@ -1500,9 +1508,12 @@ export class Flow {
       if (['shipping', 'merging'].includes(g.phase)) { g.baseStale = { at: now(), after: merged.id }; this.features.save(g); continue; }
       if (!Flow.SYNCED.includes(g.phase)) continue;
       const running = g.currentRunId ? this.runs.get(g.currentRunId)?.status === 'running' : false;
-      if (running || this.drivenElsewhere(g) || this.leases.acquire(p.id, g.id, this.by)) {
+      const busy = running || this.drivenElsewhere(g);
+      if (busy || this.handOff || this.leases.acquire(p.id, g.id, this.by)) {
         g.baseStale = { at: now(), after: merged.id };
         this.features.save(g);
+        // nothing drives it: a drive of its own takes the default branch (and runs what that starts) — never this process
+        if (!busy && this.handOff) { try { this.handOff(p.id, g.id); } catch { /* it stays marked: merged in before its next stage */ } }
         continue;
       }
       try {
@@ -1511,6 +1522,23 @@ export class Flow {
       } finally { this.release(p.id, g.id); }
       this.changed(p.id);
     }
+  }
+
+  /**
+   * A feature a sibling's merge left marked (`baseStale`) while it rested on a person or on its PR: its own drive takes
+   * the default branch now — what syncSiblings does itself in a process that stays. A clean merge sends a feature at
+   * CP3 back to review and verify; a conflict starts its fix; both run in the process that called this.
+   */
+  followBase(projectId: string, id: string): Feature {
+    const p = this.project(projectId);
+    this.claim(p.id, id);
+    try {
+      const f = this.mustFeature(p.id, id);
+      if (!f.baseStale || f.integrity || !['cp2', 'cp3', 'pr'].includes(f.phase) || !f.worktree || !fs.existsSync(f.worktree)) return f;
+      this.syncBase(p, f, `${f.baseStale.after} merged`);
+      this.changed(p.id);
+      return f;
+    } finally { this.release(p.id, id); }
   }
 
   /**

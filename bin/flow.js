@@ -245,7 +245,7 @@ async function drive(ctx, id, { mode }) {
   for (const d of f0?.decisions || []) seenDecisions.add(d.id);
   // a conversation already under way (a reply just sent) prints from here on, not its earlier turns
   for (const r of runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === id) cursors.set(r.id, r.dropped + r.events.length);
-  let kicked = false; let prChecked = false; let resumed = false;
+  let kicked = false; let prChecked = false; let resumed = false; let followed = false;
   const announced = new Set();
 
   const report = (f) => {
@@ -354,6 +354,8 @@ async function drive(ctx, id, { mode }) {
     // nothing of ours in flight: where does it rest?
     if (flow.drivenElsewhere(f)) return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${f.driver.pid})` };
     if (mode === 'autopilot') {
+      // a sibling merged while it rested: this drive takes the default branch (a re-review, a conflict fix run here)
+      if (f.baseStale && !followed && ['cp2', 'cp3', 'pr'].includes(f.phase)) { followed = true; try { flow.followBase(p.id, id); } catch (e) { out.line(`  ${e.message}`); } continue; }
       if (f.pending && !resumed) { resumed = true; flow.resume(p.id, id); continue; } // checked against the person's decision on file
       if (f.phase === 'autopilot' && !kicked) { kicked = true; await flow.advance(flow.project(p.id), f); continue; }
       if (f.phase === 'pr' && !prChecked) { prChecked = true; await flow.checkPR(p.id, id); continue; }
@@ -557,6 +559,14 @@ async function run(argv, globalDir) {
   // COH-41: an approved ship whose question nobody can answer here goes on in the background (its question: --follow)
   ctx.handOff = driven ? null : (id) => detach({ args: ['autopilot', id], id, p, eng, out: { ...out, result: () => {} }, drives: path.join(eng.dataDir, 'drives', p.id), history });
   const drives = path.join(eng.dataDir, 'drives', p.id);
+  // audit sibling-stage-orphaned: this process drives one ticket and exits. When that ticket merges, an open sibling's
+  // re-review (or conflict fix) is not started here, where it would die with us: it goes to a background drive of its own
+  if (!readOnly) flow.handOff = (projectId, sid) => {
+    if (projectId !== p.id) return;
+    detach({ args: ['autopilot', sid], id: sid, p, eng, out: { ...out, line: () => {}, result: () => {} }, drives, history })
+      .catch((e) => out.line(`${sid}: not handed to a background drive (${e.message}) — it takes the default branch before its next stage`));
+    out.line(`${sid}: follows the merge in the background — cohorte autopilot ${sid} --follow`);
+  };
 
   const finish = async (code) => {
     reader.close();
