@@ -7,6 +7,19 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.8.2 — 2026-12-23
+
+- **`cohorte run` survives an update.** When `npm i -g @plica/cohorte` changes the installed code, the
+  orchestrator hands the run to a process of the new version within about fifteen seconds — same tickets,
+  `--parallel`, log, pause — and logs `cohorte was updated to X — the run goes on with it`. Nothing is cancelled,
+  no checkpoint is answered. A detached drive does the same between two stages: the stage in flight ends as it
+  is, the next one is started by the new version. The first update from 1.8.1 or older still needs the run
+  stopped and started once.
+- **A run nobody drives is never silent.** `cohorte run --status` says when a run has no orchestrator, why, and
+  the command that starts it again (`orchestrator` in `--json` and in `cohorte watch`). A decision on one of its
+  tickets (`checkpoint`, `lead`, `autopilot`, `merge`, `take`, or the same from the screen) starts it again in
+  the background when you did not stop it; after `--cancel`, `--pause` or Ctrl-C it says so in one line instead.
+
 ## 1.8.1 — 2026-12-23
 
 - **Pipeline stages can read Figma.** A run started by the flow loads only the project's `.mcp.json`, never a
