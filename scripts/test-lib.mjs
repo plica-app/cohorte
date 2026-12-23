@@ -280,6 +280,25 @@ console.log("doctor.js — the /cohorte-check port");
   check("hand-edited profile.json (newer, different) ⇒ warn", c.status === "warn" && /differs/.test(c.detail), c.detail);
   writeFileSync(pjPath, profileJsonText(mdText));
 
+  // Audit DOCTOR-CRASH-ON-SURFACES-SHAPE: a hand-edited block must be reported, never crash the whole doctor.
+  const shaped = async (surfaces, gateLines = ["  deny: [\"x\"]"]) => {
+    writeFileSync(mdPath, ["```yaml pipeline-profile", "name: Proj", ...surfaces, "gate:", ...gateLines, "```"].join("\n"));
+    try { return await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true }); } catch (e) { return { threw: String(e && e.message) }; }
+  };
+  s = await shaped(["surfaces:", "  backend:", "    path: apps/api"]);
+  check("`surfaces` as a map keyed by name ⇒ profile bad, saying what it must be — not a TypeError",
+    !s.threw && by(s.checks, "profile").status === "bad" && /list of maps/.test(by(s.checks, "profile").detail), s.threw || by(s.checks, "profile").detail);
+  eq("…and the --json profile carries no surface", s.threw ? null : s.profile.surfaces, []);
+  s = await shaped(["surfaces:", "  -", "  - key: backend", "    agent: backend"]);
+  check("an empty `-` item among the surfaces ⇒ profile bad, the real ones still read",
+    !s.threw && by(s.checks, "profile").status === "bad" && s.profile.surfaces.length === 1 && by(s.checks, "agents").status !== "skip", s.threw || JSON.stringify(s.profile));
+  s = await shaped(["surfaces: backend"]);
+  check("`surfaces` as a word ⇒ profile bad", !s.threw && by(s.checks, "profile").status === "bad", s.threw);
+  s = await shaped(["surfaces:", "  - key: backend", "    agent: backend"], ["  deny:", "    first: x"]);
+  check("a gate list written as a map ⇒ reported as drift, not a TypeError",
+    !s.threw && by(s.checks, "gate").status === "warn" && /deny/.test(by(s.checks, "gate").detail), s.threw || by(s.checks, "gate").detail);
+  writeFileSync(mdPath, mdText);
+
   const bare = scratch();
   s = await state({ projectRoot: bare, globalDir: g, cliVersion: "9.9.9", offline: true });
   eq("no PIPELINE.md ⇒ profile bad", by(s.checks, "profile").status, "bad");
