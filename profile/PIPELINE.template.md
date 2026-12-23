@@ -234,7 +234,7 @@ gate:
   # feature branches these run freely. gate.py resolves the branch at run time (git rev-parse);
   # unknown branch (no repo / detached) ⇒ gated, to stay safe. Keep git + docker here so agents
   # move fast on feature branches but main stays protected.
-  default_branch: main                        # the protected branch (mirror vcs.default_branch)
+  default_branch: <main>                      # the protected branch — ALWAYS the same value as vcs.default_branch
   deny:                                       # never allowed, on any branch
     - "node ace migration:fresh"
     - "node ace migration:reset"

@@ -329,6 +329,19 @@ if (/^\s*model:\s*inherit\b/m.test(tpl))
     "a surfaces[] example pins `model: inherit` — examples must default to sonnet " +
     "(inherit bills at the lead session's model)");
 
+// One protected branch, two keys that must agree (audit CFG-DEFAULT-BRANCH-TWO-KEYS): setup wrote
+// gate-config's `default_branch` from vcs.default_branch under the words "copy all five keys verbatim", while
+// the template hard-coded gate.default_branch: main next to a vcs.default_branch placeholder.
+{
+  const tpl = read("profile/PIPELINE.template.md");
+  const vcs = (tpl.match(/^vcs:\n(?:  .*\n)*?  default_branch: (\S+)/m) || [])[1];
+  const gate = (tpl.match(/^gate:\n(?:  .*\n)*?  default_branch: (\S+)/m) || [])[1];
+  if (!vcs || vcs !== gate) fail("profile/PIPELINE.template.md", `gate.default_branch (${gate}) and vcs.default_branch (${vcs}) must be the same placeholder — setup fills them together`);
+  const step = read("core/templates/steps/setup/04-write-render.md");
+  if (!step.includes('"default_branch": "<gate.default_branch>"') || !/`gate\.default_branch` \*\*is\*\* `vcs\.default_branch`/.test(step))
+    fail("core/templates/steps/setup/04-write-render.md", "gate-config's default_branch is gate.default_branch, stated equal to vcs.default_branch (what cohorte doctor compares)");
+}
+
 // ── Claude Code only (3.0.0) ────────────────────────────────────────────────
 // The multi-runtime adapter and its `<!-- cohorte:if … -->` conditionals were removed
 // (archived on the archive/multi-runtime branch). A conditional left in a prompt reaches
