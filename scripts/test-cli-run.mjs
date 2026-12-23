@@ -296,6 +296,27 @@ try {
     check("…saying the answer did not move it", lines.some((l) => /answering continue did not move .*preflight is still red — try correct\/reframe\/abandon/.test(l)), lines.slice(-5).join(" | "));
   }
 
+  console.log("CP2 defer, asked by the run, is applied here and its review runs in the background (audit run-defer-refused)");
+  {
+    const t = make({ title: "Not converging", type: "tech" });
+    const f = eng.flow.features.create(pid, t.id, t.title);
+    f.rounds = 3; f.stages = [{ stage: "review", runId: "r", model: "sonnet", status: "done", costUsd: 0, startedAt: "", endedAt: "" }];
+    eng.flow.features.phase(f, "cp2", { kind: "cp2", reason: "the review is not converging", openedAt: new Date().toISOString(), cause: "not-converging" });
+    const sent = []; const confirmed = []; const lines = []; let asked = 0;
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    // the second ask (the same CP2 again: what the refused background `checkpoint defer` left) ends the run
+    const ask = { interactive: true, checkpoint: async () => { asked++; if (asked > 1) { eng.flow.features.phase(eng.flow.features.get(pid, t.id), "abandoned"); return null; } return { action: "defer", text: "" }; } };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    // the background drive: `checkpoint <id> defer` is refused there (exit 5), `autopilot <id>` starts what is pending
+    const detach = async ({ args }) => { sent.push(args.join(" ")); if (args[0] === "checkpoint") return 5; const g = eng.flow.features.get(pid, t.id); eng.flow.features.phase(g, "abandoned"); return 0; };
+    await require(join(root, "bin/flow-run.js")).runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-defer"), history,
+      confirm: async (what) => { confirmed.push(what); }, UsageError: Error, detach, drive: async () => ({}), restOf, parked, whatOf });
+    const g = eng.flow.features.get(pid, t.id);
+    check("defer is confirmed at the terminal, as `cohorte checkpoint <id> defer` is", confirmed.join() === `CP2 defer on ${t.id}`, JSON.stringify(confirmed));
+    check("…recorded here as the person's: the DEFER-REST review is pending, CP2 is closed", g.pending?.stage === "review" && g.pending.decision === "cp2-defer" && /DEFER-REST/.test(g.pending.input) && !g.checkpoint, JSON.stringify([g.pending, g.checkpoint]));
+    check("…and handed to the background as an autopilot drive, never as a `checkpoint defer` it would refuse", sent.join() === `autopilot ${t.id}` && asked === 1 && !lines.some((l) => /did not move/.test(l)), JSON.stringify({ sent, asked }));
+  }
+
   console.log("--follow: two questions in one batch — numbered, each acknowledged, a re-run asks only the open one (1.5.4)");
   {
     const { asker } = require(join(root, "bin/flow.js"));

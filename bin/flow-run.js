@@ -528,6 +528,13 @@ async function answer(h, w, { quiet, event }) {
       await confirm(`CP3 — ship ${id} (opens the PR)`);
       flow.checkpoint(p.id, id, { action: 'approve', text: c.text, defer: true });
       await bg(['autopilot', id]);
+    } else if (kind === 'cp2' && c.action === 'defer') {
+      // audit run-defer-refused: defer (a review not converging) is a person's decision, as in `cohorte checkpoint
+      // <id> defer` — a background drive refuses to take one (exit 5), so the ticket never left its CP2. Confirmed and
+      // recorded here; the review run it starts is left pending for the background drive
+      await confirm(`CP2 defer on ${id}`);
+      flow.checkpoint(p.id, id, { action: 'defer', text: c.text, defer: true });
+      await bg(['autopilot', id]);
     } else if (c.action === 'abandon' || c.action === 'reframe' || (kind === 'cp3' && c.action === 'correct') || (kind === 'cp2' && f.checkpoint.answerAt === 'terminal')) {
       // a person's decision, or a question only this terminal may answer: applied and driven here, in the foreground
       if (c.action === 'abandon') await confirm(`Abandon ${id}`);
