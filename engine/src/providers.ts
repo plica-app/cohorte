@@ -10,9 +10,8 @@
 //
 // Which provider a project uses is its profile's `tickets.provider` (default `markdown`), set by /cohorte-setup.
 
-import fs from 'fs';
-import path from 'path';
 import type { Ticket } from '../shared/api';
+import { readProfile } from './ops';
 import type { Tracker } from './tracker';
 
 export interface ProviderCapabilities {
@@ -37,13 +36,15 @@ export interface TicketProvider {
 
 export interface ProviderConfig { provider: string; jira?: { project?: string; site?: string; mcp?: string[] | string; model?: string } }
 
-/** The project's `tickets` block (from `.claude/profile.json`, written by sync from PIPELINE.md). */
+/**
+ * The project's `tickets` block. Read like the rest of the profile (ops.readProfile): `.claude/profile.json`, written
+ * by sync, or PIPELINE.md itself when that file is missing — a Jira project whose cache is not there yet must not
+ * quietly become a Markdown one, whose push "succeeds" without reaching Jira (audit TICKETS-PROVIDER-NO-PIPELINE-FALLBACK).
+ */
 export function providerConfig(root: string): ProviderConfig {
-  try {
-    const p = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8'));
-    const t = p && typeof p.tickets === 'object' && p.tickets ? p.tickets : {};
-    return { provider: typeof t.provider === 'string' && t.provider ? t.provider : 'markdown', jira: t.jira && typeof t.jira === 'object' ? t.jira : undefined };
-  } catch { return { provider: 'markdown' }; }
+  const p = readProfile(root);
+  const t = p && typeof p.tickets === 'object' && p.tickets ? p.tickets : {};
+  return { provider: typeof t.provider === 'string' && t.provider ? t.provider : 'markdown', jira: t.jira && typeof t.jira === 'object' ? t.jira : undefined };
 }
 
 /** Obsidian or local Markdown: the local store is the tracker. */
