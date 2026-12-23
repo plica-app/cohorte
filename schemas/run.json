@@ -420,6 +420,40 @@
             "average",
             "target"
           ]
+        },
+        "orchestrator": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "enum": [
+                "running",
+                "done",
+                "cancelled",
+                "interrupted",
+                "rested",
+                "gone"
+              ]
+            },
+            "left": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "restart": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "auto": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "left",
+            "restart",
+            "auto"
+          ]
         }
       },
       "required": [

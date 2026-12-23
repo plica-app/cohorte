@@ -118,6 +118,13 @@ export class Flow {
    * sibling's stage starts in this process.
    */
   handOff: ((projectId: string, id: string) => void) | null = null;
+  /**
+   * Set by a detached drive, which chains the stages of one feature in one process: asked by advance() right before it
+   * would start the next stage. True leaves that stage unstarted — the feature stays in `autopilot`, nothing of it in
+   * flight, the lease given back — for the drive that asked to hand it to a fresh process (bin/flow.js: cohorte was
+   * updated under this one, lib/self.js). The stage in flight is never touched: this is only read between two stages.
+   */
+  yieldStage: ((projectId: string, id: string) => boolean) | null = null;
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
@@ -1281,6 +1288,9 @@ export class Flow {
         this.setTicket(p, f.id, { status: 'building' });
         return;
       }
+      // the next stage is another process's to start (said on the record: recover() must not read a dead driver here)
+      if (this.yieldStage && this.yieldStage(p.id, f.id)) { f.yielded = { at: now() }; this.features.save(f); return; }
+      if (f.yielded) { f.yielded = null; this.features.save(f); }
       // COH-48: a sibling merged while a run was in flight, or CP3 was approved on a branch behind the default one:
       // take the default branch first (conflicts start a fix stage)
       if (f.baseStale || (f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p)) === false)) {
@@ -2264,6 +2274,7 @@ export class Flow {
         if (['provisioning', 'framing'].includes(f.phase)) { this.recoverLead(p.id, f); continue; }
         if (!['autopilot', 'shipping', 'closing', 'freezing', 'merging'].includes(f.phase)) continue;
         if (f.pending && Date.now() - new Date(f.pending.at).getTime() < 120000) continue; // its detached drive is starting
+        if (f.yielded && Date.now() - new Date(f.yielded.at).getTime() < 120000) continue; // handed to a fresh drive, which is starting
         if (this.leases.acquire(p.id, f.id, this.by)) continue; // a live process (the UI, a terminal) has its run in flight
         if (f.phase === 'merging' && !f.pending) {
           // audit merging-lost-no-exit: the process that ran `gh pr merge` is gone, and nobody will hear its end.

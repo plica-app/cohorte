@@ -25,11 +25,22 @@
 //      PR was merged on the forge. It answers nothing itself. --cancel, or a run nothing can move any more, ends it.
 //
 //   --pause | --cancel | --resume apply to every ticket of the run (autopilot --pause|--cancel|--resume on each).
+//
+//   8. The orchestrator stays for hours, and `npm i -g @plica/cohorte` replaces its code under it. At the top of its
+//      loop — no ticket action in flight — it looks (lib/self.js) and hands the run to a fresh process of the new
+//      version: same tickets, same --parallel, same log, the pause marker left as it is (`--handover <pid>`). Nothing
+//      is cancelled, no checkpoint is answered. A version that does not start leaves the run with the one it has.
+//   9. A run nobody drives is never silent. The run file says whether its orchestrator is one that stays (`stay`: a
+//      detached one, or one at a terminal) and how it ended (`ended`); `--status` says "no orchestrator", why, and the
+//      command that starts it again. When it is gone without the person having asked (killed, a crash, a reboot, a
+//      terminal closed, nothing could move then) a decision on one of its tickets starts it again in the background
+//      (revive) — not after `--cancel`, `--pause` or Ctrl-C, which are the person's: those are said in one line.
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const trackerMirror = require('./tracker-mirror.js');
+const self = require('../lib/self.js');
 
 const SHIPPED = ['pr', 'merging', 'closing', 'done'];
 const { runAutonomy } = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'autonomy.js'));
@@ -73,6 +84,49 @@ function keyOf(ids, epic) {
 const pauseOf = (file) => `${file}.paused`;
 const isPaused = (file) => fs.existsSync(pauseOf(file));
 const isCancelled = (file) => { try { return fs.readFileSync(pauseOf(file), 'utf8') === 'cancel'; } catch { return false; } };
+const logOf = (file) => file.replace(/\.json$/, '.log');
+/** The command that starts a run's orchestrator again, in the background. */
+const restartOf = (plan) => `cohorte run ${plan.epic ? plan.epic.id : plan.order.join(' ')}${plan.parallel && plan.parallel !== 2 ? ` --parallel ${plan.parallel}` : ''} --detach`;
+/**
+ * Who drives a run, from its file alone: `running`, or why nobody does —
+ *   done         every ticket has ended
+ *   cancelled    `cohorte run --cancel` (its marker is there): the person's, until the run is started or resumed again
+ *   interrupted  Ctrl-C at its terminal: the person's too
+ *   rested       it was run without a terminal: it starts what it can and ends, by design — it moves when run again
+ *   gone         an orchestrator that stays (detached, or at a terminal) is no longer there, and nobody asked for that:
+ *                killed, a crash, a reboot, its terminal closed, or nothing could move when it looked
+ * A run file from before this was recorded (no `stay`) is `gone` when its detached orchestrator died without a word.
+ */
+function orchestratorState(plan, file, running) {
+  if (running) return 'running';
+  if (plan.state === 'done') return 'done';
+  if (isCancelled(file)) return 'cancelled';
+  if (plan.ended && plan.ended.why === 'interrupted') return 'interrupted';
+  const stays = typeof plan.stay === 'boolean' ? plan.stay : !!plan.pid && fs.existsSync(logOf(file));
+  return stays ? 'gone' : 'rested';
+}
+/** …and with where its tickets stand: how many it still has to start, how to start it again, whether a decision does. */
+function orchestratorOf(plan, file, running, rows) {
+  const left = rows.filter((r) => ['waiting', 'ready'].includes(r.state)).length;
+  const state = running ? 'running' : rows.every((r) => ['done', 'abandoned'].includes(r.state)) ? 'done' : orchestratorState({ ...plan, state: null }, file, false);
+  return { state, left, restart: ['running', 'done'].includes(state) ? null : restartOf(plan), auto: state === 'gone' && left > 0 && !isPaused(file) };
+}
+const WHY_NONE = {
+  gone: 'its process is gone, and nobody asked for that',
+  cancelled: 'it was cancelled (cohorte run --cancel)',
+  interrupted: 'it was stopped from its terminal (Ctrl-C)',
+  rested: 'it was run without a terminal, where it starts what it can and ends',
+};
+const ticketsLeft = (n) => `${n} ticket${n === 1 ? '' : 's'}`;
+/** The line `--status` adds under the run's first one when nobody drives it. */
+function orchestratorLine(s) {
+  const o = s.orchestrator;
+  if (!o || !WHY_NONE[o.state]) return null;
+  const left = o.left ? `${ticketsLeft(o.left)} not started yet will not start` : 'every ticket left is already started';
+  return `! no orchestrator: ${WHY_NONE[o.state]} — ${left}. Start it again: ${o.restart}`
+    + (o.auto ? ' (a decision on one of its tickets starts it too)' : s.paused && o.state !== 'cancelled' ? ' (it is paused: starting it again lifts the pause)' : '');
+}
+
 /** The run most recently written in this project (for `--status` with no ids). */
 function latest(eng, p) {
   const dir = dirOf(eng, p);
@@ -206,16 +260,19 @@ function oneLine(s) {
 const publicWait = (w) => Object.fromEntries(Object.entries(w).filter(([k]) => !k.startsWith('_')));
 
 /** What the run reports (`cohorte.run/1`): the plan, each ticket where it stands, what waits on the developer. */
-function summary(plan, rows, waits) {
+function summary(plan, rows, waits, file) {
   const counts = {};
   for (const r of rows) counts[r.state] = (counts[r.state] || 0) + 1;
   return { key: plan.key, project: plan.project, epic: plan.epic, order: plan.order, parallel: plan.parallel, startedAt: plan.startedAt, updatedAt: plan.updatedAt,
     pid: plan.pid ?? null, running: plan.running === true, paused: plan.paused === true, state: plan.state, counts, tickets: rows, waiting: waits.map(publicWait), events: plan.events.slice(-30),
-    tracker: plan.tracker, autonomy: runAutonomy(rows) };
+    tracker: plan.tracker, autonomy: runAutonomy(rows),
+    orchestrator: orchestratorOf(plan, file || path.join('.', `${plan.key}.json`), plan.running === true, rows) };
 }
 
 function human(s, drives) {
   const L = [`run ${s.key}${s.epic ? ` (epic ${s.epic.id} — ${s.epic.title})` : ''} · ${s.state}${s.running ? ` (pid ${s.pid})` : ''} · parallel ${s.parallel}`];
+  const none = orchestratorLine(s);
+  if (none) L.push(none);
   for (const r of s.tickets) {
     const where = r.state === 'waiting' ? `waits for ${r.waitingOn.join(', ')} to be merged`
       : r.state === 'shipped' && r.waitingOn.length ? `${r.phase} · merges after ${r.waitingOn.join(', ')}`
@@ -250,7 +307,7 @@ async function runVerb(h) {
     plan.paused = isPaused(file);
     if (o.status === true) {
       const { rows, waits } = survey(h, plan);
-      const s = summary(plan, rows, waits);
+      const s = summary(plan, rows, waits, file);
       out.result('run', { run: s }, human(s, drives));
       return 0;
     }
@@ -278,9 +335,12 @@ async function runVerb(h) {
     }
     plan.events.push({ at: new Date().toISOString(), ticket: null, what: `${action}: ${applied.map((a) => `${a.ticket} ${a.state}`).join(', ') || 'nothing to apply'}` });
     if (!plan.running) writeJson(file, plan); // a live orchestrator owns the file, and logs the change itself
+    // resumed: when its orchestrator is gone and nobody asked for that, it is started again (as any decision does)
+    const back = action === 'resume' ? await revive(h, file) : null;
+    if (back && back.started) { const now = readJson(file); if (now) { Object.assign(plan, now); plan.running = true; plan.paused = isPaused(file); } }
     const { rows, waits } = survey(h, plan);
-    out.result('run', { action, applied, run: summary(plan, rows, waits) },
-      `${action}: ${applied.length ? applied.map((a) => `${a.ticket} ${a.state}`).join(' · ') : 'no ticket of the run is in the autopilot'}`);
+    out.result('run', { action, applied, run: summary(plan, rows, waits, file) },
+      `${action}: ${applied.length ? applied.map((a) => `${a.ticket} ${a.state}`).join(' · ') : 'no ticket of the run is in the autopilot'}${back ? `\n${back.line}` : ''}`);
     return 0;
   }
 
@@ -291,7 +351,9 @@ async function runVerb(h) {
   const key = keyOf(tickets.map((t) => t.id), epic && epic.id);
   const file = path.join(dirOf(eng, p), `${key}.json`);
   const prev = readJson(file);
-  if (prev && prev.pid && prev.pid !== process.pid && history.alive(prev.pid, prev.pidStart)) {
+  // --handover <pid>: the orchestrator of this run, of the version before, hands it to this process (it then ends)
+  const heir = o.handover !== undefined && prev && prev.pid === Number(o.handover) ? prev.pid : null;
+  if (prev && prev.pid && prev.pid !== process.pid && prev.pid !== heir && history.alive(prev.pid, prev.pidStart)) {
     throw new Error(`this run is already being driven (pid ${prev.pid}) — cohorte run ${pos.join(' ')} --status`);
   }
   if (o.detach) return detachRun(h, { pos, parallel, key, file });
@@ -300,18 +362,21 @@ async function runVerb(h) {
   const plan = {
     key, project: { id: p.id, root: p.root }, epic: epic ? { id: epic.id, title: epic.title } : null,
     order: tickets.map((t) => t.id), parallel, startedAt: prev?.startedAt || now(), updatedAt: now(),
-    pid: process.pid, pidWas: process.pid, pidStart: history.startOf(process.pid), state: 'running', paused: false, tick: prev?.tick || 0,
+    pid: process.pid, pidWas: process.pid, pidStart: history.startOf(process.pid), state: 'running', paused: heir ? isPaused(file) : false, tick: prev?.tick || 0,
+    // an orchestrator that stays (detached, or asking at a terminal) — or one run without a terminal, which ends by design
+    stay: stay || ask.interactive === true, ended: null,
     tickets: tickets.map((t) => ({ ...(prev?.tickets || []).find((x) => x.id === t.id), id: t.id, title: t.title, dependsOn: t.dependsOn || [] })),
     events: prev?.events || [], tracker: prev?.tracker || { remote: false, pushed: {} },
   };
   const event = (ticket, what) => { plan.events.push({ at: now(), ticket, what }); if (plan.events.length > 200) plan.events.splice(0, plan.events.length - 200); out.line(`${ticket ? `${ticket}: ` : ''}${what}`); };
-  fs.rmSync(pauseOf(file), { force: true }); // running it again is a resume
+  if (!heir) fs.rmSync(pauseOf(file), { force: true }); // running it again is a resume — a hand-over is not: the marker keeps its meaning
   const readPause = () => {
     const v = isPaused(file);
     if (v !== plan.paused) { plan.paused = v; event(null, v ? 'paused — no other ticket starts' : 'resumed'); }
     return v;
   };
-  event(null, `${prev ? 'resumed' : 'started'} — ${plan.order.length} ticket(s), in this order: ${plan.order.join(', ')} · parallel ${parallel}`);
+  event(null, heir ? `cohorte was updated to ${self.version() || 'a new version'} — the run goes on with it`
+    : `${prev ? 'resumed' : 'started'} — ${plan.order.length} ticket(s), in this order: ${plan.order.join(', ')} · parallel ${parallel}`);
   const save = (rows) => {
     plan.updatedAt = now();
     for (const r of rows) {
@@ -363,14 +428,48 @@ async function runVerb(h) {
     for (const r of s.rows) if (r.state === 'ready' && refused.has(r.id)) { r.state = 'failed'; r.error = refused.get(r.id); }
     return s;
   };
-  let stop = false; let code = 0; let polled = Date.now();
+  let stop = false; let stopBy = null; let cancelled = false; let code = 0; let polled = Date.now();
+  // 8. the package changed under this process: the run is handed to a fresh one, of the version now installed
+  const watch = self.watch(); let handed = null; let looked = false;
+  const handOver = async (up) => {
+    const flowing = !stay && process.stdin.listenerCount('data') > 0 && !process.stdin.isPaused();
+    if (flowing) process.stdin.pause(); // the terminal is the successor's to read
+    let exited = null; let child = null;
+    try {
+      child = require('child_process').spawn(process.execPath, [path.join(__dirname, 'cli.js'), 'run', ...pos, '--parallel', String(parallel), ...(stay ? ['--driven'] : []),
+        ...(o['no-interactive'] ? ['--no-interactive'] : []), ...(o.json ? ['--json'] : []), '--handover', String(process.pid), '--project', p.root],
+      { detached: stay, stdio: [stay ? 'ignore' : 'inherit', 'inherit', 'inherit'], env: { ...process.env }, cwd: p.root, windowsHide: true }); // the same log, the same terminal
+      child.on('exit', (c) => { exited = c == null ? 1 : c; });
+      child.on('error', () => { exited = 1; });
+      const end = Date.now() + 20000;
+      while (exited === null && Date.now() < end && readJson(file)?.pid !== child.pid) await sleep(100);
+    } catch { exited = exited === null ? 1 : exited; }
+    if (exited !== null && readJson(file)?.pidWas !== (child && child.pid)) {
+      // it did not take the run (an install still in progress, a version that does not start): this one goes on
+      watch.skip(up);
+      if (flowing) process.stdin.resume();
+      event(null, `cohorte was updated to ${up.version}, but that version did not take the run (exit ${exited}) — it goes on with the one it has`);
+      return null;
+    }
+    if (stay) { child.unref(); return { wait: async () => 0 }; }
+    // at a terminal (or a pipe): this process only waits for its successor, and ends as it ends
+    return { wait: () => new Promise((res) => {
+      process.on('SIGINT', () => {}); process.on('SIGHUP', () => {}); // the terminal sends them to the successor too
+      process.on('SIGTERM', () => { try { child.kill('SIGTERM'); } catch { /* gone */ } });
+      if (exited !== null) res(exited); else child.on('exit', (c) => res(c == null ? 1 : c));
+    }) };
+  };
   // audit orphaned-claude-never-reaped: what this process itself drives (an answer applied in the foreground) is
   // killed before it quits at once; a terminal that closes (SIGHUP) stops the run as Ctrl-C does
-  const onInt = () => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
+  const onInt = (sig) => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; stopBy = typeof sig === 'string' ? sig : 'SIGHUP'; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
   const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
   process.on('SIGINT', onInt); process.on('SIGTERM', onInt); process.on('SIGHUP', onHup);
   try {
     for (;;) {
+      // a safe point: nothing of this loop is in flight (no take being started, no answer being applied)
+      const up = looked && !stop && !isCancelled(file) ? watch.changed() : null;
+      if (up) { handed = await handOver(up); if (handed) break; }
+      looked = true;
       plan.tick++;
       let { rows, waits } = look();
       // start what may start, in the dependency order, within the parallelism
@@ -405,7 +504,7 @@ async function runVerb(h) {
       if (allEnded) { code = 0; break; }
       if (stop) { code = 130; break; }
       if (stay) {
-        if (isCancelled(file)) { code = 2; break; }
+        if (isCancelled(file)) { cancelled = true; code = 2; break; }
         // a failed ticket, and only what depends on it: no answer moves the run any more
         if (!busy && !waits.length && !plan.paused && !rows.some((r) => r.state === 'you' || r.state === 'ready')) { code = rows.some((r) => r.state === 'failed') ? 1 : 2; break; }
         if (Date.now() - polled > MERGE_POLL_MS) { polled = Date.now(); await closeMerged(h, rows, { quiet, event }); }
@@ -428,14 +527,18 @@ async function runVerb(h) {
     }
   } finally {
     process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup);
-    plan.pid = null;
-    if (plan.state === 'running') plan.state = 'stopped';
-    const { rows, waits } = look();
-    save(rows);
-    const s = summary(plan, rows, waits);
-    out.result('run', { run: s, exit: code }, `\n${human(s, drives)}`);
+    if (!handed) { // (handed over: the run file is the successor's from here on)
+      plan.pid = null;
+      // how it ended, for whoever reads the run later: only Ctrl-C and --cancel are the person's
+      plan.ended = { at: now(), why: plan.state === 'done' ? 'done' : cancelled ? 'cancelled' : stop ? (stopBy === 'SIGINT' ? 'interrupted' : 'signal') : plan.stay ? 'stuck' : 'rested' };
+      if (plan.state === 'running') plan.state = 'stopped';
+      const { rows, waits } = look();
+      save(rows);
+      const s = summary(plan, rows, waits, file);
+      out.result('run', { run: s, exit: code }, `\n${human(s, drives)}`);
+    }
   }
-  return code;
+  return handed ? handed.wait() : code;
 }
 
 const MERGE_POLL_MS = Number(process.env.COHORTE_MERGE_POLL_MS) || 60000;
@@ -459,11 +562,25 @@ async function closeMerged(h, rows, { quiet, event }) {
 
 /** `cohorte run … --detach`: the orchestrator in a background process of its own; returns once it has the run. */
 async function detachRun(h, { pos, parallel, key, file }) {
-  const { p, out, drives, history } = h;
+  const { out, drives } = h;
+  const { child, log, exited, plan } = await startOrchestrator(h, { pos, parallel, key, file });
+  if (exited !== null && exited !== 0 && plan?.pidWas !== child.pid) throw new Error(`the run did not start — see ${log}`);
+  plan.running = exited === null && plan.pid === child.pid;
+  plan.paused = isPaused(file);
+  const { rows, waits } = survey(h, plan);
+  out.result('run', { run: summary(plan, rows, waits, file), detached: plan.running ? { pid: child.pid, log } : null, ...(exited === null ? {} : { exit: exited }) },
+    plan.running ? `running in the background (pid ${child.pid}) — its log: ${log}\n  where it stands: cohorte run ${pos.join(' ')} --status` : human(summary(plan, rows, waits, file), drives));
+  return exited === null ? 0 : exited;
+}
+
+/** The orchestrator in a background process; resolves once it has the run (or ended). `again`: its log is kept. */
+async function startOrchestrator(h, { pos, parallel, key, file, again = false }) {
+  const { p, drives } = h;
   fs.mkdirSync(drives, { recursive: true });
-  const log = path.join(path.dirname(file), `${key}.log`);
+  const log = logOf(file);
   fs.mkdirSync(path.dirname(log), { recursive: true });
-  fs.writeFileSync(log, `# cohorte run ${pos.join(' ')} --parallel ${parallel} — ${new Date().toISOString()}\n`);
+  const head = `# cohorte run ${pos.join(' ')} --parallel ${parallel} — ${new Date().toISOString()}${again ? ' — started again: it had no orchestrator' : ''}\n`;
+  if (again) fs.appendFileSync(log, head); else fs.writeFileSync(log, head);
   const fd = fs.openSync(log, 'a');
   const child = require('child_process').spawn(process.execPath, [path.join(__dirname, 'cli.js'), 'run', ...pos, '--parallel', String(parallel), '--driven', '--project', p.root],
     { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env }, cwd: p.root, windowsHide: true });
@@ -474,14 +591,56 @@ async function detachRun(h, { pos, parallel, key, file }) {
   child.unref();
   const end = Date.now() + 20000;
   while (exited === null && Date.now() < end && readJson(file)?.pid !== child.pid) await sleep(100);
+  return { child, log, exited, plan: readJson(file) };
+}
+
+/**
+ * 9. A run nobody drives, seen as one of its tickets is moved: when its orchestrator is gone and nobody asked for that,
+ * it is started again in the background; when the person holds it (cancel, pause, Ctrl-C) or it was run without a
+ * terminal, that is said. Null when there is nothing to say: it is driven and not paused, or it has no ticket left to
+ * start. `h`: the engine, the project, the drives' folder, proc.js, and restOf/parked/whatOf of bin/flow.js.
+ */
+async function revive(h, file) {
   const plan = readJson(file);
-  if (exited !== null && exited !== 0 && plan?.pidWas !== child.pid) throw new Error(`the run did not start — see ${log}`);
-  plan.running = exited === null && plan.pid === child.pid;
-  plan.paused = isPaused(file);
-  const { rows, waits } = survey(h, plan);
-  out.result('run', { run: summary(plan, rows, waits), detached: plan.running ? { pid: child.pid, log } : null, ...(exited === null ? {} : { exit: exited }) },
-    plan.running ? `running in the background (pid ${child.pid}) — its log: ${log}\n  where it stands: cohorte run ${pos.join(' ')} --status` : human(summary(plan, rows, waits), drives));
-  return exited === null ? 0 : exited;
+  if (!plan || !Array.isArray(plan.order)) return null;
+  const running = !!plan.pid && h.history.alive(plan.pid, plan.pidStart);
+  const o = orchestratorOf(plan, file, running, survey(h, plan).rows);
+  if (!o.left) return null;
+  const name = `the run of ${plan.key}`; const n = ticketsLeft(o.left);
+  // `kind`: started | ended | failed (it was gone) · cancelled | paused | interrupted | rested (it is left as it is)
+  const said = (kind, line) => ({ key: plan.key, kind, started: null, line });
+  if (o.state === 'cancelled') return said('cancelled', `${name} is cancelled: its ${n} not started yet will not start — start it again with: ${o.restart}`);
+  if (isPaused(file)) return said('paused', running ? `${name} is paused: its ${n} not started yet wait — cohorte run ${plan.epic ? plan.epic.id : plan.order.join(' ')} --resume`
+    : `${name} is paused and has no orchestrator: its ${n} not started yet will not start — ${o.restart} lifts the pause and starts it again`);
+  if (running || o.state === 'done') return null;
+  if (o.state === 'interrupted') return said('interrupted', `${name} was stopped from its terminal (Ctrl-C): its ${n} not started yet will not start — start it again with: ${o.restart}`);
+  if (o.state === 'rested') return said('rested', `${name} has no orchestrator (it was run without a terminal): its ${n} not started yet start when it is run again — ${o.restart}`);
+  // gone: one starter at a time (two decisions at once would start two)
+  const lock = `${file}.starting`;
+  try { if (Date.now() - fs.statSync(lock).mtimeMs > 30000) fs.rmSync(lock, { force: true }); } catch { /* none */ }
+  try { fs.closeSync(fs.openSync(lock, 'wx')); } catch { return null; } // another decision is starting it
+  try {
+    const r = await startOrchestrator(h, { pos: plan.epic ? [plan.epic.id] : plan.order, parallel: plan.parallel || 2, key: plan.key, file, again: true });
+    const took = r.plan?.pidWas === r.child.pid;
+    if (r.exited === null) return { key: plan.key, kind: 'started', started: { pid: r.child.pid, log: r.log },
+      line: `${name} had no orchestrator (its process was gone): started again in the background (pid ${r.child.pid}) — its ${n} not started yet start as what they depend on is merged` };
+    return took ? said('ended', `${name} had no orchestrator: started again, it ended at once — nothing of it can move now (cohorte run ${plan.epic ? plan.epic.id : plan.order.join(' ')} --status)`)
+      : said('failed', `${name} has no orchestrator and could not be started again (see ${r.log}) — ${o.restart}`);
+  } catch (e) { return said('failed', `${name} has no orchestrator and could not be started again (${e.message}) — ${o.restart}`); } finally { fs.rmSync(lock, { force: true }); }
+}
+
+/** The runs of a project that hold this ticket, each looked at as above: the lines to say (often none). */
+async function reviveFor(h, id) {
+  const dir = dirOf(h.eng, h.p);
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const plan = readJson(path.join(dir, n));
+    if (!plan || !Array.isArray(plan.order) || !plan.order.includes(id)) continue;
+    try { const r = await revive(h, path.join(dir, n)); if (r) out.push(r); } catch { /* a run file that cannot be read is not this decision's failure */ }
+  }
+  return out;
 }
 
 /** One thing that waits on the developer, asked here; applied through the same paths as the single-ticket verbs. */
@@ -562,6 +721,7 @@ function runsOf(eng, p, history) {
     if (!plan) continue;
     const running = !!plan.pid && history.alive(plan.pid, plan.pidStart);
     outv.push({ key: plan.key, epic: plan.epic, state: running ? plan.state : plan.state === 'running' ? 'stopped' : plan.state, running, order: plan.order,
+      orchestrator: orchestratorState(plan, path.join(dir, n), running),
       tickets: (plan.tickets || []).map((t) => ({ id: t.id, state: t.state || null, phase: t.phase || null })) });
   }
   return outv;
@@ -570,4 +730,4 @@ function runsOf(eng, p, history) {
 /** Whether a run of this project is paused (its marker). */
 const pausedRun = (eng, p, key) => isPaused(path.join(dirOf(eng, p), `${key}.json`));
 
-module.exports = { runVerb, runsOf, pausedRun, resolve, keyOf, oneLine, human };
+module.exports = { runVerb, runsOf, pausedRun, resolve, keyOf, oneLine, human, revive, reviveFor, orchestratorOf };

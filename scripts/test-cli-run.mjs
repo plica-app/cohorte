@@ -5,11 +5,14 @@
 //   independent ones started together (each taken, framed by the lead, at CP1), the dependent one waiting; no
 //   terminal ⇒ nothing asked, exit 2 · `run --status --json` and `watch --once --json` show the run · --pause on
 //   tickets not in the autopilot applies nothing · a dependency loop is refused, named · --detach stays until the end · the tracker mirror.
+//   · a run nobody drives is said by --status, and a decision on one of its tickets starts it again — unless the person
+//   cancelled, paused or stopped it · cohorte updated under a run or a detached drive: handed to a fresh process (a copy
+//   of the package, changed on disk while it runs).
 //
 //   node scripts/test-cli-run.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -238,6 +241,211 @@ try {
     const again = status()?.tickets.find((t) => t.id === second.id);
     check("a done ticket moved back to the backlog is ready to be taken again, not counted done", again?.state === "ready" && again.phase === "done" && status().state !== "done", JSON.stringify(again));
     tr.update(second.id, { status: "done" });
+  }
+
+  console.log("a run nobody drives is said, and a decision on one of its tickets starts it again — unless the person stopped it");
+  {
+    const wait = async (f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ep = make({ title: "Orphan epic", type: "epic", need: "Its orchestrator dies" });
+    const x = make({ title: "Orphan one", type: "tech", parent: ep.id });
+    const y = make({ title: "Orphan two", type: "tech", parent: ep.id, dependsOn: [x.id] });
+    make({ title: "Orphan three", type: "tech", parent: ep.id, dependsOn: [y.id] });
+    const status = () => cli(["run", ep.id, "--status", "--json"]).json?.run;
+    const dead = (p) => wait(() => !history.alive(p));
+    const rested = () => wait(() => { const f = eng.flow.features.get(pid, x.id); return f?.phase === "cp1" && !f.driver && !eng.flow.drivenElsewhere(f); });
+    // a decision that moves a ticket of the run: CP1 correct (a reply to the lead), relayed with the developer's words
+    const decide = async () => { await rested(); const r = cli(["checkpoint", x.id, "correct", "--note", "one more thing"]); await rested(); return r; };
+    const restart = `cohorte run ${ep.id} --parallel 1 --detach`;
+
+    const d = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    const pid1 = d.json?.detached?.pid;
+    await rested();
+    const live = status();
+    check("a live run: its orchestrator is running, nothing to start again", live?.orchestrator?.state === "running" && live.orchestrator.restart === null && live.orchestrator.auto === false && live.orchestrator.left === 2, JSON.stringify(live?.orchestrator));
+    check("…and a decision on one of its tickets says nothing about the run", !/the run of/.test((await decide()).out));
+
+    process.kill(pid1, "SIGKILL"); await dead(pid1);
+    const s1 = status();
+    check("its process killed: run --status --json says no orchestrator (gone), what is left, and how to start it again",
+      s1?.running === false && s1.orchestrator?.state === "gone" && s1.orchestrator.left === 2 && s1.orchestrator.auto === true && s1.orchestrator.restart === restart, JSON.stringify(s1?.orchestrator));
+    const t1 = cli(["run", ep.id, "--status"]).out;
+    check("…and as text, under the run's first line", new RegExp(`^run ${ep.id}.*\\n! no orchestrator: its process is gone, and nobody asked for that — 2 tickets not started yet will not start\\. Start it again: ${restart} \\(a decision on one of its tickets starts it too\\)$`, "m").test(t1), t1.slice(0, 500));
+    const hello = JSON.parse(cli(["watch", "--once", "--json"]).out.split("\n")[0] || "null");
+    check("cohorte watch says it too", hello?.runs?.find((r) => r.key === ep.id)?.orchestrator === "gone", JSON.stringify(hello?.runs?.find((r) => r.key === ep.id)));
+    const r1 = await decide();
+    const s2 = await wait(() => { const s = status(); return s?.running ? s : null; });
+    check("a decision on one of its tickets starts the orchestrator again, in the background, and says so", /the run of \S+ had no orchestrator \(its process was gone\): started again in the background \(pid \d+\)/.test(r1.out) && !!s2 && s2.pid !== pid1 && s2.orchestrator.state === "running", r1.out + r1.err);
+    check("…the same run: its log goes on, its ticket still at CP1, nothing else started", /started again: it had no orchestrator/.test(readFileSync(d.json.detached.log, "utf8")) && readFileSync(d.json.detached.log, "utf8").startsWith("# cohorte run") && eng.flow.features.get(pid, x.id)?.phase === "cp1" && !eng.flow.features.get(pid, y.id));
+    const r1b = await decide();
+    check("…once: the next decision finds it driven", !/the run of/.test(r1b.out) && status()?.pid === s2?.pid, r1b.out);
+
+    // stopped by something that is not the person (kill, a logout): it ends cleanly, and is started again all the same
+    process.kill(s2.pid, "SIGTERM"); await dead(s2.pid);
+    check("ended by SIGTERM: gone too — nobody asked for that", status()?.orchestrator?.state === "gone" && status().orchestrator.auto === true, JSON.stringify(status()?.orchestrator));
+    // …from the screen: the host of the TUI does as the verbs do
+    await rested();
+    const host = require(join(root, "bin/tui.js")).createHost({ globalDir, version: "0", scope: { name: null, projects: [eng.flow.project(pid)] } });
+    const said = await host.act(pid, x.id, { name: "reply", text: "from the screen" });
+    const s3 = await wait(() => { const s = status(); return s?.running ? s : null; });
+    check("the screen's host: a reply to the lead starts it again, and the outcome says so", said.ok && new RegExp(`Sent to the lead — the run of ${ep.id} was started again`).test(said.message) && !!s3, JSON.stringify(said));
+
+    // --cancel is the person's: nothing starts it again, and it is said
+    cli(["run", ep.id, "--cancel", "--json"]); await dead(s3.pid);
+    const s4 = status();
+    check("cancelled: no orchestrator, said as cancelled — a decision does not start it", s4?.orchestrator?.state === "cancelled" && s4.orchestrator.auto === false && s4.orchestrator.restart === restart, JSON.stringify(s4?.orchestrator));
+    check("…as text", /! no orchestrator: it was cancelled \(cohorte run --cancel\) — 2 tickets not started yet will not start\. Start it again: /.test(cli(["run", ep.id, "--status"]).out));
+    const r4 = await decide(); await nap(1500);
+    check("a decision on a cancelled run says it in one line, and starts nothing", new RegExp(`the run of ${ep.id} is cancelled: its 2 tickets not started yet will not start — start it again with: ${restart}`).test(r4.out) && status()?.running === false, r4.out);
+    const said4 = await host.act(pid, x.id, { name: "reply", text: "from the screen again" });
+    check("…the screen's host too", said4.ok && /the run of \S+ is cancelled: no other ticket starts/.test(said4.message) && status()?.running === false, JSON.stringify(said4));
+    // --resume lifts the cancel: the person wants it to go on
+    await rested();
+    const rs = cli(["run", ep.id, "--resume", "--json"]);
+    check("--resume after a cancel: the orchestrator is started again", rs.json?.run.running === true && rs.json.run.orchestrator.state === "running" && rs.json.run.paused === false, JSON.stringify(rs.json?.run.orchestrator) + rs.err);
+    const pid5 = status()?.pid;
+
+    // --pause is the person's too
+    cli(["run", ep.id, "--pause", "--json"]);
+    const r5 = await decide();
+    check("paused, its orchestrator alive: a decision says it is paused", new RegExp(`the run of ${ep.id} is paused: its 2 tickets not started yet wait — cohorte run ${ep.id} --resume`).test(r5.out) && status()?.pid === pid5, r5.out);
+    process.kill(pid5, "SIGKILL"); await dead(pid5);
+    const r6 = await decide(); await nap(1500);
+    const s6 = status();
+    check("paused and its process gone: said, not started (the pause is the person's)", /is paused and has no orchestrator: its 2 tickets not started yet will not start — cohorte run \S+ --parallel 1 --detach lifts the pause and starts it again/.test(r6.out) && s6?.running === false && s6.orchestrator.state === "gone" && s6.orchestrator.auto === false, r6.out + JSON.stringify(s6?.orchestrator));
+    check("…run --status says the pause too", /\(it is paused: starting it again lifts the pause\)/.test(cli(["run", ep.id, "--status"]).out));
+    const again = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    check("started again by hand: running, the pause lifted", again.json?.run.running === true && again.json.run.paused === false, again.err);
+    cli(["run", ep.id, "--cancel", "--json"]); await dead(again.json?.detached?.pid);
+
+    // run without a terminal: it ends by design — said, never started behind the caller's back
+    const o = make({ title: "One-shot epic", type: "epic", need: "Run from a pipe" });
+    const o1 = make({ title: "One-shot one", type: "tech", parent: o.id });
+    make({ title: "One-shot two", type: "tech", parent: o.id, dependsOn: [o1.id] });
+    const once = cli(["run", o.id, "--json"]);
+    check("a run without a terminal ends by design: rested, with how to leave one in the background", once.code === 2 && once.json?.run.orchestrator?.state === "rested" && once.json.run.orchestrator.auto === false && once.json.run.orchestrator.restart === `cohorte run ${o.id} --detach`, JSON.stringify(once.json?.run.orchestrator));
+    const ro = cli(["checkpoint", o1.id, "correct", "--note", "one more thing"]); await nap(1000);
+    check("…a decision says it, and starts nothing", new RegExp(`the run of ${o.id} has no orchestrator \\(it was run without a terminal\\): its 1 ticket not started yet start when it is run again — cohorte run ${o.id} --detach`).test(ro.out) && cli(["run", o.id, "--status", "--json"]).json?.run.running === false, ro.out);
+
+    // Ctrl-C at its terminal is the person's
+    const hang = join(home, "hang-plan"); writeFileSync(hang, "");
+    const i1 = make({ title: "Interrupted one", type: "tech" });
+    const i2 = make({ title: "Interrupted two", type: "tech", dependsOn: [i1.id] });
+    const fg = spawn(process.execPath, [cliPath, "run", i1.id, i2.id, "--parallel", "1", "--project", proj], { env, stdio: "ignore" });
+    const ended = new Promise((r) => fg.on("exit", r));
+    await wait(() => eng.flow.features.get(pid, i1.id)?.driver?.pid);
+    fg.kill("SIGINT");
+    const code = await ended;
+    const si = cli(["run", i1.id, i2.id, "--status", "--json"]).json?.run;
+    check("Ctrl-C: the run is said stopped from its terminal, and no decision starts it", code === 130 && si?.orchestrator?.state === "interrupted" && si.orchestrator.auto === false && /it was stopped from its terminal \(Ctrl-C\)/.test(cli(["run", i1.id, i2.id, "--status"]).out), `${code} ${JSON.stringify(si?.orchestrator)}`);
+    const dp = eng.flow.features.get(pid, i1.id)?.driver?.pid; if (dp) { try { process.kill(dp, "SIGKILL"); } catch { /* gone */ } await dead(dp); }
+    rmSync(hang);
+    const ri = cli(["autopilot", i1.id]);
+    check("…a decision on its ticket says it in one line", /was stopped from its terminal \(Ctrl-C\): its 1 ticket not started yet will not start — start it again with: cohorte run /.test(ri.out), ri.out + ri.err);
+  }
+
+  console.log("cohorte updated under a run: its orchestrator hands the run to a fresh process, of the new version");
+  {
+    const wait = async (f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    const dead = (p) => wait(() => !history.alive(p));
+    // "installed": a copy of the package, which the test changes on disk while a process of it runs
+    const install = (name) => { const dir = join(home, name); for (const part of ["package.json", "bin", "lib", "schemas", join("engine", "dist")]) cpSync(join(root, part), join(dir, part), { recursive: true }); return dir; };
+    const fast = { ...env, COHORTE_UPDATE_POLL_MS: "300" };
+    const via = (dir, args) => { const r = spawnSync(process.execPath, [join(dir, "bin", "cli.js"), ...args, "--project", proj], { env: fast, input: "", encoding: "utf8", timeout: 120000 }); let json = null; try { json = JSON.parse(r.stdout); } catch { /* text */ } return { code: r.status, out: r.stdout, err: r.stderr, json }; };
+    const bump = (dir, v) => { const f = join(dir, "package.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), version: v }, null, 2)); };
+    const edit = (f, from, to) => { const t = readFileSync(f, "utf8"); if (!t.includes(from)) throw new Error(`the test expected ${from} in ${f}`); writeFileSync(f, t.replace(from, to)); };
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const A = install("installed-a");
+
+    const ep = make({ title: "Updated epic", type: "epic", need: "Cohorte is updated while it runs" });
+    const h1 = make({ title: "Updated one", type: "tech", parent: ep.id });
+    const h2 = make({ title: "Updated two", type: "tech", parent: ep.id, dependsOn: [h1.id] });
+    const status = () => cli(["run", ep.id, "--status", "--json"]).json?.run;
+    const updates = (s, v) => (s?.events || []).filter((e) => e.what.includes(`cohorte was updated to ${v}`));
+    const d = via(A, ["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    const pid1 = d.json?.detached?.pid;
+    await wait(() => eng.flow.features.get(pid, h1.id)?.phase === "cp1");
+    const opened = eng.flow.features.get(pid, h1.id)?.checkpoint?.openedAt;
+    cli(["run", ep.id, "--pause", "--json"]);
+    await wait(() => status()?.events.some((e) => /^paused/.test(e.what)));
+
+    writeFileSync(join(A, "package.json"), readFileSync(join(A, "package.json"), "utf8")); // reinstalled, the same code
+    await nap(2500);
+    check("reinstalled with the same code: the orchestrator stays as it is", status()?.pid === pid1 && status().running === true, JSON.stringify([pid1, status()?.pid]));
+
+    edit(join(A, "bin", "flow-run.js"), "the run goes on with it`", "the run goes on with it (new code)`");
+    bump(A, "9.9.9");
+    const s1 = await wait(() => { const s = status(); return s?.running && s.pid !== pid1 && updates(s, "9.9.9").length ? s : null; });
+    check("the package changed under it: a fresh process has the run", !!s1 && s1.pid !== pid1, JSON.stringify(status()?.events.slice(-4)));
+    check("…the one of before is gone", await dead(pid1));
+    check("…running the new code, and it says so in one event line", updates(s1, "9.9.9").length === 1 && updates(s1, "9.9.9")[0].what === "cohorte was updated to 9.9.9 — the run goes on with it (new code)", JSON.stringify(updates(s1, "9.9.9")));
+    const log = readFileSync(d.json.detached.log, "utf8");
+    check("…in the same log, which goes on", log.startsWith("# cohorte run") && /started —/.test(log) && log.includes("cohorte was updated to 9.9.9 — the run goes on with it (new code)"), log.slice(-600));
+    check("the pause keeps its meaning: still paused, said once", s1?.paused === true && s1.events.filter((e) => /^paused/.test(e.what)).length === 1 && !s1.events.some((e) => /^resumed/.test(e.what)), JSON.stringify(s1?.events.map((e) => e.what)));
+    const f1 = eng.flow.features.get(pid, h1.id);
+    check("no checkpoint answered, no ticket cancelled or started: the ticket rests at the same CP1", f1?.phase === "cp1" && f1.checkpoint?.openedAt === opened && !eng.flow.controlRequest(pid, h1.id) && !eng.flow.features.get(pid, h2.id) && s1?.parallel === 1 && s1.orchestrator.state === "running", JSON.stringify([f1?.phase, f1?.checkpoint]));
+    cli(["run", ep.id, "--resume", "--json"]);
+    tr.update(h1.id, { status: "done" });
+    check("the new process drives the run: resumed, the next ticket starts once what it depends on is merged", await wait(() => eng.flow.features.get(pid, h2.id)?.phase === "cp1"));
+
+    // a run at a terminal (here: a pipe) is handed over too — its process waits for its successor and ends as it ends
+    const hang = join(home, "hang-plan"); writeFileSync(hang, "");
+    const g1 = make({ title: "Foreground updated", type: "tech" });
+    const fg = spawn(process.execPath, [join(A, "bin", "cli.js"), "run", g1.id, "--json", "--project", proj], { env: fast, stdio: ["ignore", "pipe", "ignore"] });
+    let outFg = ""; fg.stdout.on("data", (b) => { outFg += b; });
+    const fgEnd = new Promise((r) => fg.on("exit", r));
+    const fgStatus = () => cli(["run", g1.id, "--status", "--json"]).json?.run;
+    await wait(() => fgStatus()?.running && eng.flow.features.get(pid, g1.id)?.driver?.pid);
+    bump(A, "9.9.10");
+    const s2 = await wait(() => { const s = fgStatus(); return s?.running && s.pid !== fg.pid ? s : null; });
+    check("a foreground run: handed to a fresh process, the first one still there for its terminal", !!s2 && fg.exitCode === null && updates(s2, "9.9.10").length === 1, JSON.stringify(fgStatus()?.events.slice(-3)));
+    const drv = eng.flow.features.get(pid, g1.id)?.driver?.pid; // the lead hangs: its drive is ended, so that the run rests
+    if (drv) { try { process.kill(drv, "SIGKILL"); } catch { /* gone */ } }
+    rmSync(hang);
+    const fgCode = await Promise.race([fgEnd, nap(30000).then(() => "still running")]);
+    let fgJson = null; try { fgJson = JSON.parse(outFg); } catch { /* not one document */ }
+    check("…it ends as its successor ends, whose result is the only one printed", fgCode === 2 && fgJson?.run?.key === g1.id && fgJson.run.pid === null && updates(fgJson.run, "9.9.10").length === 1, `${fgCode} ${outFg.slice(0, 300)}`);
+
+    // a version that does not start: the run goes on with the one it has
+    const s3 = await wait(() => { const s = status(); return s?.running && updates(s, "9.9.10").length ? s : null; }); // the detached run followed 9.9.10 too
+    writeFileSync(join(A, "bin", "cli.js"), "process.exit(7);\n");
+    bump(A, "9.9.11");
+    const s4 = await wait(() => { const s = status(); return updates(s, "9.9.11").length ? s : null; });
+    await nap(2000);
+    const s5 = status();
+    check("a new version that does not start: said once, and the run goes on with the one it has", !!s3 && !!s4 && s5?.running === true && s5.pid === s3.pid && updates(s5, "9.9.11").length === 1
+      && updates(s5, "9.9.11")[0].what === "cohorte was updated to 9.9.11, but that version did not take the run (exit 7) — it goes on with the one it has", JSON.stringify([s3?.pid, s5?.pid, updates(s5, "9.9.11")]));
+    cli(["run", ep.id, "--cancel", "--json"]);
+    check("--cancel still ends it", await dead(s5?.pid));
+
+    // a detached drive chains the stages of one ticket in one process: the stage in flight ends as it is, the next is a fresh drive's
+    const B = install("installed-b");
+    const t = make({ title: "Drive updated", type: "tech" });
+    via(B, ["take", t.id]);
+    const wt = eng.flow.features.get(pid, t.id)?.worktree;
+    mkdirSync(join(wt, "specs", "reports"), { recursive: true }); writeFileSync(join(wt, "specs", "reports", ".slow-review"), ""); // a review that lasts 4 s
+    const ap = via(B, ["checkpoint", t.id, "approve", "--note", "ok", "--detach", "--json"]);
+    const drive1 = ap.json?.detached?.pid;
+    let changed = false;
+    const end = await wait(() => {
+      const f = eng.flow.features.get(pid, t.id);
+      for (const r of eng.runs.forProject(pid)) if (r.meta.featureId === t.id && r.status === "running") for (const q of [...r.pending.values()]) {
+        if (q.kind === "question" && !q.deciding) eng.runs.respond(r, q.requestId, "allow", Object.fromEntries(q.questions.map((v) => [v.question, v.options[0].label])));
+      }
+      if (!changed && f.stages.some((x) => x.stage === "review" && x.status === "running")) { // the review is in flight: cohorte is updated now
+        changed = true;
+        edit(join(B, "bin", "flow.js"), "out.line(`▶ ${s.stage}", "out.line(`▶ [new] ${s.stage}");
+        bump(B, "9.9.9");
+      }
+      return f.checkpoint && !eng.flow.drivenElsewhere(f) ? f : null;
+    }, 90000);
+    const dlog = readFileSync(ap.json.detached.log, "utf8");
+    check("the drive saw the update while its review ran", changed && !!end, JSON.stringify([changed, end?.phase, end?.checkpoint]));
+    check("the stage in flight was not cut: one review, done", end?.stages.filter((x) => x.stage === "review").length === 1 && end.stages.find((x) => x.stage === "review").status === "done", JSON.stringify(end?.stages.map((x) => [x.stage, x.status])));
+    check("the drive says it, once, in its log — which goes on", dlog.split("cohorte was updated to 9.9.9 — the next stage starts with it").length === 2 && dlog.startsWith("# cohorte checkpoint") && /\n# cohorte autopilot /.test(dlog), dlog.slice(-800));
+    check("the stages before were started by the code it had, the next one by the new code", /▶ review/.test(dlog) && !/▶ \[new\] (build|review)/.test(dlog) && /▶ \[new\] verify/.test(dlog), dlog.slice(-800));
+    check("…by a fresh process, and the first drive is gone", await dead(drive1) && end?.phase === "cp3" && !end.yielded, JSON.stringify([end?.phase, end?.yielded]));
   }
 
   console.log("a ticket `take` refuses is said once, never taken again at every tick (audit run-respawn-loop-untakeable-ticket)");

@@ -85,7 +85,7 @@ and prints one JSON line per change, flushed as it goes:
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
 | `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
 | `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR, a lost driver) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
-| `run` | a `cohorte run` starts, or one of its tickets changes state | `run` (`key`, `epic`, `state`, `running`, `order`, `tickets[]`: `id`, `state`, `phase`) |
+| `run` | a `cohorte run` starts, one of its tickets changes state, or its orchestrator comes or goes | `run` (`key`, `epic`, `state`, `running`, `orchestrator`: `running` \| `done` \| `cancelled` \| `interrupted` \| `rested` \| `gone` — as in `cohorte.run/1` —, `order`, `tickets[]`: `id`, `state`, `phase`) |
 | `error` | a project could not be read this tick (the watch goes on) | `message` |
 
 Every line has `schema`, `type`, `at` and (but `hello`) `project` (`id`, `root`). `--project PATH` watches one
@@ -152,7 +152,11 @@ The schema files are the reference; in short:
   `duration` (`totalMs`, `waitingOnHumanMs`)), `waiting[]` (`kind`: `cp1` `cp2` `cp3` `lead` `question` `merge` `lost`,
   `ticket`, `reason`), `events[]`, `tracker` (`remote`: a remote provider took the statuses, `pushed`, `error`),
   `autonomy` (1.5: `tickets`, `closed`, `totals` — `decisions`, `permissions`, `costUsd`, `durationMs`, `waitingOnHumanMs` —,
-  `average` per closed ticket or null, `target`: 4 decisions, 0 permissions); a `checkpoint` may carry `cause`
+  `average` per closed ticket or null, `target`: 4 decisions, 0 permissions), `orchestrator` (who drives the run —
+  `state`: `running` | `done` | `cancelled` (`--cancel`) | `interrupted` (Ctrl-C at its terminal) | `rested` (run
+  without a terminal: it ended by design) | `gone` (it stayed, and is no longer there though nobody asked: killed, a
+  crash, a reboot, its terminal closed); `left`: the tickets it has not started yet; `restart`: the command that starts
+  it again, or null; `auto`: a decision on one of its tickets starts it again — `gone`, not paused, `left` > 0); a `checkpoint` may carry `cause`
   (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do);
   plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.
