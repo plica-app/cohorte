@@ -113,6 +113,7 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
     res.status = merging || conflicts.length ? 'conflict' : 'error';
     if (merging && conflicts.length && !o.abortOnConflict) {
       // left in progress: the markers are in the tree for the fix stage; the stash (if any) waits for finishMerge
+      noteConflicts(wt, conflicts);
       res.inProgress = true;
       res.detail = `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}: ${conflicts.slice(0, 12).join(', ')} — the merge is in progress, its conflict markers are in the tree`;
       return res;
@@ -229,8 +230,26 @@ function unstash(wt: string): string[] {
   git(wt, ['reset', '-q']);
   const still = ownStash(wt);
   if (still) git(wt, ['stash', 'drop', '-q', still]);
+  noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
   return conflicts;
 }
+
+/**
+ * Audit conflict-marker-false-positive-loop: the files cohorte itself left with conflict markers (a merge left in
+ * progress, a stash put back over it), one per line in <git dir>/cohorte-conflicts. A marker is a conflict only in
+ * one of them, or in a file git still lists unmerged: a spec, a doc or a fixture that QUOTES a conflict (a line that
+ * starts with `<<<<<<< `) is not one — scanned in every changed file, it started a fix stage at each advance, then a
+ * CP2 whose continue opened it again.
+ */
+const conflictsFile = (wt: string): string => path.join(git(wt, ['rev-parse', '--absolute-git-dir']).out.trim() || path.join(wt, '.git'), 'cohorte-conflicts');
+function notedConflicts(wt: string): string[] {
+  try { return lines(fs.readFileSync(conflictsFile(wt), 'utf8')); } catch { return []; }
+}
+function noteConflicts(wt: string, files: string[]): void {
+  const all = [...new Set([...notedConflicts(wt), ...files.filter((f) => f && !f.startsWith('('))])];
+  try { if (all.length) fs.writeFileSync(conflictsFile(wt), `${all.join('\n')}\n`); } catch { /* unwritable: the unmerged files still say it */ }
+}
+function forgetConflicts(wt: string): void { try { fs.rmSync(conflictsFile(wt), { force: true }); } catch { /* not there */ } }
 
 const unmergedFiles = (wt: string): string[] => lines(git(wt, ['diff', '--name-only', '--diff-filter=U']).out);
 
@@ -238,13 +257,15 @@ const unmergedFiles = (wt: string): string[] => lines(git(wt, ['diff', '--name-o
 const MARKER = /^(<{7}|>{7})( |$)/m;
 
 /**
- * COH-53: where the tree stands on conflicts — the unmerged files, the files (changed or new, text) that still hold a
- * conflict marker, and whether a merge is in progress. Clean means none of the three.
+ * COH-53: where the tree stands on conflicts — the unmerged files, the files a conflict was left in (unmerged, or
+ * noted by the sync that left its markers there) that still hold a conflict marker, and whether a merge is in
+ * progress. Clean means none of the three.
  */
 export function conflictState(wt: string): { merging: boolean; unmerged: string[]; markers: string[] } {
   const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
   const unmerged = unmergedFiles(wt);
-  const files = new Set<string>([...lines(git(wt, ['diff', '--name-only', 'HEAD']).out), ...lines(git(wt, ['ls-files', '--others', '--exclude-standard']).out), ...unmerged]);
+  const noted = notedConflicts(wt);
+  const files = new Set<string>([...noted, ...unmerged]);
   const markers: string[] = [];
   for (const f of files) {
     if (f.startsWith('specs/reports/')) continue;
@@ -255,6 +276,7 @@ export function conflictState(wt: string): { merging: boolean; unmerged: string[
       if (!text.includes('\u0000') && MARKER.test(text)) markers.push(f);
     } catch { /* gone */ }
   }
+  if (noted.length && !merging && !unmerged.length && !markers.length) forgetConflicts(wt); // all resolved: nothing to watch any more
   return { merging, unmerged, markers };
 }
 

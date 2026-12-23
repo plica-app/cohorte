@@ -660,6 +660,41 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('audit conflict-marker-false-positive-loop: a file that QUOTES a conflict is not one — no fix stage, no CP2 loop', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const quote = '# Conflicts\n\n```\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n```\n';
+      const wt = r.worktree('q');
+      write(path.join(wt, 'specs', 'q.md'), `---\nfeature_id: q\nstatus: frozen\n---\n# q\n\n${quote}`); // untracked: the ticket's own spec
+      write(path.join(wt, 'app.txt'), `one\ntwo\nthree\n${quote}`);                                       // a tracked file, changed
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      expect(finishMerge(wt)).toMatchObject({ clean: true, files: [] });
+      // in the flow: the autopilot goes on to its next stage instead of "resolve conflicts left in the tree"
+      const f = flow.features.create(project.id, 'q', 'Q'); f.worktree = wt; f.branch = 'feature/q'; f.reservationsAck = true;
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      expect(started.map((x) => [x.stage, x.args])).toEqual([['build', expect.not.stringMatching(/resolve conflicts/)]]);
+      expect(flow.features.get(project.id, 'q')).toMatchObject({ phase: 'autopilot', checkpoint: null });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('audit conflict-marker-false-positive-loop: a real conflict next to a quoted one — only the real one counts, and resolving it ends the merge', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('m');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from m\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'm');
+      write(path.join(wt, 'docs', 'conflicts.md'), '<<<<<<< HEAD\nan example\n=======\nof a conflict\n>>>>>>> theirs\n'); // untracked, quoted
+      // main changes the same line, and brings a doc of its own that quotes a conflict too
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n', 'HOWTO.md': '<<<<<<< HEAD\nquoted on main\n>>>>>>> x\n' }, 'sibling merged');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'conflict', inProgress: true, conflicts: ['app.txt'] });
+      expect(conflictState(wt)).toEqual({ merging: true, unmerged: ['app.txt'], markers: ['app.txt'] });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); // resolved with Edit, no git
+      expect(finishMerge(wt)).toMatchObject({ clean: true, committed: true });
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('TEP-12 in the flow: a feature at CP3 never stays "ready to ship" over conflicts — a fix resolves them, then a CP2 lists what is left', async () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
