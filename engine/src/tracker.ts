@@ -92,7 +92,17 @@ export function parse(text: string, fallbackId: string): Ticket | null {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!m) return null;
   const fm: Record<string, string> = {};
-  for (const line of m[1].split(/\r?\n/)) { const kv = line.match(/^([A-Za-z_][\w-]*):\s?(.*)$/); if (kv) fm[kv[1]] = kv[2]; }
+  // A list may be written in YAML block style (`tags:` then `  - cohorte-ticket` lines) — by hand, or by Obsidian's
+  // property editor: read as the inline list this file writes. Read line by line, such a note had empty `tags` and was
+  // no ticket at all, and its `depends_on` was lost (audit obsidian-block-tags-hide-ticket).
+  let listKey = '';
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z_][\w-]*):\s?(.*)$/);
+    if (kv) { fm[kv[1]] = kv[2]; listKey = kv[2].trim() ? '' : kv[1]; continue; }
+    const item = listKey ? line.match(/^\s*-\s+(.*)$/) : null;
+    if (item) fm[listKey] = `[${[fm[listKey].replace(/^\[|\]$/g, ''), scalar(item[1])].filter(Boolean).join(', ')}]`;
+    else if (line.trim()) listKey = '';
+  }
   if (fm.tags !== undefined && !/cohorte-ticket/.test(fm.tags)) return null;
   const sections: Record<string, string> = {};
   let cur = '';

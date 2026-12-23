@@ -30,6 +30,18 @@ describe('the canonical ticket format', () => {
     const e: Ticket = { ...t, id: 'billing', type: 'epic', parent: null, criteria: [], dependsOn: [] };
     expect(parse(serialize(e), 'x')).toEqual(e);
   });
+  // audit obsidian-block-tags-hide-ticket
+  it('reads frontmatter lists written in YAML block style: the note is still a ticket, with its dependencies', () => {
+    const t: Ticket = { id: 'csv', title: 'CSV', type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: '?', created: '2026-12-11', updated: '2026-12-11T10:00:00.000Z',
+      parent: null, pr: null, conversation: null, need: 'n', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: ['auth-setup', 'export-base'] };
+    const block = serialize(t).replace('tags: [cohorte-ticket]', 'tags:\n  - cohorte-ticket').replace('depends_on: [auth-setup, export-base]', 'depends_on:\n  - auth-setup\n  - "export-base"');
+    expect(block).toContain('tags:\n  - cohorte-ticket');
+    expect(parse(block, 'x')).toEqual(t);
+    expect(parse(block.replace(/\n/g, '\r\n'), 'x')?.dependsOn).toEqual(['auth-setup', 'export-base']);
+    // a note tagged as something else is still not a ticket, and an empty list is empty
+    expect(parse(block.replace('  - cohorte-ticket', '  - meeting'), 'x')).toBeNull();
+    expect(parse(serialize({ ...t, dependsOn: [] }).replace('depends_on: []', 'depends_on:'), 'x')?.dependsOn).toEqual([]);
+  });
   it('names a dependency loop, from a ticket back to itself', () => {
     expect(dependencyLoop([{ id: 'a', dependsOn: [] }, { id: 'b', dependsOn: ['a'] }])).toBeNull();
     expect(dependencyLoop([{ id: 'a', dependsOn: ['c'] }, { id: 'b', dependsOn: ['a'] }, { id: 'c', dependsOn: ['b'] }])).toEqual(['a', 'c', 'b', 'a']);
