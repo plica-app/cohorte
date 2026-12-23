@@ -176,8 +176,9 @@ SURFACE_KEYS = {"test_cmd", "test_quiet_cmd", "lint_cmd", "lint_quiet_cmd", "typ
                 "build_cmd", "format_cmd", "generate_cmd"}
 
 
-# …where a second file changes what the command does (`uniq in out`), or a pattern is no path
-GLOB_NEVER = {"uniq", "env", "curl", "sqlite3"}
+# …where a second file changes what the command does (`uniq in out`), a pattern is no path, or
+# the paths themselves are judged (the check tools: where a pattern expands is not known here)
+GLOB_NEVER = {"uniq", "env", "curl", "sqlite3", "npx", "prettier", "eslint", "tsc", "vitest"}
 
 
 class NotSafe(Exception):
@@ -914,8 +915,8 @@ class SafeCommands(object):
         file the gate depends on nor under `.git/` or `.claude/`. No option: nothing is
         overwritten, nothing leaves the checkout. Never for a surface agent (COH-34: its Bash
         writes are refused before this is asked)."""
-        if self.ctx.owner is not None or not self.cwd_known:
-            raise NotSafe()
+        if self.ctx.owner is not None or not self.cwd_known or self.ctx.mode == "plan":
+            raise NotSafe()              # (plan mode writes nothing: the prompt decides)
         if args and args[0].value == "--" and not args[0].dynamic:
             args = args[1:]
         if len(args) != 2 or any(w.dynamic or w.glob or w.value.startswith("-") or not w.value

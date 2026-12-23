@@ -1491,7 +1491,7 @@ console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
     ["git diff main -- apps/w*", "allow!"], ["git ls-files -- *.json", "allow!"],
     ["git ls-files *.json", "pass"], ["git ls-files -*", "pass"], ["git ls-files [a-z]*", "pass"], ["git ls-files ?pps", "pass"],
     ["git ls-files -o* apps", "pass"], ["uniq apps/web/*.txt", "pass"], ["git -C app* status", "pass"],
-    ["find apps/* -delete", "pass"], ["sort apps/web/*.txt -o apps/web/a.txt", "pass"], ["curl localhost*", "pass"],
+    ["find apps/* -delete", "pass"], ["npx vitest run apps/web/*.test.ts", "pass"], ["sort apps/web/*.txt -o apps/web/a.txt", "pass"], ["curl localhost*", "pass"],
     // gh: the verbs that only print
     ["gh secret list", "allow!"], ["gh secret list --env production", "allow!"], ["gh variable list", "allow!"],
     ["gh issue view 3", "allow!"], ["gh issue list --state open", "allow!"], ["gh release list", "allow!"],
@@ -1528,6 +1528,8 @@ console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
     const r = run({ ...bash("mv apps/api/migrations/0015_x.sql apps/api/migrations/0016_x.sql", d), agent_id: "a-1", agent_type: "backend" }, { projectDir: d, env });
     check("safe (audit): `mv` of a migration by a surface agent ⇒ deny, unchanged (COH-34)", r.decision === "deny", `${r.decision}: ${r.reason}`);
     writeProfile(d, profile);
+    const pl = run(bash("mv apps/api/migrations/0015_x.sql apps/api/migrations/0016_x.sql", d, { permission_mode: "plan" }), { projectDir: d, env });
+    check("safe (audit): `mv` in plan mode is left to the prompt", pl.raw === "", pl.raw);
   }
   {
     // in a background run: the same commands are no longer refused, and an install is a question

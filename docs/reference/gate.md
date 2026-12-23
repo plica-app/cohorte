@@ -577,7 +577,8 @@ must be one of:
 
 A glob where an option could be read (`git`, `find`, `rg`, `sort`, `gh`, …) is accepted when it starts with literal
 text that is not the start of an option: every name `apps/api/wrangler*` expands to starts with `apps/api/wrangler`.
-`*.json`, `-*`, `[a-z]*` are not; `uniq`, `sqlite3` and `curl` take no pattern.
+`*.json`, `-*`, `[a-z]*` are not; `uniq`, `sqlite3`, `curl` and the check tools (`npx`, `prettier`, `eslint`, `tsc`,
+`vitest`, whose paths are judged) take no pattern.
 
 In a detached drive, a package manager changing the dependencies (`npm install -D yaml -w @p/api`, `pnpm add zod`,
 `npm ci`, literal words only) is an **ask** — a question a person answers at CP2 — instead of the background refusal;
