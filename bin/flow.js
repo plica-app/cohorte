@@ -225,6 +225,8 @@ function restOf(f, flow) {
   const lost = flow && flow.lostDriver(f);
   if (lost) return { code: EXIT.waiting, waiting: 'lost', reason: `the process driving it (pid ${lost.pid}) died — cohorte autopilot ${f.id} resumes it` };
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
+  // a merge decided in a terminal that detached, never started: said, as the approved ship above (not a silent `merging`)
+  if (f.pending && f.phase === 'merging' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the merge was decided and did not start — cohorte autopilot ${f.id} starts it` };
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };

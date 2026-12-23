@@ -347,6 +347,9 @@ export class Flow {
       }
       const { stage, input, why } = f.pending;
       f.pending = null;
+      // audit stale-pending-after-recover: the step was decided for the phase that decision left the feature in. Once
+      // the feature has moved on (a checkpoint opened since, another decision taken), it is not started on the old one
+      if (f.phase !== Flow.pendingPhase(stage)) { this.features.save(f); this.changed(p.id); return f; }
       const models = this.settings.get(p.id).models;
       if (stage === 'ship') this.shipFresh(p, f, input || f.id, why || 'approved at CP3');
       else if (stage === 'merge') { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
@@ -356,6 +359,11 @@ export class Flow {
       this.changed(p.id);
       return f;
     } finally { this.release(p.id, id); }
+  }
+
+  /** The phase a `pending` step waits in: where the decision that left it put the feature. */
+  static pendingPhase(stage: NonNullable<Feature['pending']>['stage']): Feature['phase'] {
+    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : 'autopilot';
   }
 
   /** The person's decision a `pending` step rests on (checked on file before the background drive starts it). */
@@ -982,6 +990,7 @@ export class Flow {
     if (action === 'abandon') {
       const run = f.currentRunId ? this.runs.get(f.currentRunId) : null;
       if (run) this.runs.stop(run);
+      f.pending = null; f.shipOnClean = null; // what was decided before (a ship, a merge left pending) is not for an abandoned feature
       this.features.phase(f, 'abandoned');
       this.setTicket(p, f.id, { status: 'backlog' });
       this.learn(p, f, 'abandoned');
@@ -1695,6 +1704,7 @@ export class Flow {
    */
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+    f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
   }
 
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
@@ -2023,6 +2033,14 @@ export class Flow {
         const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
         this.keepQuestions(f); // COH-47: what its stage asked survives the restart
         if (approval) { this.shipLater(f, approval); this.leases.release(p.id, f.id); continue; } // COH-41: approved already — ship resumes, no CP2, no new CP3
+        // audit stale-pending-after-recover: a ship or a merge the person decided from a terminal that detached, whose
+        // background drive never started it: it stays decided and pending, for the next drive (as an approved ship that
+        // did not finish) — never a CP2 "restarted" over it, after which the old decision would still be carried out
+        if (f.pending && f.phase === Flow.pendingPhase(f.pending.stage) && f.phase !== 'autopilot' && this.human.has(p.id, f.id, Flow.pendingKind(f.pending), { since: f.pending.at })) {
+          if (f.driver) { f.driver = null; this.features.save(f); }
+          this.leases.release(p.id, f.id);
+          continue;
+        }
         for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
         f.currentRunId = null;
         f.driver = null;

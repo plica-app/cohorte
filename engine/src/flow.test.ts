@@ -155,3 +155,70 @@ describe('audit lastblocking-self-compare — a fix round is judged against the 
     } finally { s.done(); }
   });
 });
+
+describe('audit stale-pending-after-recover — a step decided before a checkpoint is never carried out after it', () => {
+  /** Its background drive never came up: the pending is older than the two minutes a starting drive is given. */
+  const aged = (flow: Flow, f: Feature): void => { f.pending = { ...f.pending!, at: iso(-300000) }; flow.features.save(f); };
+
+  it.skipIf(process.platform === 'win32')('a CP3 approve --detach whose drive never started stays approved and pending across a restart (no CP2)', () => {
+    const s = setup();
+    try {
+      const f = s.feature('a'); f.stages.push(stage('verify'));
+      s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'a', { action: 'approve', defer: true });
+      expect(f).toMatchObject({ phase: 'shipping', pending: { stage: 'ship' } });
+      aged(s.flow, f); s.flow.stop();
+      const next = s.make(); // recover() runs here
+      try {
+        expect(next.features.get(s.project.id, 'a')).toMatchObject({ phase: 'shipping', checkpoint: null, pending: { stage: 'ship' } });
+        next.resume(s.project.id, 'a'); // the next drive: the ship starts on that approval
+        expect(s.started.map((x) => x.stage)).toEqual(['ship']);
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('a CP2 continue --detach that never ran: the restart CP2 drops it, and a correction answered there ends at CP3 with nothing pending', () => {
+    const s = setup();
+    try {
+      const f = s.feature('b'); f.stages.push(stage('build', { status: 'stopped' }));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'b', { action: 'continue', defer: true });
+      expect(f).toMatchObject({ phase: 'autopilot', pending: { stage: 'advance' } });
+      aged(s.flow, f); s.flow.stop();
+      const next = s.make();
+      try {
+        const g = next.features.get(s.project.id, 'b')!;
+        expect(g).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/cohorte restarted/) } });
+        expect(g.pending).toBeNull();
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+
+  it('resume() does not start a pending ship once the feature is back at a checkpoint — a record from before this fix', () => {
+    const s = setup();
+    try {
+      const f = s.feature('c'); f.stages.push(stage('verify'));
+      s.flow.human.record(s.project.id, { feature: 'c', kind: 'cp3-approve', by: 'cli' });
+      s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      f.pending = { stage: 'ship', at: iso(-1000), by: 'cli' }; s.flow.features.save(f); // as 1.7.2 left it: kept across the restart CP2
+      const g = s.flow.resume(s.project.id, 'c');
+      expect(s.started).toEqual([]);
+      expect(g).toMatchObject({ phase: 'cp3', pending: null });
+    } finally { s.done(); }
+  });
+
+  it('abandon drops a pending ship; taking the ticket again drops the approval a branch behind was to ship on', () => {
+    const s = setup();
+    try {
+      const f = s.feature('d'); f.stages.push(stage('verify'));
+      s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'd', { action: 'approve', defer: true });
+      s.flow.checkpoint(s.project.id, 'd', { action: 'abandon' });
+      expect(s.flow.features.get(s.project.id, 'd')).toMatchObject({ phase: 'abandoned', pending: null });
+      f.shipOnClean = iso(); s.flow.features.save(f); // a record abandoned while it took the default branch before its ship
+      (s.flow as unknown as { worktreeFor: unknown }).worktreeFor = () => ({ path: f.worktree, branch: f.branch });
+      s.flow.take(s.project.id, 'd', { lead: false });
+      expect(s.flow.features.get(s.project.id, 'd')!.shipOnClean).toBeNull();
+    } finally { s.done(); }
+  });
+});

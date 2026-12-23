@@ -112,6 +112,9 @@ export class FeatureStore {
       }
     }
     f.phase = phase; f.checkpoint = checkpoint; f.error = error;
+    // audit stale-pending-after-recover: a checkpoint asks the person again — a step they decided before it (a ship, a
+    // merge, a stage left `pending` for a background drive that never ran it) is not carried out after their new answer
+    if (checkpoint) f.pending = null;
     this.save(f);
     try { this.onPhase?.(f); } catch { /* a listener never breaks a transition */ }
   }
