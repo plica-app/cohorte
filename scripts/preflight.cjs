@@ -101,24 +101,6 @@ async function runCheck(steps, { cwd, env, fd }) {
 }
 
 /**
- * A line break outside quotes, between two parts of the command. A shell runs each line as a command of its own (and
- * `\`+newline joins two lines); parseCommandLine reads a line break as a blank, so `a\nb` would run `a b` — ONE
- * program, the second line passed to it as arguments and never run: a red check stamped green. Refused instead.
- * A line break at either end (a command copied with its CRLF) is no command separator and is left alone.
- */
-function hasLineBreak(text) {
-  const s = String(text).trim();
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "'") { const end = s.indexOf("'", i + 1); if (end === -1) return false; i = end; continue; }
-    if (c === '"') { for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === '\\') i++; continue; }
-    if (c === '\\') { if (s[i + 1] === '\n' || s[i + 1] === '\r') return true; i++; continue; }
-    if (c === '\n') return true;
-  }
-  return false;
-}
-
-/**
  * The last `n` lines of a file, as bytes (what `tail -n` printed: nothing is decoded, nothing re-encoded).
  * Read from the end, a chunk at a time: a report of several gigabytes is not loaded to print forty lines.
  */
@@ -194,9 +176,7 @@ async function main(argv, io = {}) {
     // it after ten minutes of green tests would be the expensive way to say so.
     const parsed = [];
     for (const cmd of cmds) {
-      const p = hasLineBreak(cmd)
-        ? { ok: false, reason: 'a line break outside quotes (a shell runs each line as a command of its own: pass each line as its own argument, or join them with `&&`)' }
-        : parseCommandLine(cmd, env);
+      const p = parseCommandLine(cmd, env); // a line break outside quotes is refused there, like `;`
       if (!p.ok) {
         const why = `preflight: cannot run this command without a shell — ${p.reason}: ${cmd}\n`
           + 'preflight: wrap it in a script (node scripts/x.mjs, npm run x) and put that in the profile — nothing was verified\n';
@@ -260,7 +240,7 @@ async function main(argv, io = {}) {
   return 0;
 }
 
-module.exports = { main, tailBytes, hasLineBreak };
+module.exports = { main, tailBytes };
 // No process.exit() on the way out: on Windows it can cut what was just written to a pipe.
 if (require.main === module) {
   main(process.argv.slice(2)).then(

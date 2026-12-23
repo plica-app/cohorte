@@ -316,6 +316,12 @@ function spawnTree(cmd, args = [], opts = {}) {
 //   word splitting) · a leading ~/ · `a && b` · `a | b` (pipefail) · `2>&1`
 // Everything else a shell would interpret (; || & > < ( ) ` $( … ) unquoted * ? [ and a # comment) is NOT run:
 // the result says `unsupported` with the reason, and the caller reports it instead of guessing.
+// So is a line break outside quotes: a shell ends a command there (`a⏎b` runs a, then b) and `\`⏎ joins two lines;
+// read as a blank it would run `a` with `b` as its arguments — another command than the one written, and a red
+// second line reported green. Line breaks around the command (a value copied with its CRLF) are no separator, and
+// one inside quotes is part of the argument.
+const LINE_BREAK = 'a line break outside quotes (a shell runs each line as a command of its own — join them with `&&`, or give each line as its own command)';
+const CONTINUATION = 'a `\\` line continuation';
 function parseCommandLine(text, env = process.env) {
   const fail = (reason) => ({ ok: false, reason });
   const steps = [];
@@ -352,7 +358,12 @@ function parseCommandLine(text, env = process.env) {
   };
   while (i < s.length) {
     const c = s[i];
-    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { push(); i++; continue; }
+    if (c === ' ' || c === '\t') { push(); i++; continue; }
+    if (c === '\n' || c === '\r') {
+      const leading = cur === null && !words.length && !pipeline.length && !steps.length;
+      if (leading || /^\s*$/.test(s.slice(i))) { push(); i++; continue; }
+      return fail(LINE_BREAK);
+    }
     if (c === "'") {
       const end = s.indexOf("'", i + 1);
       if (end === -1) return fail('an unclosed single quote');
@@ -364,6 +375,7 @@ function parseCommandLine(text, env = process.env) {
         if (i >= s.length) return fail('an unclosed double quote');
         const d = s[i];
         if (d === '"') { i++; break; }
+        if (d === '\\' && (s[i + 1] === '\n' || s[i + 1] === '\r')) return fail(CONTINUATION);
         if (d === '\\' && i + 1 < s.length && '"\\$`'.includes(s[i + 1])) { add(s[i + 1], true); i += 2; continue; }
         if (d === '`') return fail('a command substitution (`…`)');
         if (d === '$') { if (!variable(true)) return fail('a `$` expansion other than $NAME / ${NAME}'); continue; }
@@ -371,7 +383,11 @@ function parseCommandLine(text, env = process.env) {
       }
       continue;
     }
-    if (c === '\\') { if (i + 1 >= s.length) return fail('a trailing backslash'); add(s[i + 1], true); i += 2; continue; }
+    if (c === '\\') {
+      if (i + 1 >= s.length) return fail('a trailing backslash');
+      if (s[i + 1] === '\n' || s[i + 1] === '\r') return fail(CONTINUATION);
+      add(s[i + 1], true); i += 2; continue;
+    }
     if (c === '$') { if (!variable(false)) return fail('a `$` expansion other than $NAME / ${NAME}'); continue; }
     if (c === '&' && s[i + 1] === '&') {
       if (!endSegment()) return fail('`&&` with no command before it');

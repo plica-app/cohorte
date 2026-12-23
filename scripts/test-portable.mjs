@@ -170,6 +170,20 @@ setInterval(()=>{},1000);\n`);
       check(`needs a shell, so it is refused with a reason: ${JSON.stringify(line)}`, r.ok === false && typeof r.reason === "string" && r.reason.length > 0, r);
     }
 
+    // a line break outside quotes ends a command in a shell: never read as a blank (that would run `a` with `b` as arguments)
+    for (const [line, what] of [["a\nb", "LF"], ["a\r\nb", "CRLF"], ["a && b\nc", "after a step"], ["a\rb", "a lone CR"]]) {
+      const r = p(line);
+      check(`a line break between two commands is refused, not read as a space (${what})`, r.ok === false && /line break outside quotes/.test(r.reason), r);
+    }
+    check("…and so is a `\\`+line break continuation, outside quotes and inside double quotes", p("a \\\n b").ok === false && /continuation/.test(p("a \\\n b").reason) && p('a "x\\\ny"').ok === false, p("a \\\n b"));
+    check("…a line break around the command (copied with its CRLF) or inside quotes is not one",
+      JSON.stringify(argv("\r\n  a b \r\n\n")) === JSON.stringify([[["a", "b"]]]) && JSON.stringify(argv(`a 'x\ny' "p\nq"`)) === JSON.stringify([[["a", "x\ny", "p\nq"]]]), argv("\r\n  a b \r\n\n"));
+    {
+      const ranB = join(d, "ran-b.txt");
+      const r = await L.runCommandLine(`${JSON.stringify(NODE)} -e "0"\n${JSON.stringify(NODE)} -e "require('fs').writeFileSync(process.argv[1],'x')" ${JSON.stringify(ranB)}`);
+      check("runCommandLine runs nothing of a two-line command", r.status === null && /line break/.test(r.unsupported || "") && !existsSync(ranB), r);
+    }
+
     const q = JSON.stringify(NODE); // the absolute node, quoted: it may hold spaces (C:\Program Files\nodejs)
     const marker = join(d, "ran.txt");
     const js = (code) => `${q} -e ${JSON.stringify(code).replace(/\$/g, "\\$")}`;

@@ -121,28 +121,6 @@ const cut = (s) => { const i = s.indexOf('='); return i === -1 ? [s, s] : [s.sli
 const fileSafe = (s) => Array.from(s, (c) => (/[A-Za-z0-9._-]/.test(c) ? c : '_')).join('');
 const needsShell = (reason) => `this command needs a shell (${reason}) and verify-run runs commands without one, the same on every OS — wrap it in a script (node scripts/x.mjs, npm run x)`;
 
-/**
- * parseCommandLine, plus one rule it does not have: a line break outside quotes. A shell reads it as the end of a
- * command (`a⏎b` runs a, then b); parseCommandLine reads it as a space, which would run `a` with `b` as its
- * arguments and report that as the check. Refused like `;`. A line break inside quotes is part of the argument.
- */
-function readCommand(text, env) {
-  const s = String(text).trim();
-  let quote = '';
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote === "'") { if (c === "'") quote = ''; continue; }
-    if (c === '\\') {
-      if (!quote && (s[i + 1] === '\n' || s[i + 1] === '\r')) return { ok: false, reason: 'a `\\` line continuation' };
-      i++; continue;
-    }
-    if (quote === '"') { if (c === '"') quote = ''; continue; }
-    if (c === "'" || c === '"') { quote = c; continue; }
-    if (c === '\n' || c === '\r') return { ok: false, reason: 'a line break between two commands' };
-  }
-  return parseCommandLine(s, env);
-}
-
 // What goes between the quotes of a JSON string. As the .sh: no carriage return, and a final line break dropped.
 function jsonStr(s) { return JSON.stringify(String(s).replace(/\r/g, '').replace(/\n$/, '')).slice(1, -1); }
 
@@ -320,7 +298,7 @@ async function leaderMain(args) {
   if (mode === 'argv') {
     try { steps = JSON.parse(payload).map((argv) => ({ pipeline: [{ argv, env: {}, mergeStderr: false }] })); } catch { say2('verify-run: bad leader arguments\n'); return 2; }
   } else if (mode === 'line') {
-    const p = readCommand(payload, process.env);
+    const p = parseCommandLine(payload, process.env);
     if (!p.ok) { say2(`verify-run: not run — ${needsShell(p.reason)}\n`); return 126; }
     steps = p.steps;
   } else { say2('verify-run: bad leader arguments\n'); return 2; }
@@ -529,7 +507,7 @@ async function runCmd(args, io) {
     const fd = fs.openSync(abs(log), 'w');
     try {
       if (mode === 'line') {
-        const p = readCommand(payload, env);
+        const p = parseCommandLine(payload, env);
         if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${needsShell(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
       }
       const h = startLeader(t, fd, mode, payload);
@@ -669,12 +647,12 @@ async function runCmd(args, io) {
         addCheck('ready', 'SKIPPED', '', 0, ready, '', 'the ready probe is denied by the project gate (gate.deny) — app not started');
         verdictAndExit('the ready probe is denied by the gate');
       }
-      const devParsed = readCommand(dev, env);
+      const devParsed = parseCommandLine(dev, env);
       if (!devParsed.ok) {
         addCheck('dev', 'FAIL', '', 0, dev, '', `not run — ${needsShell(devParsed.reason)}`);
         verdictAndExit('the dev command needs a shell — the app was not started');
       }
-      const readyParsed = isUrl(ready) ? { ok: true } : readCommand(ready, env);
+      const readyParsed = isUrl(ready) ? { ok: true } : parseCommandLine(ready, env);
       if (!readyParsed.ok) {
         addCheck('ready', 'FAIL', '', 0, ready, '', `not run — ${needsShell(readyParsed.reason)}`);
         verdictAndExit('the ready probe needs a shell — the app was not started');
