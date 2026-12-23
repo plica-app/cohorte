@@ -687,6 +687,61 @@ console.log("CRLF, BOM, spaces and accents");
   check("no child process is involved: the move spawns nothing to kill", !/child_process|spawn/.test(read(SCRIPT).replace(/^\/\/.*$/gm, "")));
 }
 
+{
+  // A board that is not UTF-8 (Latin-1 from an old editor): every byte the move does not touch stays as it was.
+  const d = scratch();
+  const b = join(d, "Latin1.md");
+  const latin = Buffer.from("## Id\xE9es\n\n- [ ] T\xE2che \xE0 faire  #l1\n  - not\xE9e\n- [ ] Autre \xE7a  #l2\n\n## DONE\n", "latin1");
+  writeFileSync(b, latin);
+  const r = run([b, "l1", "done", "--pr", "5", "--title", "é"], { config: join(d, "nope.yaml") });
+  const want = Buffer.concat([Buffer.from("## Id\xE9es\n\n- [ ] Autre \xE7a  #l2\n\n## DONE\n- [ ] T\xE2che \xE0 faire  #l1", "latin1"), Buffer.from(" — PR #5\n", "utf8"), Buffer.from("  - not\xE9e\n", "latin1")]);
+  check("a board that is not UTF-8 is moved byte for byte (no accent becomes U+FFFD)", r.status === 0 && readFileSync(b).equals(want) && r.out === "moved #l1 -> Done (PR #5)", `${r.status} ${r.out} ${r.err} ${JSON.stringify(readFileSync(b).toString("latin1"))}`);
+  if (hasSh) {
+    writeFileSync(b, latin);
+    const old = spawnSync("sh", [SH, b, "l1", "done", "--pr", "5"], { encoding: "utf8", env: envWith(join(d, "nope.yaml"), { LC_ALL: "C" }) });
+    check("…the bytes the .sh wrote", old.status === 0 && readFileSync(b).equals(want), `${old.status} ${old.stderr}`);
+  }
+  const m = run([b, "né", "Done", "--title", "Été"]);
+  check("…and a card created on it carries its UTF-8 title and id", m.status === 0 && readFileSync(b).includes(Buffer.from("- [ ] Été  #né\n", "utf8")) && readFileSync(b).includes(Buffer.from("T\xE2che \xE0 faire", "latin1")), `${m.status} ${m.err}`);
+}
+{
+  const d = scratch();
+  const b = join(d, "Crcr.md");
+  writeFileSync(b, "## Ideas\r\r\n- [ ] C  #cc\r\r\n## Done\r\n");
+  const r = run([b, "cc", "Done"]);
+  check("one CR is dropped per line, as the .sh dropped it: `\\r\\r\\n` keeps one", r.status === 0 && read(b) === "## Ideas\r\n## Done\n- [ ] C  #cc\r\n", JSON.stringify(read(b)));
+  writeFileSync(b, "## Done\n- [ ] C  #cc\n## Ideas\n\r");
+  check("a last line that is a lone CR, without a newline, is a (blank) line", run([b, "cc", "Ideas"]).status === 0 && read(b) === "## Done\n## Ideas\n\n- [ ] C  #cc\n", JSON.stringify(read(b)));
+}
+{
+  // A project named like a number: the name is the text of the line, and so is the board key.
+  const { d, vault, b } = vaultWithBoard();
+  const repo = scratch();
+  for (const name of ["1.0", "007", "true"]) {
+    const cfg = config(d, { projectKey: `"${name}"`, vault });
+    profile(repo, name);
+    const r = run(["--check"], { cwd: repo, config: cfg });
+    check(`a project named ${name} resolves under that name, not as the YAML number or boolean`, r.status === 0 && r.out === `kanban: project "${name}" -> ${b}`, r.out);
+  }
+}
+{
+  const { d, vault, b } = vaultWithBoard({ Ideas: ["- [ ] R  #rc"] });
+  config(d, { vault });
+  const lines = [];
+  const code = KM.main(["auto", "rc", "review", "--project", "demo"], { cwd: d, env: { COHORTE_CONFIG: "cohorte.config.yaml" }, out: (s) => lines.push(s), err: (s) => lines.push(s) });
+  check("a relative COHORTE_CONFIG is read from io.cwd, like the board and the profile", code === 0 && columnOf(b, "rc") === "Review", `${code} ${lines.join("")}`);
+}
+{
+  // The temp folder cannot hold the lock: one line and exit 1, the board untouched — not a stack trace.
+  const d = scratch();
+  const b = board(d, { Ideas: ["- [ ] N  #nl"] });
+  const before = read(b);
+  const notDir = join(d, "a-file"); writeFileSync(notDir, "");
+  const bad = join(notDir, "tmp");
+  const r = run([b, "nl", "Review"], { env: { TMPDIR: bad, TEMP: bad, TMP: bad } });
+  check("a temp folder that cannot hold the lock: exit 1 with one line, the board untouched", r.status === 1 && r.err.startsWith(`error: cannot lock the board ${b} (`) && r.err.split("\n").length === 1 && read(b) === before, `${r.status} ${r.err}`);
+}
+
 // ── side by side with the .sh, while it exists ──────────────────────────────
 console.log("side by side with kanban-move.sh");
 if (!hasSh) console.log("  - skipped (no sh, or the .sh is gone)");

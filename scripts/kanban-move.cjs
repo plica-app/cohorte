@@ -49,6 +49,8 @@
 //     in most locales.
 //   - a board with the target heading twice gets the card once (under the first); the .sh wrote it under each.
 //   - a BOM at the top of the board no longer hides a heading on line 1, and is kept.
+//   - a board that is not valid UTF-8 is moved byte for byte, as awk moved it (its headings then compare with
+//     ASCII case folding only).
 
 const fs = require('fs');
 const os = require('os');
@@ -113,8 +115,10 @@ function readProjectName(file) {
   }
   if (!inside) return '';
   try {
-    const name = text(own(yaml().parse(block.join('\n')), 'name')).trim();
-    if (name) return name;
+    // A string only: `name: 1.0` or `name: 007` is the text on the line (the board key `1.0:` is one too), not
+    // the number the parser makes of it.
+    const name = own(yaml().parse(block.join('\n')), 'name');
+    if (typeof name === 'string' && name.trim()) return name.trim();
   } catch { /* a block the parser cannot read: the line itself, below */ }
   for (const line of block) {
     const m = /^name:[ \t]+(.*)$/.exec(line);
@@ -125,15 +129,17 @@ function readProjectName(file) {
 
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const fold = (s) => s.toLowerCase();
+const foldUnicode = (s) => s.toLowerCase();
+/** ASCII only — for a board read byte for byte (see `bytes` in main), where a "character" is a byte. */
+const foldAscii = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 /** A `## heading` line as it is compared: case folded, the marker and trailing spaces dropped. */
-const headingKey = (line) => fold(line).replace(/^## +/, '').replace(/ +$/, '');
+const headingKey = (line, fold = foldUnicode) => fold(line).replace(/^## +/, '').replace(/ +$/, '');
 
 /**
  * The move, on the board's lines. → { lines, found } · null when the board has no such column.
  * A line-for-line port of the awk program of kanban-move.sh.
  */
-function moveCard(lines, { id, col, pr, title }) {
+function moveCard(lines, { id, col, pr, title, fold = foldUnicode, dash = ' — ' }) {
   const n = lines.length;
   const target = fold(col);
   const tag = `#${id}`;
@@ -163,7 +169,7 @@ function moveCard(lines, { id, col, pr, title }) {
     i = j - 1;
   }
   if (!found) card = `- [ ] ${title}  ${tag}`;
-  if (pr !== '' && !card.includes('PR #')) card = `${card} — PR #${pr}`;
+  if (pr !== '' && !card.includes('PR #')) card = `${card}${dash}PR #${pr}`;
 
   // pass 2: emit, skipping removed blocks; append the card at the end of the target column (before the next ##
   // heading / settings block / EOF). Runs of blank lines collapse to one: without this every move netted +1 blank
@@ -186,7 +192,7 @@ function moveCard(lines, { id, col, pr, title }) {
       emit('');
       inTarget = false; placed = true;
     }
-    if (atHeading && headingKey(l) === target) {
+    if (atHeading && headingKey(l, fold) === target) {
       colSeen = true;
       if (!placed) inTarget = true; // a second heading of the same name does not get a second card
     }
@@ -235,7 +241,7 @@ function main(argv, io = {}) {
   let cfg; // undefined: no file · null: not readable YAML · an object
   if (auto || stage) {
     if (!project && profile) project = readProjectName(at(profile));
-    cfg = isFile(CONFIG) ? readYamlFile(CONFIG) || null : undefined;
+    cfg = isFile(at(CONFIG)) ? readYamlFile(at(CONFIG)) || null : undefined;
     if (Array.isArray(cfg)) cfg = null; // a list is not a config
   }
   const kanban = own(cfg, 'kanban');
@@ -296,28 +302,42 @@ function main(argv, io = {}) {
   // keyed by the board's physical path (`./Tasks.md`, an absolute path and a symlinked vault serialize together),
   // never next to the board in the human's vault. A holder that died is recognised by its pid and start time.
   const lockDir = lockPathFor('kanban', file);
-  const lock = acquireLock(lockDir, { timeoutMs: io.lockTimeoutMs === undefined ? 30000 : io.lockTimeoutMs });
+  let lock;
+  try { lock = acquireLock(lockDir, { timeoutMs: io.lockTimeoutMs === undefined ? 30000 : io.lockTimeoutMs }); } catch (e) {
+    // the temp folder is missing or not writable: said in one line, not as a stack trace
+    err(`error: cannot lock the board ${board} (${lockDir}): ${e.message}\n`);
+    return 1;
+  }
   if (!lock) { err(`error: board is locked by another move (${lockDir}) — retry\n`); return 4; }
   try {
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { err(`error: cannot read the board ${board}: ${e.message}\n`); return 1; }
+    let buf;
+    try { buf = fs.readFileSync(file); } catch (e) { err(`error: cannot read the board ${board}: ${e.message}\n`); return 1; }
+    // A board is UTF-8. One that is not (saved as Latin-1 or Windows-1252 by an old editor) is moved BYTE FOR BYTE,
+    // as awk moved it: decoding it as UTF-8 would turn every accent of every card into U+FFFD on the way back.
+    let raw = buf.toString('utf8');
+    const bytes = !Buffer.from(raw, 'utf8').equals(buf);
+    if (bytes) raw = buf.toString('latin1');
+    const asRead = bytes ? (s) => Buffer.from(s, 'utf8').toString('latin1') : (s) => s;
+    const fold = bytes ? foldAscii : foldUnicode;
     const bom = raw.charCodeAt(0) === 0xFEFF ? '\uFEFF' : '';
     // CR dropped at capture: a CRLF board (a Windows-synced vault) otherwise fails the heading compare. LF is
-    // written back (Obsidian reads both).
-    const lines = toLF(raw).split('\n').map((l) => l.replace(/\r$/, ''));
-    if (lines[lines.length - 1] === '') lines.pop();
+    // written back (Obsidian reads both). One CR per line, as the .sh dropped: `\r\r\n` keeps one.
+    const read = raw.slice(bom.length).split('\n');
+    if (read[read.length - 1] === '') read.pop(); // what a final newline leaves — before the CR goes: a last line `\r` is a line
+    const lines = read.map((l) => l.replace(/\r$/, ''));
 
     // A stage key resolved to `a|b|c`: keep the first heading this board has (the same comparison the move
     // makes). None ⇒ the first candidate, which the move then reports as the unknown column (exit 3).
     if (col.includes('|')) {
-      const have = new Set(lines.filter((l) => l.startsWith('## ')).map(headingKey));
+      const have = new Set(lines.filter((l) => l.startsWith('## ')).map((l) => headingKey(l, fold)));
       const cands = col.split('|');
-      col = cands.find((c) => have.has(fold(c))) ?? cands[0];
+      col = cands.find((c) => have.has(fold(asRead(c)))) ?? cands[0];
     }
 
-    const moved = moveCard(lines, { id, col, pr, title });
+    const moved = moveCard(lines, { id: asRead(id), col: asRead(col), pr: asRead(pr), title: asRead(title), fold, dash: asRead(' — ') });
     if (!moved) { err(`error: column "${col}" not found in ${board}\n`); return 3; }
-    try { writeAtomic(file, bom + moved.lines.map((l) => `${l}\n`).join(''), { followSymlink: true }); } catch (e) {
+    const body = bom + moved.lines.map((l) => `${l}\n`).join('');
+    try { writeAtomic(file, bytes ? Buffer.from(body, 'latin1') : body, { followSymlink: true }); } catch (e) {
       err(`error: cannot write the board ${board}: ${e.message}\n`);
       return 1;
     }
