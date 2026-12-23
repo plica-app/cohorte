@@ -55,12 +55,16 @@ tracker), the same state the Claude Code commands drive. Every verb takes `--pro
 current folder; a feature worktree counts as its repo), `--json` (the result on stdout, progress on
 stderr) and `--no-interactive` (never ask, even at a terminal). A person's decisions — `ticket move`, `ticket
 create` to the backlog, CP3 `approve`/`correct`, CP2 `reframe`/`defer`, `abandon`, `merge`, `take-over` — need a
-terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`correct`, CP2 `continue`/`correct` and
+terminal (stdin a TTY; exit 5 from a pipe). How the person confirms depends on where they are: the one-shot verbs
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask for a typed `yes`; at the
+checkpoint prompt of `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word typed is the
+decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, an abandon and a merge; in
+[the screen](/guide/tui) it is the key, then `y` (an abandon is typed `yes` in the terminal). CP1 `approve`/`correct`, CP2 `continue`/`correct` and
 `lead` may come from a pipe with `--note "<the developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only read.
 
 | Verb | Does |
 | --- | --- |
-| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI or for an agent: the usage |
+| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI, for an agent or outside a cohorte project: `cohorte` alone prints the usage (exit 0); `cohorte tui` says why the screen cannot open and exits 1 |
 | `cohorte ticket list [--status S]` | the tickets with their feature's phase, and the specs a plain session wrote that the flow does not follow yet |
 | `cohorte ticket show <id>` | a ticket and its feature (phase, checkpoint, stages, driver) |
 | `cohorte ticket create --title T [--body-file F \| --need …] [--type epic\|feature\|bug\|tech] [--criteria C]… [--value] [--out-of-scope X]… [--priority] [--size] [--parent ID] [--depends-on ID]… [--requester] [--key KEY] [--status validate]` | to the backlog (a tech ticket), or `--status validate` for the requester's CP0; `--key` links an issue that already exists in the tracker |
@@ -89,10 +93,15 @@ closes a ticket whose PR you merged on the forge. It answers nothing for you. `-
 
 `--detach` (on `take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt`) runs the verb in a background
 process that holds the feature until its next checkpoint and logs to `~/.claude/cohorte-ui/drives/`;
-its questions wait for `--follow` (a permission ask parks it at CP2: it is
-granted only where its run runs). Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
+its questions wait for `--follow`. A permission a background stage would ask for is refused with its
+reason and the run goes on without it — `cohorte autopilot <id> --status` lists them under "Denied in the
+background"; only an ask the gate itself raises (a gate `ask` pattern, a settings `ask` rule) still parks the
+feature at CP2, answered with `cohorte autopilot <id>` in a terminal. Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
 on you, `3` a question was parked (the feature is at CP2), `4` another process drives the feature, `5` a
-person's decision refused here (no terminal, or an agent), `1` an error.
+person's decision refused here (no terminal, or an agent), `1` an error, `130` stopped with Ctrl-C or SIGTERM
+(a foreground driving verb first stops what it runs: a stage of the autopilot in flight rests the feature at
+CP2 — `continue` resumes — while a lead's turn leaves it in framing and an approved ship stays approved;
+`cohorte run` leaves its drives running).
 
 A person-only decision typed at a terminal with `--detach` (CP3 `approve`/`correct`, CP2
 `continue`/`correct`/`defer`, `merge`) is recorded there, and the stage it starts (the ship, the fix, the
@@ -327,5 +336,5 @@ or closed).
 | `cohorte uninstall [--purge]` / `--project [project]` | remove what install wrote / what sync wrote in one repo |
 | `cohorte doctor [project] [--porcelain\|--json]` | the `/cohorte-check` file-level checks, no agent; exits 1 on a bad check |
 | `cohorte specs [project] [--porcelain\|--json]` | the spec board: id · status · branch · title |
-| `cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]` | cost and runtime per command, from Claude Code's transcripts |
+| `cohorte metrics [project] [--days=N] [--since=ISO] [--json [--runs]]` | cost and runtime per command, from Claude Code's transcripts; `--runs` adds every run to the JSON (the table is unchanged by it); exits 2 on a malformed `--days` / `--since` |
 | `cohorte version` | the installed version |

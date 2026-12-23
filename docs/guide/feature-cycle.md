@@ -28,8 +28,10 @@ canonical format ([tickets](../reference/tickets.md)); the ones you confirm are 
 `/cohorte-plan <ticket>` takes a validated ticket (`cohorte take <id> --no-lead`: a worktree and a feature
 record), proposes an approach, asks the decisions only the developer may own, writes `specs/<id>.md` as a
 draft and posts the plan — criteria, contract, work per surface, risks — for **CP1**. On approval the spec
-freezes; the plan may hand straight over to the autopilot (`cohorte checkpoint <id> approve --detach`), or
-you go on by hand below.
+freezes and the plan hands over to the autopilot (`cohorte checkpoint <id> approve --detach`): build, review,
+fix and verify then run on their own, up to CP3. The steps below are the other path — every step by hand,
+starting from `/cohorte-spec <ticket>` — and are not run after a `/cohorte-plan`: its background autopilot
+already holds the feature.
 
 ## 2. `/cohorte-spec` — freeze the source of truth
 
@@ -259,7 +261,7 @@ artifacts `cohorte sync` gitignores ([Installers](/reference/installers)).
 | `specs/reports/<id>.readiness.json` | `/cohorte-build` §1.6, every build | you on a `NOT-READY`; an external driver |
 | `specs/reports/<id>.verify.json` | `verify-run.sh` (`/cohorte-verify`), every run | `/cohorte-ship`'s runtime gate; you |
 | `specs/reports/<id>.build.json` | `/cohorte-build` §4, every batch | you; an external driver (dead implementers) |
-| `<state>/pipeline-metrics.jsonl` | `/cohorte-build` `/cohorte-review` `/cohorte-fix` (gitignored) | surface-split decisions, `cohorte metrics` |
+| `<state>/pipeline-metrics.jsonl` | `/cohorte-build` `/cohorte-review` `/cohorte-fix` (gitignored) | surface-split decisions (you read it; `cohorte metrics` reads Claude Code's transcripts instead) |
 | `specs/refactor-backlog.md` | `/cohorte-audit` + `/cohorte-review`'s deferred findings | you; `/cohorte-audit` proposes its top items as tickets |
 | `specs/_journal/`, `specs/journal/` | `/cohorte-journal` | `/cohorte-learn` |
 | `specs/_decisions.md` | `/cohorte-spec` at freeze, `/cohorte-build` on a surface split | `/cohorte-ticket` `/cohorte-spec` `/cohorte-audit` only |

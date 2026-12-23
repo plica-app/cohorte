@@ -36,7 +36,7 @@ Usage:
   cohorte uninstall --project [project]   Remove what sync wrote in one repo
   cohorte doctor    [project] [--porcelain | --json]
   cohorte specs     [project] [--porcelain | --json]
-  cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
+  cohorte metrics   [project] [--days=N] [--since=ISO] [--json [--runs]]
   cohorte version
 
 The company flow on one screen
@@ -45,6 +45,7 @@ The company flow on one screen
 The company flow from a terminal
 (each takes --project PATH, default the current repo, and --json):
   cohorte ticket list|show <id>|create --title T [--body-file F]|move <id> <status>|pull [--epic KEY]|push <id>
+  cohorte ticket ask "<need>"               the product owner writes the ticket with you (--to RUN --note TEXT, --drop RUN)
   cohorte take <ticket>                     worktree + feature record, the lead frames it → CP1
   cohorte lead <ticket> --note TEXT         reply to the lead
   cohorte checkpoint <ticket> approve|correct|continue|reframe|abandon [--note TEXT]
@@ -95,10 +96,11 @@ if (wantsTui || process.argv.length === 2) {
   if (!why) { tui.main({ globalDir, version: VERSION }).then((code) => process.exit(code), (e) => { console.error(`error: ${e && e.message ? e.message : e}`); process.exit(1); }); return; }
   if (wantsTui) { console.error(`error: ${why}`); process.exit(1); }
 }
+// COH-66: a large --json into a pipe is written asynchronously — exit once stdout and stderr have taken all of it
+const flushed = (stream) => new Promise((resolve) => { if (!stream.writable || stream.destroyed) return resolve(); stream.write('', () => resolve()); });
+const exitFlushed = (code) => Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => process.exit(code), () => process.exit(code));
 if (flowCli.VERBS.includes(process.argv[2])) {
-  // COH-66: a large --json into a pipe is written asynchronously — exit once stdout and stderr have taken all of it
-  const flushed = (stream) => new Promise((resolve) => { if (!stream.writable || stream.destroyed) return resolve(); stream.write('', () => resolve()); });
-  flowCli.main(process.argv.slice(2), globalDir).then((code) => Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => process.exit(code), () => process.exit(code)));
+  flowCli.main(process.argv.slice(2), globalDir).then(exitFlushed);
   return;
 }
 
@@ -132,7 +134,23 @@ if ((mode === 'install' || mode === 'update') && target) {
     + `       To wire a project, run \`cohorte sync ${path.relative(process.cwd(), target) || '.'}\` (or /cohorte-setup inside it).`);
   process.exit(2);
 }
-const project = target || process.cwd();
+// No path given: the project is the one the current folder is in, as for the flow verbs — the nearest folder, up to
+// the repository's root, that holds PIPELINE.md or the pointer. From repo/packages/api, `cohorte sync` wired that
+// subfolder (its own gate, settings.json, pointer, .gitignore) and `cohorte doctor` said "PIPELINE.md not found"
+// (audit sync-subdir). A folder with neither above it is taken as it is (the first sync of a project), and so is a
+// path given by hand, `.` included.
+function projectOfCwd() {
+  const cwd = process.cwd();
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+  if (top.status !== 0 || !top.stdout.trim()) return cwd;
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const root = real(top.stdout.trim());
+  for (let d = cwd; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'PIPELINE.md')) || fs.existsSync(path.join(d, '.claude', 'pipeline.json'))) return d;
+    if (real(d) === root || path.dirname(d) === d) return cwd;
+  }
+}
+const project = target || projectOfCwd();
 
 // --- read-only reports -------------------------------------------------------
 if (mode === 'specs' || mode === 'doctor') {
@@ -143,14 +161,16 @@ if (mode === 'specs' || mode === 'doctor') {
     if (format === 'json') console.log(JSON.stringify(require('../lib/schemas.js').tag('specs', { project, specs: records }), null, 2));
     else if (format === 'porcelain') { if (records.length) console.log(report.specsPorcelain(records)); }
     else console.log(report.specsHuman(records));
-    process.exit(0);
+    // as the flow verbs: `cohorte specs --json | jq` was cut at 64 KB (audit doctor-specs-json-truncated)
+    exitFlushed(0);
+    return;
   }
   state({ projectRoot: project, globalDir, cliVersion: VERSION }).then((s) => {
     const records = report.checkRecords(s);
     if (format === 'json') console.log(JSON.stringify(require('../lib/schemas.js').tag('doctor', s), null, 2));
     else if (format === 'porcelain') { if (records.length) console.log(report.doctorPorcelain(records)); }
     else console.log(report.doctorHuman(s, records));
-    process.exit(s.summary.bad > 0 ? 1 : 0);
+    return exitFlushed(s.summary.bad > 0 ? 1 : 0);
   }).catch((e) => {
     console.error(`error: ${e && e.message ? e.message : e}`);
     process.exit(1);
@@ -225,6 +245,8 @@ Already-wired projects: run  /cohorte-update  inside each to pick up this versio
       if (projectScope) {
         const { unsync } = require('../lib/project.js');
         const r = unsync(project);
+        // the folder is named: with no path it is the project above the current folder, not always the folder itself
+        console.log(`cohorte uninstall --project — ${r.root}`);
         if (r.changes.length) printList(r.changes); else console.log('  · nothing of cohorte\'s to remove here');
         if (r.left.length) console.log(`  Project files kept (yours to delete): ${r.left.join(', ')}`);
       } else {

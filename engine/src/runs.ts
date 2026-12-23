@@ -32,6 +32,7 @@ import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
 import type { RunStore } from './history';
 import { hameauEnv } from './hameau';
+import { alive } from './proc';
 import type { DecisionAdvice, PendingItem, PendingQuestion, RunEvent, RunMeta, RunResult, RunStatus, RunView } from '../shared/api';
 
 const MAX_EVENTS = 3000;
@@ -458,8 +459,35 @@ export class Runs {
     return true;
   }
 
+  /**
+   * Audit orphaned-claude-never-reaped: the `claude` of a run whose driving process died (a terminal closed, a kill)
+   * without stopping it. It is its own process group and got no signal: it goes on working in the worktree, where the
+   * stage that resumes the feature would work beside it. Stopped here — only a run this process does not drive and no
+   * live process does, and only while the pid on file still names that very process (its start time), or is gone and
+   * left its group behind (a pid is not given again while a group bears it).
+   */
+  reap(run: Run): boolean {
+    const pid = run.childPid;
+    if (run.child || run.status === 'running' || !pid || typeof run.childStart !== 'number') return false;
+    let leader = true;
+    try { process.kill(pid, 0); } catch (e) { leader = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    if (leader && !alive(pid, run.childStart)) return false; // the pid names another process now
+    if (process.platform === 'win32') { if (!leader) return false; try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { return false; } return true; }
+    try { process.kill(-pid, 'SIGTERM'); } catch { return false; /* no such group: it ended with its driver */ }
+    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 4000);
+    t.unref();
+    return true;
+  }
+
   flush(): void { this.store?.flush([...this.runs.values()].filter((r) => this.#owned.has(r.id))); }
-  stopAll(): void { for (const r of this.runs.values()) this.stop(r); }
+  /** `now`: the process is about to exit and cannot wait out the grace period — each run's process group is killed outright. */
+  stopAll(now = false): void {
+    for (const r of this.runs.values()) {
+      const pid = r.status === 'running' && r.child ? r.child.pid : null;
+      this.stop(r);
+      if (now && pid && process.platform !== 'win32') { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
+    }
+  }
   /**
    * A run by id. Another process (the UI, or a flow verb in a terminal) may have started it, resumed it or ended it
    * since this one loaded the store: what is not running HERE is re-read when its file changed.

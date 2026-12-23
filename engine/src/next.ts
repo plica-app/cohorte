@@ -30,6 +30,7 @@ export interface Signals {
   /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
   reservations?: string[];
 }
+/** `lastBlocking`: what the last fix round started from (fixLoad of the review BEFORE it) — never the review just read. */
 export interface Memory { rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[] }
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
@@ -39,6 +40,25 @@ const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
 /** What the fix → review loop has cost so far (every fix and review run of the feature). */
 export const loopCost = (stages: StageRecord[]): number => stages.filter((x) => x.stage === 'fix' || x.stage === 'review').reduce((n, x) => n + (x.costUsd || 0), 0);
+
+/**
+ * Audit BLOCKING-COUNT-VS-FIX-LOOP: what a fix round has to bring down — the verdict's `blocking` (CRITICAL + security,
+ * as /cohorte-review counts it) plus the HIGH (and MEDIUM) findings the profile's threshold still sends back to a fix
+ * from the second review on. `blocking` alone stays 0 through every loop a SHIP with HIGH findings starts, so it read
+ * 4 → 1 HIGH as "not going down". Null: the verdict carries no count.
+ */
+export function fixLoad(v: Signals['verdict'], policy: AutopilotPolicy = POLICY): number | null {
+  if (!v || v.blocking === null) return null;
+  const t = policy.blockAfterFirstRound;
+  return v.blocking + (t !== 'critical' ? v.high : 0) + (t === 'medium' ? v.medium : 0);
+}
+
+/**
+ * Audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: the reviews that did review — done, and not aborted at their preflight
+ * (or on an empty diff) before a reviewer read a line. Only these make a "first round": the review after an aborted one
+ * is still the first, with its full scope and its MEDIUM threshold.
+ */
+export const reviewed = (stages: StageRecord[]): StageRecord[] => stages.filter((x) => x.stage === 'review' && x.status === 'done' && !x.aborted);
 
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
@@ -101,7 +121,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
 
   // a SHIP that still carries HIGH/MEDIUM findings is not a clean bill: /cohorte-ship would refuse it
   // COH-37: from the second review on, only what reaches the profile's threshold still blocks (MEDIUM/LOW are deferred)
-  const firstRound = mem.stages.filter((x) => x.stage === 'review' && x.status === 'done').length <= 1;
+  const firstRound = reviewed(mem.stages).length <= 1;
   const t = firstRound ? 'medium' : policy.blockAfterFirstRound;
   const dirtyShip = sig.verdict?.verdict === 'SHIP' && ((t !== 'critical' && sig.verdict.high > 0) || (t === 'medium' && sig.verdict.medium > 0));
 
@@ -119,7 +139,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     if (mem.rounds >= s.maxRounds) return notConverging(`${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'} and the review still says ${sig.verdict?.verdict || 'no'}`);
     const cost = loopCost(mem.stages);
     if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget`);
-    const blocking = sig.verdict?.blocking ?? null;
+    const blocking = fixLoad(sig.verdict, policy);
     const stuck = mem.rounds >= 2 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
     if (stuck) return notConverging(`${blocking} blocking finding${blocking === 1 ? '' : 's'}, not going down`);
     const noProgress = mem.rounds >= 1 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;

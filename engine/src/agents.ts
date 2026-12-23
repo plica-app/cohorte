@@ -35,8 +35,11 @@ export function expandCommand(globalDir: string, name: string, args: string): st
   // The installed command defines its path tokens in a legend (`<core>` = `/…/cohorte`, lib/render.js). An unattended
   // agent once typed `<core>/pipeline/scripts/…` literally: resolve every token here, so the prose it reads holds the
   // real paths and nothing is left to substitute.
+  // Only the legend's own lines (`> - `<token>` = `…``) define a token. Read anywhere in the body, a definition in the
+  // prose was taken for one: /cohorte-build named its branch `vcs.patch_branch_prefix<id>`, /cohorte-journal and
+  // /cohorte-learn got `$(…)` in their paths and commands (audit expandcommand-legend-overmatch).
   const legend = new Map<string, string>();
-  for (const m of body.matchAll(/`(<[a-z-]+>)` = `([^`]+)`/g)) if (!legend.has(m[1])) legend.set(m[1], m[2]);
+  for (const m of body.matchAll(/^> - `(<[a-z-]+>)` = `([^`]+)`/gm)) if (!legend.has(m[1])) legend.set(m[1], m[2]);
   for (const [token, value] of legend) body = body.split(token).join(value);
   return `<command-name>/${name}</command-name>\n${body.split('$ARGUMENTS').join(args)}`;
 }

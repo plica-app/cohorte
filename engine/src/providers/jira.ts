@@ -14,7 +14,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import type { Ticket } from '../../shared/api';
 import { remoteTicketsOf, ticketKeyOf, trackerFailureOf, type RemoteTicket } from '../../shared/blocks';
-import { ticketProblems } from '../../shared/ticket-format';
+import { ticketProblems, type TicketDraft } from '../../shared/ticket-format';
 import { FlowError } from '../agents';
 import type { Tracker } from '../tracker';
 import type { ProviderCapabilities, TicketProvider } from '../providers';
@@ -26,7 +26,7 @@ const MCP_SERVERS = ['atlassian', 'claude_ai_Atlassian', 'atlassian-remote'];
  * status, its To Do never means "validated". */
 const KEPT = ['discussion', 'validate', 'framing', 'building', 'checkpoint', 'pr'];
 
-export interface JiraConfig { project?: string; site?: string; mcp?: string[]; model?: string }
+export interface JiraConfig { project?: string; site?: string; mcp?: string[] | string; model?: string }
 export interface AgentReply { text: string }
 /** Runs one tracker session: the task in, its final text out. Injected by the tests; spawns `claude -p` by default. */
 export type TrackerRunner = (task: string, system: string, opts: { cwd: string; allowed: string[]; only: string[]; model: string; timeoutMs: number }) => Promise<AgentReply>;
@@ -91,9 +91,18 @@ export function pullTask(cfg: JiraConfig, epic?: string): string {
 /** The stable marker a ticket's issue carries in Jira (a label): how a retried create finds the issue it already made. */
 export const markerOf = (id: string): string => `cohorte-${id}`;
 
+/**
+ * The status a push asks Jira for. The agent sheet has a transition for five (backlog, building, pr, done, rejected);
+ * the four others are Cohorte's own and were sent as they are, leaving the agent to guess (audit JIRA-PUSH-STATUS-ENUM).
+ * Not validated yet is To Do — a pull keeps the local discussion/validate over it (KEPT); being framed or at a
+ * checkpoint is in progress, as bin/tracker-mirror.js already sends it.
+ */
+export const pushedStatus = (s: Ticket['status']): Ticket['status'] =>
+  (s === 'discussion' || s === 'validate' ? 'backlog' : s === 'framing' || s === 'checkpoint' ? 'building' : s);
+
 export function pushTask(cfg: JiraConfig, t: Ticket, keys: { parent: string | null; blockedBy: string[] }): string {
   const label = markerOf(t.id);
-  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, notes: t.notes || '', priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
+  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: pushedStatus(t.status), need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, notes: t.notes || '', priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
   return [
     `${JIRA_AGENT}: push`,
     `Jira site: ${cfg.site || '(the one the Atlassian MCP server is connected to)'} · project: ${cfg.project}`,
@@ -112,7 +121,10 @@ export class JiraProvider implements TicketProvider {
   }
 
   private async ask(task: string): Promise<string> {
-    const names = this.cfg.mcp?.length ? this.cfg.mcp : MCP_SERVERS;
+    // `tickets.jira.mcp` is "the name(s)" of the server: one name written as a string is a one-item list, like the
+    // profile's other lists — it used to throw `names.map is not a function` (audit JIRA-MCP-SCALAR-CRASH)
+    const given = ([] as unknown[]).concat(this.cfg.mcp ?? []).filter((n): n is string => typeof n === 'string' && !!n.trim()).map((n) => n.trim());
+    const names = given.length ? given : MCP_SERVERS;
     const allowed = names.map((s) => `mcp__${s}`);
     const only = declaredServers(this.o.globalDir, this.o.cwd, names);
     const timeoutMs = this.o.timeoutMs ?? (Number(process.env.COHORTE_TRACKER_TIMEOUT_MS) || 300000);
@@ -146,23 +158,42 @@ export class JiraProvider implements TicketProvider {
 }
 
 /**
- * The tracker's tickets into the local store, matched by key: a known key updates its note (the local status is kept
- * while the flow is working on it or it waits for its CP0), a new one gets a note whose id comes from its title. Parents and dependencies
- * arrive as keys and are written as local ids; a key the store does not hold is dropped. A ticket the canonical
+ * What the canonical format refuses in a ticket read on the tracker. One rule is not for it: an epic must say its
+ * context (`need`) when Cohorte writes it, but an epic that already exists in Jira with only a summary is the team's —
+ * refused, it was skipped and its tickets arrived with no parent (audit JIRA-EPIC-NEEDS-NEED). Its need stays empty here.
+ */
+const remoteProblems = (t: TicketDraft): string[] => ticketProblems(t.type === 'epic' && !t.need?.trim() ? { ...t, need: t.title } : t);
+
+/**
+ * The tracker's tickets into the local store, matched by key (or, for a ticket with no key yet, by the label its push
+ * gave the issue): a known key updates its note (the local status is kept
+ * while the flow is working on it, it waits for its CP0, or the flow merged it), a new one gets a note whose id comes from its title. Parents and dependencies
+ * arrive as keys and are written as local ids; a key the store does not hold is dropped, a local link to a ticket with no key yet is kept. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
 export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
   const byKey = new Map<string, Ticket>();
-  for (const t of tr.list()) if (t.key) byKey.set(t.key, t);
+  // A ticket whose create-push made the issue but brought no key back (a timeout, a reply with no block) has no key
+  // yet: its issue is the one labelled cohorte-<id>. Matched by key only, a pull before the retry made a second note
+  // for that issue, and both could be built (audit pull-duplicates-keyless-ticket).
+  const byMarker = new Map<string, Ticket>();
+  for (const t of tr.list()) { if (t.key) byKey.set(t.key, t); else byMarker.set(markerOf(t.id), t); }
   const touched: Ticket[] = [];
   // epics first, so their tickets' parents resolve
   for (const r of [...remote].sort((a, b) => Number(b.type === 'epic') - Number(a.type === 'epic'))) {
     // a "Notes" section the issue has replaces the local notes; none keeps them (COH-66)
     const fields = { title: r.title, type: r.type, need: r.need, value: r.value, criteria: r.criteria, outOfScope: r.outOfScope, priority: r.priority, ...(r.notes ? { notes: r.notes } : {}) };
-    const cur = byKey.get(r.key);
-    const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
+    const cur = byKey.get(r.key) || r.labels.map((l) => byMarker.get(l)).find((t) => !!t);
+    if (cur) byMarker.delete(markerOf(cur.id)); // one issue per ticket
+    const problems = remoteProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
-    const status = cur && KEPT.includes(cur.status) && !['done', 'rejected'].includes(r.status) ? cur.status : r.status;
+    const open = !['done', 'rejected'].includes(r.status);
+    // A ticket the flow merged (done, with its PR) and that Jira still shows open: the push of `done` failed, and Jira
+    // is the stale side. Taking its status moved the card back to "PR open" and reopened the epic (audit
+    // pull-reverts-local-done). It stays done, and the person is told how to send it.
+    const merged = !!cur && cur.status === 'done' && !!cur.pr && cur.type !== 'epic';
+    if (merged && open) process.stderr.write(`cohorte: ${r.key} is merged here (${cur.pr}) and Jira still shows it open — ${cur.id} stays done; send it with \`cohorte ticket push ${cur.id}\`\n`);
+    const status = cur && open && (KEPT.includes(cur.status) || merged) ? cur.status : r.status;
     const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key, ...(r.notes ? { notes: r.notes } : {}) });
     if (!t) continue;
     byKey.set(r.key, t); touched.push(t);
@@ -170,9 +201,13 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
   // then the links, now that every key has a local id
   return touched.map((t) => {
     const r = remote.find((x) => x.key === t.key)!;
-    const parent = r.parent ? byKey.get(r.parent)?.id || null : null;
-    const dependsOn = r.dependsOn.map((k) => byKey.get(k)?.id).filter((id): id is string => !!id && id !== t.id);
-    const ok = !ticketProblems({ id: t.id, title: t.title, type: t.type, need: t.need, parent: t.type === 'epic' ? null : parent, dependsOn }).length;
+    // A local link to a ticket Jira does not know yet (no key: its push failed, or is still to come) was never sent, so
+    // Jira not having it says nothing: it is kept. Dropped, the ticket could start before what it depends on and left
+    // its epic (audit pull-drops-local-links).
+    const unsent = (id: string | null): id is string => { const o = id ? tr.get(id) : null; return !!o && !o.key; };
+    const parent = (r.parent ? byKey.get(r.parent)?.id : null) || (unsent(t.parent) ? t.parent : null);
+    const dependsOn = [...new Set([...r.dependsOn.map((k) => byKey.get(k)?.id), ...t.dependsOn.filter(unsent)])].filter((id): id is string => !!id && id !== t.id);
+    const ok = !remoteProblems({ id: t.id, title: t.title, type: t.type, need: t.need, parent: t.type === 'epic' ? null : parent, dependsOn }).length;
     return (ok ? tr.update(t.id, { parent: t.type === 'epic' ? null : parent, dependsOn }) : null) || t;
   });
 }

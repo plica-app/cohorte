@@ -225,6 +225,8 @@ function restOf(f, flow) {
   const lost = flow && flow.lostDriver(f);
   if (lost) return { code: EXIT.waiting, waiting: 'lost', reason: `the process driving it (pid ${lost.pid}) died — cohorte autopilot ${f.id} resumes it` };
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
+  // a merge decided in a terminal that detached, never started: said, as the approved ship above (not a silent `merging`)
+  if (f.pending && f.phase === 'merging' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the merge was decided and did not start — cohorte autopilot ${f.id} starts it` };
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
@@ -245,7 +247,7 @@ async function drive(ctx, id, { mode }) {
   for (const d of f0?.decisions || []) seenDecisions.add(d.id);
   // a conversation already under way (a reply just sent) prints from here on, not its earlier turns
   for (const r of runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === id) cursors.set(r.id, r.dropped + r.events.length);
-  let kicked = false; let prChecked = false; let resumed = false;
+  let kicked = false; let prChecked = false; let resumed = false; let followed = false;
   const announced = new Set();
 
   const report = (f) => {
@@ -352,8 +354,12 @@ async function drive(ctx, id, { mode }) {
     if (flow.active(p.id, id)) { await sleep(80); continue; }
 
     // nothing of ours in flight: where does it rest?
-    if (flow.drivenElsewhere(f)) return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${f.driver.pid})` };
+    // audit elsewhere-null-driver-crash: who holds it is what the lease says — a poll of its PR, a sync after a
+    // sibling's merge hold the lease without ever being the record's `driver` (null then, or a stale entry)
+    if (flow.drivenElsewhere(f)) { const h = flow.leases.holder(p.id, id); return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${(h || f.driver || {}).pid ?? '?'})` }; }
     if (mode === 'autopilot') {
+      // a sibling merged while it rested: this drive takes the default branch (a re-review, a conflict fix run here)
+      if (f.baseStale && !followed && ['cp2', 'cp3', 'pr'].includes(f.phase)) { followed = true; try { flow.followBase(p.id, id); } catch (e) { out.line(`  ${e.message}`); } continue; }
       if (f.pending && !resumed) { resumed = true; flow.resume(p.id, id); continue; } // checked against the person's decision on file
       if (f.phase === 'autopilot' && !kicked) { kicked = true; await flow.advance(flow.project(p.id), f); continue; }
       if (f.phase === 'pr' && !prChecked) { prChecked = true; await flow.checkPR(p.id, id); continue; }
@@ -397,12 +403,20 @@ function asker(reader, out, interactive, flow, p) {
           + q.options.map((o, i) => `  ${i + 1}) ${o.label}${o.description ? ` — ${o.description}` : ''}`).join('\n')
           + (x.advice ? `\n  the decider would pick: ${x.advice.choice || '(nothing)'} — handed to you: ${x.advice.escalated}` : '')
           + `\n  answer [1-${q.options.length}${q.multiSelect ? ', comma-separated' : ''}, or your own words]: `);
-        const l = await reader.next(cancel);
-        if (l === null) return null;
-        if (typeof l === 'object') return l;
-        const picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
-          .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
-        answers[q.question] = q.multiSelect ? picks : (picks[0] || '');
+        // audit cli-typeahead-answers: an empty line is not an answer — Enter pressed while the stage ran is read
+        // here the instant the question is printed, and was sent to the agent as the answer "" (allowed). Asked again,
+        // as a checkpoint is
+        let picks;
+        for (;;) {
+          const l = await reader.next(cancel);
+          if (l === null) return null;
+          if (typeof l === 'object') return l;
+          picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
+            .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
+          if (picks.length) break;
+          prompt(`  an answer is needed [1-${q.options.length}${q.multiSelect ? ', comma-separated' : ''}, or your own words]: `);
+        }
+        answers[q.question] = q.multiSelect ? picks : picks[0];
         if (memo) memo.set(answers);
         if (n > 1) prompt(`  recorded ${i + 1}/${n}${i + 1 < n ? '' : ' — sent'}\n`);
       }
@@ -423,6 +437,12 @@ function asker(reader, out, interactive, flow, p) {
         const co = f.plan.coherence;
         if (co && co.length) lines.push('  to look at before approving:', ...co.map((x) => `    · ${x}`));
         else if (co) lines.push('  consistency checked');
+        // audit PLAN-QUESTIONS-NOT-HONOURED: what approving accepts — the assumptions made on the developer's behalf
+        // (theirs to veto), the risks, and the questions the lead still asks. The screen shows them; this prompt did not
+        const more = (title, list) => { if (Array.isArray(list) && list.length) lines.push(`  ${title}:`, ...list.map((x) => `    · ${x}`)); };
+        more('assumed on your behalf (correct to veto one)', f.plan.assumptions);
+        more('risks', f.plan.risks);
+        more('still asked by the lead (approving leaves them open)', f.plan.questions);
       }
       if (cp.kind === 'cp3') {
         const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);
@@ -557,6 +577,14 @@ async function run(argv, globalDir) {
   // COH-41: an approved ship whose question nobody can answer here goes on in the background (its question: --follow)
   ctx.handOff = driven ? null : (id) => detach({ args: ['autopilot', id], id, p, eng, out: { ...out, result: () => {} }, drives: path.join(eng.dataDir, 'drives', p.id), history });
   const drives = path.join(eng.dataDir, 'drives', p.id);
+  // audit sibling-stage-orphaned: this process drives one ticket and exits. When that ticket merges, an open sibling's
+  // re-review (or conflict fix) is not started here, where it would die with us: it goes to a background drive of its own
+  if (!readOnly) flow.handOff = (projectId, sid) => {
+    if (projectId !== p.id) return;
+    detach({ args: ['autopilot', sid], id: sid, p, eng, out: { ...out, line: () => {}, result: () => {} }, drives, history })
+      .catch((e) => out.line(`${sid}: not handed to a background drive (${e.message}) — it takes the default branch before its next stage`));
+    out.line(`${sid}: follows the merge in the background — cohorte autopilot ${sid} --follow`);
+  };
 
   const finish = async (code) => {
     reader.close();
@@ -574,22 +602,30 @@ async function run(argv, globalDir) {
     return t;
   };
   /** Drives, then reports where the flow rests and what to type next. */
-  const settle = async (id, mode, extra = {}) => {
+  /** `adjust(rest, feature)`: a verb's own reading of where its drive ended (merge: a refused merge is not a success). */
+  const settle = async (id, mode, extra = {}, adjust = null) => {
     let stopping = false;
     const onInt = () => {
-      if (stopping) process.exit(130);
+      // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
+      // process are their own process groups (no signal reaches them when we exit) and are killed first
+      if (stopping) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); }
       stopping = true;
-      out.line('\n(stopping — Ctrl-C again to quit at once)');
+      try { out.line('\n(stopping — Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ }
       flow.park(p.id, id, 'stopped from the terminal — continue to resume').then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
     };
+    // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
+    // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
+    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onInt);
+    process.on('SIGHUP', onHup);
     let rest;
     const mirror = trackerMirror.follow(eng, p, id, history, (s) => out.line(s));
-    try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); }
+    try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup); }
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
+    if (adjust) rest = adjust(rest, f);
     const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id, f && f.checkpoint) : null;
     out.result('flow-step', { ...extra, rest, next, ticket: t, feature: f },
       `\n${rest.waiting === 'nothing' ? 'done' : `→ ${rest.waiting}`}${rest.reason ? ` · ${rest.reason}` : ''}${next ? `\n  next: ${next}` : ''}`);
@@ -752,7 +788,8 @@ async function run(argv, globalDir) {
     out.result('take-over', { feature: r.feature, was: r.was }, `${id}: lease cleared${r.was ? ` (was pid ${r.was.pid})` : ''} · ${r.feature.phase}`);
     return finish(EXIT.ok);
   }
-  if (o.detach && DRIVING.includes(verb)) {
+  // audit detach-eq-true-spawn-chain: the background half (`--driven`) never detaches again, however --detach reached it
+  if (o.detach && !driven && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
     // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
@@ -769,7 +806,9 @@ async function run(argv, globalDir) {
       flow.merge(p.id, id, { defer: true });
       return finish(await detach({ args: ['autopilot', id], id, p, eng, out, drives, history }));
     }
-    if (!confirmed) return finish(await detach({ args: argv.filter((a) => a !== '--detach' && a !== '--json'), id, p, eng, out, drives, history }));
+    // (`--detach=true`, `--json=false`: the forms parse() accepts are dropped as the bare ones — left in, the child
+    // detached a child of its own, which did the same, without end, and the feature was never driven)
+    if (!confirmed) return finish(await detach({ args: argv.filter((a) => !/^--(detach|json)(=|$)/.test(a)), id, p, eng, out, drives, history }));
     out.line('(this decision runs here, in the foreground)'); // abandon and the rest: short, and the person's
   }
   if (verb === 'autopilot' && (o.follow || o.status)) {
@@ -823,7 +862,9 @@ async function run(argv, globalDir) {
     mustTicket(id);
     flow.merge(p.id, id);
     out.line(`merging ${id}`);
-    return settle(id, 'once');
+    // audit T02-merge-failure-path: the forge refused the merge (or the push before it failed again) — the feature is
+    // back at its PR with the reason. That read "→ pr", exit 0, as a merge that had nothing left to do: a script went on
+    return settle(id, 'once', {}, (rest, f) => (f && f.phase === 'pr' && f.error ? { ...rest, code: EXIT.error, reason: f.error } : rest));
   }
   throw new UsageError(`unknown verb: ${verb}`);
 }

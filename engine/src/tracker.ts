@@ -68,8 +68,14 @@ export function serialize(t: Ticket): string {
     `parent: ${t.parent ? t.parent : 'null'}`, `depends_on: [${(t.dependsOn || []).join(', ')}]`, ...(t.key ? [`key: ${q(t.key)}`] : []), `pr: ${t.pr ? q(t.pr) : 'null'}`, `conversation: ${t.conversation ? t.conversation : 'null'}`,
     'tags: [cohorte-ticket]', '---', '',
   ];
-  const sec = (h: string, body: string): string[] => (body.trim() ? [`## ${h}`, '', body.trim(), ''] : []);
-  const bullets = (xs: string[], num = false): string => xs.map((x, i) => (num ? `- C${i + 1} — ${x}` : `- ${x}`)).join('\n');
+  // The content may hold the format's own markers — a trace pasted in the need with its `## Steps`, notes pulled from
+  // Jira with a `## Value` line, a criterion on two lines. Written as-is, the next read took them for the note's
+  // structure: a field replaced or cut, an item reduced to its first line, and that went back to Jira (audit
+  // ticket-note-format-markers-in-content). So a content line starting with `## ` is written `\## ` (what Markdown
+  // shows as the same text), and the lines of an item after its first are indented under its bullet; `parse` undoes both.
+  const sec = (h: string, body: string): string[] => (body.trim() ? [`## ${h}`, '', body.trim().replace(/^(\\*## )/gm, '\\$1'), ''] : []);
+  const item = (x: string): string => x.trim().split(/\r?\n/).map((l) => l.trimEnd()).join('\n  ');
+  const bullets = (xs: string[], num = false): string => xs.map((x, i) => (num ? `- C${i + 1} — ${item(x)}` : `- ${item(x)}`)).join('\n');
   return [
     ...fm, `# ${t.title}`, '',
     ...sec('Need', t.need), ...sec('Value', t.value), ...sec('Acceptance criteria', bullets(t.criteria, true)),
@@ -85,21 +91,47 @@ function scalar(v: string | undefined): string {
   if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
   return s;
 }
-const bulletsOf = (body: string): string[] => body.split('\n').map((l) => l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/)?.[1] ?? '').filter(Boolean);
+/** The items of a list section. A line indented deeper than its item's bullet is the rest of that item (see `serialize`). */
+function bulletsOf(body: string): string[] {
+  const out: string[] = [];
+  let depth = -1; let blank = false;
+  for (const l of body.split('\n')) {
+    if (!l.trim()) { blank = true; continue; }
+    const indent = l.length - l.trimStart().length;
+    if (depth >= 0 && indent > depth) out[out.length - 1] += `${blank ? '\n\n' : '\n'}${l.slice(Math.min(indent, depth + 2))}`;
+    else {
+      const b = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+      if (b?.[1]) { out.push(b[1]); depth = indent; } else depth = -1;
+    }
+    blank = false;
+  }
+  return out;
+}
 
 /** Parses a ticket note. Tolerant of hand edits: unknown sections go to notes, unknown values to defaults. */
 export function parse(text: string, fallbackId: string): Ticket | null {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!m) return null;
   const fm: Record<string, string> = {};
-  for (const line of m[1].split(/\r?\n/)) { const kv = line.match(/^([A-Za-z_][\w-]*):\s?(.*)$/); if (kv) fm[kv[1]] = kv[2]; }
+  // A list may be written in YAML block style (`tags:` then `  - cohorte-ticket` lines) — by hand, or by Obsidian's
+  // property editor: read as the inline list this file writes. Read line by line, such a note had empty `tags` and was
+  // no ticket at all, and its `depends_on` was lost (audit obsidian-block-tags-hide-ticket).
+  let listKey = '';
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z_][\w-]*):\s?(.*)$/);
+    if (kv) { fm[kv[1]] = kv[2]; listKey = kv[2].trim() ? '' : kv[1]; continue; }
+    const item = listKey ? line.match(/^\s*-\s+(.*)$/) : null;
+    if (item) fm[listKey] = `[${[fm[listKey].replace(/^\[|\]$/g, ''), scalar(item[1])].filter(Boolean).join(', ')}]`;
+    else if (line.trim()) listKey = '';
+  }
   if (fm.tags !== undefined && !/cohorte-ticket/.test(fm.tags)) return null;
   const sections: Record<string, string> = {};
   let cur = '';
   for (const line of m[2].split(/\r?\n/)) {
     const h = line.match(/^## (.+?)\s*$/);
-    if (h) { cur = h[1].toLowerCase(); sections[cur] = ''; continue; }
-    if (cur) sections[cur] += `${line}\n`;
+    // a heading written twice (a hand edit) continues its section: the second one never replaces the first
+    if (h) { cur = h[1].toLowerCase(); sections[cur] ??= ''; continue; }
+    if (cur) sections[cur] += `${line.replace(/^\\(\\*## )/, '$1')}\n`;
   }
   const oneOf = <T extends string>(v: string, all: readonly T[], d: T): T => ((all as readonly string[]).includes(v) ? (v as T) : d);
   const id = scalar(fm.id) || fallbackId;
@@ -211,7 +243,12 @@ export class Tracker {
     const label = t.title.replace(/[[\]|#\n]/g, ' ').replace(/\s+/g, ' ').trim();
     const title = `[[${rel}|${label}]]`;
     return new Promise((resolve) => {
-      const child = spawn('sh', [path.join(repo, 'scripts', 'kanban-move.sh'), this.info.board as string, t.id, stage, '--title', title], { stdio: ['ignore', 'pipe', 'pipe'] });
+      // --project: the board's own column names (kanban.boards.<name>.columns) are looked up by project name, which
+      // the script otherwise reads from ./PIPELINE.md — the process's folder, not this ticket's project. From a
+      // subfolder or with --project <path>, the card was not moved, or by another project's columns (audit
+      // kanban-move-project-from-cwd).
+      const project = this.info.projectName ? ['--project', this.info.projectName] : [];
+      const child = spawn('sh', [path.join(repo, 'scripts', 'kanban-move.sh'), this.info.board as string, t.id, stage, '--title', title, ...project], { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
       child.stdout.on('data', (d: Buffer) => { out += d; });
       child.stderr.on('data', (d: Buffer) => { out += d; });

@@ -120,10 +120,13 @@ function survey(h, plan) {
   const { eng, p, drives, history, restOf, parked, whatOf } = h;
   const { flow } = eng;
   const tr = flow.tracker(flow.project(p.id));
+  // audit reopened-ticket-untakeable: a ticket moved back from done is open again — the record of its first delivery
+  // (phase done) neither counts it done nor in flight: it is taken again like a ticket nobody took
+  const reopened = (t, f) => flow.constructor.reopened(t, f);
   const mergedTicket = (id) => {
     const t = tr.get(id); const f = flow.features.get(p.id, id);
     if (!t && !f) return true; // nothing on record to wait for
-    return (t && t.status === 'done') || (f && f.phase === 'done');
+    return (t && t.status === 'done') || (f && f.phase === 'done' && !reopened(t, f));
   };
   const rows = []; const waits = [];
   for (const id of plan.order) {
@@ -141,11 +144,17 @@ function survey(h, plan) {
       startedAt: prev.startedAt || null, startedTick: prev.startedTick ?? null, waitingOn: [], state: 'waiting',
       // COH-42: a feature's state is read from it now — an error the plan kept (a take that failed once) is not carried over it
       error: f ? null : prev.error || null };
-    if ((t && t.status === 'done') || (f && f.phase === 'done')) row.state = 'done';
+    if ((t && t.status === 'done') || (f && f.phase === 'done' && !reopened(t, f))) row.state = 'done';
     else if ((t && t.status === 'rejected') || (f && f.phase === 'abandoned')) row.state = 'abandoned';
-    else if (!f) {
+    else if (!f || reopened(t, f)) {
       row.waitingOn = deps.filter((d) => !mergedTicket(d));
-      row.state = row.waitingOn.length ? 'waiting' : 'ready';
+      // audit run-respawn-loop-untakeable-ticket: `take` only accepts a backlog (or framing) ticket. Any other one read
+      // as ready was taken, refused, and taken again at every tick, for ever: it is said instead — CP0 is the
+      // requester's (it rests on a person), a ticket the tracker shows under way with no feature here is a failure
+      const no = t ? untakeable(t) : null;
+      row.state = row.waitingOn.length ? 'waiting' : no ? no.state : 'ready';
+      // (the reason of a status it has left — validated since — is not carried over the ticket)
+      if (no && !row.waitingOn.length) row.error = no.error; else if (prev.status && untakeable({ id, status: prev.status })) row.error = null;
     } else if (driveLive || elsewhere || flow.active(p.id, id)) {
       row.state = 'running';
       // a question a background run handed over (the decider passed on it): asked here, answered through the store
@@ -174,6 +183,16 @@ function survey(h, plan) {
   }
   return { rows, waits };
 }
+
+/** Why `cohorte take` would refuse this ticket (it has no feature yet), and where that leaves it in a run; null when it can be taken. */
+function untakeable(t) {
+  if (['backlog', 'framing'].includes(t.status)) return null;
+  if (['discussion', 'validate'].includes(t.status)) return { state: 'you', error: `not validated yet (CP0) — cohorte ticket move ${t.id} backlog` };
+  return { state: 'failed', error: `it is ${t.status} in the tracker and has no feature here — cohorte adopt ${t.id} if its spec is here, else cohorte ticket move ${t.id} backlog` };
+}
+
+/** A row the run could not take: no feature, and it rests on a person (CP0) or failed (refused by `take`). */
+const untaken = (r) => !r.phase && ['you', 'failed'].includes(r.state);
 
 /** COH-42: one line of a reason or an error — a command's output is in its log, never pasted on a ticket line. */
 function oneLine(s) {
@@ -314,7 +333,8 @@ async function runVerb(h) {
         r.status = 'checkpoint';
       }
       // a live drive mirrors its own ticket (tracker-mirror.js); a ticket nothing drives is the run's
-      if (plan.tracker.pushed[t.id] !== t.status && r.state !== 'running' && r.state !== 'waiting' && r.state !== 'ready') {
+      // (a ticket the run could not take was never the run's: its status is left to whoever moves it)
+      if (plan.tracker.pushed[t.id] !== t.status && r.state !== 'running' && r.state !== 'waiting' && r.state !== 'ready' && !untaken(r)) {
         const res = await trackerMirror.sync(eng, p, t.id, history);
         plan.tracker.remote = res.remote;
         plan.tracker.pushed[t.id] = t.status;
@@ -334,15 +354,27 @@ async function runVerb(h) {
     if (!said.has(w.ticket)) { said.add(w.ticket); event(w.ticket, `answering ${a.action} did not move ${w.ticket}: ${a.reason} — try correct/reframe/abandon`); }
     return true;
   };
+  // audit run-respawn-loop-untakeable-ticket: a take that was refused and left the ticket as it was (no feature: the
+  // gate asked for a person, the worktree's folder exists, …) is not started again in this run — it reads failed, with
+  // why. Running `cohorte run` again tries it again.
+  const refused = new Map();
+  const look = () => {
+    const s = survey(h, plan);
+    for (const r of s.rows) if (r.state === 'ready' && refused.has(r.id)) { r.state = 'failed'; r.error = refused.get(r.id); }
+    return s;
+  };
   let stop = false; let code = 0; let polled = Date.now();
-  const onInt = () => { if (stop) process.exit(130); stop = true; out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); };
-  process.on('SIGINT', onInt); process.on('SIGTERM', onInt);
+  // audit orphaned-claude-never-reaped: what this process itself drives (an answer applied in the foreground) is
+  // killed before it quits at once; a terminal that closes (SIGHUP) stops the run as Ctrl-C does
+  const onInt = () => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
+  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+  process.on('SIGINT', onInt); process.on('SIGTERM', onInt); process.on('SIGHUP', onHup);
   try {
     for (;;) {
       plan.tick++;
-      let { rows, waits } = survey(h, plan);
+      let { rows, waits } = look();
       // start what may start, in the dependency order, within the parallelism
-      const inFlight = rows.filter((r) => ['running', 'you'].includes(r.state)).length;
+      const inFlight = rows.filter((r) => ['running', 'you'].includes(r.state) && !untaken(r)).length; // a ticket not taken holds no place
       let room = readPause() ? 0 : parallel - inFlight;
       for (const r of rows) {
         if (room <= 0 || stop || readPause()) break;
@@ -354,16 +386,19 @@ async function runVerb(h) {
         writeJson(file, plan);
         try {
           const c = await detach({ args: ['take', r.id], id: r.id, p, eng, out: quiet, drives, history });
-          if (c === 1) { t.error = r.error = `take failed — see ${path.join(drives, `${r.id}.log`)}`; event(r.id, r.error); }
-        } catch (e) { t.error = r.error = e.message; event(r.id, `take refused: ${e.message}`); }
+          if (c === 1 || c === 5) {
+            t.error = r.error = c === 5 ? `take needs you at a terminal (the project's gate asks) — cohorte take ${r.id}` : `take failed — see ${path.join(drives, `${r.id}.log`)}`;
+            refused.set(r.id, r.error); event(r.id, r.error);
+          }
+        } catch (e) { t.error = r.error = e.message; refused.set(r.id, r.error); event(r.id, `take refused: ${e.message}`); }
       }
-      ({ rows, waits } = survey(h, plan));
+      ({ rows, waits } = look());
       waits = waits.filter((w) => !unmoved(w));
       for (const r of rows) { if (seen.get(r.id) !== `${r.state}|${r.phase}|${r.checkpoint?.kind || ''}`) { if (seen.has(r.id)) event(r.id, `${r.state}${r.phase ? ` · ${r.phase}` : ''}${r.checkpoint ? ` · ${r.checkpoint.kind.toUpperCase()}` : ''}`); seen.set(r.id, `${r.state}|${r.phase}|${r.checkpoint?.kind || ''}`); } }
       await syncStatuses(rows);
       const allEnded = rows.every((r) => ['done', 'abandoned'].includes(r.state));
       // a ready ticket keeps the run busy only while there is room for it (else it waits on what is in flight)
-      const flying = rows.filter((r) => ['running', 'you'].includes(r.state)).length;
+      const flying = rows.filter((r) => ['running', 'you'].includes(r.state) && !untaken(r)).length;
       const busy = rows.some((r) => r.state === 'running') || (rows.some((r) => r.state === 'ready') && !plan.paused && flying < parallel);
       plan.state = allEnded ? 'done' : waits.length && !busy ? 'waiting' : 'running';
       save(rows);
@@ -392,10 +427,10 @@ async function runVerb(h) {
       await sleep(500);
     }
   } finally {
-    process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt);
+    process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup);
     plan.pid = null;
     if (plan.state === 'running') plan.state = 'stopped';
-    const { rows, waits } = survey(h, plan);
+    const { rows, waits } = look();
     save(rows);
     const s = summary(plan, rows, waits);
     out.result('run', { run: s, exit: code }, `\n${human(s, drives)}`);
@@ -495,6 +530,13 @@ async function answer(h, w, { quiet, event }) {
     if (kind === 'cp3' && c.action === 'approve') {
       await confirm(`CP3 — ship ${id} (opens the PR)`);
       flow.checkpoint(p.id, id, { action: 'approve', text: c.text, defer: true });
+      await bg(['autopilot', id]);
+    } else if (kind === 'cp2' && c.action === 'defer') {
+      // audit run-defer-refused: defer (a review not converging) is a person's decision, as in `cohorte checkpoint
+      // <id> defer` — a background drive refuses to take one (exit 5), so the ticket never left its CP2. Confirmed and
+      // recorded here; the review run it starts is left pending for the background drive
+      await confirm(`CP2 defer on ${id}`);
+      flow.checkpoint(p.id, id, { action: 'defer', text: c.text, defer: true });
       await bg(['autopilot', id]);
     } else if (c.action === 'abandon' || c.action === 'reframe' || (kind === 'cp3' && c.action === 'correct') || (kind === 'cp2' && f.checkpoint.answerAt === 'terminal')) {
       // a person's decision, or a question only this terminal may answer: applied and driven here, in the foreground

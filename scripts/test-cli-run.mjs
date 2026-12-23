@@ -31,7 +31,7 @@ const check = (name, cond, detail = "") => {
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
-const { globalDir, proj, home, ghState } = standIns("cohorte-clirun-");
+const { globalDir, proj, home, gh } = standIns("cohorte-clirun-");
 process.env.CLAUDE_CONFIG_DIR = globalDir; // the host drives a ticket in this process
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
@@ -222,12 +222,58 @@ try {
     check("…and to its PR", await wait(() => phase().phase === "pr"), phase().phase);
     await free();
     check("PR open: what depends on it has not started", !eng.flow.features.get(pid, z.id));
-    writeFileSync(ghState, JSON.stringify({ state: "MERGED" }));
+    // audit T09-fake-gh-ignores-head: the PR the run reads is the one of this ticket's branch
+    const branch = phase().branch;
+    check("its PR is its own branch's, open on the forge", !!branch && phase().pr?.number === gh.pr(branch)?.number && phase().pr.state === "OPEN" && Object.keys(gh.read().prs).join() === branch, JSON.stringify([phase().pr, gh.read().prs]));
+    gh.set("feature/some-other-branch", { state: "MERGED" }); // another PR merges: not this ticket's
+    await new Promise((r) => setTimeout(r, 3000)); // three polls of the run (COHORTE_MERGE_POLL_MS)
+    check("another branch's PR merged: this ticket is not closed, what depends on it has not started", tr.get(second.id).status !== "done" && phase().phase === "pr" && !eng.flow.features.get(pid, z.id), JSON.stringify([tr.get(second.id)?.status, phase().phase]));
+    gh.set(branch, { state: "MERGED" });
     check("its PR merged on the forge: the ticket is closed, done", await wait(() => tr.get(second.id).status === "done"), JSON.stringify([tr.get(second.id)?.status, eng.flow.features.get(pid, second.id)?.phase]));
     check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));
     cli(["run", ep.id, "--cancel", "--json"]);
     check("--cancel ends the detached run", await wait(() => status()?.running === false));
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
+    // audit reopened-ticket-untakeable: a delivered ticket moved back to the backlog is open again for the run
+    tr.update(second.id, { status: "backlog" });
+    const again = status()?.tickets.find((t) => t.id === second.id);
+    check("a done ticket moved back to the backlog is ready to be taken again, not counted done", again?.state === "ready" && again.phase === "done" && status().state !== "done", JSON.stringify(again));
+    tr.update(second.id, { status: "done" });
+  }
+
+  console.log("a ticket `take` refuses is said once, never taken again at every tick (audit run-respawn-loop-untakeable-ticket)");
+  {
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const v = make({ title: "Not validated yet", type: "feature", need: "The office wants a monthly export", criteria: ["a file is produced"], status: "validate" });
+    const ok = make({ title: "Beside it", type: "tech" });
+    // 20 s: before the fix the run never ended (a `take` child a second, each refused)
+    const r = spawnSync(process.execPath, [cliPath, "run", v.id, ok.id, "--parallel", "1", "--json", "--project", proj], { env, input: "", encoding: "utf8", timeout: 20000 });
+    let run = null; try { run = JSON.parse(r.stdout).run; } catch { /* killed by the timeout */ }
+    const row = (id) => run?.tickets.find((t) => t.id === id);
+    check("a ticket still at CP0 (validate): the run ends by itself, exit 2 — it waits on a person", r.status === 2, `${r.status} ${r.signal} ${String(r.stderr).slice(-300)}`);
+    check("…it was never taken: no feature, no `take` event, and its line says what to do", !eng.flow.features.get(pid, v.id) && row(v.id)?.state === "you" && /CP0/.test(row(v.id).error || "") && !run.events.some((e) => e.ticket === v.id && /take/.test(e.what)), JSON.stringify([row(v.id), run?.events.slice(-6)]));
+    check("…and it holds no place: with --parallel 1 the ticket beside it was started", row(ok.id)?.phase === "cp1", JSON.stringify(row(ok.id)));
+    tr.update(v.id, { status: "pr" }); // as pulled from the team's tracker: under way there, no feature here
+    const s = cli(["run", v.id, "--json"]);
+    check("a ticket the tracker shows under way with no feature here: failed, said, exit 1", s.code === 1 && s.json?.run.tickets[0].state === "failed" && /no feature here/.test(s.json.run.tickets[0].error || "") && !eng.flow.features.get(pid, v.id), `${s.code} ${JSON.stringify(s.json?.run.tickets[0])}`);
+    tr.update(v.id, { status: "backlog" });
+    const st = cli(["run", v.id, "--status", "--json"]).json?.run.tickets[0];
+    check("validated since: ready, the old reason is not carried over it", st?.state === "ready" && st.error === null, JSON.stringify(st));
+
+    // a take that is refused and leaves the ticket as it was (exit 1 or 5, no feature): once, then failed in this run
+    const t = make({ title: "Refused take", type: "tech" });
+    const takes = []; const lines = [];
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const go = (exit) => Promise.race([
+      runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask: { interactive: false }, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-refused"), history, confirm: async () => {}, UsageError: Error,
+        detach: async ({ args }) => { takes.push(args.join(" ")); return exit; }, drive: async () => ({}), restOf, parked, whatOf }),
+      new Promise((res) => setTimeout(() => res("still looping"), 8000))]);
+    const c1 = await go(1);
+    check("a take that failed and left no feature: tried once, the run exits 1", c1 === 1 && takes.length === 1, JSON.stringify({ c1, takes: takes.length }));
+    takes.length = 0;
+    const c5 = await go(5);
+    check("a take the gate asks a person for (exit 5): tried once, said, the run exits 1", c5 === 1 && takes.length === 1 && lines.some((l) => /take needs you at a terminal/.test(l)), JSON.stringify({ c5, takes: takes.length, last: lines.slice(-3) }));
   }
 
   console.log("COH-33: an answer that leaves a ticket at the same checkpoint is not asked again");
@@ -255,6 +301,88 @@ try {
     check("…saying the answer did not move it", lines.some((l) => /answering continue did not move .*preflight is still red — try correct\/reframe\/abandon/.test(l)), lines.slice(-5).join(" | "));
   }
 
+  console.log("CP2 defer, asked by the run, is applied here and its review runs in the background (audit run-defer-refused)");
+  {
+    const t = make({ title: "Not converging", type: "tech" });
+    const f = eng.flow.features.create(pid, t.id, t.title);
+    f.rounds = 3; f.stages = [{ stage: "review", runId: "r", model: "sonnet", status: "done", costUsd: 0, startedAt: "", endedAt: "" }];
+    eng.flow.features.phase(f, "cp2", { kind: "cp2", reason: "the review is not converging", openedAt: new Date().toISOString(), cause: "not-converging" });
+    const sent = []; const confirmed = []; const lines = []; let asked = 0;
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    // the second ask (the same CP2 again: what the refused background `checkpoint defer` left) ends the run
+    const ask = { interactive: true, checkpoint: async () => { asked++; if (asked > 1) { eng.flow.features.phase(eng.flow.features.get(pid, t.id), "abandoned"); return null; } return { action: "defer", text: "" }; } };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    // the background drive: `checkpoint <id> defer` is refused there (exit 5), `autopilot <id>` starts what is pending
+    const detach = async ({ args }) => { sent.push(args.join(" ")); if (args[0] === "checkpoint") return 5; const g = eng.flow.features.get(pid, t.id); eng.flow.features.phase(g, "abandoned"); return 0; };
+    await require(join(root, "bin/flow-run.js")).runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-defer"), history,
+      confirm: async (what) => { confirmed.push(what); }, UsageError: Error, detach, drive: async () => ({}), restOf, parked, whatOf });
+    const g = eng.flow.features.get(pid, t.id);
+    check("defer is confirmed at the terminal, as `cohorte checkpoint <id> defer` is", confirmed.join() === `CP2 defer on ${t.id}`, JSON.stringify(confirmed));
+    check("…recorded here as the person's: the DEFER-REST review is pending, CP2 is closed", g.pending?.stage === "review" && g.pending.decision === "cp2-defer" && /DEFER-REST/.test(g.pending.input) && !g.checkpoint, JSON.stringify([g.pending, g.checkpoint]));
+    check("…and handed to the background as an autopilot drive, never as a `checkpoint defer` it would refuse", sent.join() === `autopilot ${t.id}` && asked === 1 && !lines.some((l) => /did not move/.test(l)), JSON.stringify({ sent, asked }));
+  }
+
+  console.log("what the run asks and a person decides: ship, merge, abandon — confirmed here, never without (audit T05-run-answer-untested)");
+  {
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const fl = eng.flow;
+    const stg = (stage) => ({ stage, runId: `${stage}-t05`, model: "sonnet", status: "done", costUsd: 0, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    /** One ticket, resting where `seed` puts its feature, run with a person at the board: what was confirmed, sent to the background, driven here. */
+    const board = async (title, seed, { answers = [], typed = [], refuse = () => false }) => {
+      const t = make({ title, type: "tech" });
+      const f = fl.features.create(pid, t.id, t.title);
+      f.stages = [stg("build")];
+      seed(f);
+      const confirmed = []; const sent = []; const driven = []; const lines = []; const at = []; let asked = 0; let read = 0;
+      const end = () => { const g = fl.features.get(pid, t.id); if (!["abandoned", "done"].includes(g.phase)) fl.features.phase(g, "abandoned"); };
+      const out = { line: (x) => lines.push(String(x)), prompt: (x) => lines.push(String(x)), result: () => {} };
+      // past what the test answers, the ticket is ended behind the run's back so that the run ends either way
+      const ask = { interactive: true, checkpoint: async () => { asked++; if (asked > answers.length) { end(); return null; } return answers[asked - 1]; } };
+      const reader = { next: async () => { read++; if (read > typed.length) { end(); return ""; } return typed[read - 1]; } };
+      // what the record says when the person is asked to confirm, and when the background drive is started
+      const snap = () => { const g = fl.features.get(pid, t.id); return { phase: g.phase, pending: g.pending || null, checkpoint: g.checkpoint ? g.checkpoint.kind : null }; };
+      const confirm = async (what) => { confirmed.push(what); at.push({ confirm: snap(), onFile: fl.human.entries(pid, t.id).map((e) => e.kind) }); if (refuse(confirmed.length)) throw new Error("refused: type yes to confirm"); };
+      const detach = async ({ args }) => { sent.push(args.join(" ")); at.push({ detach: snap() }); end(); return 0; };
+      const drive = async (_ctx, id, o) => { driven.push(`${id} ${o.mode}`); return {}; };
+      const code = await Promise.race([
+        runVerb({ pos: [t.id], o: {}, eng, p: fl.project(pid), out, ask, reader, ctx: {}, drives: join(home, `drives-t05-${t.id}`), history, confirm, UsageError: Error, detach, drive, restOf, parked, whatOf }),
+        new Promise((res) => setTimeout(() => res("still running"), 20000))]);
+      return { id: t.id, code, confirmed, sent, driven, lines, at, asked, kinds: () => fl.human.entries(pid, t.id).map((e) => e.kind), f: () => fl.features.get(pid, t.id) };
+    };
+    const cp3 = (f) => fl.features.phase(f, "cp3", { kind: "cp3", reason: "review and verification are clean — ready to ship", openedAt: new Date().toISOString() });
+    const cp2 = (f) => fl.features.phase(f, "cp2", { kind: "cp2", reason: "3 fix rounds and the preflight is still red", openedAt: new Date().toISOString() });
+    const pr = (f) => { f.pr = { number: 41, url: "https://example.test/pr/41", state: "OPEN", checks: "success" }; fl.features.phase(f, "pr"); };
+
+    // CP3 approve: confirmed first, then recorded as the person's and left pending for the background drive
+    const a = await board("Ship from the board", cp3, { answers: [{ action: "approve", text: "" }] });
+    check("CP3 approve at the board is confirmed, once, as `cohorte checkpoint <id> approve` is", a.confirmed.join("|") === `CP3 — ship ${a.id} (opens the PR)`, JSON.stringify(a.confirmed));
+    check("…asked before anything is recorded: still CP3, no approval on file", a.at[0]?.confirm?.phase === "cp3" && !a.at[0].confirm.pending && !a.at[0].onFile.includes("cp3-approve"), JSON.stringify(a.at[0]));
+    check("…then the ship is the person's, on file, and pending for the background drive — never run here", a.at[1]?.detach?.phase === "shipping" && a.at[1].detach.pending?.stage === "ship" && a.kinds().includes("cp3-approve")
+      && a.sent.join() === `autopilot ${a.id}` && !a.driven.length && !a.f().stages.some((x) => x.stage === "ship"), JSON.stringify([a.at[1], a.sent, a.kinds()]));
+    check("…a decision of the person on the record", a.f().decisions.some((d) => d.by === "human" && /CP3 — ship it/.test(d.question) && d.chosen === "approve"));
+
+    // …not confirmed: nothing ships, nothing is on file, and the run says why
+    const b = await board("Ship refused", cp3, { answers: [{ action: "approve", text: "" }], refuse: () => true });
+    check("CP3 approve not confirmed: still CP3, nothing pending, no approval on file, nothing sent to the background", b.confirmed.length === 1 && b.at.length === 1 && b.at[0].confirm.phase === "cp3" && !b.kinds().includes("cp3-approve") && !b.kinds().includes("answer")
+      && !b.sent.length && !b.driven.length && !b.f().decisions.length && !b.f().pending && b.lines.some((l) => /refused: type yes to confirm/.test(l)), JSON.stringify([b.confirmed, b.at, b.kinds(), b.sent, b.f().phase]));
+    check("…asked once, and the run ends waiting on the person (exit 2)", b.asked === 1 && b.code === 2 && b.f().phase === "cp3", JSON.stringify([b.asked, b.code, b.f().phase]));
+
+    // the merge: only "merge" typed and then confirmed merges — "later" and a refused confirmation do not
+    const m = await board("Merge from the board", pr, { typed: ["later", "merge", "m"], refuse: (n) => n === 1 });
+    check("merge at the board: 'later' asks for no confirmation; 'merge' asks, each time", m.confirmed.join("|") === `Merge the PR of ${m.id}|Merge the PR of ${m.id}`, JSON.stringify(m.confirmed));
+    check("…not confirmed: the PR stays open, no merge decision on file, nothing pending", m.at[0]?.confirm?.phase === "pr" && m.at[1]?.confirm?.phase === "pr" && !m.at[1].confirm.pending && !m.at[1].onFile.includes("merge"), JSON.stringify(m.at.slice(0, 2)));
+    check("…confirmed: the merge is the person's, on file, and pending for the background drive", m.at[2]?.detach?.phase === "merging" && m.at[2].detach.pending?.stage === "merge" && m.kinds().filter((k) => k === "merge").length === 1 && m.sent.join() === `autopilot ${m.id}`, JSON.stringify([m.at[2], m.kinds(), m.sent]));
+    check("…and no `gh pr merge` ran in this process", !eng.jobs.find(pid, "merge", m.id) && !(gh.read().merges || []).some((x) => x.number === 41));
+
+    // abandon: confirmed, then applied and driven here (a person's decision, short)
+    const x = await board("Abandon from the board", cp2, { answers: [{ action: "abandon", text: "" }] });
+    check("abandon at the board is confirmed, then applied here", x.confirmed.join() === `Abandon ${x.id}` && x.at[0].confirm.phase === "cp2" && x.f().phase === "abandoned" && x.kinds().includes("abandon") && x.driven.join() === `${x.id} once` && !x.sent.length
+      && x.f().decisions.some((d) => d.by === "human" && d.question === "Abandon the feature"), JSON.stringify([x.confirmed, x.at, x.kinds(), x.driven, x.sent]));
+    const y = await board("Abandon refused", cp2, { answers: [{ action: "abandon", text: "" }], refuse: () => true });
+    check("abandon not confirmed: the ticket stays at its CP2, nothing on file, exit 2", y.confirmed.length === 1 && y.f().phase === "cp2" && !y.kinds().includes("abandon") && !y.driven.length && !y.f().decisions.length && y.code === 2, JSON.stringify([y.confirmed, y.f().phase, y.kinds(), y.code]));
+  }
+
   console.log("--follow: two questions in one batch — numbered, each acknowledged, a re-run asks only the open one (1.5.4)");
   {
     const { asker } = require(join(root, "bin/flow.js"));
@@ -277,6 +405,36 @@ try {
     const t2 = said2.join("");
     check("a re-run says 1 already answered and asks only 2/2", /1 already answered/.test(t2) && !/Which export format/.test(t2) && /\? 2\/2 \[fix\]/.test(t2) && /recorded 2\/2 — sent/.test(t2), t2);
     check("…and returns both answers", a2?.behavior === "allow" && a2.answers["Which export format?"] === "XLSX" && a2.answers["Include archived rows?"] === "yes", JSON.stringify(a2));
+  }
+
+  console.log("an empty line is not an answer to a question: it is asked again (audit cli-typeahead-answers)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const x = { kind: "question", requestId: "rq", questions: [{ question: "Which export format?", header: "format", options: [{ label: "CSV" }, { label: "XLSX" }] }] };
+    // Enter pressed twice while the stage ran (read the instant the question is printed), then the answer
+    const typed = ["", "   ", "2"]; const said = [];
+    const a = await asker({ next: async () => typed.shift() }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("the lines typed before the question was shown do not answer it with \"\"", a?.behavior === "allow" && a.answers["Which export format?"] === "XLSX", JSON.stringify(a));
+    check("…each is answered by asking again", said.filter((t) => /an answer is needed \[1-2, or your own words\]/.test(t)).length === 2 && typed.length === 0, said.join(""));
+    const multi = { kind: "question", requestId: "rm", questions: [{ question: "Which columns?", header: "cols", multiSelect: true, options: [{ label: "date" }, { label: "client" }] }] };
+    const typed2 = [" , ", "1,2"];
+    const m = await asker({ next: async () => typed2.shift() }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, multi, new Promise(() => {}));
+    check("a multi-select too: nothing picked is asked again, never sent as no choice", JSON.stringify(m?.answers["Which columns?"]) === "[\"date\",\"client\"]", JSON.stringify(m));
+    const closed = await asker({ next: async () => null }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("a terminal that closes still ends the question (null), it does not loop", closed === null);
+  }
+
+  console.log("CP1 in a terminal: the plan's assumptions, risks and open questions are shown before approve (audit PLAN-QUESTIONS-NOT-HONOURED)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const f = { id: "f", checkpoint: { kind: "cp1", reason: "the lead still asks a question — …", openedAt: "t" }, decisions: [],
+      plan: { summary: "A CSV button.", criteria: [{ id: "C1", text: "export works" }], coherence: [], assumptions: ["the file is UTF-8"], risks: ["large exports time out"], questions: ["One file or one per month?"] } };
+    const said = [];
+    const a = await asker({ next: async () => "approve" }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true, { features: { get: () => f } }, { id: "p" }).checkpoint(f);
+    const t = said.join("");
+    check("the assumptions made on the developer's behalf are listed", /assumed on your behalf[^\n]*:\n    · the file is UTF-8/.test(t), t);
+    check("…the risks too", /risks:\n    · large exports time out/.test(t), t);
+    check("…and what the lead still asks, before the actions", /still asked by the lead[^\n]*:\n    · One file or one per month\?\n  approve \| correct \| abandon/.test(t) && a?.action === "approve", t);
   }
 
   console.log("the tracker mirror");

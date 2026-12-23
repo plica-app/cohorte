@@ -162,7 +162,7 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 
 | Step | From a terminal | From a Claude Code session |
 | --- | --- | --- |
-| Talk to the PO, CP0 drafts | — (the chat is Claude Code itself) | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
+| Talk to the PO, CP0 drafts | `cohorte ticket ask "<need>"` — it asks, you answer with `cohorte ticket ask --to RUN --note "…"` (or drop it: `--drop RUN`); what it writes is filed `validate` | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
 | CP0 Validate / Reject | `cohorte ticket move <id> backlog` / `rejected` (you type `yes`) | `/cohorte-ticket` tells the requester the command — never runs it |
 | New tech ticket | `cohorte ticket create --title … [--body-file …]` (you type `yes`: no CP0) | — |
 | The board | `cohorte ticket list`, `cohorte ticket show <id>` | the same commands |
@@ -185,7 +185,11 @@ refused) is not a PR: the feature rests at CP3 with the cause, the tracker does 
 the PR body to `specs/reports/<id>.pr.md` and passes it with `gh pr create --body-file`.
 
 **Who may decide.** A person's decisions — CP0, a ticket straight to the backlog, shipping at CP3,
-merging, abandoning, taking over — are typed at a terminal (`yes`).
+merging, abandoning, taking over — are taken at a terminal. The one-shot verbs of the table above
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask you to type `yes`. At the
+checkpoint prompt of a foreground `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word
+you type is the decision — `approve` at CP3 ships and opens the PR, with no second question; `cohorte run`
+asks `yes` before a ship, an abandon and a merge; the screen asks `y` after the key.
 From a pipe (a script, a Claude Code session's Bash call) they are refused with exit code `5` and the
 command to type. What a session relays for you — CP1 approve, CP2 continue/correct, a reply to the lead
 — passes from a pipe with `--note "<your words>"`, and is recorded as relayed. An agent of a run cohorte
@@ -217,7 +221,15 @@ with `cohorte take-over <id>`.
 take its ticket (`cohorte take <id> --no-lead` creates the worktree), move the spec there, approve CP1.
 
 Exit codes: `0` nothing waits on you · `2` a checkpoint or the lead waits on you · `3` a question was
-parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error.
+parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error ·
+`130` you stopped it.
+
+**Ctrl-C** (or SIGTERM) on a verb that is driving in the foreground — `autopilot`, `take`, `lead`,
+`checkpoint`, `merge`, `adopt` — stops what is running and exits `130`. A build, review, fix or verify stage in
+flight rests the feature at CP2 with the reason "stopped from the terminal — continue to resume"
+(`cohorte checkpoint <id> continue`, or `cohorte autopilot <id>`, goes on). A lead's turn is only stopped (the
+feature stays in framing: reply to the lead again), and a ship you approved stays approved — the next
+`cohorte autopilot <id>` takes it up. A second Ctrl-C quits at once.
 
 ## A whole epic: `cohorte run`
 
@@ -246,7 +258,8 @@ it — from take to merge:
 - **The tracker.** The flow moves each ticket's card as it goes (framing, building, pr, done); the run marks a
   ticket resting at CP2/CP3 `checkpoint`, and pushes each change to the project's remote tracker when it has one.
 
-Stopping `cohorte run` (Ctrl-C) leaves its drives running; running it again picks the run up where it is.
+Stopping `cohorte run` (Ctrl-C) leaves its drives running and exits `130`; running it again picks the run up
+where it is.
 
 `cohorte run <epic> --detach` runs the orchestrator itself in the background. It stays until every ticket has
 ended: it starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host

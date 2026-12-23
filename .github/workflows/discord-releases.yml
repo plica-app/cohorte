@@ -1,8 +1,12 @@
 name: Discord release notification
 
-# Notifie un thread de forum Discord à chaque bump de version poussé sur main.
+# Notifie un thread de forum Discord à chaque version PUBLIÉE sur npm.
 #
-# Source de vérité du bump : le champ "version" du package.json.
+# Source de vérité : le job « Publish vX.Y.Z » du run « Publish to npm » qui déclenche ce workflow.
+# S'il a réussi, cette version vient d'être publiée et taguée ; s'il n'a pas tourné (version déjà
+# publiée, version -dev), il n'y a rien à annoncer. On ne compare plus le package.json à celui du
+# commit parent : un correctif poussé après un bump dont la publication avait échoué n'était jamais
+# annoncé (même version que son parent), et une version -dev, jamais publiée, l'était.
 # Source du contenu       : la section en tête de CHANGELOG.md (`## X.Y.Z — YYYY-MM-DD`).
 #
 # Le CHANGELOG est OPTIONNEL : absent, vide, ou dont l'en-tête ne correspond pas à la
@@ -21,11 +25,12 @@ on:
     workflows: ["Publish to npm"]
     types: [completed]
     branches: [main]
-  # Relance manuelle : notifie la version courante sans comparer au commit précédent.
+  # Relance manuelle : notifie la version courante, sans vérifier qu'un run vient de la publier.
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read # lire les jobs du run « Publish to npm »
 
 concurrency:
   group: discord-releases-${{ github.ref }}
@@ -37,15 +42,40 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      # « Publish to npm » conclut « success » aussi quand il ne publie rien (son job de publication
+      # est alors sauté). Seul un job « Publish vX.Y.Z » réussi vaut publication ; son nom donne la version.
+      - name: Published version
+        id: published
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          jobs=$(mktemp)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" > "$jobs"
+          version=$(jq -r '[.jobs[] | select(.conclusion == "success") | .name
+                            | select(startswith("Publish v")) | ltrimstr("Publish v")] | first // empty' "$jobs")
+          rm -f "$jobs"
+          if ! printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            version=''
+            echo "Le run $RUN_ID n'a rien publié : pas de notification."
+            echo "### Notifications Discord"$'\n'"- Rien publié par ce run : pas de notification." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Le run $RUN_ID a publié v$version."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
+        if: github.event_name == 'workflow_dispatch' || steps.published.outputs.version != ''
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          # Le commit publié (workflow_run), pas la tête de main au moment où ce job démarre.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          # Nécessaire pour `git show <before>:...`.
-          fetch-depth: 0
+          # Le commit publié : celui du tag vX.Y.Z que le job de publication vient de poser — pas la
+          # tête de main au moment où ce job (ou le run de publication) démarre.
+          ref: ${{ steps.published.outputs.version && format('refs/tags/v{0}', steps.published.outputs.version) || github.sha }}
 
       - name: Notify Discord
+        if: github.event_name == 'workflow_dispatch' || steps.published.outputs.version != ''
         # Une panne Discord ne doit jamais faire échouer le workflow.
         continue-on-error: true
         env:
@@ -56,14 +86,14 @@ jobs:
           DISCORD_FORUM_WEBHOOK: ${{ secrets.DISCORD_FORUM_WEBHOOK }}
           DISCORD_THREAD_ID: ${{ secrets.DISCORD_THREAD_ID }}
           DISCORD_THREAD_MAP: ${{ secrets.DISCORD_THREAD_MAP }}
-          # Le parent du commit publié : la version d'avant, pour ne notifier qu'un vrai bump.
-          BEFORE: ${{ github.event.workflow_run.head_sha && format('{0}~1', github.event.workflow_run.head_sha) || github.event.before }}
+          # La version que le run vient de publier (vide en relance manuelle). C'est celle du package
+          # racine : un repo multi-packages devra fournir la sienne pour chaque dossier.
+          PUBLISHED_VERSION: ${{ steps.published.outputs.version }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
 
-          NULL_SHA=0000000000000000000000000000000000000000
           MAX_LEN=3800
 
           notified=()
@@ -86,9 +116,8 @@ jobs:
           # donc chaque commande faillible est testée explicitement.
           process_pkg() {
             local dir="$1"
-            local prefix label thread curr prev prev_json head_line head_ver section note payload
+            local prefix label thread curr head_line head_ver section note payload
             local tmp cfg body err rc
-            prev=''
 
             if [ "$dir" = "." ]; then prefix=''; else prefix="$dir/"; fi
 
@@ -113,28 +142,18 @@ jobs:
               [ -n "$label" ] || label=$(basename "$dir")
             fi
 
-            # --- 1bis. version d'avant le push --------------------------------------
+            # --- 1bis. cette version vient-elle d'être publiée ? ----------------------
             # Relance manuelle (workflow_dispatch) : on notifie la version courante.
             if [ "${FORCE:-false}" = "true" ]; then
               echo "$dir: relance manuelle, notification forcée pour v$curr."
-            elif [ -z "${BEFORE:-}" ] || [ "$BEFORE" = "$NULL_SHA" ]; then
-              skipped+=("\`$label\` — pas de commit précédent (branche neuve)")
-              echo "$dir: pas de commit précédent, rien à notifier."
+            elif [ -z "${PUBLISHED_VERSION:-}" ]; then
+              skipped+=("\`$label\` — rien publié par ce run")
+              echo "$dir: rien publié par ce run, rien à notifier."
               return 1
-            elif ! prev_json=$(git show "$BEFORE:${prefix}package.json" 2>/dev/null); then
-              # package.json apparu (ou réapparu) dans ce push : c'est une release.
-              echo "$dir: package.json absent à $BEFORE, v$curr traitée comme nouvelle version."
-            else
-              prev=$(printf '%s' "$prev_json" | jq -r '.version // empty' 2>/dev/null) || prev=''
-              if [ -z "$prev" ]; then
-                skipped+=("\`$label\` — version précédente illisible")
-                echo "$dir: version précédente illisible, rien à notifier."
-                return 1
-              fi
-            fi
-            if [ -n "${prev:-}" ] && [ "$curr" = "$prev" ]; then
-              skipped+=("\`$label\` — version inchangée ($curr)")
-              echo "$dir: version inchangée ($curr)."
+            elif [ "$curr" != "$PUBLISHED_VERSION" ]; then
+              # Jamais l'annonce d'une version qui n'est pas celle publiée.
+              skipped+=("\`$label\` — version $curr ≠ version publiée ($PUBLISHED_VERSION)")
+              warn "$dir: ${prefix}package.json dit $curr, le run a publié $PUBLISHED_VERSION — pas de notification."
               return 1
             fi
 

@@ -125,6 +125,7 @@ tickets:
   jira:                                       # only with provider: jira — reached through the Atlassian MCP server
     project: <KEY>                            #   the Jira project key, e.g. COH
     site: <site>                              #   the Atlassian site, e.g. acme (acme.atlassian.net)
+    # model: sonnet                           #   optional: the model of the session that talks to Jira
 
 # ── release notes (optional) ────────────────────────────────────────────────
 # A per-feature release note the project's versioning tool consumes. When
@@ -157,6 +158,8 @@ commands:
   test: pnpm test
   test_quiet: pnpm test --reporter=dot       # bridled variant — what the /cohorte-review preflight runs
   security: []                               # dependency audit / feature-diff secret scan commands, run after tests (schema/preflight.md)
+  generate: ""                               # regenerates generated files (OpenAPI document, generated client, snapshots) — named to the
+                                             #   fix stage when a merge of the default branch conflicts, instead of hand-merging them; "" if none
   # migration commands — omit / leave "" if the project has no DB migrations
   migrate: "cd apps/api && node ace migration:run"
   make_migration: "cd apps/api && node ace make:migration"
@@ -179,7 +182,9 @@ verify:
                                               #   shared = others use it ⇒ migrations refused unless
                                               #   isolation.db_per_worktree and run in a feature worktree
   ready_timeout_seconds: 90
-  check_timeout_seconds: 600
+  check_timeout_seconds: 600                  # per check — and never more than what is left of the whole run's
+                                              #   540 s (migrate + server start + every check): raising it past
+                                              #   that changes nothing, a longer suite does not fit /cohorte-verify
   screenshots: auto                           # auto = with a local Playwright CLI (node_modules/.bin/playwright) · off
   surfaces: {}                                # per-surface hints, keyed by surfaces[].key, e.g.
                                               #   frontend: { base_url: "http://localhost:{port}", paths: [/, /settings], smoke: "",
@@ -198,6 +203,13 @@ verify:
 # local_env:
 #   - path: apps/api/.dev.vars
 #     vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }
+
+# ── migrations numbering (optional — docs/reference/profile.md §Migrations numbering) ──
+# When a sibling ticket merges, a feature's own new migrations are renumbered past the default branch's.
+# migrations:
+#   dir: apps/api/migrations                  # default: migrations/ when it exists
+#   pattern: "NNNN_*.sql"                     # which files are migrations (the run of N is the number)
+#   naming: sequential                        # sequential | timestamp (never renumbered)
 
 # ── rbac (optional) ─────────────────────────────────────────────────────────
 rbac:
@@ -234,7 +246,7 @@ gate:
   # feature branches these run freely. gate.py resolves the branch at run time (git rev-parse);
   # unknown branch (no repo / detached) ⇒ gated, to stay safe. Keep git + docker here so agents
   # move fast on feature branches but main stays protected.
-  default_branch: main                        # the protected branch (mirror vcs.default_branch)
+  default_branch: <main>                      # the protected branch — ALWAYS the same value as vcs.default_branch
   deny:                                       # never allowed, on any branch
     - "node ace migration:fresh"
     - "node ace migration:reset"

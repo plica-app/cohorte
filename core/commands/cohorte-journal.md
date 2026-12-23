@@ -19,8 +19,8 @@ job is to keep what they teach: one journal entry per thing the pipeline got wro
 The flow runs this command after a merge, and `/cohorte-ship` runs it in a plain session — the same feature can
 reach it twice. Glob `<main>/specs/journal/*-$ARGUMENTS.md`, `<main>/specs/journal/processed/*-$ARGUMENTS.md`,
 the pre-1.5.2 `<main>/.claude/journal/*-$ARGUMENTS.md` and `<main>/.claude/journal/processed/*-$ARGUMENTS.md`,
-`specs/reports/$ARGUMENTS.journal.md`, and grep `^## $ARGUMENTS-` in `<main>/specs/_journal/*.md` (`<main>` = the main checkout,
-`$(dirname "$(git rev-parse --git-common-dir)")`). A hit ⇒ the feature is already journaled: say so in one line
+`specs/reports/$ARGUMENTS.journal.md`, and grep `^## $ARGUMENTS-` in `<main>/specs/_journal/*.md` (`<main>` = the main checkout:
+the folder that holds the directory `git rev-parse --git-common-dir` prints). A hit ⇒ the feature is already journaled: say so in one line
 and stop.
 
 ## 1. Sources — all of them, bounded
@@ -55,7 +55,7 @@ Write the entries with the Write tool to `specs/reports/$ARGUMENTS.journal.md` �
 buffer, inside your working directory. **Never under `.claude/`**: Claude Code asks before any write there, even
 with edits accepted, and an unattended run loses the entries. When the flow runs you (the context says so), stop
 there: it files that file into the main checkout's journal itself. Otherwise copy it to
-`<main>/specs/journal/<YYYY-MM-DD>-$ARGUMENTS.md` (`<main>` = `$(dirname "$(git rev-parse --git-common-dir)")`)
+`<main>/specs/journal/<YYYY-MM-DD>-$ARGUMENTS.md` (`<main>` as above)
 — the **main checkout's** journal (the worktree dies at teardown; the journal accumulates across features;
 `cohorte sync` gitignores it — it is raw material; `/cohorte-learn` moves what it processed into the committed
 `specs/_journal/` history). Each entry exactly — the suffix

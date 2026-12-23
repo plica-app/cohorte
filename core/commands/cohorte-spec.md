@@ -21,7 +21,7 @@ You run the **spec** step in the main thread — interactive, with the human. Pa
 > running it**.
 
 > **A ticket id as the input** (one kebab-case word, e.g. `export-csv`): run `cohorte ticket show <id> --json`
-> (one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
+> (one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
 > derive another slug — it is the join key of the ticket, its card and every report), and its need,
 > value, acceptance criteria and out-of-scope are the input of Mode A (its criteria become §9 DoD lines,
 > worded as checks). After the freeze (Mode A step 6), link it to the company flow with

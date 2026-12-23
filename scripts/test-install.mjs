@@ -431,6 +431,34 @@ console.log("sync — exec-form hook registration");
   check("the exec-form command runs the committed gate", r.status === 0, r.stderr);
 }
 
+// audit CFG-DEFAULT-BRANCH-TWO-KEYS: the protected branch had two keys (vcs.default_branch, which the engine and
+// ship-check merge into, and gate.default_branch, which the gate protects) and doctor looked at one. A repo on
+// `develop` whose gate block kept the template's `main` left develop ungated, or drifted for ever.
+console.log("doctor — the gate protects the branch the PRs merge into");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const md = (gateBranch) => "# Profile\n\n```yaml pipeline-profile\nname: demo\nvcs:\n  default_branch: develop\n"
+    + "surfaces:\n  - key: web\n    path: apps/web\n    agent: web\n    tools: [Read, Edit]\n"
+    + "gate:\n" + (gateBranch ? `  default_branch: ${gateBranch}\n` : "") + "  deny: [\"rm -rf /\"]\n```\n";
+  const gate = (pipeline, cfgBranch) => {
+    write(join(d, "PIPELINE.md"), pipeline);
+    write(join(d, ".claude/gate-config.json"), JSON.stringify({ deny: ["rm -rf /"], default_branch: cfgBranch }));
+    const out = cli(sb, "doctor", d, "--json").out;
+    try { return JSON.parse(out).checks.find((c) => c.id === "gate") || {}; } catch { return { detail: out }; }
+  };
+  let g = gate(md("main"), "main");
+  check("gate.default_branch ≠ vcs.default_branch ⇒ warn naming both, even when gate-config mirrors the gate block",
+    g.status === "warn" && /gate\.default_branch/.test(g.detail) && /vcs\.default_branch/.test(g.detail) && /develop/.test(g.detail), JSON.stringify(g));
+  g = gate(md(null), "develop");
+  check("no gate.default_branch ⇒ vcs.default_branch is the one gate-config must carry", g.status === "ok", JSON.stringify(g));
+  g = gate(md(null), "main");
+  check("…and a gate-config still on main is a drift", g.status === "warn" && /default_branch/.test(g.detail), JSON.stringify(g));
+  g = gate(md("develop"), "develop");
+  check("both keys equal and mirrored ⇒ ok", g.status === "ok", JSON.stringify(g));
+}
+
 console.log("doctor — folder trust (project allow rules are ignored under claude -p until trusted)");
 {
   const sb = sandbox();
@@ -534,6 +562,90 @@ console.log("cli — flags");
   check("`install <path>` is refused with the sync hint", (() => { const r = cli(sb, "install", "."); return r.status === 2 && /cohorte sync/.test(r.out); })());
   check("an unknown flag is refused", cli(sb, "install", "--global").status === 2);
   check("version prints the package version", cli(sb, "version").out.trim() === pkg.version);
+}
+
+// ── J2. the vault path typed at install ───────────────────────────────────────
+console.log("install — the vault path is read back as typed");
+{
+  // Audit seed-config-windows-path: `vault_path: "C:\Users\tom\notes"` was read back with a tab and a newline in it.
+  const req = createRequire(import.meta.url);
+  const { install } = req(join(root, "lib", "install.js"));
+  const yaml = req(join(root, "lib", "yaml.js"));
+  for (const [what, typed] of [
+    ["a Windows path", "C:\\Users\\tom\\notes\\team"],
+    ["a UNC path", "\\\\server\\share\\vault"],
+    ["a path with a double quote", '/Users/tom/my "shared" vault'],
+    ["a path with an apostrophe", "/Users/tom/Tom's vault"],
+    ["a path with an apostrophe and a backslash", "C:\\Users\\tom's\\notes"],
+    ["a path with a # after a space", "/Users/tom/vault #2"],
+    ["a plain path", "/Users/tom/Documents/vault"],
+  ]) {
+    const sb = sandbox();
+    await install(sb.g, { ask: async () => typed });
+    const text = read(join(sb.g, "cohorte.config.yaml"));
+    const got = yaml.parse(text).obsidian.vault_path;
+    check(`${what} (${typed})`, got === typed, `read back ${JSON.stringify(got)} from ${(text.match(/^.*cfg:vault_path.*$/m) || [""])[0]}`);
+    // scripts/kanban-move.sh copies what stands between the first quote and the next same one
+    const line = (text.match(/vault_path:\s*(.*)$/m) || ["", ""])[1];
+    if (!(typed.includes("'") && /[\\"]/.test(typed))) {
+      check("…and the kanban script's reader gets the same", line.slice(1, line.indexOf(line[0], 1)) === typed, line);
+    }
+    check("…the line keeps its marker", /# cfg:vault_path/.test(text));
+  }
+}
+
+// ── K. the project of the current folder, and reports into a pipe ─────────────
+console.log("cli — run from inside a project");
+{
+  // The CLI as a person types it in a folder: no path, its own cwd, stdout alone (what `| jq` reads).
+  const sb = sandbox();
+  cli(sb, "install");
+  const from = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", input: "", maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g, COHORTE_NO_VERSION_CHECK: "1", CI: "1", COHORTE_CLAUDE_BIN: join(sb.home, "no-claude") } });
+    return { status: r.status, stdout: r.stdout || "", out: (r.stdout || "") + (r.stderr || "") };
+  };
+  // Audit sync-subdir: from repo/packages/api, `cohorte sync` wired the subfolder and doctor found no PIPELINE.md.
+  const { d } = gitRepo();
+  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: Deep\n```\n");
+  const sub = join(d, "packages", "api");
+  mkdirSync(sub, { recursive: true });
+  const r = from(sub, "sync");
+  check("`cohorte sync` from a subfolder wires the project above it", r.status === 0
+    && existsSync(join(d, ".claude/hooks/cohorte-gate.py")) && existsSync(join(d, ".claude/pipeline.json")), r.out);
+  check("…and writes nothing into the subfolder", readdirSync(sub).length === 0, readdirSync(sub).join(","));
+  const doc = from(sub, "doctor", "--json");
+  check("`cohorte doctor` from a subfolder reads that project's PIPELINE.md", (() => {
+    try { const j = JSON.parse(doc.stdout); return j.profile.name === "Deep" && j.checks.find((c) => c.id === "profile").detail !== "PIPELINE.md not found"; } catch { return false; }
+  })(), doc.out.slice(0, 300));
+  // A path given by hand is taken as it is, `.` included: a package of a monorepo can be a project of its own.
+  const own = join(d, "packages", "own");
+  mkdirSync(own, { recursive: true });
+  check("`cohorte sync .` wires the folder named, even under a wired project",
+    from(own, "sync", ".").status === 0 && existsSync(join(own, ".claude/pipeline.json")));
+  // The first sync of a project: nothing above says where it is, the current folder is the project.
+  const fresh = gitRepo().d;
+  const deep = join(fresh, "apps", "web");
+  mkdirSync(deep, { recursive: true });
+  check("no PIPELINE.md and no pointer above ⇒ the current folder, as before",
+    from(deep, "sync").status === 0 && existsSync(join(deep, ".claude/pipeline.json")) && !existsSync(join(fresh, ".claude")));
+
+  // …and the one verb that removes: from a subfolder it acts on the project above too, and says which folder.
+  const un = from(sub, "uninstall", "--project");
+  check("`cohorte uninstall --project` from a subfolder unwires the project above it, and names it",
+    un.status === 0 && !existsSync(join(d, ".claude/pipeline.json")) && existsSync(join(own, ".claude/pipeline.json"))
+    && un.out.includes(`uninstall --project — ${realpathSync(d)}`), un.out);
+
+  // Audit doctor-specs-json-truncated: a report larger than the pipe's buffer (64 KB) was cut by process.exit.
+  for (let i = 0; i < 900; i++) {
+    write(join(d, "specs", `feature-number-${i}.md`), `---\nfeature_id: feature-number-${i}\ntitle: A feature with a title long enough to weigh something ${i}\nstatus: shipped\nbranch: feature/feature-number-${i}\n---\n`);
+  }
+  for (const verb of ["specs", "doctor"]) {
+    const j = from(d, verb, "--json");
+    check(`\`cohorte ${verb} --json\` into a pipe is whole past 64 KB`, (() => {
+      try { return j.stdout.length > 65536 && JSON.parse(j.stdout).specs.length === 900; } catch { return false; }
+    })(), `${j.stdout.length} bytes, ends ${JSON.stringify(j.stdout.slice(-40))}`);
+  }
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }

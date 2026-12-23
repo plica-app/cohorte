@@ -7,6 +7,55 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.8.0 — 2026-12-23
+
+A full audit of the engine, the CLI, the prompts and the release chain: about a hundred fixes, each with a test.
+
+- **A ticket taken again is a new attempt.** One taken again after an abandon is no longer closed as done by a
+  CP2 `continue`; a delivered ticket moved back to the backlog can be taken again (`cohorte take`, `cohorte run`).
+- **`cohorte run` no longer takes the same ticket at every tick** when `take` refuses it: a ticket not validated
+  yet waits on you, one the tracker shows under way with no feature here fails with what to do. `defer` at a CP2
+  works from `cohorte run`.
+- **After a merge, an open sibling's re-review or conflict fix runs in a background drive of its own** instead of
+  being lost when the merging terminal exits. A conflict with a feature waiting at CP2 leaves that CP2 open and
+  names the conflict.
+- **The fix loop measures progress against the previous review**, not against itself: findings going 5 → 2 → 1
+  no longer raise the model or stop as "not converging". HIGH findings of a SHIP verdict count.
+- **Recovery.** A merge whose process died is picked up from its PR; a lead cut while freezing a draft spec
+  reopens CP1; a ship or merge approved with `--detach` is never carried out after a later, different answer;
+  an agent left at work by a dead driver is stopped. Closing the terminal (SIGHUP) parks a foreground drive as
+  Ctrl-C does — `--detach` drives are not affected.
+- **`cohorte merge` is stricter.** A commit status in ERROR is red; a PR whose head lacks a default-branch merge
+  that could not be pushed is not merged; a merge the forge refuses exits 1 and says why.
+- **The decider no longer takes the recommended option when no vote was cast** (model unavailable, usage limit,
+  timeout): the question goes to you. Votes that split over a cited source go to the escalation model, then to
+  you.
+- **Text that quotes a code fence or a conflict marker is read whole.** A plan, a Jira issue or a ticket holding
+  ``` is no longer cut; a spec that quotes `<<<<<<<` no longer starts a "resolve conflicts" fix.
+- **Tickets and Jira.** Tickets the product owner files under an epic of the same conversation are linked to it.
+  A pull keeps a merged ticket done, keeps links to tickets not yet in Jira, matches an issue created without a
+  returned key, and reads an epic with no description. `tickets.jira.mcp` accepts one name. Ticket text with
+  `## ` headings or several lines comes back as written.
+- **Profile.** A list or map wrapped over several lines keeps every item, and one never closed is an error instead
+  of a shorter value; a `#` line inside a `|` block is kept. `autopilot.web` is turned off by `no`, `off`, `0` too;
+  an empty budget keeps its default. `cohorte doctor` reports a malformed `surfaces`, and warns when
+  `gate.default_branch` differs from `vcs.default_branch`.
+- **`cohorte sync`, `doctor`, `specs`, `metrics` and `uninstall --project` run from a subfolder act on the project
+  above it** (`cohorte sync .` still wires the current folder). If an older version wired a subfolder, run
+  `cohorte uninstall --project .` there once. `--json` output of `doctor` and `specs` is no longer cut in a pipe.
+- **Review workflow.** Its findings show at CP3 and in the screen; when its last step dies the verdict is
+  `aborted` instead of the previous round's. The review after an aborted one is a full review.
+- **Autopilot stages ask for one plain command per shell call** (no pipe, `$(…)`, `>>`, `;`), so the gate allows
+  them without asking.
+- **Screen.** A confirmation or a correction being typed is dropped when its ticket leaves the list: `y` or Enter
+  never applies it to another ticket. CP1 says when the plan still has open questions.
+- **Scripts.** `verify-run.sh` no longer loops on an option given without its value; `ship-check.sh` finds conflict
+  markers in files with non-ASCII names; `kanban-move.sh` finds a board keyed by a name with a space.
+- **Release.** The published tarball is the one that was tested: packed, checked and run before the publish job,
+  which builds nothing while holding the npm token. A manual publish needs a green CI on that commit.
+- **Docs.** The field reference covers `autopilot.*`, `migrations.*`, `verify.*` and `tickets.jira.model`; the
+  install routes say which ones leave a `cohorte` binary; `cohorte ticket ask` is listed.
+
 ## 1.7.2 — 2026-12-23
 
 - **`cohorte doctor` no longer fails in CI for lack of a git identity (COH-70).** A CI runner authors none of your
