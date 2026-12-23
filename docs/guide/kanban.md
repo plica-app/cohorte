@@ -47,8 +47,9 @@ A `[<kind>]` prefix in the title is a **human convention, not a mechanism** — 
 you can use whatever set fits your board (`[chore]`, `[premium]`, `[base]`…). Cohorte only writes
 one itself: `/cohorte-spec` (bug) titles its cards `[patch] <title>`, and reads the prefix back when it
 offers the **Ideas** column, listing `[patch]` cards first. So a bug you drop in Ideas as
-`- [ ] [patch] 500 on empty cart` is what `/cohorte-spec` (bug) picks up with no argument. Once shipped, `/cohorte-ship` appends the PR number — which `cohorte specs` reports
-as a clickable link with live open/merged/closed status.
+`- [ ] [patch] 500 on empty cart` is what `/cohorte-spec` (bug) picks up with no argument. Once shipped, `/cohorte-ship` appends the PR number to the card
+(`— PR #<num>`). `cohorte specs` does not show it (it prints id · status · branch · title): for the PR and its
+state, `cohorte ticket show <id>` or [the screen](/guide/tui).
 
 ## Stage → column
 

@@ -716,6 +716,12 @@ for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md"])
       fail(`core/commands/cohorte-${c}.md`, "runs (or hands over) `cohorte …` with no word for a machine without the binary — name `npm i -g @plica/cohorte`");
 }
 
+// DOC-SPECS-PR-LINK: `cohorte specs` (bin/report.js) prints id · status · branch · title and calls no forge.
+if (/\bpr\b|gh /i.test((read("bin/report.js").match(/function specRecords[\s\S]*?\n}/) || [""])[0]))
+  fail("bin/report.js", "specRecords now carries a PR — re-read the DOC-SPECS-PR-LINK ratchet below");
+if (/`cohorte specs` reports\s+as a clickable link/.test(docFlat("docs/guide/kanban.md")))
+  fail("docs/guide/kanban.md", "says `cohorte specs` shows the PR as a live link — it prints id · status · branch · title");
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
