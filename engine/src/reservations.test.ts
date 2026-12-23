@@ -44,12 +44,26 @@ describe('COH-49 — the engine\'s own rollback check', () => {
 describe('COH-49 — which reservations stop the line', () => {
   const rd = (...gaps: string[]) => ({ verdict: 'RESERVATIONS', gaps });
   it('a skipped mechanical step is never a reservation (the TEP-10 / TEP-16 case)', () => {
-    expect(substantiveReservations(rd('ambiguity|## Rollback|the lead did not run verify-run.sh rollback-check before the freeze'), { ok: true, detail: '' })).toEqual([]);
+    expect(substantiveReservations(rd('ambiguity|## Rollback|the lead did not run verify-run.sh rollback-check before the freeze'), { ok: true, checked: true, detail: '' })).toEqual([]);
     expect(substantiveReservations(rd('ambiguity|migration|rollback-check not run'), null)).toEqual([]);
     expect(substantiveReservations(rd('dependency|rollback-check|was not run'), null)).toEqual([]);
     expect(substantiveReservations(rd('ambiguity|migrations|la vérification du rollback n\'a pas été lancée'), null)).toEqual([]);
     // the engine's check passed: a gap about the way back is settled
-    expect(substantiveReservations(rd('risk|0009_planning.sql|rollback path unclear'), { ok: true, detail: '' })).toEqual([]);
+    expect(substantiveReservations(rd('risk|0009_planning.sql|rollback path unclear'), { ok: true, checked: true, detail: '' })).toEqual([]);
+  });
+  // audit RESERVATION-WORD-FILTERS: the wording of a declared risk never hides it
+  it('a risk that mentions a rollback on a spec with no migrations, or something "never checked", still stops', () => {
+    const unchecked = rollbackCheck(spec('kind: feature', STUB));
+    expect(unchecked).toMatchObject({ ok: true, checked: false });
+    expect(rollbackCheck(spec('migrations: true', '- drop table planning\n'))).toMatchObject({ ok: true, checked: true });
+    const gaps = rd('risk|orders|dropping the legacy column is irreversible — no rollback of the data', 'risk|billing|the paid SMS quota was never checked with finance', 'ambiguity|cancel|the refund rule was not checked with the client');
+    const all = ['risk: dropping the legacy column is irreversible — no rollback of the data (orders)', 'risk: the paid SMS quota was never checked with finance (billing)', 'ambiguity: the refund rule was not checked with the client (cancel)'];
+    expect(substantiveReservations(gaps, unchecked)).toEqual(all);
+    expect(substantiveReservations(gaps, null)).toEqual(all);
+    // a ## Rollback the engine really read settles the gap about the way back — and only that one
+    expect(substantiveReservations(gaps, { ok: true, checked: true, detail: '' })).toEqual(all.slice(1));
+    // "not run" about a step stays mechanical
+    expect(substantiveReservations(rd('risk|ci|the e2e command was never run', 'ambiguity|freeze|the lint step was skipped', 'risk|db|scripts/seed.sh not executed'), unchecked)).toEqual([]);
   });
   it('contract and repro gaps are assumptions the implementers apply and flag — not a stop', () => {
     expect(substantiveReservations(rd('contract|POST /orders|no 409 case for a duplicate id', 'repro|§1|the cause is a hypothesis'), null)).toEqual([]);
@@ -59,7 +73,7 @@ describe('COH-49 — which reservations stop the line', () => {
       .toEqual(['ambiguity: who may cancel a class is not settled (cancel)', 'risk: refund on cancel is irreversible (payments)']);
   });
   it('a migration with no way back is a reservation of substance, READY or not', () => {
-    const fail = { ok: false, detail: 'the spec says `migrations: true` but its ## Rollback is empty — no way back from the migration' };
+    const fail = { ok: false, checked: true, detail: 'the spec says `migrations: true` but its ## Rollback is empty — no way back from the migration' };
     expect(substantiveReservations({ verdict: 'READY', gaps: [] }, fail)).toEqual([`rollback: ${fail.detail}`]);
   });
   it('the CP2 reason carries them first — what run --status shows on its one line', () => {
