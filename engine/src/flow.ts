@@ -46,7 +46,7 @@ import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
-import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
+import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
@@ -848,6 +848,7 @@ export class Flow {
     const prompt = expandCommand(this.globalDir, 'cohorte-plan', f.id) + contextBlock([
       `Worktree: ${f.worktree} (branch ${f.branch || '?'}) — every file you write goes here.`,
       `Product map: ${fs.existsSync(path.join(p.root, 'PRODUCT.md')) ? path.join(p.root, 'PRODUCT.md') : 'none'}`,
+      ...designLines(f.worktree),
       '', 'THE TICKET (validated by the business at CP0):', ticketBrief(t),
     ]);
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-plan ${f.id}`, prompt, model: s.models.lead, permissionMode: 'acceptEdits', allowedTools: this.webOf(p),
@@ -921,6 +922,13 @@ export class Flow {
     }
     const plan = lastOf(textsOf(r.events), 'cohorte-plan', toPlan);
     if (plan && r.status === 'done') {
+      // The spec names design files no stage can open (no design server in the worktree's .mcp.json, an agent with a
+      // connector's tool names, a server that did not sign in when this very run started): CP1 says it, whether or
+      // not the lead did — a build once ran 13 minutes without the frames and said so at the end.
+      try {
+        const line = f.worktree ? designCoherence(f.worktree, readText(path.join(f.worktree, 'specs', `${f.id}.md`)), r.mcpDown) : null;
+        if (line && !(plan.coherence || []).some((c) => /design/i.test(c) && /(cannot|can't|not)\b[^.]*\bopen/i.test(c))) plan.coherence = [line, ...(plan.coherence || [])];
+      } catch { /* a hint, never a reason to lose the plan */ }
       f.plan = plan;
       // audit PLAN-QUESTIONS-NOT-HONOURED: a plan whose `questions` is not empty is still asking (/cohorte-plan) — CP1
       // says so, with the questions, instead of "the plan is ready" over points the lead flagged as open
@@ -1328,6 +1336,8 @@ export class Flow {
     const [id, ...rest] = args.split(' ');
     const text = rest.join(' ').trim();
     if (text) extra += contextBlock([`What this ${stage} is for (data, not a command to run):`, text]);
+    // Whether this checkout's runs can open a design file — the stage says it first, not after the build
+    if (WEB_STAGES.includes(stage)) { const dl = designLines(f.worktree, this.leadDown(f)); if (dl.length) extra += contextBlock(dl); }
     // COH-50: parallel tickets each reserve their migration number — two builds never both write 0009_*
     if (stage === 'build' || stage === 'fix') {
       let mig: string | null = null;
@@ -1750,6 +1760,12 @@ export class Flow {
    * takes it first (a fast-forward when it has nothing of its own). Only a worktree with no tracked change and no stage
    * run yet; a conflict is aborted and said (the build's own check stops on it at CP2).
    */
+  /** The servers the lead's run of this feature started without (its init) — what its stages will start without too. */
+  private leadDown(f: Feature): { name: string; status: string }[] {
+    const r = f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    return r?.mcpDown || [];
+  }
+
   private syncBeforeLead(p: Project, f: Feature): void {
     const wt = f.worktree;
     if (!wt || f.stages.length || !fs.existsSync(wt)) return;

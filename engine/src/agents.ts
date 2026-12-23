@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import * as ops from './ops';
+import { repo } from './legacy';
 import type { RunEvent } from '../shared/api';
 
 /** The business-facing agents read; they never write, run or delegate. The server writes what they propose. */
@@ -21,6 +22,75 @@ export const mcp = (cwd: string): { strictMcp: true; mcpConfig: string | null } 
   const f = path.join(cwd, '.mcp.json');
   return { strictMcp: true, mcpConfig: fs.existsSync(f) ? f : null };
 };
+// lib/project.js — the same reading of the profile's design block as `cohorte sync` and `cohorte doctor`.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const projectLib: {
+  designServer(profile: unknown): { provider: string; name: string | null; validName: boolean; tools: string[] } | null;
+  designSurfaceGaps(profile: unknown, ds: unknown): { key: string; agent: string; foreign: string[] }[];
+} = require(path.join(repo, 'lib', 'project.js'));
+
+/** Whether the stages of this checkout can open a design file, and if not, why and what fixes it. */
+export interface DesignAccess { provider: string; server: string | null; problem: string | null; fix: string | null }
+/**
+ * Design is read through ONE server of the checkout's .mcp.json (the only servers a run loads, see `mcp`). null ⇒
+ * design is off. `down` is what a run of this checkout reported at its start (runs.ts `mcpDown`): the server is in the
+ * file but the run started without it — not signed in, say.
+ */
+export function designAccess(cwd: string, down: { name: string; status: string }[] = []): DesignAccess | null {
+  const profile = ops.readProfile(cwd);
+  const ds = projectLib.designServer(profile);
+  if (!ds) return null;
+  const base = { provider: ds.provider, server: ds.name };
+  if (!ds.name) return { ...base, problem: `design.provider is ${ds.provider} and the profile names no MCP server for it (design.mcp_server): no run loads a tool that opens its files`, fix: 'add the server that serves the designs to .mcp.json and name it in PIPELINE.md (design.mcp_server), then /cohorte-update' };
+  let servers: Record<string, unknown> = {};
+  try { servers = JSON.parse(fs.readFileSync(path.join(cwd, '.mcp.json'), 'utf8')).mcpServers || {}; } catch { /* none */ }
+  if (!ds.validName || !servers[ds.name]) {
+    return { ...base, problem: `no "${ds.name}" server in ${path.join(cwd, '.mcp.json')} — the runs load only that file's servers (never a claude.ai connector)`,
+      fix: `cohorte sync in the main checkout, commit .mcp.json and .claude/settings.json on the default branch (a worktree only has what is committed), then claude mcp login ${ds.name}` };
+  }
+  const gaps = projectLib.designSurfaceGaps(profile, ds);
+  if (gaps.length) {
+    return { ...base, problem: `the ${gaps.map((g) => g.key).join(', ')} agent lists no tool of the "${ds.name}" server${gaps[0].foreign.length ? ` (it lists ${gaps[0].foreign[0]}…, which no run loads)` : ''}`,
+      fix: `/cohorte-update (it rewrites the design tools) — cohorte doctor shows the exact lines` };
+  }
+  const d = down.find((m) => m.name === ds.name);
+  if (d) {
+    return { ...base, problem: `the "${ds.name}" server did not connect when this ticket's run started (${d.status})`,
+      fix: d.status === 'needs-auth' ? `claude mcp login ${ds.name}   (in the project folder — once)` : `claude mcp get ${ds.name}   (says why), then cohorte doctor` };
+  }
+  return { ...base, problem: null, fix: null };
+}
+
+/** Does this text name a design file a stage would have to open? (a spec's `design_files`, a ticket's link) */
+export function namesDesignFiles(text: string): boolean {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const head = fm ? fm[1] : '';
+  const m = /^design_files:[ \t]*(.*)$/m.exec(head);
+  if (m) {
+    const inline = m[1].replace(/#.*$/, '').trim();
+    if (inline && !/^(\[\s*\]|none|null|~|""|'')$/i.test(inline)) return true;
+    // a block list under the key
+    const after = head.slice((m.index || 0) + m[0].length);
+    if (/^\r?\n[ \t]+-[ \t]*\S/.test(after)) return true;
+  }
+  return /https?:\/\/(www\.)?figma\.com\/(design|file|proto|board|make)\/|https?:\/\/claude\.ai\/design\//i.test(text);
+}
+
+/** The line every lead and stage reads about design access (in the flow's context block). Empty when design is off. */
+export function designLines(cwd: string, down: { name: string; status: string }[] = []): string[] {
+  const a = designAccess(cwd, down);
+  if (!a) return [];
+  if (!a.problem) return [`Design files: this run and its subagents open them through the MCP server \`${a.server}\` (tools \`mcp__${a.server}__…\`), the only design access a run has. A file that does not open is said at once — never worked around in silence.`];
+  return [`Design files: NO ACCESS — ${a.problem}. No run of this ticket can open a design file until it is fixed: ${a.fix}. When the ticket or the spec names design files, say so first — the lead in the plan's \`coherence\` list (what the developer looks at before approving), a stage in its first lines and in its report — never build a screen from the written brief alone without saying it.`];
+}
+
+/** The line CP1 shows ("to look at before approving") when the spec names design files no stage can open. null ⇒ nothing to say. */
+export function designCoherence(cwd: string, specText: string, down: { name: string; status: string }[] = []): string | null {
+  const a = designAccess(cwd, down);
+  if (!a || !a.problem || !namesDesignFiles(specText)) return null;
+  return `The stages cannot open the design files this spec names: ${a.problem}. Approved as is, the screens are built from the written brief alone. Fix first: ${a.fix}.`;
+}
+
 /** The run's own messages — a subagent's (its HANDOFF, its REVIEW REPORT) are never read as the lead's blocks. */
 export const textsOf = (events: RunEvent[]): string[] => events.filter((e): e is Extract<RunEvent, { kind: 'text' }> => e.kind === 'text' && !e.sub).map((e) => e.text);
 export const readText = (p: string): string => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };

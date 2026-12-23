@@ -458,6 +458,96 @@ describe('audit PLAN-QUESTIONS-NOT-HONOURED — a plan that still asks is not an
   });
 });
 
+describe('design access — a spec that names design files no stage can open says so at CP1, not after the build', () => {
+  const PROFILE = (tools: string) => JSON.stringify({ name: 'P', surfaces: [{ key: 'frontend', path: 'src', agent: 'frontend', tools: tools.split(' '), uses_design: true }], design: { enabled: true, provider: 'figma' } });
+  const SPEC = (id: string, files: string) => `---\nfeature_id: ${id}\nstatus: draft\ndesign_files: ${files}\n---\n# ${id}\n`;
+  const FIGMA = '{"mcpServers":{"serena":{},"figma":{"type":"http","url":"https://mcp.figma.com/mcp"}}}';
+  const planEnds = async (s: ReturnType<typeof setup>, f: Feature, o: { coherence?: string[]; mcpDown?: { name: string; status: string }[] } = {}): Promise<string[] | undefined> => {
+    const plan = { summary: 'A screen.', criteria: [{ id: 'C1', text: 'x' }], contract: 'none', surfaces: [], risks: [], assumptions: [], coherence: o.coherence || [], questions: [], size: 'S' };
+    s.flow.features.phase(f, 'framing');
+    await (s.flow as unknown as { onLeadEnd: (r: unknown, f: Feature) => Promise<void> }).onLeadEnd(
+      { id: 'lead-1', projectId: s.project.id, status: 'done', meta: { role: 'lead', featureId: f.id }, pending: new Map(), mcpDown: o.mcpDown, events: [{ kind: 'text', text: 'The plan.\n```cohorte-plan\n' + JSON.stringify(plan) + '\n```' }] }, f);
+    return s.flow.features.get(s.project.id, f.id)!.plan?.coherence;
+  };
+  const wire = (f: Feature, o: { tools: string; mcp: string; files: string }): void => {
+    const wt = f.worktree as string;
+    write(path.join(wt, '.claude', 'profile.json'), PROFILE(o.tools));
+    write(path.join(wt, '.mcp.json'), o.mcp);
+    write(path.join(wt, 'specs', `${f.id}.md`), SPEC(f.id, o.files));
+  };
+  const LINK = '[https://www.figma.com/design/abc/App?node-id=1-2]';
+
+  it('the incident: figma enabled, .mcp.json holds only serena, the agent lists the connector\'s tools', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d1', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: '{"mcpServers":{"serena":{}}}', files: LINK });
+      const co = await planEnds(s, f, { coherence: ['C3 has no task'] });
+      expect(co).toHaveLength(2);
+      expect(co![0]).toMatch(/cannot open the design files[\s\S]*no "figma" server in[\s\S]*cohorte sync[\s\S]*claude mcp login figma/);
+      expect(co![1]).toBe('C3 has no task');
+    } finally { s.done(); }
+  });
+
+  it('the server is in the file but the agent lists tools no run loads', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d2', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: FIGMA, files: LINK });
+      expect((await planEnds(s, f))![0]).toMatch(/frontend agent lists no tool of the "figma" server[\s\S]*\/cohorte-update/);
+    } finally { s.done(); }
+  });
+
+  it('all wired, but the lead\'s own run started without the server (not signed in): CP1 gives the login command', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d3', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__figma__get_design_context', mcp: FIGMA, files: LINK });
+      expect((await planEnds(s, f, { mcpDown: [{ name: 'figma', status: 'needs-auth' }] }))![0]).toMatch(/did not connect[\s\S]*needs-auth[\s\S]*claude mcp login figma/);
+      expect(await planEnds(s, f, { mcpDown: [{ name: 'serena', status: 'failed' }] })).toEqual([]); // another server's trouble is not design's
+    } finally { s.done(); }
+  });
+
+  it('every stage that reads designs is told, in its own prompt, whether its run can open them', () => {
+    const s = setup();
+    try {
+      const f = s.feature('d8');
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: '{"mcpServers":{"serena":{}}}', files: LINK });
+      const promptOf = (st: string): string => {
+        let prompt = '';
+        write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
+        (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
+        (s.flow as unknown as { trustOf: unknown }).trustOf = () => {};
+        (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
+        return prompt;
+      };
+      expect(promptOf('review')).toMatch(/Design files: NO ACCESS — no "figma" server in/);
+      write(path.join(f.worktree as string, '.mcp.json'), FIGMA);
+      write(path.join(f.worktree as string, '.claude', 'profile.json'), PROFILE('Read mcp__figma__get_design_context'));
+      expect(promptOf('review')).toMatch(/Design files: this run and its subagents open them through the MCP server `figma`/);
+      expect(promptOf('ship')).not.toMatch(/Design files:/);
+    } finally { s.done(); }
+  });
+
+  it('says nothing when the stages can open the files, when the spec names none, or when the lead already said it', async () => {
+    const s = setup();
+    try {
+      const ok = s.feature('d4', { spec: 'draft' });
+      wire(ok, { tools: 'Read mcp__figma', mcp: FIGMA, files: LINK });
+      expect(await planEnds(s, ok)).toEqual([]);
+      const none = s.feature('d5', { spec: 'draft' });
+      wire(none, { tools: 'Read', mcp: '{"mcpServers":{}}', files: '[]' });
+      expect(await planEnds(s, none)).toEqual([]);
+      const said = s.feature('d6', { spec: 'draft' });
+      wire(said, { tools: 'Read', mcp: '{"mcpServers":{}}', files: LINK });
+      expect(await planEnds(s, said, { coherence: ['The design frames cannot be opened by the stages: sign in to figma first.'] })).toHaveLength(1);
+      const off = s.feature('d7', { spec: 'draft' }); // design off: a link in a spec is nobody's to open
+      write(path.join(off.worktree as string, 'specs', 'd7.md'), SPEC('d7', LINK));
+      expect(await planEnds(s, off)).toEqual([]);
+    } finally { s.done(); }
+  });
+});
+
 describe('audit JOURNAL-ID-SUFFIX-COLLISION — a journal is "filed already" only under its own id', () => {
   it('csv-export journaled, then export: export is filed too — once', () => {
     const s = setup();
