@@ -43,8 +43,11 @@ notification when something starts waiting on you.
 **Drive it yourself**, one command per step, in Claude Code:
 
 ```
-/cohorte-plan <ticket> → /cohorte-spec → /cohorte-build <id> → /cohorte-review <id> → (/cohorte-fix <id>) → /cohorte-verify <id> → /cohorte-ship <id>
+/cohorte-spec <ticket> → /cohorte-build <id> → /cohorte-review <id> → (/cohorte-fix <id>) → /cohorte-verify <id> → /cohorte-ship <id>
 ```
+
+(`/cohorte-plan <ticket>` is the other way in: the lead frames the ticket with you and, once you approve the
+plan, freezes the spec and starts the autopilot in the background — do not run the steps above by hand after it.)
 
 The spec is frozen to disk before any code; one stateless implementer per surface (API, web, mobile…)
 works from a frozen contract; a read-only reviewer that never saw the conversation audits the result; a
@@ -108,11 +111,12 @@ cohorte sync [project]              wire one repo (run by /cohorte-setup and /co
 cohorte uninstall [--purge] | --project [project]
 cohorte doctor [project] [--porcelain|--json]     the /cohorte-check checks; exits 1 on a bad one (CI)
 cohorte specs  [project] [--porcelain|--json]     the spec board
-cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]
+cohorte metrics [project] [--days=N] [--since=ISO] [--json [--runs]]
 cohorte version
 
 cohorte                        one screen over the flow: tickets, what waits on you, live log, approve, ship (cohorte tui)
 cohorte ticket list|show <id>|create --title T …|move <id> <status>|pull [--epic KEY]|push <id>
+cohorte ticket ask "<need>"                        the product owner writes the ticket with you; --to RUN --note TEXT | --drop RUN
 cohorte run <epic|ticket…> [--parallel N] [--detach]   the orchestrator; --status | --pause | --cancel | --resume
 cohorte take <ticket> [--no-lead]                  worktree + feature record, the lead frames it → CP1
 cohorte lead <ticket> --note TEXT                  reply to the lead
@@ -126,8 +130,8 @@ cohorte watch [--all] [--interval MS] [--once] --json   one NDJSON line per chan
 
 Every flow verb takes `--project PATH`, `--json` (versioned, `schemas/`) and `--no-interactive`. A person's
 decisions (CP0, a ticket created straight to the backlog, CP3 ship or correct, CP2 reframe or defer, merge,
-abandon, take-over) need a `yes` typed at a terminal — an agent cannot make
-them. `cohorte --help` and `cohorte ticket --help` give the details.
+abandon, take-over) are taken at a terminal — an agent cannot make them. The one-shot verbs ask for a typed
+`yes`; at the checkpoint prompt of `cohorte autopilot` the word you type (`approve`, `abandon`…) is the decision. `cohorte --help` and `cohorte ticket --help` give the details.
 
 ## Privacy
 

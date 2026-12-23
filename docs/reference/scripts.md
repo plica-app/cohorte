@@ -100,11 +100,13 @@ Exit: `0` PASS · `1` FAIL · `2` usage · `3` SKIPPED (nothing verified) · `4`
 ```sh
 phase-clock.sh start   <feature-id> <phase>
 phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
+phase-clock.sh fingerprint ['<blocking item>' ...]
 ```
 
 `start` writes the current epoch to `specs/reports/<feature-id>.<phase>.start` and prints it; `metrics` appends one
 line to the main checkout's `.claude/pipeline-metrics.jsonl` — one plain command each, so no agent improvises the
-clock arithmetic.
+clock arithmetic. `fingerprint` prints the `fingerprint` of the review's `verdict.json`: the first 16 hex chars of
+sha256 over the blocking items, sorted, one per line (an empty line for an empty list).
 
 ## `journal-count.sh` — the journal's motifs, for `/cohorte-learn`
 
@@ -120,9 +122,9 @@ Prints one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candid
 ## `kanban-move.sh` — board updates outside agent context
 
 ```sh
-kanban-move.sh auto <feature_id> <stage> [--pr <num>] [--title <title>]
+kanban-move.sh auto <feature_id> <stage> [--pr <num>] [--title <title>] [--project <name>] [--profile <path>]
 kanban-move.sh <board.md> <feature_id> <column> [--pr <num>] [--title <title>]
-kanban-move.sh --check
+kanban-move.sh --check [--project <name>] [--profile <path>]
 ```
 
 Moves (or creates) the `#<feature_id>` card under the target `## <column>` heading — find,
@@ -132,14 +134,15 @@ with every feature ever tracked) into context.
 
 **`auto` resolves the board itself** — `name` from `PIPELINE.md`, then `kanban.enabled` /
 `obsidian.vault_path` / `boards[name]` from `~/.claude/cohorte.config.yaml` (override with
-`COHORTE_CONFIG`; skip the profile with `--project <name>`) — and maps a **stage key** (`ideas`,
+`COHORTE_CONFIG`; skip the profile with `--project <name>`, or read another one with `--profile <path>`) — and maps a **stage key** (`ideas`,
 `brainstorm`, `spec`, `ready`, `building`, `review`, `fix`, `ship`, `shipped`) to that board's
 heading via `boards[name].columns` → `kanban.columns` → the built-in default. An explicit board
 path and a literal heading still work.
 
 When nothing resolves it prints `kanban: <reason>` — naming the missing link — and exits **0**. A
-board that *is* configured but can't be moved is loud instead: exit 2 usage, exit 3 missing board
-file or unknown column. Callers report which line they got; none of them may infer "no board" on
+board that *is* configured but can't be moved is loud instead: exit 2 usage, exit 3 unknown column or an
+explicit `<board.md>` that does not exist, exit 4 the board stayed locked by another move for ~30 s (moves
+on one board are serialized — retry). Callers report which line they got; none of them may infer "no board" on
 their own. `--check` does the resolution and nothing else, which is what `/cohorte-check` and
 `/cohorte-update` use to tell "not configured" from "configured and broken".
 

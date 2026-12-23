@@ -33,7 +33,11 @@ command as an argument, exactly as the profile spells it, and handles the proces
 
 The lead never starts, probes or kills a process by hand. Run the call with the Bash timeout at
 600000 ms. The script's own `--deadline` (540 s) sits below that, so the deadline fires before the
-tool timeout.
+tool timeout. That deadline covers the WHOLE run — migrations, the server start, every check — and no
+profile key sets it: each check gets `min(verify.check_timeout_seconds, what is left of the 540 s)`. A check
+reported `timed out after <N>s` with N below its own limit, or `run deadline reached before it started`, ran
+out of the run's window, not of its own: the suite does not fit one verify run. Say that to the developer
+as a profile matter (a shorter `commands.e2e`, e.g. a smoke subset) — it is not evidence that the code is broken.
 
 ### The gate
 

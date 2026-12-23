@@ -13,7 +13,7 @@ verify **without needing them** — every question you leave open now becomes an
 > its card and tells you when the developer approves — the plain-session steps below do not apply. In a
 > **plain Claude Code session** (no context block), you do it with the CLI — one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole:
 >
-> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. Not found ⇒ ask the developer for the
+> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. Not found ⇒ ask the developer for the
 >    ticket id (`cohorte ticket list` shows them), or to paste the ticket, and wait.
 > 2. Its `feature` is null ⇒ take it, with yourself as the lead: `cohorte take $ARGUMENTS --no-lead --json`
 >    — a worktree and the feature record (its id is the ticket id), the card moved to Framing. Its
@@ -118,9 +118,10 @@ brief to `specs/design/$ARGUMENTS.md` when the feature has UI.
   not build yourself. Then
   tell the developer, in plain words: the autopilot now builds, reviews, fixes and verifies on its own,
   each step in a fresh session; what it cannot settle from the spec appears as a question in a terminal with `cohorte autopilot $ARGUMENTS --follow` (which also shows its
-  progress), where a permission an agent asks for also lands — the background run itself stops at CP2 on
-  one, since only a terminal running it may grant it; `cohorte autopilot $ARGUMENTS --status` says where it is at
-  any time; it stops at CP3, where they sign off the result themselves with
+  progress); a permission a background stage would ask for is refused with its reason and the run goes on
+  without it — `cohorte autopilot $ARGUMENTS --status` lists those under "Denied in the background", and says
+  where the run is at any time (only an ask the project's gate itself raises stops it at CP2, answered with
+  `cohorte autopilot $ARGUMENTS` in a terminal); it stops at CP3, where they sign off the result themselves with
   `cohorte checkpoint $ARGUMENTS approve` typed in their terminal (it asks them to confirm; never run it for them).
 - If `cohorte take` says the project's gate asks before creating the worktree, that confirmation is the
   developer's: give them the command to run in their terminal, and wait.

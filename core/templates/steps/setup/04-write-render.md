@@ -16,10 +16,13 @@
    Leave the fixed agents as-is (generic, shipped by the installer under `<fixed-agents>/`). Surface
    agents go in `<agents>/` (this repo) — never under `~/.claude/agents`, where two projects with a
    surface of the same name would overwrite each other.
-4. **Generate `<state>/gate-config.json`** from the `gate` block — copy all five keys verbatim:
-   `{"deny": [...], "ask": [...], "ask_on_default_branch": [...], "default_branch": "<vcs.default_branch>",
+4. **Generate `<state>/gate-config.json`** from the `gate` block — copy its five keys verbatim:
+   `{"deny": [...], "ask": [...], "ask_on_default_branch": [...], "default_branch": "<gate.default_branch>",
    "preflight": {"enabled": <gate.preflight.enabled>, "agents": [...], "max_age_minutes": <n>}}`
    (profile has no `preflight` block ⇒ omit the key — the hook then skips the phase gate).
+   `gate.default_branch` **is** `vcs.default_branch`: the gate must protect the branch the pull requests merge
+   into. If the block you wrote has two different values (the template's `main` left on a `develop` repo), set
+   `gate.default_branch` to `vcs.default_branch` in `PIPELINE.md` first — `cohorte doctor` warns on a mismatch.
 5. **Write `.claude/settings.json`** permissions (`ask`/`deny` lists mirroring the gate, **plus an
    `allow` list of the project's read-only / verification commands** so agents don't stall on
    permission prompts — including mid-workflow, where nobody is watching a prompt: the detected

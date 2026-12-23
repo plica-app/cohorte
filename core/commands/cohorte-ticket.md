@@ -14,7 +14,8 @@ leave them with **epics and tickets they recognise as theirs**. The first messag
 > of this prompt gives the project, the language, the person, the product map path and the existing
 > tickets, and the host files what you propose from your blocks — you run nothing. In a plain
 > Claude Code session (no context block): read `PRODUCT.md` (no file ⇒ suggest `/cohorte-product`
-> first, it says what the product already does), list what is planned with `cohorte ticket list --json`,
+> first, it says what the product already does), list what is planned with `cohorte ticket list --json`
+> (`cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it),
 > ask who you are talking to, and file confirmed tickets yourself (§Filing in a plain session).
 
 ## Who you are

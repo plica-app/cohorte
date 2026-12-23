@@ -97,8 +97,8 @@ When the agents return:
   — one entry per re-dispatched surface. It computes `seconds` from §1's start file and appends
   `{"ts":"<ISO>","feature":"$ARGUMENTS","phase":"fix","seconds":<wall-clock>,"surfaces":{…}}` to the
   **main checkout's** `<state>/pipeline-metrics.jsonl`, from a feature worktree too. Script absent
-  (older core) ⇒ append that same line yourself to
-  `$(dirname "$(git rev-parse --git-common-dir)")/<state>/pipeline-metrics.jsonl`, never a bare
+  (older core) ⇒ append that same line yourself, with the Edit tool, to `<state>/pipeline-metrics.jsonl`
+  in the main checkout (the folder that holds the directory `git rev-parse --git-common-dir` prints), never a bare
   relative path.
 - Tell the human: re-test by hand if the failures were runtime ones, and `/cohorte-review $ARGUMENTS` for the
   re-verdict — the re-review is what *verifies* the ticked items actually hold (a regression simply

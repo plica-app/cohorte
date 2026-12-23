@@ -431,6 +431,34 @@ console.log("sync — exec-form hook registration");
   check("the exec-form command runs the committed gate", r.status === 0, r.stderr);
 }
 
+// audit CFG-DEFAULT-BRANCH-TWO-KEYS: the protected branch had two keys (vcs.default_branch, which the engine and
+// ship-check merge into, and gate.default_branch, which the gate protects) and doctor looked at one. A repo on
+// `develop` whose gate block kept the template's `main` left develop ungated, or drifted for ever.
+console.log("doctor — the gate protects the branch the PRs merge into");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const md = (gateBranch) => "# Profile\n\n```yaml pipeline-profile\nname: demo\nvcs:\n  default_branch: develop\n"
+    + "surfaces:\n  - key: web\n    path: apps/web\n    agent: web\n    tools: [Read, Edit]\n"
+    + "gate:\n" + (gateBranch ? `  default_branch: ${gateBranch}\n` : "") + "  deny: [\"rm -rf /\"]\n```\n";
+  const gate = (pipeline, cfgBranch) => {
+    write(join(d, "PIPELINE.md"), pipeline);
+    write(join(d, ".claude/gate-config.json"), JSON.stringify({ deny: ["rm -rf /"], default_branch: cfgBranch }));
+    const out = cli(sb, "doctor", d, "--json").out;
+    try { return JSON.parse(out).checks.find((c) => c.id === "gate") || {}; } catch { return { detail: out }; }
+  };
+  let g = gate(md("main"), "main");
+  check("gate.default_branch ≠ vcs.default_branch ⇒ warn naming both, even when gate-config mirrors the gate block",
+    g.status === "warn" && /gate\.default_branch/.test(g.detail) && /vcs\.default_branch/.test(g.detail) && /develop/.test(g.detail), JSON.stringify(g));
+  g = gate(md(null), "develop");
+  check("no gate.default_branch ⇒ vcs.default_branch is the one gate-config must carry", g.status === "ok", JSON.stringify(g));
+  g = gate(md(null), "main");
+  check("…and a gate-config still on main is a drift", g.status === "warn" && /default_branch/.test(g.detail), JSON.stringify(g));
+  g = gate(md("develop"), "develop");
+  check("both keys equal and mirrored ⇒ ok", g.status === "ok", JSON.stringify(g));
+}
+
 console.log("doctor — folder trust (project allow rules are ignored under claude -p until trusted)");
 {
   const sb = sandbox();

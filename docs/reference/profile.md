@@ -125,7 +125,11 @@ commands:
   test_quiet: pnpm test --reporter=dot   # what the /cohorte-review preflight runs
   migrate: "cd apps/api && node ace migration:run"
   make_migration: "cd apps/api && node ace make:migration"
+  generate: "pnpm openapi:generate"      # optional: regenerates generated files (OpenAPI document, client, snapshots)
 ```
+
+`generate` is named to the fix stage when a merge of the default branch into a feature conflicts: generated
+files are regenerated with it, never hand-merged (see [Parallel features](/guide/parallel-features)).
 
 ### Runtime verification, security scans, ownership
 
@@ -225,7 +229,7 @@ Drives the rendered `scripts/new-feature.sh` / `remove-feature.sh` — see
 
 ```yaml
 gate:
-  default_branch: main
+  default_branch: main          # always the same value as vcs.default_branch — cohorte doctor warns otherwise
   deny:  ["node ace migration:fresh", "node ace db:wipe", …]   # hard-blocked, any branch
   ask:   ["node ace migration:run", "psql", …]                 # confirm, any branch
   ask_on_default_branch: ["git commit", "git push", "git merge", "git rebase", "git reset", "docker compose"]
@@ -257,6 +261,7 @@ tickets:
   jira:
     project: COH                  # the Jira project key
     site: acme                    # acme.atlassian.net
+    model: sonnet                 # optional: the model of the session that talks to Jira (default sonnet)
 ```
 
 Where the team's epics and tickets live; Jira is reached through your own Atlassian MCP server. See

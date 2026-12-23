@@ -36,7 +36,7 @@ Usage:
   cohorte uninstall --project [project]   Remove what sync wrote in one repo
   cohorte doctor    [project] [--porcelain | --json]
   cohorte specs     [project] [--porcelain | --json]
-  cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
+  cohorte metrics   [project] [--days=N] [--since=ISO] [--json [--runs]]
   cohorte version
 
 The company flow on one screen
@@ -45,6 +45,7 @@ The company flow on one screen
 The company flow from a terminal
 (each takes --project PATH, default the current repo, and --json):
   cohorte ticket list|show <id>|create --title T [--body-file F]|move <id> <status>|pull [--epic KEY]|push <id>
+  cohorte ticket ask "<need>"               the product owner writes the ticket with you (--to RUN --note TEXT, --drop RUN)
   cohorte take <ticket>                     worktree + feature record, the lead frames it → CP1
   cohorte lead <ticket> --note TEXT         reply to the lead
   cohorte checkpoint <ticket> approve|correct|continue|reframe|abandon [--note TEXT]

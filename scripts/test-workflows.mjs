@@ -345,6 +345,52 @@ for (const script of ["audit.js", "review.js"]) {
     !text.includes('<core> = "${CLAUDE_CONFIG_DIR'), "the gate denies a computed command name");
 }
 
+// ── the merged report is read back by the engine (audit WORKFLOW-REPORT-FORMAT) ──
+// specs/reports/<id>.md has two writers (the review agent, this workflow) and one reader:
+// engine/src/findings.ts, which feeds the checkpoint's "deferred by the review" list and the
+// screen. The workflow wrote `- [HIGH] …` where the reader matches the agent's `- **[HIGH]** …`,
+// so a workflow review showed a verdict and counts over zero findings. Parse what the workflow
+// stages with the real parser (needs engine/dist: npm run build:engine).
+console.log("review.js report ⇄ findings parser");
+{
+  const { createRequire } = await import("node:module");
+  const { parseReviewReport } = createRequire(import.meta.url)(join(root, "engine/dist/src/findings.js"));
+  const deferred = [{
+    severity: "MEDIUM", file: "apps/api/legacy.ts", line: 9, kind: "quality",
+    problem: "old helper swallows errors", fix: "rethrow", outOfScope: "predates this feature",
+  }];
+  const { prompts } = await run("review.js", (prompt, opts) => {
+    const label = opts.label || "";
+    if (label === "review:backend") return { verdict: "REVISE", findings: [finding({ problem: "no test for the new route", fix: "add one" })], deferred };
+    if (label.startsWith("review:")) return { verdict: "SHIP", findings: [] };
+    return replier(BASE_REVIEW)(prompt, opts);
+  });
+  const body = (/<<<REPORT\n([\s\S]*?)\nREPORT\n/.exec(prompts["stage-report"]) || [])[1] || "";
+  const parsed = parseReviewReport(body);
+  check("the staged report's finding is read back by the engine's parser",
+    parsed.findings.length === 1 && parsed.findings[0].severity === "HIGH" && parsed.findings[0].file === "apps/api/a.ts"
+      && parsed.findings[0].line === 3 && parsed.findings[0].category === "quality"
+      && parsed.findings[0].problem === "no test for the new route" && parsed.findings[0].fix === "add one",
+    JSON.stringify(parsed.findings));
+  check("…and so is the deferred one, with its out-of-scope reason alone (no `deferred:<id>` folded in)",
+    parsed.deferred.length === 1 && parsed.deferred[0].category === "quality"
+      && parsed.deferred[0].outOfScope === "predates this feature",
+    JSON.stringify(parsed.deferred));
+  check("…and the verdict", parsed.verdict === "SHIP", String(parsed.verdict));
+  // One category list for a deferred line: the agent's template. `rule` is the audit's word; the
+  // parser does not know it and would read it as the start of the problem.
+  const wfText = readFileSync(join(root, "core/workflows/review.js"), "utf8");
+  const agentKinds = (/^## Deferred\n\n- \*\*\[<SEVERITY>\]\*\* `<file>:<line>` · <([a-z|-]+)>/m.exec(
+    readFileSync(join(root, "core/agents/cohorte-review.md"), "utf8")) || [])[1] || "";
+  const wfKinds = (/const DEFERRED = \{[\s\S]*?kind: \{ enum: \[([^\]]+)\]/.exec(wfText) || [])[1] || "";
+  check("the workflow's deferred kinds are the review agent's",
+    agentKinds !== "" && wfKinds.replace(/['\s]/g, "").split(",").sort().join("|") === agentKinds.split("|").sort().join("|"),
+    `${wfKinds} vs ${agentKinds}`);
+  const cmd = readFileSync(join(root, "core/commands/cohorte-review.md"), "utf8");
+  check("…and so are the ones /cohorte-review §3.5 routes to the backlog",
+    cmd.includes(`· <${agentKinds}> · <concrete fix> · deferred:$ARGUMENTS`), agentKinds);
+}
+
 // ── the dead-agent family, swept across every terminal/staging agent ─────────
 // `agent()` returns null when a subagent dies. Any call whose result is turned
 // into a CLAIM (a verdict, a path, "it is on disk") must distinguish "died" from
@@ -367,6 +413,44 @@ console.log("dead-agent sweep");
     !/^specs\//.test(String(result.report)), result.report);
   check("review: dead report-stager ⇒ next says nothing was written",
     /NEVER written/.test(result.next), result.next);
+}
+{
+  // audit review-workflow-stale-verdict-when-staging-dies: round 1 left verdict.json = SHIP and a stamp that
+  // still matches the tree; round 2 finds a CRITICAL but its staging agent dies. Every abort path overwrites
+  // verdict.json for exactly that reason — the last step did not, and /cohorte-ship read the old SHIP.
+  let verdictPrompt = "";
+  const dead = stager => run("review.js", (prompt, opts) => {
+    const label = opts.label || "";
+    if (label === "stage-verdict") { verdictPrompt = prompt; return "done"; }
+    if (label === "stage-report") return stager;
+    if (label.startsWith("verify:")) return { refuted: false, reason: "holds" };
+    if (label === "review:backend") return { verdict: "REVISE", findings: [finding({ severity: "CRITICAL" })] };
+    if (label.startsWith("review:")) return { verdict: "SHIP", findings: [] };
+    return replier(BASE_REVIEW)(prompt, opts);
+  });
+  const { result, calls } = await dead(null);
+  check("review: dead report-stager ⇒ the stale verdict.json is overwritten (aborted: stage-report, BLOCK)",
+    calls.includes("stage-verdict") && /"aborted":"stage-report"/.test(verdictPrompt) && /"verdict":"BLOCK"/.test(verdictPrompt)
+      && !/"verdict":"SHIP"/.test(verdictPrompt), `${calls.join(",")} ${verdictPrompt.slice(-160)}`);
+  check("…and the returned verdict is still the real one", result.verdict === "REVISE" && result.reportStaged === false, JSON.stringify(result.verdict));
+  verdictPrompt = "";
+  const refused = await dead("I could not get it done: the Write was denied");
+  check("review: a stager that says it could NOT get it done is not 'done'",
+    refused.result.reportStaged === false && /"aborted":"stage-report"/.test(verdictPrompt), `${refused.result.reportStaged} ${verdictPrompt.slice(-80)}`);
+  for (const said of ["Done. The report, the verdict and the metrics line are staged.", "All six steps ran.\n\ndone"]) {
+    // (review) a stager that did the work and says so in a sentence must not have its verdict.json overwritten
+    verdictPrompt = "";
+    const chatty = await dead(said);
+    check(`review: ${JSON.stringify(said.slice(0, 24))}… is done — a staged verdict is not overwritten by the abort`,
+      chatty.result.reportStaged === true && verdictPrompt === "" && !chatty.calls.includes("stage-verdict"), `${chatty.result.reportStaged} ${chatty.calls.join(",")}`);
+  }
+  verdictPrompt = "";
+  const notDone = await dead("The Write to verdict.json was denied.\nNot done.");
+  check("review: `Not done.` on its own line is not done", notDone.result.reportStaged === false && /"aborted":"stage-report"/.test(verdictPrompt), String(notDone.result.reportStaged));
+  verdictPrompt = "";
+  const ok = await dead(" Done.\n");
+  check("review: `Done.` is done — no abort written over a staged report",
+    ok.result.reportStaged === true && verdictPrompt === "" && !ok.calls.includes("stage-verdict"), `${ok.result.reportStaged} ${ok.calls.join(",")}`);
 }
 {
   const { result } = await run("audit.js", replier([
@@ -816,6 +900,19 @@ console.log("phase-clock.sh");
         `${m.status} ${m.stderr} ${sink}`);
       const none = pc(wt, "metrics", "feat-x", "review", '{"backend":"SHIP:0"}');
       check("no start file ⇒ seconds null, not a made-up 0", none.status === 0 && /"seconds":null/.test(none.stdout), none.stdout);
+      // fingerprint (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS): /cohorte-review computed it with
+      // `printf … | sort | sha256sum | cut`, a compound call an unattended stage may not run. One plain
+      // command now, same bytes: sha256 over the sorted items, one per line, first 16 hex chars.
+      const { createHash } = await import("node:crypto");
+      const items = ["web|apps/web/b.tsx|z last", "backend|apps/api/a.ts|it's missing auth"];
+      const want = createHash("sha256").update([...items].sort().join("\n") + "\n").digest("hex").slice(0, 16);
+      const fp = pc(wt, "fingerprint", ...items);
+      check("fingerprint prints 16 hex chars of sha256 over the sorted items (same bytes as the old pipe)",
+        fp.status === 0 && fp.stdout.trim() === want, `${fp.status} ${fp.stdout} ${fp.stderr} want ${want}`);
+      check("fingerprint is the same whatever order the items come in",
+        pc(wt, "fingerprint", ...[...items].reverse()).stdout.trim() === want);
+      const fp0 = pc(wt, "fingerprint");
+      check("fingerprint of an empty list is the empty string", fp0.status === 0 && fp0.stdout.trim() === "", `${fp0.status} ${fp0.stdout}`);
       check("a feature id that is not a slug ⇒ exit 2", pc(wt, "start", "../x", "fix").status === 2);
       check("surfaces that are not a JSON object ⇒ exit 2", pc(wt, "metrics", "feat-x", "fix", "ok").status === 2);
     } finally {

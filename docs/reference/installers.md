@@ -13,9 +13,13 @@ describes a project lives in that project and is committed with it.
 There is no Node-free install: both scripts check for Node ≥ 20 and stop with the npm command
 if it is missing. They exist for machines where you would rather not install a global npm
 package; they lay down exactly what the CLI lays down, because they *are* the CLI. Without the
-global binary, run the other verbs as `npx @plica/cohorte@latest doctor | sync | uninstall …` — the
-commands themselves call `sync` through `node ~/.claude/cohorte/lib/project.js`, so they don't need
-it.
+global binary, run the other verbs as `npx @plica/cohorte@latest doctor | sync | uninstall …`. The
+pipeline commands (`/cohorte-setup`, `/cohorte-build`, `/cohorte-review`, `/cohorte-ship`…) call `sync`
+through `node ~/.claude/cohorte/lib/project.js` and the installed scripts, so they work without it. **The
+company flow does not**: `/cohorte-ticket`, `/cohorte-plan` and `/cohorte-spec <ticket>` run `cohorte ticket …`,
+`cohorte take`, `cohorte checkpoint` and `cohorte adopt` in your session, and the autopilot, the orchestrator and
+the screen are that binary — the `npx` and shell routes install neither it nor the engine it runs. For those,
+`npm i -g @plica/cohorte`.
 
 ## Commands
 
@@ -29,7 +33,7 @@ cohorte uninstall [--purge]              # remove what install wrote (--purge al
 cohorte uninstall --project [project]    # remove what sync wrote in one repo
 cohorte doctor    [project] [--porcelain | --json]
 cohorte specs     [project] [--porcelain | --json]
-cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
+cohorte metrics   [project] [--days=N] [--since=ISO] [--json [--runs]]
 cohorte version
 ```
 
