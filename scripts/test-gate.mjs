@@ -2155,6 +2155,62 @@ console.log("gate.py — a word is literal or it is not: brace expansion, glob c
   check("a sequence above the cap is one run-time word; the rest is still judged", many.decision === "deny", many.reason);
 }
 
+console.log("gate.py — the command position is established from each wrapper's own options (audit R4)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeFileSync(join(d, ".claude", "settings.json"), "{}");
+  table("wrappers", d, [
+    // `time` is a reserved word that takes -p (and /usr/bin/time its own options)
+    ["time -p git push --force origin main", "deny"],              // fuzz F27, F60, F92
+    ["time -p rm -rf build", "deny"],                              // fuzz F51
+    ["time -l rm -rf build", "deny"],
+    ["! time -p rm -rf build", "deny"],
+    ["time { rm -rf build; }", "deny"],
+    ["time for i in 1 2; do rm -rf build; done", "deny"],
+    ["time npm test", "allow"],
+    // caffeinate: only -t and -w take a value; ionice: -c -n -p; stdbuf: -i -o -e
+    ["caffeinate -i git push --force origin main", "deny"],        // fuzz F16, F23, F61
+    ["caffeinate -dims rm -rf build", "deny"],                     // fuzz F53
+    ["caffeinate -t 60 -i rm -rf build", "deny"],
+    ["caffeinate -t 60 -i npm test", "allow"],
+    ["ionice -t rm -rf build", "deny"],
+    ["ionice -c 3 -n 7 rm -rf build", "deny"],
+    ["stdbuf -oL -e L rm -rf build", "deny"],
+    // coproc runs its command
+    ["coproc git push --force origin main", "deny"],               // fuzz F22
+    ["coproc W { rm -rf build; }", "deny"],
+    // env: `-`, -P, -a, S anywhere in a cluster, and its own NAME=value however quoted
+    ["env - git push --force origin main", "deny"],                // fuzz F24
+    ["env \"A=1\" git push --force origin main", "deny"],
+    ["env A\\=1 git push --force origin main", "deny"],
+    ["env -P /usr/bin git push --force origin main", "deny"],
+    ["env -a x rm -rf build", "deny"],
+    ["env -iS 'rm -rf build'", "deny"],                            // fuzz F52
+    ["env -S 'git push' --force origin main", "deny"],             // env appends the other words
+    ["env -i FOO=1 npm test", "allow"],
+    // sudo: -R takes a value; -s / -i hand the words to a shell
+    ["sudo -R /srv rm -rf build", "deny"],
+    ["sudo -s rm -rf build", "deny"],
+    ["sudo -i 'rm -rf build'", "deny"],
+    // name[sub]= is an assignment
+    ["a[0]=1 rm -rf build", "deny"],                               // fuzz F54
+    ["a[0]=1 b+=2 npm test", "allow"],
+    // git's dashed builtins
+    ["/usr/libexec/git-core/git-push --force origin main", "deny"],  // fuzz F56
+    ["git-push --force origin main", "deny"],
+    ["git-status", "allow"],
+    // zsh precommand modifiers
+    ["noglob rm -rf build", "deny"],                               // fuzz F74
+    ["nocorrect rm -rf build", "deny"],
+    ["- rm -rf build", "deny"],
+    ["repeat 2 rm -rf build", "deny"],
+    ["noglob unlink .claude/settings.json", "deny"],
+    ["nice -n 5 npm test", "allow"],
+    ["timeout -k 5 30 npm test", "allow"],
+    ["command -v git", "allow"],
+  ]);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

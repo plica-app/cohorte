@@ -1033,9 +1033,9 @@ def parse_command(text, env=None):
 
 
 # ── command normalisation ────────────────────────────────────────────────────
-ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=")
+ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")   # `a=`, `a+=`, `a[0]=`
 RESERVED_SKIP = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
-RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "coproc", "}"}
+RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "}"}
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh"}
 INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
@@ -1057,114 +1057,209 @@ def is_flag_word(w):
     return (not w.dynamic) and len(v) > 1 and v.startswith("-") and v != "--"
 
 
-PREFIX_NAMES = {"env", "command", "builtin", "exec", "nice", "time", "sudo", "doas", "nohup",
-                "setsid", "chronic", "unbuffer", "caffeinate", "ionice", "stdbuf", "timeout"}
-PREFIXES_SEEN = []    # filled by the last strip_prefixes() call
+# ── what runs in front of the command ─────────────────────────────────────────
+# One table per wrapper: (short options that take a value, long options that take a value,
+# short flags, long flags, operands before the command). The command position is established
+# from the table, never guessed: an option that is not in it makes the result `uncertain`, and
+# the caller then trusts no word as "the command" (it looks at every later word).
+PREFIX_OPTS = {
+    "command": ("", (), "pvV", (), 0),
+    "builtin": ("", (), "", (), 0),
+    "exec": ("a", (), "cl", (), 0),
+    "nice": ("n", ("adjustment",), "0123456789", (), 0),
+    "time": ("of", ("output", "format"), "pvaqhl", ("portability", "verbose", "append", "quiet"), 0),
+    "sudo": ("ugCDhprtUTR", ("user", "group", "close-from", "chdir", "host", "prompt", "role",
+                             "type", "other-user", "command-timeout", "chroot"),
+             "AbEeHiKklnPSsVvBN", ("askpass", "background", "preserve-env", "edit", "set-home",
+                                   "login", "remove-timestamp", "reset-timestamp", "list",
+                                   "non-interactive", "preserve-groups", "stdin", "shell",
+                                   "validate", "bell", "no-update"), 0),
+    "doas": ("uCa", (), "nsL", (), 0),
+    "nohup": ("", (), "", (), 0),
+    "setsid": ("", (), "cfw", ("ctty", "fork", "wait"), 0),
+    "chronic": ("", (), "ve", (), 0),
+    "unbuffer": ("", (), "p", (), 0),
+    "caffeinate": ("tw", (), "dimsu", (), 0),
+    "ionice": ("cnpPu", ("class", "classdata", "pid", "pgid", "uid"), "t", ("ignore",), 0),
+    "stdbuf": ("ioe", ("input", "output", "error"), "", (), 0),
+    "timeout": ("sk", ("signal", "kill-after"), "vpf", ("preserve-status", "foreground", "verbose"), 1),
+    # zsh precommand modifiers
+    "noglob": ("", (), "", (), 0),
+    "nocorrect": ("", (), "", (), 0),
+    "-": ("", (), "", (), 0),
+    "repeat": ("", (), "", (), 1),
+}
+PREFIX_NAMES = set(PREFIX_OPTS) | {"env", "coproc"}
+ENV_LONG_FLAGS = {"ignore-environment", "null", "debug", "block-signal", "default-signal",
+                  "ignore-signal", "list-signal-handling"}
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def strip_prefixes(words):
-    """Drop `VAR=val`, `env …`, `command`, `sudo`, … in front of the real command.
-    Returns (argv, assigned names, env -S string or None, relocated, lookup_only)."""
+class Prefix(object):
+    """What `command_prefix` found in front of a command."""
+    __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
+                 "uncertain", "shell")
+
+    def __init__(self):
+        self.argv = []          # the command and its arguments
+        self.assigns = []       # names assigned in front of it (`A=1 cmd`, `env A=1 cmd`)
+        self.env_s = None       # the string of `env -S`, which env splits into a command…
+        self.env_rest = []      # …and the words after it, which it appends
+        self.relocated = False  # `env -C dir`: the command runs somewhere else
+        self.lookup = False     # `command -v name`: nothing runs
+        self.names = []         # the wrappers seen, in order
+        self.uncertain = False  # an option no table knows: the command position is a guess
+        self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
+
+
+def _is_reserved(w):
+    return not w.quoted and not w.dynamic and w.value in RESERVED_SKIP
+
+
+def _skip_options(words, i, spec, res, seen):
+    """The index after the options (and operands) of a wrapper whose table is `spec`."""
+    vshort, vlong, fshort, flong, operands = spec
+    n = len(words)
+    while i < n:
+        w = words[i]
+        v = w.head if w.dynamic else w.value
+        if not v.startswith("-") or v == "-":
+            break
+        if w.dynamic:
+            res.uncertain = True    # an option built at run time: a flag, or a flag and its value
+            i += 1
+            continue
+        if v == "--":
+            i += 1
+            break
+        if v.startswith("--"):
+            name, eq, _ = v[2:].partition("=")
+            seen.add(name)
+            if name in vlong:
+                i += 1 if eq else 2
+                continue
+            if name not in flong:
+                res.uncertain = True
+            i += 1
+            continue
+        j = 1
+        takes_next = False
+        while j < len(v):
+            c = v[j]
+            if c in vshort:
+                takes_next = j + 1 == len(v)     # `-u root`; in `-uroot` the value is attached
+                break
+            seen.add(c)
+            if c not in fshort:
+                res.uncertain = True
+            j += 1
+        i += 2 if takes_next else 1
+    for _ in range(operands):
+        if i < n:
+            i += 1
+    return i
+
+
+def command_prefix(words):
+    """Establish the command position: drop `VAR=val`, `env …`, `command`, `sudo`, `time -p`,
+    `coproc`, zsh's `noglob`/`nocorrect`/`-`, … in front of the real command. Returns a Prefix."""
+    res = Prefix()
     i = 0
     n = len(words)
-    assigns = []
-    env_s = None
-    relocated = False
-    del PREFIXES_SEEN[:]
-
-    def val(k):
-        return words[k].value if k < n else ""
-
     while i < n:
         while i < n and is_assignment(words[i]):
-            assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
+            res.assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
             i += 1
         if i >= n or words[i].dynamic:
             break
         name = cmd_name(words[i].value)
-        if name in PREFIX_NAMES:
-            PREFIXES_SEEN.append(name)
+        if name not in PREFIX_NAMES:
+            break
+        res.names.append(name)
+        i += 1
         if name == "env":
-            i += 1
             while i < n:
-                v = val(i)
-                if words[i].dynamic:
+                w = words[i]
+                v = w.value
+                h = w.head
+                if not h.startswith("-") and "=" in h[1:]:
+                    # env's own argument: any `name=value`, however it is quoted
+                    if ENV_NAME_RE.match(h.split("=", 1)[0]):
+                        res.assigns.append(h.split("=", 1)[0])
+                    i += 1
+                    continue
+                if w.dynamic:
+                    if h.startswith("-"):
+                        res.uncertain = True
+                        i += 1
+                        continue
                     break
-                if v in ("-u", "--unset"):
-                    i += 2
-                elif v in ("-C", "--chdir"):
-                    relocated = True
-                    i += 2
-                elif v.startswith("--chdir="):
-                    relocated = True
+                if v == "-":                    # the same as -i
                     i += 1
-                elif v in ("-S", "--split-string"):
-                    env_s = words[i + 1] if i + 1 < n else None
-                    return [], assigns, env_s, relocated, False
-                elif v.startswith("-S") or v.startswith("--split-string="):
-                    env_s = static_word(v[2:] if v.startswith("-S") else v.split("=", 1)[1])
-                    return [], assigns, env_s, relocated, False
-                elif v == "--":
-                    i += 1
-                    break
-                elif is_assignment(words[i]):
-                    assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
-                    i += 1
-                elif v.startswith("-") and len(v) > 1:
-                    i += 1
-                else:
-                    break
-            continue
-        if name in ("command", "builtin"):
-            i += 1
-            while i < n and val(i).startswith("-") and val(i) != "--":
-                if "v" in val(i) or "V" in val(i):
-                    return [], assigns, None, relocated, True
-                i += 1
-            if val(i) == "--":
-                i += 1
-            continue
-        if name == "exec":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) == "-a" else 1
-            continue
-        if name == "nice":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-n", "--adjustment") else 1
-            continue
-        if name == "time":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-o", "-f", "--output", "--format") else 1
-            continue
-        if name in ("sudo", "doas"):
-            i += 1
-            while i < n and val(i).startswith("-"):
-                v = val(i)
+                    continue
                 if v == "--":
                     i += 1
                     break
-                if v in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user",
-                         "--group", "--chdir", "--host", "--prompt", "--role", "--type",
-                         "--other-user", "--command-timeout"):
-                    i += 2
-                else:
+                if v.startswith("--"):
+                    opt, eq, val = v[2:].partition("=")
+                    if opt == "split-string":
+                        res.env_s = static_word(val) if eq else (words[i + 1] if i + 1 < n else None)
+                        res.env_rest = words[i + (1 if eq else 2):]
+                        return res
+                    if opt in ("unset", "argv0", "chdir"):
+                        res.relocated = res.relocated or opt == "chdir"
+                        i += 1 if eq else 2
+                        continue
+                    if opt not in ENV_LONG_FLAGS:
+                        res.uncertain = True
                     i += 1
+                    continue
+                if v.startswith("-"):
+                    j = 1
+                    takes_next = False
+                    while j < len(v):
+                        c = v[j]
+                        if c == "S":            # anywhere in a cluster: `-iS 'cmd …'`
+                            rest = v[j + 1:]
+                            res.env_s = static_word(rest) if rest else (words[i + 1] if i + 1 < n else None)
+                            res.env_rest = words[i + (1 if rest else 2):]
+                            return res
+                        if c in "uCPa":
+                            res.relocated = res.relocated or c == "C"
+                            takes_next = j + 1 == len(v)
+                            break
+                        if c not in "i0v":
+                            res.uncertain = True
+                        j += 1
+                    i += 2 if takes_next else 1
+                    continue
+                break
             continue
-        if name in ("nohup", "setsid", "chronic", "unbuffer", "caffeinate", "ionice", "stdbuf"):
-            i += 1
-            while i < n and val(i).startswith("-"):
-                v = val(i)
-                i += 2 if (v in ("-c", "-n", "-t", "-i", "-o", "-e", "-w", "-s", "-p")
-                           and name in ("ionice", "stdbuf", "caffeinate")) else 1
+        if name == "coproc":
+            # bash: `coproc NAME { …; }` names it only before a compound command
+            if i + 1 < n and _is_reserved(words[i + 1]):
+                i += 1
+            while i < n and _is_reserved(words[i]):
+                i += 1
             continue
-        if name == "timeout":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-s", "-k", "--signal", "--kill-after") else 1
-            i += 1   # the duration
-            continue
-        break
-    return words[i:], assigns, env_s, relocated, False
+        seen = set()
+        i = _skip_options(words, i, PREFIX_OPTS[name], res, seen)
+        if name in ("command", "builtin") and seen & {"v", "V"}:
+            res.lookup = True
+            return res
+        if name in ("sudo", "doas") and seen & {"s", "i", "shell", "login"} and i < n:
+            res.shell = words[i:]
+            return res
+        if name == "time":
+            while i < n and _is_reserved(words[i]):     # `time { …; }`, `time ! cmd`
+                i += 1
+    res.argv = words[i:]
+    return res
+
+
+def strip_prefixes(words):
+    """`command_prefix` as (argv, assigned names, env -S string or None, relocated, lookup_only)."""
+    res = command_prefix(words)
+    if res.env_s is not None or res.lookup or res.shell is not None:
+        return [], res.assigns, res.env_s, res.relocated, res.lookup
+    return res.argv, res.assigns, res.env_s, res.relocated, res.lookup

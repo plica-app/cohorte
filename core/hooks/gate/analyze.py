@@ -13,9 +13,8 @@ import shlex
 
 from .runtime import expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, cmd_name, DYN, GIT_ENV_VARS, is_flag_word, parse_command, ParseError,
-    KNOWN_VARS, PREFIXES_SEEN, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, static_env, static_word,
-    strip_prefixes,
+    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, is_flag_word, parse_command, ParseError,
+    KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, static_env, static_word,
 )
 from .git import GIT_BUILTINS, parse_git
 from .patterns import flag_names, runner_core, wrapper_cores
@@ -132,32 +131,47 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                                                           or r.target.value == "-")):
                 self.check_path(r.target, state, "write", "a redirection")
                 self.remember_written(r.target, state)
-        while words and not words[0].quoted and words[0].value in RESERVED_SKIP:
+        # (`time` stays: it takes options — `time -p cmd` — and command_prefix reads them)
+        while words and not words[0].quoted and words[0].value in RESERVED_SKIP - {"time"}:
             words.pop(0)
         if (words and not words[0].quoted and words[0].value == "function" and not seg.funcdef
                 and len(words) > 2 and not words[2].quoted and words[2].value in ("{", "(")):
             words = words[2:]            # `function f { …; }`: judge the body
-            while words and not words[0].quoted and words[0].value in RESERVED_SKIP:
+            while words and not words[0].quoted and words[0].value in RESERVED_SKIP - {"time"}:
                 words.pop(0)
         if words and not words[0].quoted and words[0].value in RESERVED_HEADER:
             return None
         if words and words[-1].value == "}" and not words[-1].quoted:
             words.pop()
-        argv, assigns, env_s, relocated, lookup = strip_prefixes(words)
-        prefixes = list(PREFIXES_SEEN)
-        seg_unknown = relocated
+        pre = command_prefix(words)
+        argv, assigns, prefixes = pre.argv, pre.assigns, pre.names
+        seg_unknown = pre.relocated
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
-        if env_s is not None:
-            if env_s.dynamic:
+        if pre.env_s is not None:
+            # `env -S 'cmd args' more…`: env splits the string and appends the other words
+            if pre.env_s.dynamic or any(w.dynamic for w in pre.env_rest):
                 self.opaque("`env -S` runs a string built at run time", seg.text)
             else:
-                self.analyze_text(env_s.value, state.copy(), depth + 1)
+                self.analyze_text(" ".join([pre.env_s.value] + [shlex.quote(w.value) for w in pre.env_rest]),
+                                  state.copy(), depth + 1)
             return None
-        if lookup or not argv:
+        if pre.shell is not None:
+            # `sudo -s cmd…`, `sudo -i cmd…`: a shell runs the words as one command line
+            if any(w.dynamic for w in pre.shell):
+                self.opaque("`sudo -s` runs a command built at run time", seg.text)
+            else:
+                inner = state.copy()
+                inner.cwd_known = False      # -i starts in another user's home
+                inner.sticky = True
+                self.analyze_text(" ".join(w.value for w in pre.shell), inner, depth + 1)
+            return None
+        if pre.lookup or not argv:
             return None
         cmd = argv[0]
+        if not cmd.quoted and not cmd.dynamic and cmd.value in RESERVED_HEADER:
+            return None                  # `time for …`
         if STATIC_VAR_ALONE_RE.match(cmd.raw):
             # `$HOME` as the whole command name: whatever it holds is the command
             self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
@@ -185,6 +199,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             cmd = static_word(base)
         name = cmd_name(cmd.value)
         args = argv[1:]
+        if name.startswith("git-") and name[4:] in GIT_BUILTINS:
+            # git's dashed form (`git-push`, `/usr/libexec/git-core/git-push`) is `git push`
+            argv = [static_word("git"), static_word(name[4:])] + args
+            name, args = "git", argv[1:]
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
         self.run_guard(inv, assigns, seg)
@@ -261,7 +279,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
     # -- chain state -----------------------------------------------------------------
     def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False):
         name, args = inv.name, inv.args
-        if name == "cd":
+        if name in ("cd", "chdir"):
             sep = seg.sep
             if sep in ("|", "|&", "&"):
                 return
