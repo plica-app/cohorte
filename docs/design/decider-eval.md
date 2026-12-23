@@ -20,3 +20,18 @@ convention). Re-run the script when the decider's prompt or model changes.
 
 The real-model runs of the autopilot (`scripts/ci/llm-e2e.sh`) asked the decider nothing on the toy feature: the eval
 is what measures it, not the e2e.
+
+## The larger set
+
+The twelve questions above are now the first entries of `scripts/ci/decider-eval.cases.json`, with about a hundred
+more: other domains (an API, a CLI, a data migration, a mobile app), each autonomy level, multi-select questions,
+sources that disagree, misleading `(Recommended)` labels, near-duplicates of a past answer, and questions really asked
+during runs (`source: "real"`). The result recorded above is the twelve-question one; the larger set has not been run
+against a model yet.
+
+    node scripts/ci/decider-eval.mjs --dry        # checks the cases file, runs the plain rule only (part of npm test)
+    npm run build:engine && COHORTE_DECIDER_CONFIRM=yes CLAUDE_CODE_OAUTH_TOKEN=… node scripts/ci/decider-eval.mjs
+
+The second prints, for the decider and for the rule, the score per category, how each was wrong (answered what should
+have waited or the wrong option — unsafe; asked what was settled — safe) and the misses. `--only <category|id,…>`
+narrows it, `--json <file>` keeps every result.
