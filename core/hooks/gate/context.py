@@ -9,6 +9,7 @@ import fnmatch
 import json
 import os
 import re
+import unicodedata
 
 from .runtime import expand_home, home_dir, run_git, warn
 from .config import ConfigError, resolve_roots, validate_config
@@ -22,6 +23,33 @@ CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agent
 # The static tail of a run-time path right after its variable part (`$CFG/cohorte/lib/x.js`,
 # `$D/workflows/cohorte-review.js`): the variable may be the config folder.
 CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+
+
+GLOB_META = "*?["
+
+
+def fold(name):
+    """A file name as a file system that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def name_match(name, pat):
+    """Does the file name `name` match one component of a shell pattern? Case is ignored, and a
+    wildcard never matches a leading dot (`*.json` is not `.claude`)."""
+    if name.startswith(".") and not pat.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(fold(name), fold(pat))
+
+
+def split_glob(pat):
+    """(the folder in front of the first pattern component, the components from there on) of
+    an absolute, normalized shell pattern."""
+    drive, tail = os.path.splitdrive(pat)
+    comps = [c for c in tail.replace("\\", "/").split("/") if c]
+    k = 0
+    while k < len(comps) and not any(c in comps[k] for c in GLOB_META):
+        k += 1
+    return drive + os.sep + os.sep.join(comps[:k]), comps[k:]
 
 
 def config_dirs():
@@ -104,7 +132,84 @@ class Ctx(object):
         self._aliases = {}
         self.owner = None             # Ownership, set by evaluate() for a surface agent
         self._approvals = None
+        self._stats = {}
+        self._idents = {}
         self._build_protected()
+
+    # -- which file a path names (R9) ---------------------------------------------------
+    # Two spellings of one file must compare equal: another letter case on a volume that
+    # ignores it, a symlink, macOS's /System/Volumes/Data firmlink, a Windows short name. So
+    # paths are compared by the identity of the file, never as strings.
+    def _stat_id(self, p):
+        """(device, inode) of the existing path `p`; None when nothing is there; False when
+        the file system gives no inode to compare."""
+        if p not in self._stats:
+            try:
+                st = os.stat(p)
+                self._stats[p] = (st.st_dev, st.st_ino) if st.st_ino else False
+            except (OSError, ValueError):
+                self._stats[p] = None
+        return self._stats[p]
+
+    def ident(self, p):
+        """The identity of the absolute path `p`: the (device, inode) of its nearest existing
+        folder or file, then the names below it that do not exist yet, case-folded."""
+        p = os.path.normpath(p)
+        key = self._idents.get(p)
+        if key is not None:
+            return key
+        rest = []
+        cur = p
+        while True:
+            sid = self._stat_id(cur)
+            if sid:
+                key = (sid,) + tuple(reversed(rest))
+                break
+            parent = os.path.dirname(cur)
+            if sid is False or parent == cur:
+                key = ("", fold(os.path.normcase(os.path.realpath(p))))
+                break
+            rest.append(fold(os.path.basename(cur)))
+            cur = parent
+        self._idents[p] = key
+        return key
+
+    def chain(self, p):
+        """The identities of `p` and of every folder above it, nearest first."""
+        out = []
+        cur = os.path.normpath(p)
+        while True:
+            out.append(self.ident(cur))
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return out
+            cur = parent
+
+    def same(self, a, b):
+        return self.ident(a) == self.ident(b)
+
+    def under(self, p, folder, strict=False):
+        """Is `p` the folder `folder` or inside it (`strict`: inside it)?"""
+        ch = self.chain(p)
+        return self.ident(folder) in (ch[1:] if strict else ch)
+
+    def spelled_under(self, p, folders):
+        """`p` spelled from the one of `folders` that holds it (the deepest), or `p` itself:
+        `/System/Volumes/Data/<root>/x` and `<ROOT>/x` become `<root>/x`."""
+        p = os.path.normpath(p)
+        keys = {}
+        for f in folders:
+            keys.setdefault(self.ident(f), f)
+        cur, rest = p, []
+        while True:
+            f = keys.get(self.ident(cur))
+            if f is not None:
+                return os.path.join(f, *reversed(rest)) if rest else f
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return p
+            rest.append(os.path.basename(cur))
+            cur = parent
 
     def approvals(self):
         """What a pipeline script may run unprompted (approve.py), read once per evaluation."""
@@ -134,6 +239,9 @@ class Ctx(object):
                 add(write, os.path.join(cfg, rel))
         self.protected = write
         self.delete_protected = write | delete
+        self._prot = {self.ident(p) for p in write}
+        self._prot_del = {self.ident(p) for p in write | delete}
+        self._prot_above = {k for p in write | delete for k in self.chain(p)[1:]}
         # The machine-wide install: the core every project runs (<core>/lib, the allowlisted
         # <core>/pipeline/scripts/, the hooks it copies), the flow's own state (run history,
         # tickets, settings) and the global commands/agents/workflows `cohorte install` writes.
@@ -148,26 +256,66 @@ class Ctx(object):
                     globs.add(os.path.normcase(os.path.normpath(os.path.join(c, sub, pat))))
         self.core_dirs = sorted(dirs)
         self.core_globs = sorted(globs)
+        self._core = {self.ident(d) for d in dirs}
+        self._core_globs = {}         # identity of a folder -> the file patterns of the install there
+        for g in globs:
+            self._core_globs.setdefault(self.ident(os.path.dirname(g)), set()).add(os.path.basename(g))
+        self._core_above = {k for d in dirs for k in self.chain(d)[1:]}
+        for g in globs:
+            self._core_above.update(self.chain(os.path.dirname(g)))
+
+    def is_protected(self, p, delete=False):
+        """Is `p` (absolute) one of the files the gate depends on — by any spelling, or
+        through a symlink? `delete`: the files that must not be removed (the pointer too)."""
+        keys = self._prot_del if delete else self._prot
+        return self.ident(p) in keys or self.ident(os.path.realpath(p)) in keys
+
+    def protected_below(self, p):
+        """Does the folder `p` (absolute) hold a file the gate depends on?"""
+        return self.ident(p) in self._prot_above or self.ident(os.path.realpath(p)) in self._prot_above
 
     def in_core(self, p):
         """Is `p` (absolute) inside the machine-wide install — through a symlink too?"""
-        for cand in {os.path.normcase(os.path.normpath(p)), os.path.normcase(os.path.realpath(p))}:
-            for d in self.core_dirs:
-                if cand == d or cand.startswith(d + os.sep):
-                    return True
-            for g in self.core_globs:
-                if fnmatch.fnmatchcase(cand, g):
-                    return True
+        for cand in {os.path.normpath(p), os.path.realpath(p)}:
+            ch = self.chain(cand)
+            if any(k in self._core for k in ch):
+                return True
+            pats = self._core_globs.get(ch[1]) if len(ch) > 1 else None
+            if pats and any(fnmatch.fnmatchcase(fold(os.path.basename(cand)), fold(g)) for g in pats):
+                return True
         return False
 
     def core_below(self, p):
         """Does the directory `p` (absolute) hold part of the machine-wide install?"""
-        for cand in {os.path.normcase(os.path.normpath(p)), os.path.normcase(os.path.realpath(p))}:
-            pre = cand.rstrip(os.sep) + os.sep
-            if any(d.startswith(pre) for d in self.core_dirs) or \
-                    any(os.path.dirname(g).startswith(pre) or os.path.dirname(g) == cand
-                        for g in self.core_globs):
-                return True
+        return self.ident(p) in self._core_above or self.ident(os.path.realpath(p)) in self._core_above
+
+    def glob_reaches(self, pat, paths, above=False, cross=False):
+        """Can the pattern `pat` (absolute, normalized) expand to one of `paths` — `above`: or
+        to a folder that holds one? The folder in front of the pattern is compared by identity
+        and the rest name by name: a shell's `*` crosses neither a separator nor a leading dot.
+        `cross`: a git pathspec, whose wildcards do cross them."""
+        folder, pats = split_glob(pat)
+        if not pats:
+            return False
+        fid = self.ident(folder)
+        for p in paths:
+            cur, names = os.path.normpath(p), []
+            while True:
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                names.insert(0, os.path.basename(cur))
+                cur = parent
+                if self.ident(cur) != fid:
+                    continue
+                if "**" in pats:
+                    return True         # (zsh, bash globstar) any depth below the folder
+                if cross:
+                    if fnmatch.fnmatchcase(fold("/".join(names)), fold("/".join(pats))):
+                        return True
+                elif (len(names) == len(pats) or (above and len(names) > len(pats))) and \
+                        all(name_match(n, g) for n, g in zip(names, pats)):
+                    return True
         return False
 
     def mentions_core(self, text):

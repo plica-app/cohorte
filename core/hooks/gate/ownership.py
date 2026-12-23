@@ -140,13 +140,12 @@ class Ownership(object):
             cands.append(top)
         best = None
         for c in cands:
-            if real == c or real.startswith(c.rstrip(os.sep) + os.sep):
+            if real == c or real.startswith(c.rstrip(os.sep) + os.sep) or self.ctx.under(real, c):
                 if best is None or len(c) > len(best):
                     best = c
         return best
 
-    @staticmethod
-    def within(rel, real, base, entry):
+    def within(self, rel, real, base, entry):
         if os.path.isabs(entry):
             e = os.path.realpath(entry)
             return real == e or real.startswith(e.rstrip(os.sep) + os.sep)
@@ -163,7 +162,9 @@ class Ownership(object):
         if rel == e or rel.startswith(e + "/"):
             return True
         target = os.path.realpath(os.path.join(base, e))     # the entry is itself a symlink
-        return real == target or real.startswith(target.rstrip(os.sep) + os.sep)
+        # …or the same folder spelled another way (letter case, a firmlink): by identity
+        return real == target or real.startswith(target.rstrip(os.sep) + os.sep) \
+            or self.ctx.under(real, target)
 
     def judge(self, path):
         """None when the agent may write `path` (absolute), else the reason it may not."""
@@ -171,6 +172,7 @@ class Ownership(object):
         base = self.base_of(real)
         if base is None:
             return None
+        real = self.ctx.spelled_under(real, [base])
         rel = os.path.relpath(real, base).replace(os.sep, "/")
         if rel == "." or rel.startswith("../"):
             return None

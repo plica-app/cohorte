@@ -59,7 +59,7 @@ class ScriptFiles(object):
     def script_status(self, p):
         """Why `p` must be read ("untracked", "changed on this branch", …), "dependency" for an
         ignored file in a dependency folder, or None when it is reviewed code (or the install)."""
-        if self.ctx.in_core(p) or p in self.ctx.protected:
+        if self.ctx.in_core(p) or self.ctx.is_protected(p):
             return None                         # agents can't write these (self-protection)
         d = os.path.dirname(p)
         top = git_top_and_common(d)[0]

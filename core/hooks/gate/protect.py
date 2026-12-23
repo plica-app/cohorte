@@ -7,7 +7,6 @@ of a protected file, asks when the target can't be resolved but may name one (`s
 and, when profile.json ownership applies, denies a write outside the agent's surfaces.
 """
 
-import fnmatch
 import glob
 import os
 import re
@@ -16,7 +15,7 @@ from .runtime import expand_home, home_dir, run_git, warn
 from .shell import DYN, is_flag_word, static_word
 from .config import git_top_and_common
 from .patterns import flag_names
-from .context import CORE_TAIL_RE, CORE_TEXT_RE
+from .context import CORE_TAIL_RE, CORE_TEXT_RE, split_glob
 from .findings import short
 
 
@@ -149,22 +148,23 @@ class SelfProtection(object):
             if relocated or not state.cwd_known:
                 return "suspect" if suspicious(v, v) else None
             v = os.path.join(state.cwd, v)
-        prot = ctx.delete_protected if mode in ("delete", "recursive", "chmod") else ctx.protected
+        deleting = mode in ("delete", "recursive", "chmod")
         targets = [v]
         if w.glob:
             pat = os.path.normpath(v)
-            static = re.split(r"[*?\[]", pat, 1)[0]
-            if ctx.in_core(pat) or (static.endswith(os.sep) and ctx.in_core(static.rstrip(os.sep))):
+            folder = split_glob(pat)[0]
+            if ctx.in_core(pat) or ctx.in_core(folder):
                 return "core"
-            if mode in ("delete", "recursive", "chmod") and static and \
-                    ctx.core_below(os.path.dirname(static) if not static.endswith(os.sep) else static):
+            # name by name: `rm *.json` at the root cannot reach `.claude/settings.json`
+            if deleting and ctx.core_below(folder) and \
+                    ctx.glob_reaches(pat, ctx.core_dirs + [os.path.dirname(g) for g in ctx.core_globs],
+                                     above=True):
                 # `rm -rf ~/.claude/*`: the glob may reach the install
-                npat = os.path.normcase(pat)
-                if any(fnmatch.fnmatchcase(d, npat) for d in ctx.core_dirs) or \
-                        any(fnmatch.fnmatchcase(os.path.dirname(g), npat) for g in ctx.core_globs):
-                    return "core" if mode == "delete" else "suspect"
-            if any(fnmatch.fnmatchcase(p, pat) for p in prot):
+                return "core" if mode == "delete" else "suspect"
+            if ctx.glob_reaches(pat, ctx.delete_protected if deleting else ctx.protected):
                 return "protected"
+            if deleting and ctx.glob_reaches(pat, ctx.delete_protected, above=True):
+                return "protected" if mode == "delete" else "suspect"
             try:
                 targets = glob.glob(v)[:500]
             except Exception:
@@ -173,13 +173,12 @@ class SelfProtection(object):
             for cand in {os.path.normpath(os.path.abspath(t)), os.path.realpath(t)}:
                 if ctx.in_core(cand):
                     return "core"
-                if cand in prot:
+                if ctx.is_protected(cand, deleting):
                     return "protected"
-                if mode in ("delete", "recursive", "chmod"):
+                if deleting:
                     if ctx.core_below(cand):
                         return "core" if mode == "delete" else "suspect"
-                    pre = cand if cand.endswith(os.sep) else cand + os.sep
-                    if any(p.startswith(pre) for p in prot):
+                    if ctx.protected_below(cand):
                         return "protected" if mode == "delete" else "suspect"
         return None
 
@@ -708,10 +707,11 @@ class SelfProtection(object):
                 return
             if self.ctx.owner is not None:
                 self.check_owner(static_word(target), state, "write", via)
-        pre = target.rstrip(os.sep) + os.sep
-        for p in sorted(self.ctx.protected):
-            if p.startswith(pre) or (glob_like and not magic and fnmatch.fnmatchcase(p, target)) \
-                    or (magic and p.startswith((top or target).rstrip(os.sep) + os.sep)):
+        ctx = self.ctx
+        for p in sorted(ctx.protected):
+            if ctx.under(p, target, strict=True) \
+                    or (glob_like and not magic and ctx.glob_reaches(target, [p], cross=True)) \
+                    or (magic and ctx.under(p, top or target, strict=True)):
                 if p not in broad:
                     broad.append(p)
 

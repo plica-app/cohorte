@@ -57,6 +57,15 @@ def edit_targets(ti):
     return out
 
 
+def edit_path(ctx, fp):
+    """The absolute path an edit tool's `file_path` names: `~` first (the tool reads it as the
+    home folder), then the session's directory."""
+    p = expand_home(fp)
+    if not os.path.isabs(p):
+        p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+    return os.path.normpath(p)
+
+
 def edit_ownership(ctx, tool, targets):
     """Surface ownership for an edit tool: a deny, or None. Fails closed — the caller is a
     known surface agent, so a target the gate can't find or judge is refused."""
@@ -65,9 +74,7 @@ def edit_ownership(ctx, tool, targets):
                 "(surface ownership) — refused" % (tool, ctx.owner.agent))
     for fp in targets:
         try:
-            p = expand_home(fp)
-            if not os.path.isabs(p):
-                p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+            p = edit_path(ctx, fp)
             why = ctx.owner.judge(p)
         except Exception as e:
             why = "surface ownership could not be checked (%s: %s) — refused" % (type(e).__name__, e)
@@ -138,11 +145,6 @@ def added_dirs():
     return out
 
 
-def _under(p, root):
-    pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
-    return os.path.normcase(p).replace("\\", "/").startswith(pre)
-
-
 def added_dir_write(ctx, tool, targets):
     """A deny for an edit inside an added folder (and outside the run's own checkout) that is not
     under one of its writable parts, else None."""
@@ -150,26 +152,27 @@ def added_dir_write(ctx, tool, targets):
     if not dirs and os.environ.get("COHORTE_DETACHED") != "1":
         return None
     own = os.path.realpath(ctx.top0) if ctx.top0 else (ctx.cwd0 or None)
+
+    def under(p, real, root):
+        # by identity: another letter case, a firmlink or a symlink names the same folder
+        return ctx.under(p, root, strict=True) or ctx.under(real, root, strict=True)
+
     for fp in targets:
-        p = expand_home(fp)
-        if not os.path.isabs(p):
-            p = os.path.join(ctx.cwd0 or os.getcwd(), p)
-        p = os.path.normpath(p)
+        p = edit_path(ctx, fp)
         real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
-        if own and (_under(real, own) or _under(p, own)):
+        if own and under(p, real, own):
             continue
         for d, writable in dirs:
-            if not (_under(real, d) or _under(p, d)):
+            if not under(p, real, d):
                 continue
-            if any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w)) for w in writable):
+            if any(under(p, real, os.path.join(d, w)) for w in writable):
                 continue
             return ("deny", "`%s` of `%s` refused: this stage may read the main checkout (%s) but "
                     "write only under %s there — write in your own worktree instead"
                     % (tool, fp, d, ", ".join(w + "/" for w in writable) or "nothing"))
         if os.environ.get("COHORTE_DETACHED") == "1" and own and \
-                not any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w))
-                        for d, ws in dirs for w in ws) and \
-                not any(_under(real, c) or _under(p, c) for c in config_dirs()):
+                not any(under(p, real, os.path.join(d, w)) for d, ws in dirs for w in ws) and \
+                not any(under(p, real, c) for c in config_dirs()):
             # outside every folder the run may write: Claude Code would ask, and nobody answers here
             return ("deny", "`%s` of `%s` refused: a background run writes only inside its worktree "
                     "(%s) — put work files such as a commit message or a PR body under specs/reports/ "
@@ -228,16 +231,15 @@ def evaluate(payload):
         if decision is None:
             decision = added_dir_write(ctx, tool, targets)
         for fp in targets if decision is None else ():
-            p = fp if os.path.isabs(fp) else os.path.join(ctx.cwd0 or ".", fp)
-            p = expand_home(p)
-            if ctx.in_core(os.path.abspath(p)):
+            p = edit_path(ctx, fp)
+            if ctx.in_core(p):
                 decision = ("deny", "`%s` of `%s` refused: it is inside the machine-wide cohorte "
                             "install (the core every project runs, the flow's state, the global "
                             "cohorte-* commands, agents and workflows) — agents never write there "
                             "(self-protection); `cohorte update`, run by the human, is how it "
                             "changes" % (tool, fp))
                 break
-            if os.path.normpath(p) in ctx.protected or os.path.realpath(p) in ctx.protected:
+            if ctx.is_protected(p):
                 decision = ("ask", "`%s` edits `%s`, a file the Cohorte gate depends on "
                             "(self-protection) — confirm this change is intended" % (tool, fp))
                 break

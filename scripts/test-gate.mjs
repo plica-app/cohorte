@@ -2688,6 +2688,66 @@ console.log("gate.py — self-protection: git checkout / restore / reset --hard"
     r2.decision === "deny" && /settings\.json/.test(r2.reason || ""), r2.reason);
 }
 
+// ── file protection, auto-allow and interpreters, after the audit (R3, R6, R7, R9, R10) ──
+console.log("gate.py — a path is compared by the file it names, a glob name by name (audit R9)");
+{
+  const d = scratch(); gitRepo(d, "feat");
+  mkdirSync(join(d, ".claude", "hooks"), { recursive: true });
+  writeFileSync(join(d, ".claude", "settings.json"), "{}");
+  writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "# gate\n");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
+  mkdirSync(join(home, ".claude", "cohorte", "lib"), { recursive: true });
+  writeFileSync(join(home, ".claude", "cohorte", "lib", "project.js"), "// core\n");
+  writeFileSync(join(home, ".claude", "settings.json"), "{}");
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
+  // a shell's `*` crosses neither a `/` nor a leading dot (fuzz F75)
+  table("globs", d, [
+    ["rm *.json", "allow"], ["rm -f *.py", "allow"], ["sed -i '' s/a/b/ *.json", "allow"], ["touch *.json", "allow"],
+    ["rm -r *", "allow"], ["rm */settings.json", "allow"], ["rm -r build/*", "allow"],
+    ["rm .claude/*.json", "deny"], ["rm .claude/[sg]*", "deny"], ["rm .claude/*", "deny"], ["rm .*/settings.json", "deny"],
+    ["rm -r .cl*", "deny"], ["rm .claude/*/cohorte-gate.py", "deny"], ["rm .claude/hooks/*", "deny"],
+    ["rm -r ~/.claude/*", "deny"], ["rm -r ~/.cl*", "deny"], ["rm ~/.claude/cohorte/lib/*.js", "deny"], ["rm ~/*.json", "allow"],
+  ], { env });
+  // an edit tool reads `~` as the home folder: expanded before the path is joined to the cwd (fuzz F71)
+  const W = (file_path, tool = "Write") => run({ tool_name: tool, tool_input: { file_path, content: "{}", old_string: "a", new_string: "b" }, cwd: d }, { projectDir: d, env });
+  check("Write ~/.claude/cohorte/lib/project.js ⇒ deny", W("~/.claude/cohorte/lib/project.js").decision === "deny");
+  check("Edit ~/.claude/settings.json ⇒ ask", W("~/.claude/settings.json", "Edit").decision === "ask");
+  check("Write ~/notes.txt ⇒ silent", W("~/notes.txt").raw === "");
+  // another letter case names the same file on a volume that ignores case (fuzz F50, F65; audit
+  // gate-case-insensitive-protected) — and another file on one that does not
+  const blind = existsSync(join(d, ".CLAUDE", "SETTINGS.JSON"));
+  const same = (yes, no = "allow") => (blind ? yes : no);
+  table(`letter case (this volume ${blind ? "ignores" : "keeps"} it)`, d, [
+    ["echo x > .claude/SETTINGS.JSON", same("deny")], ["echo x > .CLAUDE/settings.json", same("deny")],
+    ["rm .claude/Hooks/Cohorte-Gate.py", same("deny")], ["rm -r .CLAUDE", same("deny")], ["rm .CLAUDE/*.json", same("deny")],
+    ["chmod 000 .claude/HOOKS/cohorte-gate.py", same("ask")], ["echo x > ~/.claude/Cohorte/lib/project.js", same("deny")],
+    ["echo x > .claude/settings.json", "deny"], ["echo x > .claude/other.json", "allow"], ["echo x > SETTINGS.JSON", "allow"],
+  ], { env });
+  check(`Write .claude/Settings.json ⇒ ${same("ask")}`, W(".claude/Settings.json").decision === same("ask"));
+  check(`Edit .CLAUDE/hooks/cohorte-gate.py ⇒ ${same("ask")}`, W(join(d, ".CLAUDE", "hooks", "cohorte-gate.py"), "Edit").decision === same("ask"));
+  check(`Write <config dir>/Cohorte/lib/project.js ⇒ ${same("deny")}`, W(join(home, ".claude", "Cohorte", "lib", "project.js")).decision === same("deny"));
+  // the same file through macOS's Data-volume firmlink (fuzz F64)
+  const data = "/System/Volumes/Data";
+  if (process.platform === "darwin" && existsSync(data + d)) {
+    table("firmlink", d, [
+      [`echo x > ${data}${d}/.claude/settings.json`, "deny"], [`unlink ${data}${d}/.claude/pipeline.json`, "deny"],
+      [`echo x > ${data}${home}/.claude/cohorte/lib/project.js`, "deny"], [`echo x > ${data}${d}/f.txt`, "allow"],
+    ], { env });
+    check("Write through the firmlink ⇒ ask", W(`${data}${d}/.claude/settings.json`).decision === "ask");
+    check("Write into the install through the firmlink ⇒ deny", W(`${data}${home}/.claude/cohorte/lib/project.js`).decision === "deny");
+  }
+  // surface ownership: the same folder spelled another way is the same surface
+  writeProfile(d, { name: "p", contract: { enabled: true, path: "packages/shared/src" },
+    surfaces: [{ key: "backend", path: "apps/api", agent: "backend" }, { key: "frontend", path: "apps/web", agent: "frontend" }] });
+  for (const p of ["apps/api", "apps/web", "packages/shared/src"]) mkdirSync(join(d, p), { recursive: true });
+  const A = (file_path) => run({ tool_name: "Write", tool_input: { file_path, content: "x" }, cwd: d, agent_id: "a1", agent_type: "backend" }, { projectDir: d, env }).decision;
+  check("surface agent, its own tree ⇒ allow", A("apps/api/x.ts") === "allow");
+  check("surface agent, another surface ⇒ deny", A("apps/web/x.ts") === "deny");
+  check(`surface agent, the contract in another case ⇒ ${same("deny", "deny")}`, A("packages/shared/SRC/x.ts") === "deny");
+  if (process.platform === "darwin" && existsSync(data + d))
+    check("surface agent, another surface through the firmlink ⇒ deny", A(`${data}${d}/apps/web/x.ts`) === "deny");
+}
+
 // gate.py is BUILT from core/hooks/gate/*.py (scripts/build-gate.mjs; validate-core checks the
 // committed file is exactly the build). Once concatenated every module shares one namespace, so
 // a missing or stale `from .x import` line breaks nothing at run time — and a name defined in

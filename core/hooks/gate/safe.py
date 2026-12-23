@@ -711,11 +711,9 @@ class SafeCommands(object):
             p = os.path.join(self.ctx.cwd0, p)
         return os.path.normpath(p)
 
-    @staticmethod
-    def _under(p, root):
-        # normcase first: on Windows it turns `/` back into `\\`
-        pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
-        return os.path.normcase(p).replace("\\", "/").startswith(pre)
+    def _under(self, p, root):
+        # by identity (context.py): another letter case, a short name or a link is the same folder
+        return self.ctx.under(p, root, strict=True)
 
     def is_spill(self, v):
         p = self._abs(v)
@@ -815,9 +813,7 @@ class SafeCommands(object):
             # and a path that does not exist yet is not expanded by realpath
             cands.append(os.path.normpath(os.path.join(os.path.realpath(self.ctx.cwd0), rel)))
         for c in cands:
-            if any(self._under(c, r) or os.path.normcase(c).replace("\\", "/").rstrip("/")
-                   == os.path.normcase(r).replace("\\", "/").rstrip("/")
-                   for r in self.ctx.roots):
+            if any(self.ctx.under(c, r) for r in self.ctx.roots):
                 return True
         d = p if os.path.isdir(p) else os.path.dirname(p)
         if not os.path.isdir(d):

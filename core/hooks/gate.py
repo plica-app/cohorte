@@ -193,6 +193,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 
 # ══ core/hooks/gate/runtime.py ═══════════════════════════════════════════════
@@ -2313,13 +2314,12 @@ class Ownership(object):
             cands.append(top)
         best = None
         for c in cands:
-            if real == c or real.startswith(c.rstrip(os.sep) + os.sep):
+            if real == c or real.startswith(c.rstrip(os.sep) + os.sep) or self.ctx.under(real, c):
                 if best is None or len(c) > len(best):
                     best = c
         return best
 
-    @staticmethod
-    def within(rel, real, base, entry):
+    def within(self, rel, real, base, entry):
         if os.path.isabs(entry):
             e = os.path.realpath(entry)
             return real == e or real.startswith(e.rstrip(os.sep) + os.sep)
@@ -2336,7 +2336,9 @@ class Ownership(object):
         if rel == e or rel.startswith(e + "/"):
             return True
         target = os.path.realpath(os.path.join(base, e))     # the entry is itself a symlink
-        return real == target or real.startswith(target.rstrip(os.sep) + os.sep)
+        # …or the same folder spelled another way (letter case, a firmlink): by identity
+        return real == target or real.startswith(target.rstrip(os.sep) + os.sep) \
+            or self.ctx.under(real, target)
 
     def judge(self, path):
         """None when the agent may write `path` (absolute), else the reason it may not."""
@@ -2344,6 +2346,7 @@ class Ownership(object):
         base = self.base_of(real)
         if base is None:
             return None
+        real = self.ctx.spelled_under(real, [base])
         rel = os.path.relpath(real, base).replace(os.sep, "/")
         if rel == "." or rel.startswith("../"):
             return None
@@ -2994,6 +2997,33 @@ CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agent
 CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
 
 
+GLOB_META = "*?["
+
+
+def fold(name):
+    """A file name as a file system that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def name_match(name, pat):
+    """Does the file name `name` match one component of a shell pattern? Case is ignored, and a
+    wildcard never matches a leading dot (`*.json` is not `.claude`)."""
+    if name.startswith(".") and not pat.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(fold(name), fold(pat))
+
+
+def split_glob(pat):
+    """(the folder in front of the first pattern component, the components from there on) of
+    an absolute, normalized shell pattern."""
+    drive, tail = os.path.splitdrive(pat)
+    comps = [c for c in tail.replace("\\", "/").split("/") if c]
+    k = 0
+    while k < len(comps) and not any(c in comps[k] for c in GLOB_META):
+        k += 1
+    return drive + os.sep + os.sep.join(comps[:k]), comps[k:]
+
+
 def config_dirs():
     """Claude Code's user configuration folders: `$CLAUDE_CONFIG_DIR` when set, ~/.claude (the
     default, and where a second account may still live), and (COH-51) every other `~/.claude*`
@@ -3074,7 +3104,84 @@ class Ctx(object):
         self._aliases = {}
         self.owner = None             # Ownership, set by evaluate() for a surface agent
         self._approvals = None
+        self._stats = {}
+        self._idents = {}
         self._build_protected()
+
+    # -- which file a path names (R9) ---------------------------------------------------
+    # Two spellings of one file must compare equal: another letter case on a volume that
+    # ignores it, a symlink, macOS's /System/Volumes/Data firmlink, a Windows short name. So
+    # paths are compared by the identity of the file, never as strings.
+    def _stat_id(self, p):
+        """(device, inode) of the existing path `p`; None when nothing is there; False when
+        the file system gives no inode to compare."""
+        if p not in self._stats:
+            try:
+                st = os.stat(p)
+                self._stats[p] = (st.st_dev, st.st_ino) if st.st_ino else False
+            except (OSError, ValueError):
+                self._stats[p] = None
+        return self._stats[p]
+
+    def ident(self, p):
+        """The identity of the absolute path `p`: the (device, inode) of its nearest existing
+        folder or file, then the names below it that do not exist yet, case-folded."""
+        p = os.path.normpath(p)
+        key = self._idents.get(p)
+        if key is not None:
+            return key
+        rest = []
+        cur = p
+        while True:
+            sid = self._stat_id(cur)
+            if sid:
+                key = (sid,) + tuple(reversed(rest))
+                break
+            parent = os.path.dirname(cur)
+            if sid is False or parent == cur:
+                key = ("", fold(os.path.normcase(os.path.realpath(p))))
+                break
+            rest.append(fold(os.path.basename(cur)))
+            cur = parent
+        self._idents[p] = key
+        return key
+
+    def chain(self, p):
+        """The identities of `p` and of every folder above it, nearest first."""
+        out = []
+        cur = os.path.normpath(p)
+        while True:
+            out.append(self.ident(cur))
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return out
+            cur = parent
+
+    def same(self, a, b):
+        return self.ident(a) == self.ident(b)
+
+    def under(self, p, folder, strict=False):
+        """Is `p` the folder `folder` or inside it (`strict`: inside it)?"""
+        ch = self.chain(p)
+        return self.ident(folder) in (ch[1:] if strict else ch)
+
+    def spelled_under(self, p, folders):
+        """`p` spelled from the one of `folders` that holds it (the deepest), or `p` itself:
+        `/System/Volumes/Data/<root>/x` and `<ROOT>/x` become `<root>/x`."""
+        p = os.path.normpath(p)
+        keys = {}
+        for f in folders:
+            keys.setdefault(self.ident(f), f)
+        cur, rest = p, []
+        while True:
+            f = keys.get(self.ident(cur))
+            if f is not None:
+                return os.path.join(f, *reversed(rest)) if rest else f
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return p
+            rest.append(os.path.basename(cur))
+            cur = parent
 
     def approvals(self):
         """What a pipeline script may run unprompted (approve.py), read once per evaluation."""
@@ -3104,6 +3211,9 @@ class Ctx(object):
                 add(write, os.path.join(cfg, rel))
         self.protected = write
         self.delete_protected = write | delete
+        self._prot = {self.ident(p) for p in write}
+        self._prot_del = {self.ident(p) for p in write | delete}
+        self._prot_above = {k for p in write | delete for k in self.chain(p)[1:]}
         # The machine-wide install: the core every project runs (<core>/lib, the allowlisted
         # <core>/pipeline/scripts/, the hooks it copies), the flow's own state (run history,
         # tickets, settings) and the global commands/agents/workflows `cohorte install` writes.
@@ -3118,26 +3228,66 @@ class Ctx(object):
                     globs.add(os.path.normcase(os.path.normpath(os.path.join(c, sub, pat))))
         self.core_dirs = sorted(dirs)
         self.core_globs = sorted(globs)
+        self._core = {self.ident(d) for d in dirs}
+        self._core_globs = {}         # identity of a folder -> the file patterns of the install there
+        for g in globs:
+            self._core_globs.setdefault(self.ident(os.path.dirname(g)), set()).add(os.path.basename(g))
+        self._core_above = {k for d in dirs for k in self.chain(d)[1:]}
+        for g in globs:
+            self._core_above.update(self.chain(os.path.dirname(g)))
+
+    def is_protected(self, p, delete=False):
+        """Is `p` (absolute) one of the files the gate depends on — by any spelling, or
+        through a symlink? `delete`: the files that must not be removed (the pointer too)."""
+        keys = self._prot_del if delete else self._prot
+        return self.ident(p) in keys or self.ident(os.path.realpath(p)) in keys
+
+    def protected_below(self, p):
+        """Does the folder `p` (absolute) hold a file the gate depends on?"""
+        return self.ident(p) in self._prot_above or self.ident(os.path.realpath(p)) in self._prot_above
 
     def in_core(self, p):
         """Is `p` (absolute) inside the machine-wide install — through a symlink too?"""
-        for cand in {os.path.normcase(os.path.normpath(p)), os.path.normcase(os.path.realpath(p))}:
-            for d in self.core_dirs:
-                if cand == d or cand.startswith(d + os.sep):
-                    return True
-            for g in self.core_globs:
-                if fnmatch.fnmatchcase(cand, g):
-                    return True
+        for cand in {os.path.normpath(p), os.path.realpath(p)}:
+            ch = self.chain(cand)
+            if any(k in self._core for k in ch):
+                return True
+            pats = self._core_globs.get(ch[1]) if len(ch) > 1 else None
+            if pats and any(fnmatch.fnmatchcase(fold(os.path.basename(cand)), fold(g)) for g in pats):
+                return True
         return False
 
     def core_below(self, p):
         """Does the directory `p` (absolute) hold part of the machine-wide install?"""
-        for cand in {os.path.normcase(os.path.normpath(p)), os.path.normcase(os.path.realpath(p))}:
-            pre = cand.rstrip(os.sep) + os.sep
-            if any(d.startswith(pre) for d in self.core_dirs) or \
-                    any(os.path.dirname(g).startswith(pre) or os.path.dirname(g) == cand
-                        for g in self.core_globs):
-                return True
+        return self.ident(p) in self._core_above or self.ident(os.path.realpath(p)) in self._core_above
+
+    def glob_reaches(self, pat, paths, above=False, cross=False):
+        """Can the pattern `pat` (absolute, normalized) expand to one of `paths` — `above`: or
+        to a folder that holds one? The folder in front of the pattern is compared by identity
+        and the rest name by name: a shell's `*` crosses neither a separator nor a leading dot.
+        `cross`: a git pathspec, whose wildcards do cross them."""
+        folder, pats = split_glob(pat)
+        if not pats:
+            return False
+        fid = self.ident(folder)
+        for p in paths:
+            cur, names = os.path.normpath(p), []
+            while True:
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                names.insert(0, os.path.basename(cur))
+                cur = parent
+                if self.ident(cur) != fid:
+                    continue
+                if "**" in pats:
+                    return True         # (zsh, bash globstar) any depth below the folder
+                if cross:
+                    if fnmatch.fnmatchcase(fold("/".join(names)), fold("/".join(pats))):
+                        return True
+                elif (len(names) == len(pats) or (above and len(names) > len(pats))) and \
+                        all(name_match(n, g) for n, g in zip(names, pats)):
+                    return True
         return False
 
     def mentions_core(self, text):
@@ -3646,22 +3796,23 @@ class SelfProtection(object):
             if relocated or not state.cwd_known:
                 return "suspect" if suspicious(v, v) else None
             v = os.path.join(state.cwd, v)
-        prot = ctx.delete_protected if mode in ("delete", "recursive", "chmod") else ctx.protected
+        deleting = mode in ("delete", "recursive", "chmod")
         targets = [v]
         if w.glob:
             pat = os.path.normpath(v)
-            static = re.split(r"[*?\[]", pat, 1)[0]
-            if ctx.in_core(pat) or (static.endswith(os.sep) and ctx.in_core(static.rstrip(os.sep))):
+            folder = split_glob(pat)[0]
+            if ctx.in_core(pat) or ctx.in_core(folder):
                 return "core"
-            if mode in ("delete", "recursive", "chmod") and static and \
-                    ctx.core_below(os.path.dirname(static) if not static.endswith(os.sep) else static):
+            # name by name: `rm *.json` at the root cannot reach `.claude/settings.json`
+            if deleting and ctx.core_below(folder) and \
+                    ctx.glob_reaches(pat, ctx.core_dirs + [os.path.dirname(g) for g in ctx.core_globs],
+                                     above=True):
                 # `rm -rf ~/.claude/*`: the glob may reach the install
-                npat = os.path.normcase(pat)
-                if any(fnmatch.fnmatchcase(d, npat) for d in ctx.core_dirs) or \
-                        any(fnmatch.fnmatchcase(os.path.dirname(g), npat) for g in ctx.core_globs):
-                    return "core" if mode == "delete" else "suspect"
-            if any(fnmatch.fnmatchcase(p, pat) for p in prot):
+                return "core" if mode == "delete" else "suspect"
+            if ctx.glob_reaches(pat, ctx.delete_protected if deleting else ctx.protected):
                 return "protected"
+            if deleting and ctx.glob_reaches(pat, ctx.delete_protected, above=True):
+                return "protected" if mode == "delete" else "suspect"
             try:
                 targets = glob.glob(v)[:500]
             except Exception:
@@ -3670,13 +3821,12 @@ class SelfProtection(object):
             for cand in {os.path.normpath(os.path.abspath(t)), os.path.realpath(t)}:
                 if ctx.in_core(cand):
                     return "core"
-                if cand in prot:
+                if ctx.is_protected(cand, deleting):
                     return "protected"
-                if mode in ("delete", "recursive", "chmod"):
+                if deleting:
                     if ctx.core_below(cand):
                         return "core" if mode == "delete" else "suspect"
-                    pre = cand if cand.endswith(os.sep) else cand + os.sep
-                    if any(p.startswith(pre) for p in prot):
+                    if ctx.protected_below(cand):
                         return "protected" if mode == "delete" else "suspect"
         return None
 
@@ -4205,10 +4355,11 @@ class SelfProtection(object):
                 return
             if self.ctx.owner is not None:
                 self.check_owner(static_word(target), state, "write", via)
-        pre = target.rstrip(os.sep) + os.sep
-        for p in sorted(self.ctx.protected):
-            if p.startswith(pre) or (glob_like and not magic and fnmatch.fnmatchcase(p, target)) \
-                    or (magic and p.startswith((top or target).rstrip(os.sep) + os.sep)):
+        ctx = self.ctx
+        for p in sorted(ctx.protected):
+            if ctx.under(p, target, strict=True) \
+                    or (glob_like and not magic and ctx.glob_reaches(target, [p], cross=True)) \
+                    or (magic and ctx.under(p, top or target, strict=True)):
                 if p not in broad:
                     broad.append(p)
 
@@ -5274,7 +5425,7 @@ class ScriptFiles(object):
     def script_status(self, p):
         """Why `p` must be read ("untracked", "changed on this branch", …), "dependency" for an
         ignored file in a dependency folder, or None when it is reviewed code (or the install)."""
-        if self.ctx.in_core(p) or p in self.ctx.protected:
+        if self.ctx.in_core(p) or self.ctx.is_protected(p):
             return None                         # agents can't write these (self-protection)
         d = os.path.dirname(p)
         top = git_top_and_common(d)[0]
@@ -6868,11 +7019,9 @@ class SafeCommands(object):
             p = os.path.join(self.ctx.cwd0, p)
         return os.path.normpath(p)
 
-    @staticmethod
-    def _under(p, root):
-        # normcase first: on Windows it turns `/` back into `\\`
-        pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
-        return os.path.normcase(p).replace("\\", "/").startswith(pre)
+    def _under(self, p, root):
+        # by identity (context.py): another letter case, a short name or a link is the same folder
+        return self.ctx.under(p, root, strict=True)
 
     def is_spill(self, v):
         p = self._abs(v)
@@ -6972,9 +7121,7 @@ class SafeCommands(object):
             # and a path that does not exist yet is not expanded by realpath
             cands.append(os.path.normpath(os.path.join(os.path.realpath(self.ctx.cwd0), rel)))
         for c in cands:
-            if any(self._under(c, r) or os.path.normcase(c).replace("\\", "/").rstrip("/")
-                   == os.path.normcase(r).replace("\\", "/").rstrip("/")
-                   for r in self.ctx.roots):
+            if any(self.ctx.under(c, r) for r in self.ctx.roots):
                 return True
         d = p if os.path.isdir(p) else os.path.dirname(p)
         if not os.path.isdir(d):
@@ -7293,6 +7440,15 @@ def edit_targets(ti):
     return out
 
 
+def edit_path(ctx, fp):
+    """The absolute path an edit tool's `file_path` names: `~` first (the tool reads it as the
+    home folder), then the session's directory."""
+    p = expand_home(fp)
+    if not os.path.isabs(p):
+        p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+    return os.path.normpath(p)
+
+
 def edit_ownership(ctx, tool, targets):
     """Surface ownership for an edit tool: a deny, or None. Fails closed — the caller is a
     known surface agent, so a target the gate can't find or judge is refused."""
@@ -7301,9 +7457,7 @@ def edit_ownership(ctx, tool, targets):
                 "(surface ownership) — refused" % (tool, ctx.owner.agent))
     for fp in targets:
         try:
-            p = expand_home(fp)
-            if not os.path.isabs(p):
-                p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+            p = edit_path(ctx, fp)
             why = ctx.owner.judge(p)
         except Exception as e:
             why = "surface ownership could not be checked (%s: %s) — refused" % (type(e).__name__, e)
@@ -7374,11 +7528,6 @@ def added_dirs():
     return out
 
 
-def _under(p, root):
-    pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
-    return os.path.normcase(p).replace("\\", "/").startswith(pre)
-
-
 def added_dir_write(ctx, tool, targets):
     """A deny for an edit inside an added folder (and outside the run's own checkout) that is not
     under one of its writable parts, else None."""
@@ -7386,26 +7535,27 @@ def added_dir_write(ctx, tool, targets):
     if not dirs and os.environ.get("COHORTE_DETACHED") != "1":
         return None
     own = os.path.realpath(ctx.top0) if ctx.top0 else (ctx.cwd0 or None)
+
+    def under(p, real, root):
+        # by identity: another letter case, a firmlink or a symlink names the same folder
+        return ctx.under(p, root, strict=True) or ctx.under(real, root, strict=True)
+
     for fp in targets:
-        p = expand_home(fp)
-        if not os.path.isabs(p):
-            p = os.path.join(ctx.cwd0 or os.getcwd(), p)
-        p = os.path.normpath(p)
+        p = edit_path(ctx, fp)
         real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
-        if own and (_under(real, own) or _under(p, own)):
+        if own and under(p, real, own):
             continue
         for d, writable in dirs:
-            if not (_under(real, d) or _under(p, d)):
+            if not under(p, real, d):
                 continue
-            if any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w)) for w in writable):
+            if any(under(p, real, os.path.join(d, w)) for w in writable):
                 continue
             return ("deny", "`%s` of `%s` refused: this stage may read the main checkout (%s) but "
                     "write only under %s there — write in your own worktree instead"
                     % (tool, fp, d, ", ".join(w + "/" for w in writable) or "nothing"))
         if os.environ.get("COHORTE_DETACHED") == "1" and own and \
-                not any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w))
-                        for d, ws in dirs for w in ws) and \
-                not any(_under(real, c) or _under(p, c) for c in config_dirs()):
+                not any(under(p, real, os.path.join(d, w)) for d, ws in dirs for w in ws) and \
+                not any(under(p, real, c) for c in config_dirs()):
             # outside every folder the run may write: Claude Code would ask, and nobody answers here
             return ("deny", "`%s` of `%s` refused: a background run writes only inside its worktree "
                     "(%s) — put work files such as a commit message or a PR body under specs/reports/ "
@@ -7464,16 +7614,15 @@ def evaluate(payload):
         if decision is None:
             decision = added_dir_write(ctx, tool, targets)
         for fp in targets if decision is None else ():
-            p = fp if os.path.isabs(fp) else os.path.join(ctx.cwd0 or ".", fp)
-            p = expand_home(p)
-            if ctx.in_core(os.path.abspath(p)):
+            p = edit_path(ctx, fp)
+            if ctx.in_core(p):
                 decision = ("deny", "`%s` of `%s` refused: it is inside the machine-wide cohorte "
                             "install (the core every project runs, the flow's state, the global "
                             "cohorte-* commands, agents and workflows) — agents never write there "
                             "(self-protection); `cohorte update`, run by the human, is how it "
                             "changes" % (tool, fp))
                 break
-            if os.path.normpath(p) in ctx.protected or os.path.realpath(p) in ctx.protected:
+            if ctx.is_protected(p):
                 decision = ("ask", "`%s` edits `%s`, a file the Cohorte gate depends on "
                             "(self-protection) — confirm this change is intended" % (tool, fp))
                 break
