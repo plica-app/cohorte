@@ -473,14 +473,11 @@ async function runCmd(args, io) {
 
   const started = nowS();
   const remaining = () => Math.max(0, deadline - (nowS() - started));
+  // feature-diff.cjs, which ships beside this file — the one implementation of the digest, the one ship-check asks
+  // too. As its own process: it runs with THIS run's environment (--env), as the .sh ran feature-diff.sh.
   const featureDigest = () => {
     if (!o.digestBase) return '';
-    const cjs = path.join(__dirname, 'feature-diff.cjs');
-    if (isFile(cjs)) return run(process.execPath, [cjs, '--base', o.digestBase, '--digest'], { cwd: top, fullEnv: env }).stdout.trim();
-    // Until the switch-over ships feature-diff.cjs beside this file: its shell version, where there is a `sh`.
-    const sh = path.join(__dirname, 'feature-diff.sh');
-    if (WIN || !isFile(sh)) return '';
-    return run('sh', [sh, '--base', o.digestBase, '--digest'], { cwd: top, fullEnv: env }).stdout.trim();
+    return run(process.execPath, [path.join(__dirname, 'feature-diff.cjs'), '--base', o.digestBase, '--digest'], { cwd: top, fullEnv: env }).stdout.trim();
   };
   const verdictAndExit = (reason) => {
     const [v, code] = anyFail ? ['FAIL', 1] : anyPass ? ['PASS', 0] : ['SKIPPED', 3];
@@ -718,7 +715,22 @@ async function main(argv, io = {}) {
   return 2;
 }
 
-module.exports = { main, rollbackCheck: (spec, io = {}) => main(['rollback-check', spec], io) };
+/**
+ * `rollback-check <spec>` for a caller in this process (ship-check.cjs): synchronous, nothing printed.
+ * → { status: 0 | 1 | 2, stdout, stderr } — the exit code and the text the command gives.
+ */
+function rollbackCheckOf(spec, io = {}) {
+  let stdout = ''; let stderr = '';
+  const ctx = {
+    cwd: io.cwd || process.cwd(), out: (t) => { stdout += t; }, err: (t) => { stderr += t; },
+    die: (msg) => { stderr += `verify-run: ${msg}\n`; throw new Exit(2); },
+  };
+  let status;
+  try { status = rollbackCheck([spec], ctx); } catch (e) { if (!(e instanceof Exit)) throw e; status = e.code; }
+  return { status, stdout, stderr };
+}
+
+module.exports = { main, rollbackCheck: rollbackCheckOf };
 // runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
 // exception is one line.
 if (require.main === module) runMain(main, { name: 'verify-run' });

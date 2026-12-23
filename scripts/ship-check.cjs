@@ -39,11 +39,11 @@
 // stamp} — status is pass | fail | confirm | skip.
 //
 // The two scripts it leans on. ship-check.sh ran `sh feature-diff.sh --base … --digest` and
-// `sh verify-run.sh rollback-check <spec>`. The port runs their ports, `node feature-diff.cjs …` and
-// `node verify-run.cjs rollback-check …`, when they sit beside this file. Where one is not there, the same answer
-// is computed here (featureDigest, rollbackCheck below — line for line what the two .sh do), never through a shell.
-// Once the three ports ship together those two functions are a fallback nothing reaches; the switch-over may
-// delete them.
+// `sh verify-run.sh rollback-check <spec>`. The port asks their ports, which ship beside it, in this process:
+// `require('./feature-diff.cjs').main([...])` and `require('./verify-run.cjs').rollbackCheck(spec)`. There is ONE
+// implementation of the feature digest and one of the rollback check; nothing is spawned and nothing goes through a
+// shell. An install without those two files is a broken install: the check that needs the missing one fails and
+// says so — never an answer computed some other way.
 //
 // Differences from the .sh, on purpose:
 //   - conflicts: the files to scan are listed with `-z`. The .sh read `git diff --name-only`, where git writes a
@@ -57,20 +57,17 @@
 //   - a reviewed_base that is no commit is NAMED in the freshness failure; feature-diff.sh had already emptied the
 //     variable it printed ("feature-diff: base  is not a commit in this repo").
 //   - .claude/ship.ok that cannot be written is a failed check (`stamp-write`, exit 1), not a stack trace.
-//   - the built-in digest fails (freshness: fail) when `git diff` itself fails; the .sh pipeline hashed whatever
-//     the failed diff had printed and compared that.
+//   - freshness fails when `git diff` itself fails (feature-diff.cjs exits 3 there); the .sh pipeline hashed
+//     whatever the failed diff had printed and compared that.
 //   - ship.ok is written to a temp file and renamed: the gate never reads half a stamp.
 //   - the usage line names ship-check.cjs.
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { run, git, repoTop, mainCheckout, treeDigest, readText, readJson, writeText, toLF, tempDir, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
+const { git, repoTop, mainCheckout, treeDigest, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
-const HERE = __dirname;
-const DIGEST_EXCLUDES = [':(exclude).claude', ':(exclude)specs'];
 
 /** The arguments, read left to right as the .sh did: the first problem wins. → { id, json, stamp, confirmed } or { error } (a message, or '' for the bare usage). */
 function parse(argv) {
@@ -98,81 +95,22 @@ function parse(argv) {
 }
 
 const lastLine = (s) => String(s || '').trim().split('\n').pop();
-const sibling = (name) => { const p = path.join(HERE, name); return fs.existsSync(p) ? p : null; };
 /** Names from a `-z` listing: exactly as they are on disk, whatever characters they hold. */
 const zNames = (cwd, args) => git(args, { cwd, raw: true }).stdout.split('\0').filter(Boolean);
 
-/**
- * What `feature-diff.sh --base <base> --digest -- <pathspec…>` prints: 16 hex chars of sha256 over the binary patch
- * of the whole working tree (untracked files included, through a throwaway index) against `base`, `.claude` and
- * `specs` left out. → { status, stdout, stderr } with feature-diff's exit codes and messages.
- */
-function featureDigest(top, base, pathspec = ['.']) {
-  const no = (stderr) => ({ status: 3, stdout: '', stderr });
-  const rev = git(['rev-parse', '--verify', '-q', `${base}^{commit}`], { cwd: top });
-  if (rev.status !== 0 || !rev.stdout) return no(`feature-diff: base ${base} is not a commit in this repo`);
-  const dir = tempDir('cohorte-fd-');
-  const idx = path.join(dir, 'index'); // a path INSIDE a fresh folder: a 0-byte file is a corrupt index to git
-  const env = { GIT_INDEX_FILE: idx };
-  try {
-    const real = git(['rev-parse', '--git-path', 'index'], { cwd: top });
-    const realIdx = real.status === 0 && real.stdout ? path.resolve(top, real.stdout) : null;
-    let st = null;
-    try { st = realIdx ? fs.statSync(realIdx) : null; } catch { st = null; }
-    if (st && st.isFile()) {
-      // `cp -p`: the stat cache comes along, and so does the index file's own mtime, which git's racy-entry check
-      // compares with. Rounded DOWN to the second: an older index only makes git re-hash more, never trust more.
-      try { fs.copyFileSync(realIdx, idx); const t = Math.floor(st.mtimeMs / 1000); fs.utimesSync(idx, t, t); } catch { return no('feature-diff: cannot copy the index'); }
-    } else if (git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd: top }).status === 0) {
-      if (git(['read-tree', 'HEAD'], { cwd: top, env }).status !== 0) return no('');
-    } else if (git(['read-tree', '--empty'], { cwd: top, env }).status !== 0) return no('');
-    // The WHOLE tree goes into the copy; the pathspec only narrows the diff below.
-    if (git(['add', '-A', '--', '.', ...DIGEST_EXCLUDES], { cwd: top, env }).status !== 0) return no('feature-diff: git add into the temporary index failed');
-    // The patch is hashed as BYTES (a file in another encoding is not valid UTF-8): git writes it to a file.
-    const patch = path.join(dir, 'patch');
-    const fd = fs.openSync(patch, 'w');
-    let d;
-    try {
-      d = run('git', ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', '--binary', '--no-renames', rev.stdout, '--', ...pathspec, ...DIGEST_EXCLUDES],
-        { cwd: top, env, stdout: fd });
-    } finally { fs.closeSync(fd); }
-    if (d.status !== 0) return { status: d.status || 3, stdout: '', stderr: d.stderr.trim() };
-    const hash = crypto.createHash('sha256');
-    const rfd = fs.openSync(patch, 'r');
-    try { const buf = Buffer.alloc(1 << 20); for (let n; (n = fs.readSync(rfd, buf, 0, buf.length, null)) > 0;) hash.update(buf.subarray(0, n)); } finally { fs.closeSync(rfd); }
-    return { status: 0, stdout: `${hash.digest('hex').slice(0, 16)}\n`, stderr: '' };
-  } finally {
-    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* cleared at exit */ }
+/** The two ports this one asks, loaded when first needed. → the module · { missing: reason } when the install lacks it */
+function port(name) {
+  try { return require(`./${name}.cjs`); } catch (e) {
+    return { missing: `${name}.cjs is not beside ship-check.cjs or cannot be loaded (${e.code || e.message}) — re-run \`cohorte install\`` };
   }
 }
-
-/**
- * What `verify-run.sh rollback-check <spec>` answers: exit 1 when the front-matter says `migrations: true` and
- * `## Rollback` holds nothing to follow. → { status, stdout, stderr } with its messages.
- */
-function rollbackCheck(specPath) {
-  const text = readText(specPath);
-  if (text === null) return { status: 2, stdout: '', stderr: `verify-run: no such spec: ${specPath}\n` };
-  const lines = text.split('\n').map((l) => l.replace(/\r$/, ''));
-  if (lines[lines.length - 1] === '') lines.pop();
-  // A missing `migrations:` key means false — legacy specs predate the field.
-  let migrations = false;
-  if (lines[0] === '---') {
-    for (let i = 1; i < lines.length && lines[i] !== '---'; i++) if (/^migrations:[ \t]*true([ \t]|#|$)/.test(lines[i])) { migrations = true; break; }
-  }
-  if (!migrations) return { status: 0, stdout: 'rollback: spec declares no migrations — nothing to check\n', stderr: '' };
-  // Filled = at least one line in ## Rollback that is not blank, not a `>` note, not a comment, and not a template
-  // stub (`- **Label:** …` with nothing but an ellipsis / <placeholder>).
-  let inside = false; let filled = 0;
-  for (const line of lines) {
-    if (/^## /.test(line)) { inside = /^## Rollback[ \t]*$/.test(line); continue; }
-    if (!inside || /^[ \t]*$/.test(line) || /^[ \t]*>/.test(line) || /^[ \t]*<!--/.test(line)) continue;
-    const l = line.replace(/<!--.*-->/g, '').replace(/^[ \t]*[-*][ \t]*/, '').replace(/^\*\*[^*]*\*\*[ \t]*:?[ \t]*/, '').replace(/[ \t]/g, '');
-    if (l === '' || l === '…' || l === '...' || /^<[^>]*>$/.test(l) || l === '`none`' || l === 'none') continue;
-    filled += 1;
-  }
-  if (filled > 0) return { status: 0, stdout: `rollback: filled (${filled} line(s))\n`, stderr: '' };
-  return { status: 1, stdout: '', stderr: 'rollback: EMPTY — the spec says `migrations: true` but ## Rollback has nothing to follow\n' };
+/** `feature-diff --base <base> --digest -- <pathspec…>`, asked of feature-diff.cjs in this process. → { status, stdout, stderr } */
+function featureDigest(top, base, pathspec) {
+  const fd = port('feature-diff');
+  if (fd.missing) return { status: 3, stdout: '', stderr: fd.missing };
+  let stdout = ''; let stderr = '';
+  const status = fd.main(['--base', base, '--digest', '--', ...pathspec], { cwd: top, out: (t) => { stdout += t; }, err: (t) => { stderr += t; } });
+  return { status, stdout, stderr };
 }
 
 /** Runs the command; returns the exit code. `io`: { cwd, out(text), err(text), now() } — injectable for tests. */
@@ -283,8 +221,7 @@ function main(argv, io = {}) {
   } else {
     add('stamp', 'pass', `reviewed_base ${rBase.slice(0, 12)}, reviewed_digest ${rDigest}`);
     const spec = ['.', ...noteExcludes.map((n) => `:(exclude)${n}`)];
-    const fd = sibling('feature-diff.cjs');
-    const r = fd ? run(process.execPath, [fd, '--base', rBase, '--digest', '--', ...spec], { cwd: top }) : featureDigest(top, rBase, spec);
+    const r = featureDigest(top, rBase, spec);
     const now = (r.stdout || '').trim();
     if (r.status !== 0 || !now) add('freshness', 'fail', `feature-diff could not recompute the digest (exit ${r.status}): ${lastLine(r.stderr)}`);
     else if (now !== rDigest) add('freshness', 'fail', `the code changed since the review (digest ${now}, reviewed ${rDigest}) — the verdict is stale: /cohorte-review ${id}`);
@@ -316,9 +253,10 @@ function main(argv, io = {}) {
 
   // ── migrations need a way back ─────────────────────────────────────────────
   if (specText !== null) {
-    const vr = sibling('verify-run.cjs');
-    const r = vr ? run(process.execPath, [vr, 'rollback-check', specPath], { cwd: top }) : rollbackCheck(specPath);
+    const vr = port('verify-run');
+    const r = vr.missing ? { status: 2, stdout: '', stderr: vr.missing } : vr.rollbackCheck(specPath, { cwd: top });
     if (r.status === 0) add('rollback', 'pass', lastLine(r.stdout) || 'ok');
+    else if (vr.missing) add('rollback', 'fail', `the rollback check could not run: ${vr.missing}`);
     else add('rollback', 'fail', `\`migrations: true\` with no filled ## Rollback — /cohorte-spec ${id} (${lastLine(`${r.stdout}${r.stderr}`)})`);
   }
 
@@ -396,7 +334,7 @@ function main(argv, io = {}) {
   return finalExit;
 }
 
-module.exports = { main, featureDigest, rollbackCheck };
+module.exports = { main };
 // runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
 // exception is one line.
 if (require.main === module) runMain(main, { name: 'ship-check' });

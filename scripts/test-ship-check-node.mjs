@@ -27,6 +27,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const SHIP = join(root, "scripts", "ship-check.cjs");
 const LIB = join(root, "scripts", "lib", "index.cjs");
 const SH = join(root, "scripts", "ship-check.sh");
+const FDIFF = join(root, "scripts", "feature-diff.cjs");
+const VERIFY = join(root, "scripts", "verify-run.cjs");
 const FDIFF_SH = join(root, "scripts", "feature-diff.sh");
 const PREFLIGHT_SH = join(root, "scripts", "preflight.sh");
 const VERIFY_SH = join(root, "scripts", "verify-run.sh");
@@ -66,7 +68,11 @@ const evalIn = (d, body, ...args) => {
   if (r.status !== 0) throw new Error(`evalIn failed (${r.status}): ${r.stderr}`);
   return r.stdout;
 };
-const featureDigest = (d, base, ...pathspec) => evalIn(d, "const r = m.featureDigest(process.cwd(), args[0], args.length > 1 ? args.slice(1) : ['.']); process.stdout.write(JSON.stringify(r));", base, ...pathspec);
+// The feature digest, asked of feature-diff.cjs in process — the way ship-check.cjs asks it. → JSON { status, stdout, stderr }
+const featureDigest = (d, base, ...pathspec) => evalIn(d, `let stdout = '', stderr = '';
+const status = require(${JSON.stringify(FDIFF)}).main(['--base', args[0], '--digest', ...(args.length > 1 ? ['--', ...args.slice(1)] : [])], { cwd: process.cwd(), out: (t) => { stdout += t; }, err: (t) => { stderr += t; } });
+process.stdout.write(JSON.stringify({ status, stdout, stderr: stderr.replace(/\\n$/, '') }));`, base, ...pathspec);
+const rollbackCheck = (d, specPath) => JSON.parse(evalIn(d, `process.stdout.write(JSON.stringify(require(${JSON.stringify(VERIFY)}).rollbackCheck(args[0])));`, specPath));
 const treeDigest = (d) => evalIn(d, "process.stdout.write(String(lib.treeDigest(process.cwd())));");
 
 const ID = "orders";
@@ -396,7 +402,7 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
     const viaSh = (...ps) => { const r = spawnSync("sh", [FDIFF_SH, "--base", b.base, "--digest", ...(ps.length ? ["--", ...ps] : [])], { cwd: b.d, env: ENV, encoding: "utf8" }); return { status: r.status, stdout: r.stdout, stderr: r.stderr.trim() }; };
     const mine = (...ps) => { const r = JSON.parse(featureDigest(b.d, b.base, ...ps)); return { ...r, stderr: r.stderr.trim() }; };
     const same = (x, y) => x.status === y.status && x.stdout === y.stdout && x.stderr === y.stderr;
-    check("the built-in digest = feature-diff.sh --digest, byte for byte, on that tree", same(mine(), viaSh()) && /^[0-9a-f]{16}\n$/.test(mine().stdout), `${JSON.stringify(mine())} / ${JSON.stringify(viaSh())}`);
+    check("the digest ship-check asks of feature-diff.cjs = feature-diff.sh --digest, byte for byte, on that tree", same(mine(), viaSh()) && /^[0-9a-f]{16}\n$/.test(mine().stdout), `${JSON.stringify(mine())} / ${JSON.stringify(viaSh())}`);
     check("…and with a pathspec that leaves a file out", same(mine(".", ":(exclude)src/blob.bin"), viaSh(".", ":(exclude)src/blob.bin")) && mine(".", ":(exclude)src/blob.bin").stdout !== mine().stdout);
     git(b.d, "add", "src/latin1.txt");                                           // something the human staged
     check("…and with a file staged in the real index", same(mine(), viaSh()));
@@ -411,7 +417,7 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
     check("…and a checkout with no index file", noIdx.status === 0 && noIdx.stdout === noIdxSh.stdout, `${JSON.stringify(noIdx)} / ${noIdxSh.stdout}`);
   }
 
-  // rollback-check, built in for when verify-run.cjs is not beside the port: the same answer as verify-run.sh.
+  // rollback-check, asked of verify-run.cjs in process (its exported rollbackCheck): the same answer as verify-run.sh.
   const rb = tmp("shipn-rb-");
   const specs = {
     "none.md": "# no front-matter\n\n## Rollback\n\nstep\n",
@@ -432,7 +438,7 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
   const answers = {};
   for (const [name, body] of Object.entries(specs)) {
     W(rb, name, body);
-    answers[name] = JSON.parse(evalIn(rb, "process.stdout.write(JSON.stringify(m.rollbackCheck(args[0])));", join(rb, name)));
+    answers[name] = rollbackCheck(rb, join(rb, name));
     if (!HAS_SH) continue;
     const s = spawnSync("sh", [VERIFY_SH, "rollback-check", join(rb, name)], { cwd: rb, env: ENV, encoding: "utf8" });
     const a = answers[name];
@@ -442,10 +448,10 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
     && answers["none.md"].stdout === "rollback: spec declares no migrations — nothing to check\n" && answers["crlf.md"].stdout === "rollback: filled (1 line(s))\n" && answers["truely.md"].status === 0,
   JSON.stringify(answers));
   if (HAS_SH) {
-    const gone = JSON.parse(evalIn(rb, "process.stdout.write(JSON.stringify(m.rollbackCheck(args[0])));", join(rb, "gone.md")));
+    const gone = rollbackCheck(rb, join(rb, "gone.md"));
     const goneSh = spawnSync("sh", [VERIFY_SH, "rollback-check", join(rb, "gone.md")], { cwd: rb, env: ENV, encoding: "utf8" });
     if (gone.status !== goneSh.status || gone.stderr !== goneSh.stderr) diffs.push(`gone.md: ${JSON.stringify(gone)} / sh ${goneSh.status} ${goneSh.stderr}`);
-    check(`the built-in rollback-check = verify-run.sh rollback-check on ${Object.keys(specs).length + 1} specs (exit code, stdout, stderr)`, diffs.length === 0, diffs.join("\n      "));
+    check(`verify-run.cjs's rollbackCheck = verify-run.sh rollback-check on ${Object.keys(specs).length + 1} specs (exit code, stdout, stderr)`, diffs.length === 0, diffs.join("\n      "));
   }
 }
 
@@ -497,39 +503,78 @@ console.log("ship-check.cjs — main(argv, io), the installed layout, the ports 
   const core = tmp("shipn-core-");
   writeFileSync(join(core, "package.json"), '{ "type": "module" }\n');
   const dir = join(core, "cohorte core", "pipeline", "scripts"); mkdirSync(dir, { recursive: true });
-  cpSync(SHIP, join(dir, "ship-check.cjs")); cpSync(join(root, "scripts", "lib"), join(dir, "lib"), { recursive: true });
+  for (const n of ["ship-check.cjs", "feature-diff.cjs", "verify-run.cjs"]) cpSync(join(root, "scripts", n), join(dir, n));
+  cpSync(join(root, "scripts", "lib"), join(dir, "lib"), { recursive: true });
   const installed = join(dir, "ship-check.cjs");
   const g = runPort(f.d, [ID, "--json"], installed);
-  check("installed under a \"type\": \"module\" package, in a folder with a space, nothing beside it ⇒ exit 0", g.status === 0 && JSON.parse(g.stdout).ok === true, `${g.status} ${g.stderr}`);
+  check("installed under a \"type\": \"module\" package, in a folder with a space, with the two ports it asks ⇒ exit 0", g.status === 0 && JSON.parse(g.stdout).ok === true, `${g.status} ${g.stderr}`);
 
-  // The ports of feature-diff and verify-run beside it: they are asked, with the arguments the .sh passed.
-  const stub = (name) => writeFileSync(join(dir, `${name}.cjs`), `'use strict';
+  // ONE implementation each: the digest and the rollback check are asked of feature-diff.cjs and verify-run.cjs,
+  // in process. Stand-ins beside the port record what they are asked and answer what the test tells them to.
+  const stubDir = join(core, "stubs", "pipeline", "scripts"); mkdirSync(stubDir, { recursive: true });
+  cpSync(SHIP, join(stubDir, "ship-check.cjs")); cpSync(join(root, "scripts", "lib"), join(stubDir, "lib"), { recursive: true });
+  const stubbed = join(stubDir, "ship-check.cjs");
+  const prelude = `'use strict';
 const fs = require('fs'); const path = require('path');
-fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ name: ${JSON.stringify(name)}, argv: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
-const a = JSON.parse(fs.readFileSync(path.join(__dirname, 'answers.json'), 'utf8'))[${JSON.stringify(name)}];
-process.stdout.write(a.stdout); process.stderr.write(a.stderr); process.exitCode = a.status;
-`);
-  stub("feature-diff"); stub("verify-run");
-  const answers = (o) => { writeFileSync(join(dir, "answers.json"), JSON.stringify(o)); rmSync(join(dir, "calls.jsonl"), { force: true }); };
-  const calls = () => (read(join(dir, "calls.jsonl")) || "").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const called = (name, argv, cwd) => { fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ name, argv, cwd, pid: process.pid }) + '\\n'); return JSON.parse(fs.readFileSync(path.join(__dirname, 'answers.json'), 'utf8'))[name]; };
+`;
+  writeFileSync(join(stubDir, "feature-diff.cjs"), `${prelude}module.exports = { main: (argv, io) => { const a = called('feature-diff', argv, io.cwd); io.out(a.stdout); io.err(a.stderr); return a.status; } };\n`);
+  writeFileSync(join(stubDir, "verify-run.cjs"), `${prelude}module.exports = { rollbackCheck: (spec, io) => called('verify-run', ['rollback-check', spec], io.cwd) };\n`);
+  const answers = (o) => { writeFileSync(join(stubDir, "answers.json"), JSON.stringify(o)); rmSync(join(stubDir, "calls.jsonl"), { force: true }); };
+  const calls = () => (read(join(stubDir, "calls.jsonl")) || "").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const rn = fixture({ profile: { ...PROFILE, release_notes: { enabled: true, dir: "notes\\out", filename: "<feature_id>.md" } } });
   answers({ "feature-diff": { status: 0, stdout: `${rn.digest}\n`, stderr: "" }, "verify-run": { status: 0, stdout: "rollback: filled (7 line(s))\n", stderr: "" } });
-  const s1 = JSON.parse(runPort(join(rn.d, "src"), [ID, "--json"], installed).stdout);
+  const s1 = JSON.parse(runPort(join(rn.d, "src"), [ID, "--json"], stubbed).stdout);
   const c1 = calls();
   const fdCall = c1.find((c) => c.name === "feature-diff"); const vrCall = c1.find((c) => c.name === "verify-run");
-  check("feature-diff.cjs beside it is run: --base <reviewed_base> --digest -- . and the release note left out, from the top of the checkout",
+  check("feature-diff.cjs is asked: --base <reviewed_base> --digest -- . and the release note left out, at the top of the checkout",
     fdCall && JSON.stringify(fdCall.argv) === JSON.stringify(["--base", rn.base, "--digest", "--", ".", `:(exclude)notes/out/${ID}.md`]) && real(fdCall.cwd) === real(rn.d), JSON.stringify(fdCall));
-  check("verify-run.cjs beside it is run: rollback-check <the spec>, and its last line is the detail",
+  check("verify-run.cjs is asked: rollback-check <the spec>, and its last line is the detail",
     vrCall && vrCall.argv[0] === "rollback-check" && real(vrCall.argv[1]) === real(join(rn.d, "specs", `${ID}.md`)) && s1.checks.find((c) => c.name === "rollback").detail === "rollback: filled (7 line(s))", JSON.stringify(vrCall));
+  check("…both in ship-check's own process: nothing is spawned, nothing goes through a shell", c1.length === 2 && fdCall.pid === vrCall.pid, JSON.stringify(c1));
   check("…exit 0 on their answers", s1.ok === true && s1.exit === 0, JSON.stringify(s1.missing));
   answers({ "feature-diff": { status: 3, stdout: "", stderr: "noise\nfeature-diff: base x is not a commit in this repo\n" }, "verify-run": { status: 1, stdout: "", stderr: "rollback: EMPTY — nothing\n" } });
-  const s2 = JSON.parse(runPort(rn.d, [ID, "--json"], installed).stdout);
+  const s2 = JSON.parse(runPort(rn.d, [ID, "--json"], stubbed).stdout);
   check("feature-diff.cjs failing ⇒ freshness fails with its exit code and its last stderr line",
     s2.checks.find((c) => c.name === "freshness").detail === "feature-diff could not recompute the digest (exit 3): feature-diff: base x is not a commit in this repo", JSON.stringify(s2.checks.find((c) => c.name === "freshness")));
   check("verify-run.cjs answering 1 ⇒ rollback fails, quoting it", s2.exit === 1 && /\(rollback: EMPTY — nothing\)$/.test(s2.checks.find((c) => c.name === "rollback").detail));
   answers({ "feature-diff": { status: 0, stdout: "0000000000000000\n", stderr: "" }, "verify-run": { status: 0, stdout: "", stderr: "" } });
-  const s3 = JSON.parse(runPort(rn.d, [ID, "--json"], installed).stdout);
+  const s3 = JSON.parse(runPort(rn.d, [ID, "--json"], stubbed).stdout);
   check("another digest ⇒ the verdict is stale; an empty rollback answer reads `ok`", /the code changed since the review \(digest 0000000000000000, reviewed /.test(s3.checks.find((c) => c.name === "freshness").detail) && s3.checks.find((c) => c.name === "rollback").detail === "ok");
+
+  // No second implementation is left in ship-check.cjs, and no fallback: without the two files it does not guess.
+  const src = read(SHIP);
+  check("ship-check.cjs keeps no digest or rollback code of its own (no git diff, no sha256, no `## Rollback` parsing, no fallback export)",
+    !/createHash|'diff', '--cached'|## Rollback\[|GIT_INDEX_FILE/.test(src) && JSON.parse(evalIn(f.d, "process.stdout.write(JSON.stringify(Object.keys(m)));")).join() === "main", Object.keys(src).length);
+  const lone = join(core, "alone", "pipeline", "scripts"); mkdirSync(lone, { recursive: true });
+  cpSync(SHIP, join(lone, "ship-check.cjs")); cpSync(join(root, "scripts", "lib"), join(lone, "lib"), { recursive: true });
+  W(rn.d, ".claude/ship.ok", "1 orders feature/orders stale\n");
+  const broken = runPort(rn.d, [ID, "--json"], join(lone, "ship-check.cjs"));
+  const bj = JSON.parse(broken.stdout || "{}");
+  const bd = (n) => ((bj.checks || []).find((c) => c.name === n) || {});
+  check("an install without feature-diff.cjs / verify-run.cjs: freshness and rollback FAIL and say which file is missing — never a digest from somewhere else",
+    broken.status === 1 && bd("freshness").status === "fail" && /feature-diff\.cjs is not beside ship-check\.cjs/.test(bd("freshness").detail) && bd("rollback").status === "fail" && /verify-run\.cjs is not beside/.test(bd("rollback").detail), `${broken.status} ${broken.stdout} ${broken.stderr}`);
+  check("…and an older ship stamp does not survive it", stampOf(rn.d) === null, stampOf(rn.d));
+
+  // The same bytes on every path: feature-diff.sh, feature-diff.cjs as a command, feature-diff.cjs in process
+  // (ship-check), and what verify-run.cjs records in verify.json for ship-check to compare.
+  const p = fixture({ files: { "src/latin1.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), "src/blob.bin": Buffer.from([0, 1, 2, 255, 254, 0, 10, 13]), "src/naïve file.txt": "x\r\ny\r\n", "src/sub/deep.txt": "d\n" } });
+  const asCommand = spawnSync(NODE, [FDIFF, "--base", p.base, "--digest"], { cwd: p.d, env: ENV, encoding: "utf8" });
+  const inProcess = JSON.parse(featureDigest(p.d, p.base));
+  const vr = spawnSync(NODE, [VERIFY, "run", ID, "--digest-base", p.base, "--check", `noop=${JSON.stringify(NODE)} -e 0`], { cwd: p.d, env: ENV, encoding: "utf8" });
+  const recorded = JSON.parse(read(join(p.d, "specs", "reports", `${ID}.verify.json`)) || "{}");
+  check("one digest, byte for byte: feature-diff.cjs as a command = in process (ship-check) = recorded by verify-run.cjs",
+    asCommand.status === 0 && /^[0-9a-f]{16}\n$/.test(asCommand.stdout) && inProcess.stdout === asCommand.stdout && p.digest === asCommand.stdout.trim()
+    && vr.status === 0 && recorded.digest === p.digest && recorded.digest_after === p.digest, `${asCommand.stdout}/${inProcess.stdout}/${recorded.digest} ${vr.status} ${vr.stderr}`);
+  if (HAS_SH) {
+    const viaSh = spawnSync("sh", [FDIFF_SH, "--base", p.base, "--digest"], { cwd: p.d, env: ENV, encoding: "utf8" });
+    const vrSh = spawnSync("sh", [VERIFY_SH, "run", `${ID}-sh`, "--digest-base", p.base, "--check", "noop=true"], { cwd: p.d, env: ENV, encoding: "utf8" });
+    const recSh = JSON.parse(read(join(p.d, "specs", "reports", `${ID}-sh.verify.json`)) || "{}");
+    check("…= feature-diff.sh, and = what verify-run.sh records", viaSh.stdout === asCommand.stdout && recSh.digest === p.digest, `${viaSh.stdout} ${recSh.digest} ${vrSh.status}`);
+  }
+  J(p.d, ".claude/profile.json", { ...PROFILE, commands: { smoke: "node smoke.js" } });
+  const withVerify = shipOnly(p.d, ID, "--json");
+  check("ship-check accepts that verify.json as a PASS on the reviewed code (verify: pass, freshness: pass)", statusOf(withVerify, "verify") === "pass" && statusOf(withVerify, "freshness") === "pass" && detailOf(withVerify, "verify") === "PASS on the reviewed code", JSON.stringify(withVerify.json && withVerify.json.checks));
 }
 
 // ── the gate: a feature branch is pushed only once ship-check passed on its code ─────

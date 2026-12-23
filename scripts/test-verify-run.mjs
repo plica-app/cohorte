@@ -542,14 +542,26 @@ function fakePlaywright(d) {
 }
 
 // ── 11. tree digest: a check that writes feature code fails the run ───────────
-if (WIN && !existsSync(join(root, "scripts", "feature-diff.cjs"))) console.log("digest — skipped: feature-diff.cjs is not beside the port yet");
-else {
+{
   console.log("digest");
   const d = repo();
   const base = git(d, "rev-parse", "HEAD").stdout.trim();
   let r = run(d, ["run", "x", "--digest-base", base, "--check", `smoke=${OK}`]);
   let v = verdict(d);
   check("digest recorded", r.status === 0 && /^[0-9a-f]{16}$/.test(v.digest || "") && v.digest_after === v.digest && v.digest_base === base, JSON.stringify(v));
+  // feature-diff.cjs beside the port is the ONE implementation asked — no shell version, on any OS
+  const fd = spawnSync(NODE, [join(root, "scripts", "feature-diff.cjs"), "--base", base, "--digest"], { cwd: d, encoding: "utf8" });
+  check("…it is feature-diff.cjs's digest of that tree, byte for byte", fd.status === 0 && fd.stdout === `${v.digest}\n`, `${fd.stdout} / ${v.digest}`);
+  const inst = join(mkdtempSync(join(tmpdir(), "vr-inst-")), "pipeline", "scripts"); mkdirSync(inst, { recursive: true });
+  for (const n of ["verify-run.cjs", "feature-diff.cjs"]) copyFileSync(join(root, "scripts", n), join(inst, n));
+  mkdirSync(join(inst, "lib")); for (const n of readdirSync(join(root, "scripts", "lib"))) copyFileSync(join(root, "scripts", "lib", n), join(inst, "lib", n));
+  mkdirSync(join(inst, "..", "..", "lib"), { recursive: true }); copyFileSync(join(root, "lib", "yaml.js"), join(inst, "..", "..", "lib", "yaml.js"));
+  r = spawnSync(NODE, [join(inst, "verify-run.cjs"), "run", "y", "--digest-base", base, "--check", `smoke=${OK}`], { cwd: d, encoding: "utf8" });
+  const vy = JSON.parse(readFileSync(join(d, "specs/reports/y.verify.json"), "utf8"));
+  check("installed with no .sh beside it: the same digest is recorded", r.status === 0 && vy.digest === v.digest, `${r.status} ${r.stderr} ${vy.digest}`);
+  const src = readFileSync(PORT, "utf8");
+  check("verify-run.cjs has no shell fallback left (no feature-diff.sh, no `run('sh'`)", !/feature-diff\.sh'|run\('sh'/.test(src));
+  rmSync(join(inst, "..", ".."), { recursive: true, force: true });
   r = run(d, ["run", "x", "--digest-base", base, "--check", `smoke=node -e "require('fs').writeFileSync('leaked.txt', 'x')"`]);
   v = verdict(d);
   check("a check that leaks a file into the diff ⇒ tree FAIL", r.status === 1 && status(v, "tree") === "FAIL", JSON.stringify(v.checks));
