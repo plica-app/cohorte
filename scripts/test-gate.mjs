@@ -2312,6 +2312,27 @@ console.log("gate.py — process substitutions that feed a command, stdin script
   ]);
 }
 
+console.log("gate.py — a work budget: a command too long to judge is unsure, quickly (audit R11)");
+{
+  const d = scratch({ config: { default_branch: "main", deny: ["node ace migration:fresh"] } }); gitRepo(d, "feat");
+  const words = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
+  const timed = (cmd) => { const t0 = Date.now(); const r = run(bash(cmd, d), { projectDir: d }); return { r, ms: Date.now() - t0 }; };
+  const big = timed(`echo ${words(200000)}; git push --force origin main`);          // fuzz F38: was a timeout
+  check("200,000 words ⇒ ask, not a timeout", big.r.decision === "ask" && /more than 50000 words/.test(big.r.reason || ""), big.r.reason);
+  check("…well inside the hook's time budget", big.ms < 6000, `${big.ms} ms`);
+  const long = timed(`echo ${words(40000)}; git push --force origin main`);
+  check("40,000 words are still judged ⇒ deny", long.r.decision === "deny", long.r.reason);
+  check("…in linear time", long.ms < 6000, `${long.ms} ms`);
+  check("20,000 commands are still judged ⇒ deny",
+    run(bash(`${"true; ".repeat(20000)}git push --force origin main`, d), { projectDir: d }).decision === "deny");
+  const many = run(bash("true; ".repeat(30000), d), { projectDir: d });
+  check("30,000 commands ⇒ ask", many.decision === "ask" && /more than 25000 commands/.test(many.reason || ""), many.reason);
+  // matching a rule's positionals is one pass, whatever the flags and values in between
+  const flags = timed(`node ${"-a ace ".repeat(12000)}migration:fresh`);
+  check("24,000 flag/value words before the rule's last word ⇒ deny", flags.r.decision === "deny", flags.r.reason);
+  check("…in linear time", flags.ms < 6000, `${flags.ms} ms`);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

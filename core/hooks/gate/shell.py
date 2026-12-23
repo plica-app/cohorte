@@ -14,6 +14,10 @@ from .runtime import home_dir
 
 # ── lexer ────────────────────────────────────────────────────────────────────
 DYN = "\x00"   # stands for a run-time expansion inside a word's value
+# The work budget of one text: beyond it the gate does not judge (ParseError ⇒ unsure) rather
+# than spend the hook's time limit.
+MAX_WORDS = 50000
+MAX_SEGS = 25000
 
 
 class ParseError(Exception):
@@ -221,7 +225,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan")
+                 "src", "noscan", "nres", "in_test")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -234,6 +238,8 @@ class Seg(object):
         self.end = start
         self.src = src
         self.noscan = False     # built from the later words of a command (analyze.py follow_words)
+        self.nres = 0           # lexer: how many reserved words (`if`, `!`, `{`, …) lead the words
+        self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
 
     @property
     def text(self):
@@ -300,8 +306,9 @@ def ansi_c(s):
 class Lexer(object):
     """Just enough of the POSIX/bash grammar to find every simple command and its words."""
 
-    def __init__(self, src, env=None):
+    def __init__(self, src, env=None, budget=None):
         self.s = src
+        self.budget = [0, 0] if budget is None else budget   # words and segments read so far
         self.n = len(src)
         self.i = 0
         self.pending = []      # heredocs waiting for the end of the line
@@ -322,6 +329,23 @@ class Lexer(object):
         seg.end = self.i
         if seg.words or seg.redirs:
             segs.append(seg)
+            self.budget[1] += 1
+            if self.budget[1] > MAX_SEGS:
+                raise ParseError("more than %d commands in one call" % MAX_SEGS)
+
+    @staticmethod
+    def _add(seg, w):
+        """Append a word, keeping count of the reserved words that lead the segment and of an
+        open `[[` (what the grammar needs to know, without re-reading the words each time)."""
+        if not w.quoted:
+            if seg.nres == len(seg.words):
+                if w.value in RESERVED_SKIP:
+                    seg.nres += 1
+                elif w.value == "[[":
+                    seg.in_test = True
+            elif w.value == "]]":
+                seg.in_test = False
+        seg.words.append(w)
 
     def parse_list(self, closer, subshell):
         segs = []
@@ -372,7 +396,7 @@ class Lexer(object):
                 cases[-1] = True
                 seg = Seg(self.s, self.i, subshell)
                 continue
-            if c in "()|&<>" and self._in_test(seg):
+            if c in "()|&<>" and seg.in_test:
                 # inside `[[ … ]]` these are operators of the test, not shell syntax — but a
                 # process substitution still runs
                 if c in "<>" and self.peek(1) == "(":
@@ -420,13 +444,13 @@ class Lexer(object):
                     continue
                 self._redir(seg, None)
                 continue
-            if c == "!" and self.peek(1) == "(" and not seg.redirs and self._only_reserved(seg.words):
+            if c == "!" and self.peek(1) == "(" and not seg.redirs and seg.nres == len(seg.words):
                 # `!(cmd)` in command position: `(` ends the word, so this is `! (cmd)`
-                seg.words.append(static_word("!"))
+                self._add(seg, static_word("!"))
                 self.i += 1
                 continue
             if c == "(":
-                if seg.words and not seg.redirs and self._only_reserved(seg.words):
+                if seg.words and not seg.redirs and seg.nres == len(seg.words):
                     # `do (…)`, `then (…)`, `! (…)`: a subshell after a reserved word
                     self._push(segs, seg, None)
                     seg = Seg(self.s, self.i, subshell)
@@ -451,9 +475,8 @@ class Lexer(object):
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
                     continue
-                head = self._command_words(seg.words)
-                if (self.peek(1) == "(" and len(head) == 1 and not head[0].quoted
-                        and head[0].value == "for"):
+                if (self.peek(1) == "(" and len(seg.words) == seg.nres + 1
+                        and not seg.words[-1].quoted and seg.words[-1].value == "for"):
                     # `for (( init; test; step ))`: the header is arithmetic
                     w = Word(DYN, "((")
                     w.dynamic = True
@@ -480,34 +503,16 @@ class Lexer(object):
                 self._redir(seg, w.raw)
                 continue
             for w in (w.alts if w.alts is not None else (w,)):
-                seg.words.append(w)
-                head = self._command_words(seg.words)
-                if cases and not cases[-1] and len(head) == 1 and not w.quoted and w.value == "esac":
+                self._add(seg, w)
+                nhead = len(seg.words) - seg.nres
+                if cases and not cases[-1] and nhead == 1 and not w.quoted and w.value == "esac":
                     cases.pop()
-                elif (len(head) == 3 and not head[0].quoted and head[0].value == "case"
-                      and not head[2].quoted and head[2].value == "in"):
+                elif (nhead == 3 and not w.quoted and w.value == "in"
+                      and not seg.words[-3].quoted and seg.words[-3].value == "case"):
                     # `case WORD in`: the header is its own (ignored) segment; clauses follow
                     self._push(segs, seg, ";")
                     cases.append(True)
                     seg = Seg(self.s, self.i, subshell)
-
-    @staticmethod
-    def _command_words(words):
-        k = 0
-        while k < len(words) and not words[k].quoted and words[k].value in RESERVED_SKIP:
-            k += 1
-        return words[k:]
-
-    @staticmethod
-    def _only_reserved(words):
-        return all(not w.quoted and w.value in RESERVED_SKIP for w in words)
-
-    def _in_test(self, seg):
-        """Inside `[[ … ]]` (its closing `]]` not read yet)."""
-        head = self._command_words(seg.words)
-        if not head or head[0].quoted or head[0].value != "[[":
-            return False
-        return not any(not w.quoted and w.value == "]]" for w in head[1:])
 
     def _case_pattern(self, seg):
         """Read one `case` clause pattern up to and including its `)`. Returns a segment
@@ -610,7 +615,7 @@ class Lexer(object):
                 lines.append(line)
                 self.i = nxt
             body = "\n".join(lines)
-            substs = [] if quoted else expansions_in(body, self.env)
+            substs = [] if quoted else expansions_in(body, self.env, self.budget)
             seg.heredocs.append(Heredoc(body, quoted, substs))
 
     def _ext_glob(self, w, buf):
@@ -758,6 +763,9 @@ class Lexer(object):
         raise ParseError("unterminated ${…}")
 
     def read_word(self):
+        self.budget[0] += 1
+        if self.budget[0] > MAX_WORDS:
+            raise ParseError("more than %d words in one call" % MAX_WORDS)
         w = Word()
         start = self.i
         buf = []
@@ -852,7 +860,7 @@ class Lexer(object):
             text = "".join(c if isinstance(c, str) else BRACE_CHARS[c] for c in a)
             if not text:
                 continue                # an empty unquoted word vanishes
-            lx = Lexer(text, self.env)
+            lx = Lexer(text, self.env, self.budget)
             lx.no_brace = True
             try:
                 aw = lx.read_word()
@@ -1009,17 +1017,17 @@ class Lexer(object):
         if j >= self.n:
             raise ParseError("unterminated backtick")
         self.i = j + 1
-        w.substs.append(Lexer("".join(inner), self.env).parse())
+        w.substs.append(Lexer("".join(inner), self.env, self.budget).parse())
         buf.append(DYN)
         w.dynamic = True
         w.split = w.split or not in_dq
 
 
-def expansions_in(text, env=None):
+def expansions_in(text, env=None, budget=None):
     """Command substitutions inside an unquoted heredoc body (they run when it expands)."""
     if "$(" not in text and "`" not in text:
         return []
-    lx = Lexer(text, env)
+    lx = Lexer(text, env, budget)
     w = Word()
     lx._read_dq(w, [], None)        # a ParseError goes up: what can't be read is not ignored
     return w.substs

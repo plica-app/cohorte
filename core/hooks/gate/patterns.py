@@ -345,48 +345,61 @@ def wild_flag(tokens, idx):
 
 def pos_match(ppos, tokens, eq):
     """Pattern positionals in order at the start of the command's positionals. A
-    positional may be skipped only when it follows a flag (it may be that flag's value)."""
-    def rec(pi, ci):
-        if pi == len(ppos):
-            return "match"
-        best = None
-        prev_flag = False
-        end_opts = False
-        j = ci
-        while j < len(tokens):
+    positional may be skipped only when it follows a flag (it may be that flag's value).
+    One pass per pattern positional, from the last token back: the time is linear in the
+    number of tokens whatever they are."""
+    n = len(tokens)
+    if not ppos:
+        return "match"
+    WILD, DYNAMIC, DASHES, FLAG, FLAG_EQ, PLAIN = range(6)
+    kinds = []
+    for j, w in enumerate(tokens):
+        if is_wildcard(tokens, j):
+            kinds.append(WILD)
+        elif w.dynamic:
+            kinds.append(DYNAMIC)
+        elif w.value == "--":
+            kinds.append(DASHES)
+        elif is_flag_word(w):
+            kinds.append(FLAG_EQ if "=" in w.value else FLAG)
+        else:
+            kinds.append(PLAIN)
+    # nxt[j]: the result of matching the positionals after `pi` from token j on
+    nxt = ["match"] * (n + 1)
+    for pi in range(len(ppos) - 1, -1, -1):
+        p = ppos[pi]
+        # row[j][state]: the result from token j on, state = prev_flag + 2 * end_opts
+        row = [None] * (n + 1)
+        row[n] = (None, None, None, None)
+        for j in range(n - 1, -1, -1):
+            k = kinds[j]
             w = tokens[j]
-            if is_wildcard(tokens, j):
-                if could_be(w, ppos[pi]):
-                    return "possible"
-                # it can only be a positional other than ppos[pi]
-                if not prev_flag:
-                    return best
-                prev_flag = False
-                j += 1
+            after = row[j + 1]
+            if k == WILD:
+                if could_be(w, p):
+                    row[j] = ("possible",) * 4
+                else:
+                    # it can only be a positional other than `p`
+                    row[j] = (None, after[0], None, after[2])
                 continue
-            if w.dynamic:
-                prev_flag = False
-                j += 1
+            if k == DYNAMIC:
+                row[j] = (after[0], after[0], after[2], after[2])
                 continue
-            if not end_opts and w.value == "--":
-                end_opts = True
-                j += 1
-                continue
-            if not end_opts and is_flag_word(w):
-                prev_flag = "=" not in w.value
-                j += 1
-                continue
-            if eq(ppos[pi], w):
-                r = rec(pi + 1, j + 1)
-                if r == "match":
-                    return r
-                best = best or r
-            if not prev_flag:
-                return best
-            prev_flag = False
-            j += 1
-        return best
-    return rec(0, 0)
+            here = nxt[j + 1] if eq(p, w) else None
+            if here == "match":
+                plain = ("match",) * 4
+            else:
+                skip = ["match" if r == "match" else here or r for r in (after[0], after[2])]
+                plain = (here, skip[0], here, skip[1])
+            if k == PLAIN:
+                row[j] = plain
+            elif k == DASHES:
+                row[j] = (after[2], after[3], plain[2], plain[3])
+            else:
+                f = after[0] if k == FLAG_EQ else after[1]
+                row[j] = (f, f, plain[2], plain[3])
+        nxt = [r[0] for r in row]
+    return nxt[0]
 
 
 def match_args(pargs, cargs, git=False, aliases=None, eq=None):
