@@ -3319,6 +3319,9 @@ console.log("gate.py — closing pass: pipes into compound commands, scopes, fun
     ["python3 -c \"x='rm -rf build'; print(len(x))\"", "allow"], ["python3 -c \"import json; x='rm -rf build'\"", "allow"],
     ["python3 -c \"import os; getattr(os,'sys'+'tem')('rm -rf build')\"", "deny"],
     ["python3 -c \"import weird; weird.run('rm -rf build')\"", "deny"],
+    // an interpreter option whose value was read as the script: the code behind -e is read all the same
+    ["node --stack-size 2000 -e \"require('child_process').execSync('rm -rf build')\"", "deny"],
+    ["python3 script.py -c config.yaml", "allow"], ["node x.js -e production", "allow"],
     // tools whose subcommands are named like commands
     ["brew install node", "allow"], ["gsutil -m rm -rf gs://bucket/tmp", "allow"], [`tldr -- ${F}`, "deny"],
     // zsh's glob qualifiers, a long brace range
@@ -3396,7 +3399,9 @@ console.log("gate.py — closing pass: file protection");
     ["git diff --output=/tmp/d.patch", "allow"],
     // inline code: the folder with a destructive call, another case, a split literal
     ["python3 -c \"import shutil; shutil.rmtree('.claude')\"", "ask"], ["python3 -c \"open('.CLAUDE/SETTINGS.JSON','w')\"", "ask"],
-    ["python3 -c \"import os;os.remove('.claude/settings'+'.json')\"", "ask"], ["perl -e 'unlink glob \".claude/*.json\"'", "ask"],
+    ["python3 -c \"import os;os.remove('.claude/settings'+'.json')\"", "ask"],
+    ["python3 -c \"import os; open(os.path.join(os.environ['HOME'],'.claude','cohorte','lib','x.js'),'w')\"", "ask"],
+    ["node -e \"const s=require('fs').readFileSync('.claude/agents/a.md','utf8'); console.log(s.replace(/x/g,''))\"", "allow"], ["perl -e 'unlink glob \".claude/*.json\"'", "ask"],
     // archives: attached values, the folder of the gate's files, a member named
     [`unzip a.zip -d${sh(core)}`, "deny"], [`tar -xf a.tar --one-top-level=${sh(core)}`, "deny"],
     [`cpio -idD ${sh(core)} < a.cpio`, "deny"], [`GIT_WORK_TREE=${sh(core)} git checkout -f`, "deny"],

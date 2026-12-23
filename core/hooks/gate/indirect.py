@@ -19,8 +19,10 @@ from .findings import short
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
                                r"cohorte-gate\.py|\.claude/profile\.json", re.I)
 # Code that removes, moves or rewrites what it names
-CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove|\brmdir|\brename|\breplace\b|\btruncate|"
-                        r"\bdelete|write|\bmove\b|\bcp\b|\bcopy|Remove-Item|\brm\b|\bmv\b|open\s*\([^)]*['\"][wa+]")
+CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove(dirs)?\s*\(|\brmdir|\brename|\btruncate|"
+                        r"Remove-Item|\bopen\s*\([^\n]{0,300}?['\"][rb+]*[wax][rwabx+]*['\"]|write_text|write_bytes|"
+                        r"writeFile")
+CODE_OPT_RE = re.compile(r"^(-[A-Za-z]*[ecE]|-p|-pe|--eval|--print|--execute)$")
 # Code that starts a process, per language: a call shape, not a bare word (`/v(\d+)/.exec(s)`,
 # `print "exec time"` and `/system error/` start nothing).
 SPAWN_RE = {
@@ -699,6 +701,13 @@ class Indirection(object):
                     self.code_check(lang, w.value, state, depth)
                     if w is not r.script:
                         self.judge_script(w, state, depth, lang, "`%s … %s`" % (name, short(w.value, 40)))
+        if not r.codes and not r.uncertain:
+            # no code found where the tables expect it (`node --stack-size 2000 -e '…'`: an
+            # option whose value was read as the script): a word behind an option that takes
+            # code is read as code all the same — harmless when it is a script's own argument
+            for k, w in enumerate(args[:-1]):
+                if not w.dynamic and CODE_OPT_RE.match(w.value) and not args[k + 1].dynamic:
+                    self.code_check(lang, args[k + 1].value, state, depth)
         if r.codes or r.other:
             return
         if r.stdin or (r.script is not None and not r.script.dynamic and r.script.value in STDIN_FILES):
