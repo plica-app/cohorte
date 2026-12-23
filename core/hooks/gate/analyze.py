@@ -369,7 +369,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if g.sub == "config":
                     self.git_config_alias(g, state, depth)
                 return g
-            alias = g.c_aliases.get(g.sub) or state.git_aliases.get(g.sub)
+            # (git reads an alias name whatever its case: `-c alias.PF=… pf`)
+            alias = g.c_aliases.get(g.sub.lower()) or state.git_aliases.get(g.sub.lower())
             if alias is None and state.cwd_known and not g.relocated:
                 alias = self.ctx.git_alias(g.sub, state.cwd)
             if alias is None:
@@ -396,7 +397,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if val.dynamic:
                     self.opaque("a git alias is defined from a run-time value", val.raw)
                     return
-                state.git_aliases[name] = val.value
+                state.git_aliases[name.lower()] = val.value
                 inner = val.value[1:] if val.value.startswith("!") else "git " + val.value
                 self.analyze_text(inner, state.copy(), depth + 1)
                 return

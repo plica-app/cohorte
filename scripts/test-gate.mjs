@@ -2538,6 +2538,33 @@ console.log("gate.py — where a git command works and which branch is checked o
   ], ISOLATED_USER);
 }
 
+console.log("gate.py — every spelling of the default branch's ref, and of an alias (audit R8)");
+{
+  const d = aheadRepo();
+  table("ref spellings", d, [
+    // `heads/main` is refs/heads/main where git looks a destination up (fuzz F8, F43)
+    ["git push -f origin feat:heads/main", "deny"], ["git push origin +HEAD:heads/main", "deny"], ["git push origin :heads/main", "deny"],
+    ["git push --delete origin heads/main", "deny"], ["git push . feat:heads/main", "deny"],
+    // the matching refspec and a refs/* pattern reach every branch
+    ["git push --force origin :", "deny"], ["git push origin +:", "deny"], ["git push origin '+refs/*:refs/*'", "deny"],
+    ["git push -f origin 'refs/*:refs/*'", "deny"],
+    // case: on a case-insensitive file system MAIN is the ref file main
+    ["git push --force origin feat:MAIN", "deny"], ["git push . feat:Main", "deny"], ["git branch -f MAIN feat", "deny"],
+    ["git update-ref refs/heads/MAIN feat", "deny"], ["git checkout -B Main", "deny"],
+    // an alias is found whatever its case (fuzz F55)
+    ["git -c alias.PF='push --force origin main' pf", "deny"], ["git -c alias.pf='push --force origin main' PF", "deny"],
+    ["git config alias.PF 'push --force origin main' && git pf", "deny"],
+    ["git push -f origin feat:heads/feat", "allow"], ["git push --force origin main-backup", "allow"],
+    ["git push -f origin feat:refs/tags/main", "allow"], ["git push origin feat:feat", "allow"],
+    ["git -c alias.PF='push origin feat' pf", "allow"],
+    // (a branch or a ref literally named heads/main is not the default branch)
+    ["git branch -f heads/main feat", "allow"], ["git update-ref heads/main feat", "allow"],
+  ], ISOLATED_USER);
+  const cfg = aheadRepo({ default_branch: "main", ask_on_default_branch: ["git push"] });
+  table("ref spellings, the ask tier", cfg, [["git push origin feat:heads/main", "ask"], ["git push origin :", "ask"],
+    ["git push origin feat:heads/feat", "allow"]], ISOLATED_USER);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

@@ -238,8 +238,11 @@ class Ctx(object):
         return self._defaults
 
     def is_default(self, branch):
-        return any(fnmatch.fnmatchcase(d, branch) if any(c in branch for c in "*?[") else d == branch
-                   for d in self.defaults())
+        """Is `branch` (a name, or a refspec pattern) the default branch? Case is ignored: on
+        a case-insensitive file system `MAIN` is the ref file `main`."""
+        b = branch.casefold()
+        return any(fnmatch.fnmatchcase(d.casefold(), b) if any(c in b for c in "*?[")
+                   else d.casefold() == b for d in self.defaults())
 
     def git_alias(self, sub, cwd):
         key = (sub, cwd)

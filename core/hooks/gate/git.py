@@ -100,7 +100,7 @@ class GitInv(object):
         self.relocated = False     # -C / --git-dir / --work-tree
         self.places = []           # [(option, Word)] for each of them, in order
         self.dynamic_global = False
-        self.c_aliases = {}
+        self.c_aliases = {}        # `-c alias.<name>=…`, by lower-case name
         self.config = {}           # every `-c <key>=<value>`, by lower-case key
         self.push_config = False   # `-c`/`--config-env` on push.*, remote.*, branch.*, url.*
 
@@ -124,9 +124,9 @@ def parse_git(args):
             if i + 1 < len(args) and not args[i + 1].dynamic:
                 kv = args[i + 1].value
                 k, _, val = kv.partition("=")
-                if k.lower().startswith("alias."):
-                    g.c_aliases[k[6:]] = val
                 k = k.lower()               # section and variable names ignore case
+                if k.startswith("alias."):
+                    g.c_aliases[k[6:]] = val
                 g.config[k] = val
                 if PUSH_CONFIG_RE.match(k):
                     g.push_config = True
@@ -280,14 +280,23 @@ def analyze_push_args(args):
                 rv = rv[1:]
             if rv.startswith(":") and len(rv) > 1:
                 pi.colon_delete = True
+            elif rv == ":":
+                pi.all = True              # the matching refspec: every branch both sides have
     return pi
 
 
 def normalize_ref(name, dwim=False):
-    """The branch a ref spelling names (`main`, `refs/heads/main`), None for another ref.
-    `dwim`: the name is looked up among existing refs (a push destination, a revision)."""
+    """The branch a ref spelling names (`main`, `refs/heads/main`; a pattern such as
+    `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
+    `dwim`: where git looks the name up among existing refs (a push destination, a revision),
+    `heads/main` is refs/heads/main too."""
     if name.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
+    if dwim and name.startswith("heads/"):
+        return name[len("heads/"):]
     if name.startswith("refs/"):
+        m = re.match(r"^refs/(\*)(/.*)?$", name)
+        if m:
+            return "*"                     # `refs/*`: branches included
         return None
     return name

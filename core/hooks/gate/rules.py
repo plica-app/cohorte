@@ -99,6 +99,8 @@ class RuleChecks(object):
                 skip = True
                 continue
             v = v.lstrip("+")
+            if v == ":":
+                continue           # the matching refspec: counted as --all (git.py)
             if ":" in v:
                 src, dst = v.split(":", 1)
                 if not dst:
