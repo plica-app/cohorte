@@ -511,14 +511,30 @@ try {
     const evs = lines.filter((x) => x.project?.root === proj || x.type === "hello");
     const mine = (x) => x.feature === W || x.feature?.id === W || x.ticket?.id === W || x.item?.feature === W;
     check("watch: every line is a cohorte.watch-event/1", lines.length > 3 && lines.every((x) => x.schema === "cohorte.watch-event/1"), JSON.stringify(lines.slice(0, 2)));
-    for (const x of lines) { const errs = validate(loadSchema("watch-event"), x); if (errs.length) { check(`watch ${x.type} conforms`, false, errs.join("; ")); break; } }
-    seenSchemas.add("watch-event"); seenSchemas.add("autopilot-control");
+    // audit T12-watch-order-assertion: a schema counts as seen where a line was validated against it (the
+    // autopilot-control results above went through cli(), which records theirs)
+    let conformed = 0;
+    for (const x of lines) { const errs = validate(loadSchema("watch-event"), x); if (errs.length) { check(`watch ${x.type} conforms`, false, errs.join("; ")); break; } conformed += 1; }
+    if (lines.length && conformed === lines.length) seenSchemas.add("watch-event");
     check("watch: the ticket appeared", evs.some((x) => x.type === "ticket" && x.ticket.id === W && x.previous === null));
     check("watch: CP1 opened, then closed", evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp1" && x.state === "opened") && evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp1" && x.state === "closed"));
     check("watch: the build stage ran, then was stopped", evs.some((x) => x.type === "stage" && x.feature === W && x.stage === "build" && x.status === "running") && evs.some((x) => x.type === "stage" && x.feature === W && x.stage === "build" && x.status === "stopped"));
     check("watch: the question waited, then no longer", evs.some((x) => x.type === "waiting" && x.state === "added" && x.item.kind === "question" && x.item.feature === W) && evs.some((x) => x.type === "waiting" && x.state === "resolved" && x.item.feature === W));
     check("watch: the cancel's CP2 opened", evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp2" && /cancelled/.test(x.checkpoint.reason)));
-    check("watch: feature phases in order", evs.filter((x) => x.type === "feature" && mine(x)).map((x) => x.feature.phase).join(",").includes("cp1"), evs.filter((x) => x.type === "feature" && mine(x)).map((x) => x.feature.phase).join(","));
+    // audit T12-watch-order-assertion: the order is what a driver acts on. watch samples the state every --interval, so
+    // a phase shorter than that may be skipped — never reordered, repeated out of turn or made up: what it reports is
+    // the scenario above with gaps, each event names the phase reported before it, and it ends where the feature rests
+    const fev = evs.filter((x) => x.type === "feature" && mine(x));
+    const phases = fev.map((x) => x.feature.phase).filter((ph, i, all) => ph !== all[i - 1]);
+    const scenario = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "autopilot", "cp2", "autopilot", "cp2"]; // take · approve · cancel · resume · pause · resume · the fix's question
+    let at = 0;
+    const inOrder = phases.every((ph) => { const i = scenario.indexOf(ph, at); at = i + 1; return i >= 0; });
+    check("watch: feature phases in order — the scenario's, none out of turn", inOrder && phases.length >= 3, phases.join(","));
+    // (the pause's CP2 is answered within a tick or two: it may be one of the gaps — the cancel's, resumed four verbs later, is not)
+    const seenPh = phases.filter((ph) => ["cp1", "autopilot", "cp2"].includes(ph)).join();
+    check("…what lasts is there: CP1, the autopilot, the cancel's CP2, the autopilot again, and a CP2 at the end", seenPh.startsWith("cp1,autopilot,cp2,autopilot,cp2"), phases.join(","));
+    check("…each event names the phase reported before it (the first: none)", fev.length > 0 && fev[0].previous === null && fev.every((x, i) => i === 0 || x.previous?.phase === fev[i - 1].feature.phase), JSON.stringify(fev.map((x) => [x.previous?.phase ?? null, x.feature.phase])));
+    check("…and the last one is where the feature rests", phases.at(-1) === "cp2" && (await call(`${P}/features/${W}`)).json.phase === "cp2", phases.join(","));
   }
 
   console.log("a driver killed mid-run (SIGKILL) is seen at once");
