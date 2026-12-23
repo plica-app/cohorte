@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
   type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 
@@ -430,7 +430,9 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       const kind: Seg[] = r.ticket?.type === 'bug' ? [seg('bug  ', 'bad')] : r.ticket?.type === 'tech' ? [seg('tech  ', 'muted')] : [];
       if (isEpic(r)) {
         const kids = childrenOf(r, snap);
-        const run = r.run?.running ? [seg(r.run.paused ? 'paused  ' : '● running  ', r.run.paused ? 'warn' : 'accent')] : [];
+        // its run: going, held, stopped with nobody having asked (r starts it again), or stopped by the developer
+        const ran = runOf(r, snap);
+        const run = ran === 'running' ? [seg('● running  ', 'accent')] : ran === 'paused' ? [seg('paused  ', 'warn')] : ran === 'stopped' ? [seg('○ stopped  ', 'bad')] : ran === 'cancelled' ? [seg('you stopped  ')] : [];
         listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...run, seg(`${doneIn(kids)}/${kids.length}`, 'muted'), ...(many ? [seg(` ${cut(name, 14)}`, 'muted')] : [])] } });
         inEpic = r.id; project = name;
         continue;

@@ -65,6 +65,7 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | to validate (CP0) | `v` validate · `r` reject |
 | backlog | `t` take · `r` reject (nobody works on it: a duplicate, a ticket no longer wanted) |
 | an epic | `r` run it ([`cohorte run`](/reference/commands), in the background) · `p` pause or `o` resume · `s` stop |
+| an epic whose run stopped | `r` start the run again — its line says `○ stopped` when nothing drives it any more and you did not ask for that (its process was killed, the machine restarted), `you stopped` when you did; either way the tickets not started yet wait for it |
 | the lead waits | `c` reply |
 | CP1, the plan | `a` approve · `c` reply to the lead · `x` abandon (only `x` when your Claude Code session is the lead) |
 | a question | `a` or `Enter`, then `↑` `↓` and `Enter`, or its number; the last choice is your own words |

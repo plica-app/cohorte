@@ -209,7 +209,7 @@ function createHost({ globalDir, version, scope }) {
         try { tickets = eyes.flow.tracker(p).list(); } catch (e) { errs.push(`${name}: ${e.message}`); }
         const runs = eyes.runs.forProject(p.id);
         const features = new Map(eyes.flow.features.list(p.id).map((f) => [f.id, f]));
-        const epics = new Map(runsOf(eyes, p, history).filter((r) => r.epic).map((r) => [r.epic.id, { state: r.state, running: r.running, paused: pausedRun(eyes, p, r.key) }]));
+        const epics = new Map(runsOf(eyes, p, history).filter((r) => r.epic).map((r) => [r.epic.id, { state: r.state, running: r.running, paused: pausedRun(eyes, p, r.key), orchestrator: r.orchestrator }]));
         const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null, run: epics.get(id) || null }); };
         for (const t of tickets) add(t.id, t);
         for (const id of [...features.keys()]) add(id, null);
@@ -298,8 +298,11 @@ function createHost({ globalDir, version, scope }) {
       const cp = f && f.checkpoint ? f.checkpoint.kind : null;
       const asked = f ? null : flow.tracker(p).get(id);
       if (asked && asked.type === 'epic') { // its orchestrator is a background process of its own: `cohorte run`
-        const going = runsOf(eyes, p, history).some((r) => r.epic && r.epic.id === id && r.running);
-        const how = req.name === 'run' || (req.name === 'resume' && !going) ? ['--detach'] : { pause: ['--pause'], cancel: ['--cancel'], resume: ['--resume'] }[req.name];
+        const was = runsOf(eyes, p, history).find((r) => r.epic && r.epic.id === id);
+        const going = !!was && was.running;
+        // started again: the run it was (its --parallel), not a new one with the default
+        const start = ['--detach', ...(was && was.parallel !== 2 ? ['--parallel', String(was.parallel)] : [])];
+        const how = req.name === 'run' || (req.name === 'resume' && !going) ? start : { pause: ['--pause'], cancel: ['--cancel'], resume: ['--resume'] }[req.name];
         if (!how) throw new Error(`${req.name} is not for an epic`);
         const r = await verb(['run', id, ...how], p.root);
         if (r.code !== 0 && r.code !== flowCli.EXIT.waiting) return { ok: false, message: r.text.split('\n').filter((l) => l.trim()).pop() || 'the run did not answer' };

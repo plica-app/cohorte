@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -84,7 +84,27 @@ describe('actions', () => {
     expect(whyOf(e, s).text).toBe('1 of 3 tickets merged, 1 waiting on you.');
     expect(actionsOf(e, s).map((a) => a.name)).toEqual(['run']); expect(actionsOf(e, s)[0].confirm).toMatch(/2 open tickets.*1 must be validated/); expect(expected(actionsOf(e, s))).toBeUndefined();
     e.run = { state: 'running', running: true, paused: false }; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['pause', 'cancel']); expect(whyOf(e, s).text).toMatch(/^The epic is running/);
-    e.run.paused = true; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['resume', 'cancel']);
+    e.run.paused = true; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['resume', 'cancel']); expect(runOf(e, s)).toBe('paused');
+    // nobody drives it any more, and the developer did not ask for that: stopped — r starts it again (one ticket is not started yet)
+    for (const orchestrator of ['gone', 'rested']) {
+      e.run = { state: 'stopped', running: false, paused: false, orchestrator };
+      expect(runOf(e, s)).toBe('stopped');
+      expect(whyOf(e, s)).toEqual({ text: 'Its run has stopped: nothing drives it, 1 ticket will not start. Press r to start it again · 1 of 3 tickets merged, 1 waiting on you', tone: 'bad' });
+      expect(actionsOf(e, s)).toMatchObject([{ key: 'r', name: 'run', label: 'start the run again' }]); expect(actionsOf(e, s)[0].confirm).toMatch(/^Start this run again\? Its 1 ticket not started yet starts in order\. 1 must be validated first\.$/);
+      expect(expected(actionsOf(e, s))).toBeUndefined(); // Enter never starts a run
+    }
+    e.run = { state: 'stopped', running: false, paused: true, orchestrator: 'gone' }; expect(runOf(e, s)).toBe('stopped'); // paused, and its process gone: starting it again lifts the pause
+    // the developer stopped it (--cancel, Ctrl-C): said as theirs, the same key starts it again
+    for (const orchestrator of ['cancelled', 'interrupted']) {
+      e.run = { state: 'stopped', running: false, paused: orchestrator === 'cancelled', orchestrator };
+      expect(runOf(e, s)).toBe('cancelled');
+      expect(whyOf(e, s)).toEqual({ text: 'You stopped its run: 1 ticket will not start. Press r to start it again · 1 of 3 tickets merged, 1 waiting on you', tone: 'warn' });
+      expect(actionsOf(e, s).map((a) => a.label)).toEqual(['start the run again']);
+    }
+    // every ticket left is already started: a run has nothing to start, the line says nothing of it
+    const started = snap(e, done, doing); e.run = { state: 'stopped', running: false, paused: false, orchestrator: 'gone' };
+    expect(runOf(e, started)).toBeNull(); expect(whyOf(e, started).text).toBe('1 of 2 tickets merged.'); expect(actionsOf(e, started).map((a) => a.label)).toEqual(['run the epic']);
+    e.run = { state: 'stopped', running: false, paused: false }; expect(runOf(e, s)).toBeNull(); // a host that does not say who drives it: as before
     const all = snap(e, done); expect(listOf(all, { allDone: false }).map((g) => g.group)).toEqual(['done']); expect(actionsOf(e, all)).toEqual([]);
   });
   it('a question the stopped lead asked is answered, or replied to in words', () => {

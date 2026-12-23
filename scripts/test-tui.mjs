@@ -162,8 +162,28 @@ try {
     const r = await until("the epic's run", () => { const s = state(); return s?.running && s.tickets[0].phase === "cp1" && s; });
     check("it runs in the background, up to the plan that waits for you", r?.epic?.id === "first-epic", JSON.stringify(r));
     check("…the screen says so", await t.sees(/running +0\/1/), t.text());
-    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop the run of/); await t.press("y");
+    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop this run\?/); await t.press("y");
     check("stopped from the screen", !!(await until("the run stopped", () => state()?.running === false)));
+    await t.press("q"); await t.ends();
+
+    // its run, when nobody drives it: said on the epic's line, and r starts it again
+    made(["--title", "Epic later", "--need", "The next part", "--criteria", "it works", "--parent", "first-epic", "--depends-on", kid]);
+    t = onTerminal(proj);
+    const onEpic = async (re) => { for (let i = 0; i < 6; i++) { if (await t.sees(re, 1500)) return true; await t.press("\x1b[B"); } return t.sees(re, 3000); };
+    check("stopped by you: the epic's line says you stopped it, and offers to start the run again", await onEpic(/start the run again/) && /First epic +you stopped +0\/2/.test(t.text()) && /You stopped its run: 1 ticket will not start\. Press r/.test(t.text()), t.text());
+    await t.press("r");
+    check("starting it again is confirmed", await t.sees(/Start this run again\? Its 1 ticket not started yet starts in order\./), t.text());
+    await t.press("y");
+    const back = await until("the run started again", () => { const s = state(); return s?.running && s; });
+    check("r starts the same run again, in the background", back?.orchestrator?.state === "running" && back.paused === false, JSON.stringify(back?.orchestrator));
+    check("…the screen says running", await t.sees(/● running +0\/2/), t.text());
+    process.kill(back.pid, "SIGKILL"); // its process dies: nobody asked for that
+    check("its process gone: the epic's line says stopped, and why", await t.sees(/First epic +○ stopped +0\/2/) && /Its run has stopped: nothing drives it, 1 ticket/.test(t.text()), t.text());
+    await t.sees(/start the run again/); await t.press("r"); await t.sees(/Start this run again\?/); await t.press("y");
+    const again = await until("the run started once more", () => { const s = state(); return s?.running && s.pid !== back.pid && s; });
+    check("r starts it again", !!again && await t.sees(/● running +0\/2/), t.text());
+    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop this run\?/); await t.press("y");
+    await until("the run stopped again", () => state()?.running === false);
     await t.press("q"); await t.ends();
   }
 

@@ -11,8 +11,9 @@ export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' |
   pausing: 'pause' | 'cancel' | null; asks: QuestionAsk[]; permission: string | null;
   pr: FeatureView['pr']; pendingStage: string | null; sessionLead: boolean; leadBusy: boolean;
 }
-/** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. */
-export interface EpicRun { state: string; running: boolean; paused: boolean }
+/** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. `orchestrator`: who drives it —
+ *  `running`, or why nobody does (`gone`, `rested`: nobody asked · `cancelled`, `interrupted`: the developer did). */
+export interface EpicRun { state: string; running: boolean; paused: boolean; orchestrator?: string }
 /** COH-65: a conversation with the product owner, started from the screen: the ticket it is writing with you. */
 export interface TuiTalk { runId: string; title: string; need: string; writing: boolean; asks: QuestionAsk[]; error: string | null; costUsd: number }
 export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null; talk?: TuiTalk | null }
@@ -84,6 +85,21 @@ export const isEpic = (r: TuiRow): boolean => r.ticket?.type === 'epic' && !r.fe
 /** An epic's tickets in their order, the rejected ones left out. */
 export const childrenOf = (r: TuiRow, s: Snapshot): TuiRow[] => s.rows.filter((x) => x.projectId === r.projectId && x.ticket?.parent === r.id && !isEpic(x) && x.ticket.status !== 'rejected')
   .sort((a, b) => Number(groupOf(b) === 'done') - Number(groupOf(a) === 'done') || nextUp(a, b, s));
+/** An epic's tickets nobody has started yet: what its run still has to start. */
+export const unstartedOf = (r: TuiRow, s: Snapshot): TuiRow[] => childrenOf(r, s).filter((x) => !x.feature && groupOf(x) !== 'done');
+/**
+ * Where an epic's run stands, for its line: `running`, `paused` (held, its orchestrator there), `stopped` (no
+ * orchestrator, and the developer did not ask for that: the tickets left will not start), `cancelled` (the developer
+ * stopped it). Null: never run, or nothing is left for a run to start.
+ */
+export function runOf(r: TuiRow, s: Snapshot): 'running' | 'paused' | 'stopped' | 'cancelled' | null {
+  const run = r.run;
+  if (!run) return null;
+  if (run.running) return run.paused ? 'paused' : 'running';
+  if (!unstartedOf(r, s).length) return null;
+  if (run.orchestrator === 'gone' || run.orchestrator === 'rested') return 'stopped';
+  return run.orchestrator === 'cancelled' || run.orchestrator === 'interrupted' ? 'cancelled' : null;
+}
 export const epicOf = (r: TuiRow, s: Snapshot): TuiRow | undefined => (r.ticket?.parent ? s.rows.find((x) => x.projectId === r.projectId && x.id === r.ticket?.parent && isEpic(x)) : undefined);
 export const doneIn = (rows: TuiRow[]): number => rows.filter((x) => groupOf(x) === 'done').length;
 const epicIsDone = (r: TuiRow, s: Snapshot): boolean => { const c = childrenOf(r, s); return c.length ? doneIn(c) === c.length : groupOf(r) === 'done'; };
@@ -175,6 +191,10 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
     if (done === kids.length) return { text: 'Every ticket of this epic is merged.', tone: 'ok' };
     const where = `${done} of ${kids.length} tickets merged${you ? `, ${you} waiting on you` : ''}`;
     if (r.run?.running) return r.run.paused ? { text: `Its run is paused · ${where}`, tone: 'warn' } : { text: `The epic is running · ${where}`, tone: you ? 'warn' : 'accent' };
+    const left = unstartedOf(r, s).length; const wont = `${left} ticket${left > 1 ? 's' : ''} will not start`;
+    const run = runOf(r, s);
+    if (run === 'stopped') return { text: `Its run has stopped: nothing drives it, ${wont}. Press r to start it again · ${where}`, tone: 'bad' };
+    if (run === 'cancelled') return { text: `You stopped its run: ${wont}. Press r to start it again · ${where}`, tone: you ? 'warn' : 'muted' };
     return { text: `${where}.`, tone: you ? 'warn' : 'muted' };
   }
   const warn = (text: string) => ({ text, tone: 'warn' }) as const;
@@ -255,8 +275,12 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
   if (isEpic(r)) {
     const left = childrenOf(r, s).filter((x) => groupOf(x) !== 'done');
     if (!left.length) return [];
-    if (r.run?.running) return [r.run.paused ? A.resume : { key: 'p', name: 'pause', label: 'pause the run' }, { key: 's', name: 'cancel', label: 'stop the run', confirm: `Stop the run of ${name}? The stages in flight stop too.` }];
+    if (r.run?.running) return [r.run.paused ? A.resume : { key: 'p', name: 'pause', label: 'pause the run' }, { key: 's', name: 'cancel', label: 'stop the run', confirm: `Stop this run? The stages in flight stop too; r starts it again.` }];
     const raw = left.filter((x) => ['validate', 'discussion'].includes(x.ticket?.status || '')).length;
+    if (runOf(r, s) === 'stopped' || runOf(r, s) === 'cancelled') {
+      const n = unstartedOf(r, s).length;
+      return [{ key: 'r', name: 'run', label: 'start the run again', confirm: `Start this run again? Its ${n} ticket${n > 1 ? 's' : ''} not started yet start${n > 1 ? '' : 's'} in order.${raw ? ` ${raw} must be validated first.` : ''}` }];
+    }
     return [{ key: 'r', name: 'run', label: 'run the epic', confirm: `Run ${name}? Its ${left.length} open ticket${left.length > 1 ? 's start' : ' starts'} in order, two at a time.${raw ? ` ${raw} must be validated first.` : ' Plans, shipping and merges still wait for you.'}` }];
   }
   if (f && live(f)) {
