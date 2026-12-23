@@ -21,6 +21,9 @@ export type Feature = FeatureView & {
   /** Taken from a plain Claude Code session that IS the lead (`cohorte take --no-lead`): no lead run is started, and
    *  CP1 is approved on a spec that session already froze. */
   sessionLead?: boolean;
+  /** CP1 is approved and the lead, sent to freeze or complete the spec, stopped on a question for the developer: the
+   *  turn their reply starts is still that freeze — its end goes on to the build (audit freezing-lead-question-dropped). */
+  freezeOpen?: boolean;
 };
 
 const stamp = (file: string): string | null => { try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return null; } };

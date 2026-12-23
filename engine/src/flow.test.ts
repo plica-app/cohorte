@@ -294,3 +294,60 @@ describe('audit merging-lost-no-exit — a merge whose process died is read agai
     } finally { s.done(); }
   });
 });
+
+describe('audit freezing-lead-question-dropped — a question the lead asks while it completes the frozen spec is kept, and nothing is built', () => {
+  /** The lead's run, resting on an AskUserQuestion nobody can answer here (a background drive, a pipe). */
+  const leadAsking = (s: ReturnType<typeof setup>, f: Feature) => {
+    const q = { question: 'One file or one per month?', header: 'contract', multiSelect: false, options: [{ label: 'One', description: '' }, { label: 'Per month', description: '' }] };
+    const r = { id: 'lead-1', projectId: s.project.id, command: `/cohorte-plan ${f.id}`, status: 'running', child: {} as unknown, sessionId: 'sess', endedAt: null as string | null, result: null,
+      pending: new Map([['q1', { kind: 'question', requestId: 'q1', questions: [q], at: Date.now() }]]), meta: { role: 'lead', featureId: f.id }, events: [] as unknown[] };
+    const runs = s.flow.runs as unknown as { runs: Map<string, unknown>; get: unknown; stop: unknown; reply: unknown };
+    runs.runs.set(r.id, r);
+    runs.get = (id: string) => (id === r.id ? r : null);
+    runs.stop = (x: typeof r) => { x.status = 'stopped'; x.child = null; x.pending.clear(); return true; };
+    runs.reply = (x: typeof r) => { x.status = 'running'; return null; };
+    f.leadRunId = r.id;
+    return r;
+  };
+  const leadEnds = (s: ReturnType<typeof setup>, r: unknown, f: Feature) => (s.flow as unknown as { onLeadEnd: (r: unknown, f: Feature) => Promise<void> }).onLeadEnd(r, f);
+
+  it('parked on the lead\'s question during the freeze: no build, the question waits; the reply resumes the freeze, then the build starts', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('q'); // its spec is frozen already: the lead was sent back to complete it (## Rollback, a NOT-READY)
+      const r = leadAsking(s, f);
+      s.flow.features.phase(f, 'freezing');
+      await s.flow.park(s.project.id, 'q', 'the lead asks: One file or one per month? — answer it with: cohorte lead q --note "…"');
+      await leadEnds(s, r, f);
+      await tick();
+      let g = s.flow.features.get(s.project.id, 'q')!;
+      expect(s.started).toEqual([]); // nothing built on a spec the lead was still completing
+      expect(g.phase).toBe('framing');
+      expect((g.questions || []).map((k) => [k.stage, k.questions[0].question])).toEqual([['lead', 'One file or one per month?']]);
+
+      s.flow.replyLead(s.project.id, 'q', 'one file'); // cohorte lead q --note "one file"
+      g = s.flow.features.get(s.project.id, 'q')!;
+      expect(g.phase).toBe('freezing'); // CP1 stands: this turn ends the freeze
+      expect(g.questions).toEqual([]);
+      r.status = 'done';
+      await leadEnds(s, r, g);
+      await tick();
+      expect(s.flow.features.get(s.project.id, 'q')!.phase).toBe('autopilot');
+      expect(s.started.map((x) => x.stage)).toEqual(['build']);
+    } finally { s.done(); }
+  });
+
+  it('a lead stopped (Ctrl-C) while it completed the frozen spec: CP2, never the build', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('k');
+      const r = leadAsking(s, f); r.pending.clear();
+      s.flow.features.phase(f, 'freezing');
+      await s.flow.park(s.project.id, 'k', 'stopped from the terminal — continue to resume');
+      await leadEnds(s, r, f);
+      await tick();
+      expect(s.started).toEqual([]);
+      expect(s.flow.features.get(s.project.id, 'k')).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/the lead run stopped while it completed the frozen spec/) } });
+    } finally { s.done(); }
+  });
+});

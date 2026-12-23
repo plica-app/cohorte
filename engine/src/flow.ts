@@ -395,7 +395,8 @@ export class Flow {
       }
     }
     // COH-58: the lead's, when its turn is stopped on them (a background drive has nobody to ask): answered as a reply
-    const lead = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    // (the freeze too: the lead asks while it completes a spec CP1 approved — audit freezing-lead-question-dropped)
+    const lead = ['framing', 'freezing'].includes(f.phase) && f.leadRunId ? this.runs.get(f.leadRunId) : null;
     if (lead && lead.status === 'running') for (const x of lead.pending.values()) {
       if (x.kind !== 'question' || kept.some((k) => k.runId === lead.id && k.requestId === x.requestId)) continue;
       kept.push({ runId: lead.id, requestId: x.requestId, stage: 'lead', at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers: null, answeredAt: null });
@@ -837,8 +838,11 @@ export class Flow {
     this.noteHuman(p, f, 'lead-reply'); // COH-38: a reply to the lead is one of the developer's decisions
     f.questions = (f.questions || []).filter((k) => k.stage !== 'lead'); // the reply answers them
     if (f.phase === 'cp2') f.corrections.push({ at: now(), checkpoint: 'cp2', text: String(text) });
+    // the reply answers what the lead asked while it froze the spec: this turn is still that freeze (CP1 stands)
+    const freeze = f.freezeOpen === true && ['framing', 'cp1'].includes(f.phase);
+    f.freezeOpen = false;
     this.own(f);
-    this.features.phase(f, 'framing');
+    this.features.phase(f, freeze ? 'freezing' : 'framing');
     this.changed(p.id);
   }
 
@@ -846,6 +850,21 @@ export class Flow {
     const p = this.project(r.projectId);
     const spec = this.specOf(f);
     if (f.phase === 'freezing') {
+      // audit freezing-lead-question-dropped: the lead did not end its turn — it was stopped on a question nobody
+      // could answer there (a background drive, a pipe), or stopped, or it failed. Nothing is built on a spec it was
+      // still completing: its question waits for the developer's reply (which resumes the freeze), else a CP2 asks
+      const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers);
+      const frozen = !!spec && !!spec.status && spec.status !== 'draft';
+      if (r.status !== 'done' && asks.length) {
+        f.freezeOpen = true;
+        if (frozen) this.features.phase(f, 'framing');
+        else this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the lead did not freeze the spec: it asks you something first — answer it, or approve again', openedAt: now() });
+        return;
+      }
+      if (r.status !== 'done' && frozen) {
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `the lead run ${r.status} while it completed the frozen spec — continue: build on the spec as it stands · reframe: send the lead back`, openedAt: now() });
+        return;
+      }
       if (spec && spec.status && spec.status !== 'draft') {
         // COH-49: the engine runs the migration rollback check itself before the build — a spec that passes it carries
         // no rollback reservation; one that fails sends the lead back once to fill ## Rollback (the approval stands)
@@ -1027,6 +1046,7 @@ export class Flow {
         ].filter(Boolean).join('\n'));
         if (err) throw new FlowError(err, 409);
         Flow.newPlan(f); // COH-53: a new plan — the autopilot's memory of the old one (a build stopped at readiness) is not this one's
+        f.freezeOpen = false;
         this.own(f);
         this.features.phase(f, 'freezing');
       } else if (action === 'reply') {
@@ -1107,6 +1127,7 @@ export class Flow {
         const err = this.runs.reply(run, `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`);
         if (err) throw new FlowError(err, 409);
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        f.freezeOpen = false; // a new plan is asked for: CP1 again
         this.own(f);
         this.features.phase(f, 'framing');
       } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' ? 'defer, ' : ''}correct, reframe or abandon`);
@@ -1721,6 +1742,7 @@ export class Flow {
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
+    f.freezeOpen = false;
   }
 
   /** A ticket whose feature closed (merged, done) and that was moved back to the backlog since: open again. */
