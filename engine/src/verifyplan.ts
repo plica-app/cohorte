@@ -221,14 +221,16 @@ export function tickRuntimeDoD(spec: string, verify: Json | null): { text: strin
   let inside = false;
   const out = spec.split('\n').map((line) => {
     if (/^#{1,3} /.test(line)) { inside = /acceptance criteria|definition of done|\bdod\b/i.test(line); return line; }
-    const m = /^(\s*[-*] )\[ \](.*)$/.exec(line);
+    // a spec checked out with CRLF (Git for Windows' autocrlf) keeps its `\r`: `.` stops before it, so it is matched
+    // apart and written back — the file's line endings are not ours to change (audit CRLF-RUNTIME-DOD-NOT-TICKED)
+    const m = /^(\s*[-*] )\[ \](.*?)(\r?)$/.exec(line);
     if (!inside || !m) return line;
     const tag = /·\s*runtime(?::\s*([A-Za-z0-9_-]+))?/.exec(m[2]);
     if (!tag) return line;
     const ok = tag[1] ? passed(tag[1]) : (/mobile|responsive/i.test(m[2]) && passed('mobile'));
     if (!ok) return line;
     ticked.push(m[2].trim());
-    return `${m[1]}[x]${m[2]}`;
+    return `${m[1]}[x]${m[2]}${m[3]}`;
   });
   return { text: out.join('\n'), ticked };
 }

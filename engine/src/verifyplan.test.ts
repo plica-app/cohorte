@@ -141,6 +141,15 @@ describe('COH-52 — the runtime DoD items verify proved are ticked by the engin
     expect(lines[4]).toMatch(/^- \[ \] La réservation/);
     expect(lines[11]).toMatch(/^- \[ \] not a DoD line/);
   });
+  // audit CRLF-RUNTIME-DOD-NOT-TICKED
+  it('a spec with CRLF line endings is ticked the same, and keeps its line endings', () => {
+    const v = { verdict: 'PASS', checks: [{ name: 'e2e', status: 'PASS' }, { name: 'mobile', status: 'PASS' }] };
+    const crlf = SPEC.replace(/\n/g, '\r\n');
+    const r = tickRuntimeDoD(crlf, v);
+    expect(r.ticked).toEqual(tickRuntimeDoD(SPEC, v).ticked);
+    expect(r.ticked).toHaveLength(3);
+    expect(r.text).toBe(tickRuntimeDoD(SPEC, v).text.replace(/\n/g, '\r\n'));
+  });
   it('a failed or missing check ticks nothing', () => {
     expect(tickRuntimeDoD(SPEC, { verdict: 'FAIL', checks: [{ name: 'e2e', status: 'FAIL' }, { name: 'mobile', status: 'SKIPPED' }] }).ticked).toEqual([]);
     expect(tickRuntimeDoD(SPEC, null).ticked).toEqual([]);
