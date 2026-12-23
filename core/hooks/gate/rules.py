@@ -175,8 +175,8 @@ class RuleChecks(object):
             if r == "match":
                 self.deny("`%s` is forbidden by the project's gate (gate-config.json deny)" % p.text)
             elif r == "possible":
-                self.ask("`%s` builds arguments at run time and might match the deny rule `%s` "
-                         "— confirm" % (short(inv.seg.text, 60), p.text))
+                self.unsure("`%s` builds arguments at run time and might match the deny rule `%s` "
+                            "— confirm" % (short(inv.seg.text, 60), p.text))
         for p in ctx.ask_pats:
             if p.multi or not p.segs:
                 continue

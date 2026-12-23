@@ -244,6 +244,9 @@ def evaluate(payload):
     if decision is None:
         return None
     level, reason = decision
+    if level == "unsure":
+        # The gate could not read or determine what would run: a person confirms, like an "ask".
+        level = "ask"
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
         reason += unattended_hint(mode, reason)

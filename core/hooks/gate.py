@@ -2346,8 +2346,11 @@ class Findings(object):
     def ask(self, why):
         self.findings.append(("ask", why))
 
+    def unsure(self, why):
+        self.findings.append(("unsure", why))
+
     def verdict(self):
-        for level in ("deny", "ask"):
+        for level in ("deny", "ask", "unsure"):
             hits = [w for (lv, w) in self.findings if lv == level]
             if hits:
                 uniq = []
@@ -2371,16 +2374,14 @@ class Findings(object):
     def opaque(self, what, text):
         if self.raw_deny(text):
             return
-        if self.ctx.has_rules or re.search(r"git|push", text, re.I):
-            self.ask("%s, so the gate can't check it against the rules — confirm (`%s`)"
-                     % (what, short(text)))
+        self.unsure("%s, so the gate can't check it against the rules — confirm (`%s`)"
+                    % (what, short(text)))
 
     def unparseable(self, text, err):
         if self.raw_deny(text):
             return
-        if self.ctx.has_rules or re.search(r"git|push|\.claude", text, re.I):
-            self.ask("the gate can't parse this command (%s), so it can't verify it — confirm"
-                     % err)
+        self.unsure("the gate can't parse this command (%s), so it can't verify it — confirm"
+                    % err)
 
 
 # ══ core/hooks/gate/rules.py ═════════════════════════════════════════════════
@@ -2546,8 +2547,8 @@ class RuleChecks(object):
             if r == "match":
                 self.deny("`%s` is forbidden by the project's gate (gate-config.json deny)" % p.text)
             elif r == "possible":
-                self.ask("`%s` builds arguments at run time and might match the deny rule `%s` "
-                         "— confirm" % (short(inv.seg.text, 60), p.text))
+                self.unsure("`%s` builds arguments at run time and might match the deny rule `%s` "
+                            "— confirm" % (short(inv.seg.text, 60), p.text))
         for p in ctx.ask_pats:
             if p.multi or not p.segs:
                 continue
@@ -6109,6 +6110,9 @@ def evaluate(payload):
     if decision is None:
         return None
     level, reason = decision
+    if level == "unsure":
+        # The gate could not read or determine what would run: a person confirms, like an "ask".
+        level = "ask"
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
         reason += unattended_hint(mode, reason)
