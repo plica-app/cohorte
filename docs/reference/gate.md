@@ -62,14 +62,21 @@ covers all of these:
 - `--mirror`, `--delete` / `-d`
 - refspecs starting with `+` (`+main`, `+feat:main`) or `:` (`:main`)
 
-The destination comes from explicit `src:dst` / `dst` refspecs (`refs/heads/…` included),
-`HEAD`, and for a bare `git push` the current branch with its `@{push}`/`@{upstream}`. `--all`
-and `--mirror` count as reaching the default branch, and so does `push.default=matching`. The
-default branch is `default_branch` from the config. Without one, it is `origin/HEAD` plus `main`
-and `master`.
+The destination comes from explicit `src:dst` / `dst` refspecs (`refs/heads/main`, `heads/main`
+and patterns such as `refs/heads/*` or `refs/*` included), `HEAD`, and for a bare `git push` the
+current branch with its `@{push}`/`@{upstream}` — after a `git checkout <b> && …` earlier in the
+call, the branch the chain is on. `--all`, `--mirror` and the matching refspec (`:`, `+:`) count
+as reaching the default branch, and so does `push.default=matching`. The default branch is
+`default_branch` from the config. Without one, it is `origin/HEAD` plus `main` and `master`. Its
+name is compared ignoring case (`MAIN` is the same ref file on a case-insensitive file system).
+
+Config given for the call itself is read too: `-c push.default=matching`, `-c
+remote.<r>.push=<refspec>` and `-c branch.<b>.merge=<ref>` are applied to a bare push.
 
 A force push whose destination can't be resolved gets **ask**: `"$BRANCH"`, a detached HEAD,
-`remote.*.push` config. Force-pushing your own feature branch after a rebase stays free.
+`remote.*.push` config, any other `-c` / `GIT_CONFIG_*` on `push.*`, `remote.*`, `branch.*` or
+`url.*`, a `git config` of one of them or a `git branch -u` earlier in the call. Force-pushing
+your own feature branch after a rebase stays free.
 
 ### The default branch moves only through a pull request (always on)
 
@@ -78,22 +85,48 @@ project, with or without `gate-config.json`, an agent cannot move the default br
 
 | Denied | Example |
 | --- | --- |
-| creating, resetting, renaming, copying or deleting it | `git branch -f main HEAD`, `git branch -M main`, `git branch -m feat main`, `git branch -D main`, `git checkout -B main`, `git switch -C main` |
-| writing its ref | `git update-ref refs/heads/main …` (or `HEAD` while it is checked out), `git push . feat:main`, `git fetch origin feat:main` |
+| creating, resetting, renaming, copying over or deleting it | `git branch -f main HEAD`, `git branch -M main`, `git branch -m feat main`, `git branch -m main old`, `git branch -D main`, `git checkout -B main`, `git switch -C main`, `git worktree add -B main ../wt feat` |
+| writing its ref | `git update-ref refs/heads/main …` (or `HEAD` while it is checked out), `git symbolic-ref refs/heads/main …`, `git fetch origin feat:main`, `git pull . feat:main`, and a push to the project's own repository: `git push . feat:main`, a path or `file://` URL of any of its worktrees, a remote whose URL is one |
 | bringing other work into it while it is checked out | `git checkout main && git merge feat`, `git switch main && git rebase feat`, `cherry-pick`, `git reset --hard feat`, `git pull origin feat` |
-| merging past the host's protection | `gh pr merge --admin`; a `gh api` write to `branches/<b>/protection` or `rulesets`, or to `git/refs/heads/<default>` |
+| merging past the host's protection | `gh pr merge --admin`; a `gh api` write to `branches/<b>/protection` or `rulesets`, to `git/refs/heads/<default>` or `branches/<default>/rename`; a graphql mutation that moves a ref or changes branch protection |
 
-"Checked out" means on disk, in another worktree the command `cd`s into, or after a
-`git checkout <default>` / `git switch <default>` earlier in the same chain (after `;` the
-gate assumes it may be either branch). A merge, rebase, cherry-pick or reset is allowed when
-the commit it brings is **already in the default branch's history** — an ancestor of the local
-branch or of a remote's copy (`origin/main`). So `git checkout main && git pull`,
-`git merge origin/main`, `git reset --hard origin/main` and `--abort`/`--continue` stay free,
-as do `git merge main` and `git rebase main` on a feature branch.
+A start point is not a move: `git branch feat2 main`, `git branch -c main copy` and
+`git checkout -b feat2 main` are free.
 
-**Ask, not deny:** `gh pr merge` without `--admin`, a `gh api` merge of a pull request and
-`glab mr merge`. Merging a reviewed PR is legitimate, but it is the developer's decision; the
-host's branch protection still applies to it. In an unattended mode the ask becomes a deny.
+Options are read from each subcommand's own table, the way git reads them: `-Bmain`, `-qB main`
+and `--force-c main` are `-B main`; `git merge -S feat` merges `feat` (`-S` takes no separate
+value); `git reset --hard feat --` resets to `feat`.
+
+"Checked out" means on disk where the command works — after a `cd`, with `git -C <dir>`,
+`--git-dir`, `env -C <dir>` or a literal `GIT_DIR=` — or after a `git checkout <default>` /
+`git switch <default>` / `git symbolic-ref HEAD refs/heads/<default>` earlier in the same call
+(after `;` the gate assumes it may be either branch). What the call did to a checkout stays
+known wherever it ran: after a `cd`, inside `sh -c '…'`, `$(…)`, `xargs` or a script. A path
+checkout (`git checkout <rev> <path>`, `-p`, `-- <paths>`) does not move HEAD; a detached HEAD
+has no branch to move. A merge, rebase, cherry-pick or reset is allowed when the commit it
+brings is **already in the default branch's history** — an ancestor of the local branch or of a
+remote's copy (`origin/main`). So `git checkout main && git pull`, `git merge origin/main`,
+`git reset --hard origin/main` and `--abort`/`--continue` stay free, as do `git merge main` and
+`git rebase main` on a feature branch.
+
+**Unsure (a prompt; refused in an unattended mode):** what the gate cannot determine.
+
+- The branch can't be known — a `cd` it can't follow, `pushd`, `git -C "$DIR"`, an exported
+  `GIT_DIR` — and the command would bring commits in: `cd "$D" && git merge feat`. Revisions that
+  are the default branch's own history whatever is checked out stay free: `origin/main`, `main`,
+  `HEAD~1`, `@{u}` (`cd "$D" && git pull origin main`, `git rebase main`).
+- A branch name, ref or refspec destination computed at run time that would be reset or written:
+  `git checkout -B "$B"`, `git branch -f "$B"`, `git fetch . "feat:$B"`, `git rebase x "$B"`. A
+  plain creation (`git checkout -b "$B"`) stays free.
+- Revisions the gate can't see: `git cherry-pick --stdin` on the default branch, `git update-ref
+  --stdin`; a `gh api graphql` query sent from a file or a run-time value.
+- A push that reaches the default branch of a repository named at run time (`git push "$R"
+  feat:main`), which may be the project's own.
+
+**Ask, not deny:** `gh pr merge` without `--admin`, a `gh api` merge (`pulls/<n>/merge`,
+`POST …/merges`, a graphql `mergePullRequest`) and `glab mr merge` / `glab mr accept`. Merging
+a reviewed PR is legitimate, but it is the developer's decision; the host's branch protection
+still applies to it. In an unattended mode the ask becomes a deny.
 (The company flow's own merge, `cohorte merge`, runs `gh pr merge` from its process after a
 person typed `yes` — it never goes through an agent's Bash.)
 
@@ -415,6 +448,11 @@ The branch becomes unknown for the rest of the chain after any of these:
 - `pushd`/`popd`, `cd -`, `cd $OLDPWD`, a `cd` that can't be resolved, `cd … ||`
 - a subshell `( … )`
 - `git -C`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_WORK_TREE` (assigned or exported)
+- a `git checkout`/`git switch` that another process of the call runs (`sh -c '…'`, `$(…)`,
+  `xargs`, a script)
+
+(This list is about `ask_on_default_branch`. The default-branch floor above resolves a static
+`git -C <dir>`, `--git-dir` and `GIT_DIR=` and reads the branch there.)
 
 ### Allowed without asking
 
@@ -444,8 +482,10 @@ must be one of:
    `cohorte sync` also allows Reads of those files at the real path of a symlinked `projects`.
 6. **What agents really run** (1.5.2, COH-45):
    - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view` (never
-     `--web`), and `gh api` with GET only — no `-X`/`--method` other than `GET`, no
-     `-f`/`-F`/`--field`/`--raw-field`/`--input`, no `graphql`;
+     `--web`), and `gh api` when it is provably a GET of one endpoint, read the way gh reads its
+     options (`-iX DELETE` and `-if a=b` are writes): no method other than `GET`, no
+     `-f`/`-F`/`--field`/`--raw-field` unless `-X GET` is given (a query), no `--input`, no
+     option gh does not have, no `graphql`;
    - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
      `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
      `--resume`/`--follow`);

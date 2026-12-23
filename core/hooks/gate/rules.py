@@ -8,7 +8,7 @@ whether the branch is the default one or can't be known.
 """
 
 from .runtime import run_git
-from .git import analyze_push_args, BRANCH_SUBST_RE, normalize_ref
+from .git import analyze_push_args, BRANCH_SUBST_RE, GIT_CONFIG_ENV_RE, normalize_ref
 from .patterns import FLAG_ALIASES, match_args, match_push
 from .findings import short
 
@@ -77,7 +77,7 @@ class RuleChecks(object):
         # on this command line (`-c push.default=…`, GIT_CONFIG_*) or earlier in the call
         # (`git config push.default …`) is not the one on disk
         config = (inv.git.push_config or state.chain.push_config
-                  or any(a.startswith("GIT_CONFIG") for a in (inv.pre.assigns if inv.pre else ())))
+                  or any(GIT_CONFIG_ENV_RE.match(a) for a in (inv.pre.assigns if inv.pre else ())))
         made = None if here_unknown else self.made_here(state)
         touches = pi.all or pi.mirror
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]

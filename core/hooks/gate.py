@@ -27,14 +27,20 @@ What it does, in order of authority:
    (`--forc`), combined short flags (`-uf`), `--mirror`, `--delete`/`-d`, and `+`/`:`
    refspecs.
    The default branch moves only through a reviewed pull request (defaultbranch.py): a local
-   move of it is denied — `git branch -f|-m|-M|-c|-C|-d|-D <default>`, `git update-ref
-   refs/heads/<default>` (or `HEAD` while on it), `git checkout -b|-B`/`switch -c|-C <default>`,
-   `git push . x:<default>`, `git fetch <r> x:<default>` — and so is bringing other work into it
-   while it is checked out (on disk, or after `git checkout`/`switch <default>` in the chain):
-   `git merge`/`rebase`/`cherry-pick`/`reset <rev>` of a commit not already in its history (local
-   or a remote's copy), `git pull <r> <other branch>`. `gh pr merge --admin` and a `gh api` write
-   to branch protection or rulesets are denied; `gh pr merge`, a `gh api` merge and `glab mr
-   merge` get "ask". `git commit` on the default branch is left to `ask_on_default_branch`.
+   move of it is denied — `git branch -f|-m|-M|-C|-d|-D <default>` or a creation naming it (a
+   start point is not a move), `git update-ref`/`symbolic-ref refs/heads/<default>` (or `HEAD`
+   while on it), `git checkout -b|-B`/`switch -c|-C`/`worktree add -b|-B <default>`, a push to the
+   project's own repository (`git push . x:<default>`, a path, `file://` URL or remote that is
+   one of its worktrees), `git fetch|pull <r> x:<default>` — and so is bringing other work into
+   it while it is checked out (on disk where the command works — `cd`, `git -C`, `--git-dir`,
+   `env -C`, `GIT_DIR=` are followed — or after `git checkout`/`switch <default>` anywhere in the
+   call): `git merge`/`rebase`/`cherry-pick`/`reset <rev>` of a commit not already in its history
+   (local or a remote's copy), `git pull <r> <other branch>`. Options are read from each
+   subcommand's table (options.py): clusters, attached values, unique prefixes. A branch the
+   gate can't know, or a name computed at run time that would be reset or written, is "unsure".
+   `gh pr merge --admin` and a `gh api` write to branch protection, rulesets or the default
+   branch's ref are denied; `gh pr merge`, a `gh api` merge and `glab mr merge|accept` get "ask".
+   `git commit` on the default branch is left to `ask_on_default_branch`.
    Unwiring: `cohorte uninstall` (global or `--project`, by any path or package runner) and
    `<core>/lib/project.js unsync` are denied — they remove the hook, the pointer or the core.
 3. Self-protection: a Bash command that writes, moves, truncates or deletes the files
@@ -1833,6 +1839,11 @@ GIT_SPECS = {sub: OptSpec(text) for sub, text in {
 }.items()}
 # `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
 PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)
+# the environment's way to give git a config (not GIT_CONFIG_NOSYSTEM, which gives none)
+GIT_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG(_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM))?$")
+# `git config` forms that only read
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                "--get-colorbool", "-l", "--list", "--show-origin", "--show-scope", "--name-only"}
 BRANCH_SUBST_RE = re.compile(
     r'^"?\$\(\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|'
     r'symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD|branch\s+--show)\s*\)"?$')
@@ -3331,7 +3342,7 @@ class RuleChecks(object):
         # on this command line (`-c push.default=…`, GIT_CONFIG_*) or earlier in the call
         # (`git config push.default …`) is not the one on disk
         config = (inv.git.push_config or state.chain.push_config
-                  or any(a.startswith("GIT_CONFIG") for a in (inv.pre.assigns if inv.pre else ())))
+                  or any(GIT_CONFIG_ENV_RE.match(a) for a in (inv.pre.assigns if inv.pre else ())))
         made = None if here_unknown else self.made_here(state)
         touches = pi.all or pi.mirror
         refs = pi.positionals if pi.repo is not None else pi.positionals[1:]
@@ -5121,13 +5132,17 @@ class DefaultBranch(object):
         for u in urls:
             if u.lower().startswith("file://"):
                 u = u[len("file://"):]
+                if re.match(r"^/[A-Za-z]:[/\\]", u):
+                    u = u[1:]               # file:///C:/x
             u = expand_home(u)
             if not os.path.isabs(u):
                 if place is None:
                     continue
                 u = os.path.join(place[0], u)
             if not os.path.exists(u):
-                continue
+                u = os.path.normpath(u)     # `<top>/nope/..`: judged as the folder it spells
+                if not os.path.exists(u):
+                    continue
             d = u if os.path.isdir(u) else os.path.dirname(u)
             c = self.ctx.common_dir(d)
             if c and os.path.normcase(c) in mine:
@@ -6042,7 +6057,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if m and m.group(1) in GIT_ENV_VARS:
                     state.sticky = True
                     state.git_env = True
-                if m and m.group(1).startswith("GIT_CONFIG"):
+                if m and GIT_CONFIG_ENV_RE.match(m.group(1)):
                     state.chain.push_config = True
             return
         if name == "git" and inv.git:
@@ -6055,8 +6070,18 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.sticky = True
         sub = g.sub
         if sub == "config":
-            if any(PUSH_CONFIG_RE.match(w.head) or not w.head for w in g.args
-                   if not w.head.startswith("-")):
+            # a write (`git config [set] <key> <value>`, `--unset <key>`, …) of a key that
+            # decides where a push lands — not a read of one
+            pos = [w for w in g.args if not w.head.startswith("-")]
+            if pos and not pos[0].dynamic and pos[0].value in ("get", "list"):
+                return
+            if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section",
+                                                              "remove-section"):
+                pos = pos[1:] + pos[:1]
+            if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or \
+                    (len(pos) < 2 and not any(w.head.startswith("--") for w in g.args)):
+                return
+            if pos and (PUSH_CONFIG_RE.match(pos[0].head) or not pos[0].head):
                 chain.push_config = True
             return
         if sub == "remote":
@@ -6129,6 +6154,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return False
         if pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
             return "?"
+        if o.has("--track") and "/" in pos[0].value:
+            return pos[0].value.split("/", 1)[1]  # `--track origin/main` makes and checks out `main`
         if g.sub == "checkout" and o.after is None and self.pathish(pos[0], state):
             return False
         return pos[0].value

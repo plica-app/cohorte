@@ -2590,6 +2590,24 @@ console.log("gate.py — other ways to move the default branch, and names comput
   ], ISOLATED_USER);
 }
 
+console.log("gate.py — the default branch floor, follow-ups (a config that is only read, --track)");
+{
+  const d = aheadRepo();
+  table("floor follow-ups", d, [
+    // reading a config, or setting one that does not decide where a push lands, leaves a later push alone
+    ["git config --get remote.origin.url && git push --force", "allow"], ["git config remote.origin.url; git push -f", "allow"],
+    ['git config user.name "$N" && git push --force', "allow"], ["GIT_CONFIG_NOSYSTEM=1 git push --force", "allow"],
+    ["git config get push.default && git push --force", "allow"],
+    ["git config --unset push.default && git push -f", "ask"], ["git config set push.default matching && git push -f", "ask"],
+    ['git config "$K" x && git push -f', "ask"], ["export GIT_CONFIG_GLOBAL=/x; git push -f", "ask"],
+    // `git checkout --track origin/main` creates and checks out `main`
+    ["git checkout --track origin/main && git merge feat", "deny"], ["git checkout -t origin/main; git merge feat", "deny"],
+    ["git checkout --track origin/feat && git merge main", "allow"],
+    // a path that only exists once normalised is still the project's own repository
+    [`git push ${sh(d)}/nope/.. feat:main`, "deny"], [`git push file://${sh(d)} feat:main`, "deny"],
+  ], ISOLATED_USER);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {

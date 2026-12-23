@@ -507,13 +507,17 @@ class DefaultBranch(object):
         for u in urls:
             if u.lower().startswith("file://"):
                 u = u[len("file://"):]
+                if re.match(r"^/[A-Za-z]:[/\\]", u):
+                    u = u[1:]               # file:///C:/x
             u = expand_home(u)
             if not os.path.isabs(u):
                 if place is None:
                     continue
                 u = os.path.join(place[0], u)
             if not os.path.exists(u):
-                continue
+                u = os.path.normpath(u)     # `<top>/nope/..`: judged as the folder it spells
+                if not os.path.exists(u):
+                    continue
             d = u if os.path.isdir(u) else os.path.dirname(u)
             c = self.ctx.common_dir(d)
             if c and os.path.normcase(c) in mine:

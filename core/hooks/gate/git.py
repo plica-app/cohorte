@@ -90,6 +90,11 @@ GIT_SPECS = {sub: OptSpec(text) for sub, text in {
 }.items()}
 # `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
 PUSH_CONFIG_RE = re.compile(r"^(push|remote|branch|url)\.", re.I)
+# the environment's way to give git a config (not GIT_CONFIG_NOSYSTEM, which gives none)
+GIT_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG(_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM))?$")
+# `git config` forms that only read
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                "--get-colorbool", "-l", "--list", "--show-origin", "--show-scope", "--name-only"}
 BRANCH_SUBST_RE = re.compile(
     r'^"?\$\(\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|'
     r'symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD|branch\s+--show)\s*\)"?$')

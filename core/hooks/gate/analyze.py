@@ -17,7 +17,9 @@ from .shell import (
     ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
     static_word,
 )
-from .git import GIT_BUILTINS, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE
+from .git import (
+    CONFIG_READS, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE,
+)
 from .options import read_options
 from .patterns import READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
 from .findings import Findings, norm_lower, short
@@ -450,7 +452,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 if m and m.group(1) in GIT_ENV_VARS:
                     state.sticky = True
                     state.git_env = True
-                if m and m.group(1).startswith("GIT_CONFIG"):
+                if m and GIT_CONFIG_ENV_RE.match(m.group(1)):
                     state.chain.push_config = True
             return
         if name == "git" and inv.git:
@@ -463,8 +465,18 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.sticky = True
         sub = g.sub
         if sub == "config":
-            if any(PUSH_CONFIG_RE.match(w.head) or not w.head for w in g.args
-                   if not w.head.startswith("-")):
+            # a write (`git config [set] <key> <value>`, `--unset <key>`, …) of a key that
+            # decides where a push lands — not a read of one
+            pos = [w for w in g.args if not w.head.startswith("-")]
+            if pos and not pos[0].dynamic and pos[0].value in ("get", "list"):
+                return
+            if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section",
+                                                              "remove-section"):
+                pos = pos[1:] + pos[:1]
+            if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or \
+                    (len(pos) < 2 and not any(w.head.startswith("--") for w in g.args)):
+                return
+            if pos and (PUSH_CONFIG_RE.match(pos[0].head) or not pos[0].head):
                 chain.push_config = True
             return
         if sub == "remote":
@@ -537,6 +549,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return False
         if pos[0].dynamic or pos[0].value in ("-", "@{-1}"):
             return "?"
+        if o.has("--track") and "/" in pos[0].value:
+            return pos[0].value.split("/", 1)[1]  # `--track origin/main` makes and checks out `main`
         if g.sub == "checkout" and o.after is None and self.pathish(pos[0], state):
             return False
         return pos[0].value

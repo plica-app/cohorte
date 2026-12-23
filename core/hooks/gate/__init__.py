@@ -21,14 +21,20 @@ What it does, in order of authority:
    (`--forc`), combined short flags (`-uf`), `--mirror`, `--delete`/`-d`, and `+`/`:`
    refspecs.
    The default branch moves only through a reviewed pull request (defaultbranch.py): a local
-   move of it is denied — `git branch -f|-m|-M|-c|-C|-d|-D <default>`, `git update-ref
-   refs/heads/<default>` (or `HEAD` while on it), `git checkout -b|-B`/`switch -c|-C <default>`,
-   `git push . x:<default>`, `git fetch <r> x:<default>` — and so is bringing other work into it
-   while it is checked out (on disk, or after `git checkout`/`switch <default>` in the chain):
-   `git merge`/`rebase`/`cherry-pick`/`reset <rev>` of a commit not already in its history (local
-   or a remote's copy), `git pull <r> <other branch>`. `gh pr merge --admin` and a `gh api` write
-   to branch protection or rulesets are denied; `gh pr merge`, a `gh api` merge and `glab mr
-   merge` get "ask". `git commit` on the default branch is left to `ask_on_default_branch`.
+   move of it is denied — `git branch -f|-m|-M|-C|-d|-D <default>` or a creation naming it (a
+   start point is not a move), `git update-ref`/`symbolic-ref refs/heads/<default>` (or `HEAD`
+   while on it), `git checkout -b|-B`/`switch -c|-C`/`worktree add -b|-B <default>`, a push to the
+   project's own repository (`git push . x:<default>`, a path, `file://` URL or remote that is
+   one of its worktrees), `git fetch|pull <r> x:<default>` — and so is bringing other work into
+   it while it is checked out (on disk where the command works — `cd`, `git -C`, `--git-dir`,
+   `env -C`, `GIT_DIR=` are followed — or after `git checkout`/`switch <default>` anywhere in the
+   call): `git merge`/`rebase`/`cherry-pick`/`reset <rev>` of a commit not already in its history
+   (local or a remote's copy), `git pull <r> <other branch>`. Options are read from each
+   subcommand's table (options.py): clusters, attached values, unique prefixes. A branch the
+   gate can't know, or a name computed at run time that would be reset or written, is "unsure".
+   `gh pr merge --admin` and a `gh api` write to branch protection, rulesets or the default
+   branch's ref are denied; `gh pr merge`, a `gh api` merge and `glab mr merge|accept` get "ask".
+   `git commit` on the default branch is left to `ask_on_default_branch`.
    Unwiring: `cohorte uninstall` (global or `--project`, by any path or package runner) and
    `<core>/lib/project.js unsync` are denied — they remove the hook, the pointer or the core.
 3. Self-protection: a Bash command that writes, moves, truncates or deletes the files
