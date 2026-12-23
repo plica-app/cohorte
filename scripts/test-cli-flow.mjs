@@ -433,7 +433,16 @@ try {
     check("take-over from a pipe → refused", cli(["take-over", "plain-spec"]).code === 5);
     const to = term(["take-over", "plain-spec", "--json"], "yes\n");
     check("take-over at a terminal clears it", to.code === 0 && to.json?.was?.pid === sleeper.pid && !existsSync(join(leaseDir, "plain-spec.lock")), to.out.slice(-300));
-    check("take-over also clears an integrity flag (a person looked)", !term(["take-over", "page-spec", "--json"], "yes\n").json?.feature?.integrity);
+    // audit T04-takeover-assert-cannot-fail: the flag is there before, the command succeeded, and its result says what it left
+    const flagged = cli(["ticket", "show", "page-spec", "--json"]).json?.feature;
+    check("page-spec still carries its integrity flag and the forged pending ship", /changed outside cohorte/.test(flagged?.integrity?.reason || "") && flagged.pending?.stage === "ship" && flagged.phase === "shipping", JSON.stringify(flagged && { i: flagged.integrity, p: flagged.pending, ph: flagged.phase }));
+    const to2 = term(["take-over", "page-spec", "--json"], "yes\n");
+    const tf = to2.json?.feature;
+    check("take-over also clears an integrity flag (a person looked): exit 0, the flag and the forged pending gone, CP2", to2.code === 0 && tf?.id === "page-spec" && tf.integrity === null && tf.pending === null
+      && tf.phase === "cp2" && /taken over/.test(tf.checkpoint?.reason || "") && to2.json.was === null, `${to2.code} ${JSON.stringify(tf && { i: tf.integrity, p: tf.pending, ph: tf.phase, c: tf.checkpoint })} ${to2.out.slice(-300)}`);
+    check("…on disk too, and no ship stage ever ran on the forged record", (() => { const g = cli(["ticket", "show", "page-spec", "--json"]).json?.feature; return g && !g.integrity && !g.pending && g.phase === "cp2" && !g.stages.some((x) => x.stage === "ship"); })());
+    const ab = term(["checkpoint", "page-spec", "abandon", "--json"], "yes\n");
+    check("…and the feature answers a person again (no 'changed outside cohorte' refusal)", ab.code === 0 && ab.json?.feature?.phase === "abandoned" && !/changed outside cohorte/.test(ab.out), `${ab.code} ${ab.out.slice(-300)}`);
     sleeper.kill();
   }
 
