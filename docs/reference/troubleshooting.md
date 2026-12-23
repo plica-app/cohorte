@@ -140,7 +140,10 @@ invalidates it.
 
 **Headless runs (workflow subagents, `claude -p`) get hard denies on gated commands.**
 By design: in `bypassPermissions` there's nobody to answer an "ask", so the gate escalates it to
-a clear deny. Run that operation interactively instead.
+a clear deny. Run that operation interactively instead. A command the gate could not read (code
+piped into a shell, a command name computed at run time, a script the same call wrote) is
+refused the same way, with how to write it so that the gate can read it — see
+[Permission modes](gate.md#permission-modes).
 
 **Under `claude -p` (CI, a script, another agent), every pipeline script asks for permission.**
 Claude Code ignores a project's `permissions.allow` until its folder has been trusted — the dialog
