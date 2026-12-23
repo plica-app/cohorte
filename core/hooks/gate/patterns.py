@@ -11,7 +11,7 @@ import re
 from .runtime import warn
 from .shell import (
     cmd_name, DYN, INTERP_RE, is_appended, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
-    SCRIPT_INTERPS, static_word, strip_prefixes, Word,
+    static_word, strip_prefixes, Word,
 )
 from .git import analyze_push_args, parse_git
 

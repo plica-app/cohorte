@@ -17,6 +17,7 @@ from .analyze import Analyzer, State
 from .preflight import Dispatch
 from .safe import SafeCommands
 from .approve import rule_matches
+from .findings import short
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -111,6 +112,30 @@ def is_detached():
     return os.environ.get("COHORTE_DETACHED") == "1"
 
 
+PKG_INSTALLERS = {"npm", "pnpm", "yarn", "bun"}
+PKG_INSTALL_VERBS = {"install", "i", "add", "ci", "clean-install", "uninstall", "remove", "rm", "un",
+                     "update", "up", "upgrade"}
+
+
+def is_install(text):
+    """Whether one simple command, as written, is a package manager changing or installing the
+    dependencies: `npm install -D yaml@^2.9.1 -w @p/api`, `pnpm add zod`, `npm ci`. Literal
+    words only, the verb first among the words that are not options."""
+    words = text.split()
+    if len(words) < 2 or words[0] not in PKG_INSTALLERS or re.search(r"[$`\\'\"(){}<>*?\[\]!#;&|]", text):
+        return False
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+            continue
+        if w.startswith("-"):
+            skip = w in ("-w", "--workspace", "-C", "--prefix", "--dir", "--cwd", "--filter", "-F")
+            continue
+        return w in PKG_INSTALL_VERBS
+    return False
+
+
 def detached_deny(ctx, cmd):
     """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
@@ -144,6 +169,26 @@ def detached_deny(ctx, cmd):
     try:
         if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
             return None
+    except Exception:
+        pass
+    # a dependency change (`npm install -D yaml -w @p/api`) is a question for a person, held
+    # at CP2 — refused outright, an agent went on by editing the lockfile by hand
+    try:
+        hit = []
+
+        def ok(text):
+            if any(rule_matches(c, text) for c in contents):
+                return True
+            if is_install(text):
+                hit.append(text)
+                return True
+            return False
+
+        if SafeCommands(ctx).covered(cmd, ok) and hit:
+            return ("ask", "`%s` changes the project's dependencies and runs the packages' install "
+                    "scripts: in a background run a person confirms it (the question waits for them). "
+                    "If it is refused, report the dependency you need and stop there — never edit "
+                    "the lockfile by hand" % short(hit[0], 80))
     except Exception:
         pass
     log_denied(cmd)
@@ -243,8 +288,9 @@ def evaluate(payload):
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
             denied = detached_deny(ctx, cmd)
-            if denied:
+            if denied and denied[0] == "deny":
                 return denied
+            decision = denied         # (a question: mapped below like any other)
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:

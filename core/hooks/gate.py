@@ -7261,8 +7261,10 @@ STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir
                "rmdir", "gh", "cohorte", "npx", "prettier", "eslint", "tsc", "vitest", "sed",
                "curl", "sqlite3"}
 # ── COH-45: what agents really run ──
+# (audit: `gh secret list` was refused in a background run) the verbs that only print, per group
 GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "list", "watch"},
-           "repo": {"view"}}
+           "repo": {"view", "list"}, "issue": {"view", "list", "status"}, "release": {"view", "list"},
+           "workflow": {"view", "list"}, "secret": {"list"}, "variable": {"list"}, "label": {"list"}}
 GH_BAD = {"-w", "--web", "--browser"}
 COHORTE_BAD = {"--pause", "--cancel", "--resume", "--follow", "--detach", "--note", "--parallel"}
 GIT_COLOR_RE = re.compile(r"^(color(\.[A-Za-z0-9.-]+)?|core\.quotepath|column\.ui|log\.decorate)=[A-Za-z0-9_-]*$")
@@ -7304,6 +7306,8 @@ SQLITE_FLAGS = {"-readonly", "-header", "-headers", "-noheader", "-json", "-csv"
                 "-list", "-table", "-box", "-markdown", "-tabs", "-batch", "-safe"}
 SQLITE_DOT_RE = re.compile(r"^\.(tables|schema|indexes|indices|databases|dbinfo)(\s+[\w%.*-]+)?\s*$")
 SQLITE_QUERY_RE = re.compile(r"^\s*(select|with|explain|values|pragma\s+[a-z_]+\s*(\([^()]*\))?\s*$)", re.I)
+# without -readonly nothing but the query keeps the file as it is: no pragma (some of them write)
+SQLITE_READ_RE = re.compile(r"^\s*(select|with|explain|values)\b", re.I)
 # functions of the sqlite3 shell that write, run or load; ATTACH opens another file
 SQLITE_BAD_RE = re.compile(r"\b(writefile|edit|load_extension|readfile|fsdir|zipfile|sqlar\w*|attach|"
                            r"insert|update|delete|replace\s+into|create|drop|alter|vacuum|fts\w*_tokenizer)\b", re.I)
@@ -7315,6 +7319,8 @@ TMPDIR_RAW_RE = re.compile(r"""^["']?(?:\$TMPDIR|\$\{TMPDIR\})(?:/[^$`'"\\]*)?["
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
                 "generate"}
 PKG_MANAGERS = {"npm", "pnpm", "yarn"}
+# a workspace by its package name (`@scope/name`), never a path that would send the script elsewhere
+NPM_WS_RE = re.compile(r"^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$")
 PKG_LOCATION = {"npm": {"--prefix", "-C"}, "pnpm": {"-C", "--dir"}, "yarn": {"--cwd"}}
 PKG_RUN = {"run", "run-script", "rum", "urn"}
 PKG_SHORT = {"test", "t", "tst"}         # `npm test` ≡ `npm run test`
@@ -7325,8 +7331,20 @@ SURFACE_KEYS = {"test_cmd", "test_quiet_cmd", "lint_cmd", "lint_quiet_cmd", "typ
                 "build_cmd", "format_cmd", "generate_cmd"}
 
 
+# …where a second file changes what the command does (`uniq in out`), or a pattern is no path
+GLOB_NEVER = {"uniq", "env", "curl", "sqlite3"}
+
+
 class NotSafe(Exception):
     pass
+
+
+def glob_keeps_head(v):
+    """Whether the pattern `v` starts with literal text that is not the start of an option:
+    every name it expands to starts the same way."""
+    m = re.search(r"[*?\[]|[!@+]\(", v)
+    head = v[:m.start()] if m else v
+    return bool(head) and not head.startswith("-")
 
 
 def tmp_roots():
@@ -7475,6 +7493,15 @@ class SafeCommands(object):
         """`npm --prefix x run-script build -w web -- --flag` → `npm run build -w web -- --flag`:
         the location dropped (it must point inside the project), workspaces sorted after the
         script, `run-script`/`test` spelled `run`/`run test`. None when it isn't a script run."""
+        parts = self.pkg_parts(vals, check_paths)
+        if parts is None:
+            return None
+        tool, script, ws, rest = parts
+        return " ".join([tool, "run", script] + ["-w " + w for w in sorted(ws)] + rest)
+
+    def pkg_parts(self, vals, check_paths=True):
+        """(tool, script, [workspaces], [the words after the script]) of a package script run,
+        read as pkg_canon describes; None when it isn't one."""
         if not vals or cmd_name(vals[0]) not in PKG_MANAGERS or "/" in vals[0] or "\\" in vals[0]:
             return None
         tool = vals[0]
@@ -7534,7 +7561,29 @@ class SafeCommands(object):
             i += 1
         if sub is None or not script:
             return None
-        return " ".join([tool, "run", script] + ["-w " + w for w in sorted(ws)] + rest)
+        return tool, script, ws, rest
+
+    def exact_seg(self, words):
+        """1.6.1: a profile command allowed only as written (smoke, the dev server, the local
+        migration). As written, or — a package script — spelled another way with nothing
+        added but `-w/--workspace <name>`: `npm run db:migrate:local -w @p/api` is the
+        profile's `npm run db:migrate:local` run for one workspace (audit: refused in
+        background runs), `… -- --remote` is another command."""
+        if not self.exact or any(w.dynamic or w.glob for w in words):
+            return False
+        if norm_cmd(" ".join(w.raw for w in words)) in self.exact:
+            return True
+        if any(not w.value or w.value.split() != [w.value] for w in words):
+            return False
+        mine = self.pkg_parts(norm_cmd(" ".join(w.value for w in words)).split())
+        if mine is None:
+            return False
+        for e in self.exact:
+            theirs = self.pkg_parts(e.split(), check_paths=False)
+            if theirs and mine[0] == theirs[0] and mine[1] == theirs[1] and mine[3] == theirs[3] \
+                    and set(theirs[2]) <= set(mine[2]) and all(NPM_WS_RE.match(w) for w in mine[2]):
+                return True
+        return False
 
     def pkg_seg(self, words):
         if not self.pkg_profile or any(w.dynamic or w.glob for w in words):
@@ -7639,8 +7688,7 @@ class SafeCommands(object):
         # (a profile command is the project's: it is one only where the chain still stands in it)
         if here and (self.profile_seg(words) or self.pkg_seg(words)):
             return
-        if here and not any(w.dynamic or w.glob for w in words) \
-                and norm_cmd(" ".join(w.raw for w in words)) in self.exact:
+        if here and self.exact_seg(words):
             return
         head = words[0]
         if head.dynamic or head.glob or head.value in RESERVED_SKIP or head.value in RESERVED_HEADER:
@@ -7666,11 +7714,12 @@ class SafeCommands(object):
             for w in args:
                 # COH-51: a glob after `--` is a git pathspec (`git grep x -- 'src/*.ts'`, or the
                 # shell's expansion of it), never an option
-                # 1.6.1: `gh … --jq .files[].path` — what a glob expands to keeps its first character,
-                # so one that starts with a dot never becomes an option
+                # What a glob expands to keeps the text written before its first pattern character:
+                # when that text is not empty and does not start with `-`, no expansion can be an
+                # option (`git ls-files apps/api/wrangler*`, `gh … --jq .files[].path`).
                 if w.dynamic or (w.glob and not (name == "git" and after_dd)
-                                 and not (name == "gh" and w.value.startswith("."))
-                                 and not (name == "curl" and w.value.startswith("http"))):
+                                 and not (name == "curl" and w.value.startswith("http"))
+                                 and not (name not in GLOB_NEVER and glob_keeps_head(w.value))):
                     raise NotSafe()
                 if w.value == "--" and not w.dynamic:
                     after_dd = True
@@ -7678,6 +7727,8 @@ class SafeCommands(object):
             return self.tmp_writer(name, args)
         if name == "cp":
             return self.spill_copy(args)
+        if name == "mv":
+            return self.rename(args)
         if name == "gh":
             return self.gh(args)
         if name == "cohorte":
@@ -7845,14 +7896,22 @@ class SafeCommands(object):
             raise NotSafe()
 
     def sqlite(self, args):
-        """1.6.1: `sqlite3 -readonly <file of the project> '<query>'|'.tables'|'.schema t'`."""
+        """1.6.1: `sqlite3 -readonly <file of the project> '<query>'|'.tables'|'.schema t'`.
+        Without `-readonly` (audit: `sqlite3 db.sqlite ".tables"` was refused in background
+        runs): the file must exist — sqlite3 would create it — and only a select / with /
+        explain / values query or a listing dot-command may follow, no pragma."""
+        if any(w.glob for w in args):
+            raise NotSafe()              # a pattern may name several files: the second would be read as SQL
         vals = [w.value for w in args]
         flags = [v for v in vals if v.startswith("-")]
         rest = [v for v in vals if not v.startswith("-")]
-        if "-readonly" not in flags or any(f not in SQLITE_FLAGS for f in flags):
+        if any(f not in SQLITE_FLAGS for f in flags):
             raise NotSafe()
+        readonly = "-readonly" in flags
         # a file by its path (never a `file:` URI, which carries its own open mode), then what to ask
         if len(rest) < 2 or ":" in rest[0] or not self.inside(rest[0]):
+            raise NotSafe()
+        if not readonly and not os.path.isfile(self._abs(rest[0]) or ""):
             raise NotSafe()
         for q in rest[1:]:
             if q.startswith("."):
@@ -7862,7 +7921,7 @@ class SafeCommands(object):
             if SQLITE_BAD_RE.search(q):
                 raise NotSafe()
             for part in q.split(";"):
-                if part.strip() and not SQLITE_QUERY_RE.match(part):
+                if part.strip() and not (SQLITE_QUERY_RE if readonly else SQLITE_READ_RE).match(part):
                     raise NotSafe()
 
     def git(self, args):
@@ -8003,6 +8062,43 @@ class SafeCommands(object):
             if name in ("rm", "rmdir") and self.is_tmp_root(w.value):
                 raise NotSafe()
 
+    def rename(self, args):
+        """`mv <file> <new name>` inside the run's own checkout (audit: renumbering a migration
+        was refused in background runs): two paths written out, the first an existing file,
+        nothing at the second, both in folders that are really inside the checkout, neither a
+        file the gate depends on nor under `.git/` or `.claude/`. No option: nothing is
+        overwritten, nothing leaves the checkout. Never for a surface agent (COH-34: its Bash
+        writes are refused before this is asked)."""
+        if self.ctx.owner is not None or not self.cwd_known:
+            raise NotSafe()
+        if args and args[0].value == "--" and not args[0].dynamic:
+            args = args[1:]
+        if len(args) != 2 or any(w.dynamic or w.glob or w.value.startswith("-") or not w.value
+                                 or w.value[-1] in "/\\" for w in args):
+            raise NotSafe()
+        top = self.ctx.top0
+        if not top:
+            raise NotSafe()
+        paths = []
+        for w in args:
+            p = self._abs(w.value)
+            if not p or ".." in w.value.replace("\\", "/").split("/"):
+                raise NotSafe()
+            folder = os.path.dirname(p)
+            if not os.path.isdir(folder) or not self._under(p, top) \
+                    or not self.ctx.under(os.path.realpath(folder), os.path.realpath(top)):
+                raise NotSafe()
+            rel = os.path.relpath(os.path.join(os.path.realpath(folder), os.path.basename(p)),
+                                  os.path.realpath(top))
+            if any(part.casefold() in (".git", ".claude") for part in rel.replace("\\", "/").split("/")):
+                raise NotSafe()
+            if self.ctx.is_protected(p) or self.ctx.in_core(p):
+                raise NotSafe()
+            paths.append(p)
+        src, dst = paths
+        if not os.path.isfile(src) or os.path.islink(src) or os.path.lexists(dst):
+            raise NotSafe()
+
     def spill_copy(self, args):
         """`cp [-p] <spill file> <project>/specs/reports/…` — else NotSafe."""
         paths = []
@@ -8107,6 +8203,8 @@ class SafeCommands(object):
                 i += 1
                 continue
             if v in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(args):
+                if args[i + 1].glob:
+                    raise NotSafe()      # several folders: the second would be the subcommand
                 val, i = args[i + 1].value, i + 2
             elif v.startswith("--git-dir=") or v.startswith("--work-tree="):
                 v, val = v.split("=", 1)
@@ -8505,6 +8603,30 @@ def is_detached():
     return os.environ.get("COHORTE_DETACHED") == "1"
 
 
+PKG_INSTALLERS = {"npm", "pnpm", "yarn", "bun"}
+PKG_INSTALL_VERBS = {"install", "i", "add", "ci", "clean-install", "uninstall", "remove", "rm", "un",
+                     "update", "up", "upgrade"}
+
+
+def is_install(text):
+    """Whether one simple command, as written, is a package manager changing or installing the
+    dependencies: `npm install -D yaml@^2.9.1 -w @p/api`, `pnpm add zod`, `npm ci`. Literal
+    words only, the verb first among the words that are not options."""
+    words = text.split()
+    if len(words) < 2 or words[0] not in PKG_INSTALLERS or re.search(r"[$`\\'\"(){}<>*?\[\]!#;&|]", text):
+        return False
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+            continue
+        if w.startswith("-"):
+            skip = w in ("-w", "--workspace", "-C", "--prefix", "--dir", "--cwd", "--filter", "-F")
+            continue
+        return w in PKG_INSTALL_VERBS
+    return False
+
+
 def detached_deny(ctx, cmd):
     """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
@@ -8538,6 +8660,26 @@ def detached_deny(ctx, cmd):
     try:
         if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
             return None
+    except Exception:
+        pass
+    # a dependency change (`npm install -D yaml -w @p/api`) is a question for a person, held
+    # at CP2 — refused outright, an agent went on by editing the lockfile by hand
+    try:
+        hit = []
+
+        def ok(text):
+            if any(rule_matches(c, text) for c in contents):
+                return True
+            if is_install(text):
+                hit.append(text)
+                return True
+            return False
+
+        if SafeCommands(ctx).covered(cmd, ok) and hit:
+            return ("ask", "`%s` changes the project's dependencies and runs the packages' install "
+                    "scripts: in a background run a person confirms it (the question waits for them). "
+                    "If it is refused, report the dependency you need and stop there — never edit "
+                    "the lockfile by hand" % short(hit[0], 80))
     except Exception:
         pass
     log_denied(cmd)
@@ -8637,8 +8779,9 @@ def evaluate(payload):
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
             denied = detached_deny(ctx, cmd)
-            if denied:
+            if denied and denied[0] == "deny":
                 return denied
+            decision = denied         # (a question: mapped below like any other)
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:

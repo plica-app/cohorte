@@ -526,7 +526,8 @@ must be one of:
    real path, when `projects` is a symlink) and `<dst>` lies under the project's `specs/reports/`.
    `cohorte sync` also allows Reads of those files at the real path of a symlinked `projects`.
 6. **What agents really run** (1.5.2, COH-45):
-   - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view` (never
+   - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view|list`,
+     `issue view|list|status`, `release view|list`, `workflow view|list`, `secret list`, `variable list`, `label list` (never
      `--web`), and `gh api` when it is provably a GET of one endpoint, read the way gh reads its
      options (`-iX DELETE` and `-if a=b` are writes): no method other than `GET`, no
      `-f`/`-F`/`--field`/`--raw-field` unless `-X GET` is given (a query), no `--input`, no
@@ -569,15 +570,31 @@ must be one of:
      `stash list|show`, `worktree list`; a glob after `--` in a `git` pathspec (`git grep -n x -- 'src/*.tsx'`);
      a read-only command by its system path (`/usr/bin/grep`); `npx --prefix <path inside the project> eslint …`.
 
+11. **A file renamed inside the checkout**: `mv <file> <new name>`, two paths written out, the first an existing
+   file, nothing at the second, both really inside the run's own checkout, neither a file the gate depends on nor
+   under `.git/` or `.claude/`, no option. (A migration renumbered after a merge of main.) Never for a surface
+   agent: its Bash writes stay refused.
+
+A glob where an option could be read (`git`, `find`, `rg`, `sort`, `gh`, …) is accepted when it starts with literal
+text that is not the start of an option: every name `apps/api/wrangler*` expands to starts with `apps/api/wrangler`.
+`*.json`, `-*`, `[a-z]*` are not; `uniq`, `sqlite3` and `curl` take no pattern.
+
+In a detached drive, a package manager changing the dependencies (`npm install -D yaml -w @p/api`, `pnpm add zod`,
+`npm ci`, literal words only) is an **ask** — a question a person answers at CP2 — instead of the background refusal;
+its reason tells the agent never to edit the lockfile by hand.
+
 10. **What checks the running app, on this machine** (1.6.1, COH-58):
    - the profile's `commands.smoke`, its `verify.dev_server` command (with any port) and, only when `verify.db` is
-     `local`, `commands.migrate` — exactly as written, nothing appended;
+     `local`, `commands.migrate` — exactly as written, nothing appended. A package script among them may be spelled
+     another way with one thing added, a workspace by its package name: `npm run db:migrate:local -w @p/api` is the
+     profile's `npm run db:migrate:local` (`-w ../elsewhere`, `-- --remote` are not);
    - `commands.e2e`, also behind the variables `verify.e2e_env` declares, each with a value its template allows
      (`{port}`: a port; `{log}`: a file under the temporary directory or `specs/reports/`);
    - `curl` that reads from `localhost`, `127.0.0.1` or `[::1]`: nothing sent, no redirect followed, printed or thrown
      to `/dev/null`;
    - `sqlite3 -readonly <file of the project>` with a `SELECT`/`WITH`/`EXPLAIN`/`PRAGMA` or `.tables`/`.schema`/
-     `.indexes` — never `ATTACH`, `writefile`, `edit`, `load_extension`, `readfile`;
+     `.indexes` — never `ATTACH`, `writefile`, `edit`, `load_extension`, `readfile`. Without `-readonly`: the file
+     must exist, and only `SELECT`/`WITH`/`EXPLAIN`/`VALUES` or a listing dot-command may follow (no `PRAGMA`);
    - `find … -exec` of `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `stat`, a checksum, `du`, `basename` or `dirname`;
    - `vitest run` with `--root <path inside the project>` and an `--outputFile` under the temporary directory or
      `specs/reports/`, when the package script the profile runs for its tests uses vitest; a reporter or formatter is

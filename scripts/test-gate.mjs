@@ -1425,7 +1425,6 @@ console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
     ["curl -K /tmp/c http://localhost:5173/", "pass"],
     ["curl -w '%output{x.txt}a' http://localhost:5173/", "pass"],
     ["curl http://localhost:5173/ https://example.com", "pass"],
-    ["sqlite3 db.sqlite 'select 1'", "pass"],
     ["sqlite3 -readonly db.sqlite", "pass"],
     ["sqlite3 -readonly db.sqlite '.shell id'", "pass"],
     ["sqlite3 -readonly db.sqlite '.output x.txt'", "pass"],
@@ -1454,8 +1453,109 @@ console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
     const [got, r] = verdict(cmd);
     check(`safe (COH-58): ${JSON.stringify(cmd).slice(0, 95)} ⇒ ${want}`, want === "pass" ? got !== "allow!" : got === want, `got ${got}: ${r.reason || r.stderr}`);
   }
+  // ── audit (runs report §2): the refusals seen in real background runs, and their twins ──
+  mkdirSync(join(d, "apps", "api", "migrations"), { recursive: true });
+  writeFileSync(join(d, "apps", "api", "migrations", "0015_x.sql"), "select 1;");
+  writeFileSync(join(d, "apps", "api", "wrangler.toml"), "");
+  writeFileSync(join(d, "apps", "web", "a.txt"), "");
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "gate-out-"))); tmps.push(outside);
+  let linked = true;
+  try { symlinkSync(outside, join(d, "linkout")); } catch { linked = false; }
+  const real = [
+    // sqlite3 without -readonly: an existing file of the project, a query or a listing dot-command
+    ['sqlite3 db.sqlite ".tables"', "allow!"], ["sqlite3 db.sqlite 'select 1'", "allow!"],
+    ["sqlite3 -json db.sqlite 'with t as (select 1) select * from t'", "allow!"],
+    ["sqlite3 db.sqlite '.schema bookings' 'select count(*) from bookings'", "allow!"],
+    ["sqlite3 -readonly d*.sqlite 'select 1'", "pass"], ["sqlite3 *.sqlite .tables", "pass"],
+    ["sqlite3 new.sqlite 'select 1'", "pass"],                       // it would create the file
+    ["sqlite3 db.sqlite 'pragma table_info(bookings)'", "pass"],     // a pragma only with -readonly
+    ["sqlite3 db.sqlite 'pragma journal_mode=wal'", "pass"],
+    ["sqlite3 db.sqlite", "pass"], ["sqlite3 db.sqlite '.shell id'", "pass"], ["sqlite3 db.sqlite '.output x.txt'", "pass"],
+    ["sqlite3 db.sqlite \"select writefile('x','y')\"", "pass"], ["sqlite3 db.sqlite 'select 1; delete from t'", "pass"],
+    ["sqlite3 db.sqlite 'with x as (select 1) insert into t select * from x'", "pass"],
+    ["sqlite3 db.sqlite 'selectx 1'", "pass"], ["sqlite3 db.sqlite 'insert into t values (1)'", "pass"],
+    ["sqlite3 -cmd '.shell id' db.sqlite 'select 1'", "pass"], ["sqlite3 'file:db.sqlite?mode=rwc' 'select 1'", "pass"],
+    ["sqlite3 /etc/other.sqlite 'select 1'", "pass"], ['sqlite3 "$DB" .tables', "pass"],
+    // the profile's exact commands, spelled another way: only a workspace by its name may be added
+    ["npm run db:migrate:local -w @p/api", "allow!"], ["npm run db:migrate:local --workspace=@p/api", "allow!"],
+    ["npm -w @p/api run db:migrate:local", "allow!"], ["npm run-script db:migrate:local -w api", "allow!"],
+    ["npm run db:migrate:local -w ../elsewhere", "pass"], ["npm run db:migrate:local -w apps/api", "pass"],
+    ["npm run db:migrate:local -w @p/api -- --remote", "pass"], ["npm run db:migrate:remote -w @p/api", "pass"],
+    ["npm run db:migrate:local -w @p/api --prefix /etc", "pass"], ["npm run db:migrate:local --script-shell=/tmp/x -w @p/api", "pass"],
+    ['npm run "db:migrate:local -w x"', "pass"], ['npm run db:migrate:local -w "$W"', "pass"],
+    ["npm run dev -- --port 5230 --strictPort", "pass"],             // the profile's own workspace left out
+    ["npm run dev -w @p/web -w @p/api -- --port 5230 --strictPort", "allow!"],
+    // a pattern that starts with literal text cannot expand to an option
+    ["git ls-files apps/api/wrangler* package.json", "allow!"], ["git ls-files apps/*/package.json | head", "allow!"],
+    ["rg -n foo apps/*/src", "allow!"], ["find apps/* -name '*.ts'", "allow!"], ["sort apps/web/*.txt", "allow!"],
+    ["git diff main -- apps/w*", "allow!"], ["git ls-files -- *.json", "allow!"],
+    ["git ls-files *.json", "pass"], ["git ls-files -*", "pass"], ["git ls-files [a-z]*", "pass"], ["git ls-files ?pps", "pass"],
+    ["git ls-files -o* apps", "pass"], ["uniq apps/web/*.txt", "pass"], ["git -C app* status", "pass"],
+    ["find apps/* -delete", "pass"], ["sort apps/web/*.txt -o apps/web/a.txt", "pass"], ["curl localhost*", "pass"],
+    // gh: the verbs that only print
+    ["gh secret list", "allow!"], ["gh secret list --env production", "allow!"], ["gh variable list", "allow!"],
+    ["gh issue view 3", "allow!"], ["gh issue list --state open", "allow!"], ["gh release list", "allow!"],
+    ["gh release view v1.0.0", "allow!"], ["gh workflow view ci.yml", "allow!"], ["gh workflow list", "allow!"],
+    ["gh label list", "allow!"], ["gh repo list", "allow!"],
+    ["gh secret set X", "pass"], ["gh secret delete X", "pass"], ["gh variable set X --body y", "pass"],
+    ["gh variable get X", "pass"], ["gh issue create", "pass"], ["gh issue close 3", "pass"], ["gh release create v1", "pass"],
+    ["gh workflow run ci.yml", "pass"], ["gh label create x", "pass"], ["gh pr edit 3 --body-file x.md", "pass"],
+    ["gh issue view 3 --web", "pass"], ["gh secret", "pass"], ["gh repo delete x", "pass"],
+    // mv: a file renamed inside the checkout, nothing overwritten
+    ["mv apps/api/migrations/0015_x.sql apps/api/migrations/0016_x.sql", "allow!"],
+    ["mv -- apps/web/a.txt apps/web/b.txt", "allow!"], [`mv ${sh(d)}/f.txt ${sh(d)}/apps/web/g.txt`, "allow!"],
+    ["cd apps/api/migrations && mv 0015_x.sql 0016_x.sql", "allow!"],
+    ["mv apps/api/migrations/0015_x.sql db.sqlite", "pass"],             // something is there
+    ["mv apps/api/migrations/0015_x.sql apps/web", "pass"], ["mv apps/api/migrations/0015_x.sql apps/web/", "pass"],
+    ["mv apps/api/migrations/0099_none.sql apps/api/migrations/0100_x.sql", "pass"],
+    ["mv apps/web apps/web2", "pass"],                                   // a folder
+    ["mv -f apps/web/a.txt apps/web/b.txt", "pass"], ["mv apps/web/a.txt apps/web/b.txt apps/web/c.txt", "pass"],
+    ["mv apps/web/a.txt ../b.txt", "pass"], ["mv apps/web/a.txt /tmp/gate-b.txt", "pass"],
+    [`mv ${sh(outside)}/a.txt apps/web/b.txt`, "pass"], ["mv apps/web/a.txt nowhere/b.txt", "pass"],
+    ["mv apps/web/a* apps/web/b.txt", "pass"], ['mv apps/web/a.txt "$F"', "pass"],
+    ["mv .claude/profile.json .claude/p.json", "pass"], ["mv f.txt .claude/x.txt", "pass"], ["mv f.txt .git/x", "pass"],
+    ["mv .git/HEAD x.txt", "pass"], ["mv f.txt .CLAUDE/x.txt", "pass"], ["cd /etc && mv a.txt b.txt", "pass"],
+    ["mv apps/web/a.txt apps/web/b.txt && node x.js", "pass"],
+    ...(linked ? [["mv f.txt linkout/f.txt", "pass"]] : []),
+  ];
+  for (const [cmd, want] of real) {
+    const [got, r] = verdict(cmd);
+    check(`safe (audit, real runs): ${JSON.stringify(cmd).slice(0, 95)} ⇒ ${want}`, want === "pass" ? got !== "allow!" : got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  {
+    // a surface agent's Bash write stays refused (COH-34)
+    writeProfile(d, { ...profile, surfaces: [{ key: "backend", path: "apps/api", agent: "backend" }] });
+    const r = run({ ...bash("mv apps/api/migrations/0015_x.sql apps/api/migrations/0016_x.sql", d), agent_id: "a-1", agent_type: "backend" }, { projectDir: d, env });
+    check("safe (audit): `mv` of a migration by a surface agent ⇒ deny, unchanged (COH-34)", r.decision === "deny", `${r.decision}: ${r.reason}`);
+    writeProfile(d, profile);
+  }
+  {
+    // in a background run: the same commands are no longer refused, and an install is a question
+    const log = join(d, "..", `denied-real-${Date.now()}.jsonl`); tmps.push(log);
+    const bgEnv = { ...env, COHORTE_DETACHED: "1", COHORTE_DENY_LOG: log };
+    const bgRun = (cmd, extra = {}) => { const r = run(bash(cmd, d, extra), { projectDir: d, env: bgEnv }); return [r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision, r]; };
+    for (const cmd of ['sqlite3 db.sqlite ".tables"', "npm run db:migrate:local -w @p/api", "git ls-files apps/api/wrangler* package.json",
+      "gh secret list", "mv apps/api/migrations/0015_x.sql apps/api/migrations/0016_x.sql"]) {
+      check(`detached (audit, real runs): ${JSON.stringify(cmd).slice(0, 80)} ⇒ allow!`, bgRun(cmd)[0] === "allow!", bgRun(cmd)[1].reason);
+    }
+    for (const cmd of ["npm install -D yaml@^2.9.1 -w @p/api", "npm install", "npm ci", "pnpm add zod", "npm i -D @types/node@~22.1.0",
+      "cd apps/web && npm install --save-dev vitest", "npm install 2>&1 | tail -5"]) {
+      const [got, r] = bgRun(cmd);
+      check(`detached: ${JSON.stringify(cmd)} ⇒ ask (a question at CP2), never a hand-edited lockfile`,
+        got === "ask" && /changes the project's dependencies.*never edit the lockfile by hand/.test(r.reason || ""), `${got}: ${r.reason}`);
+    }
+    check("detached: a question is not logged as a denial", !existsSync(log));
+    for (const cmd of ['npm install "$PKG"', "npm install && node x.js", "npm install $(cat pkgs.txt)", "npm run build", "npx cowsay hi", "npm exec -- install", "npm --userconfig=/tmp/x run install"]) {
+      const [got, r] = bgRun(cmd);
+      check(`detached: ${JSON.stringify(cmd)} ⇒ deny (the background refusal)`, got === "deny" && /denied in a background run/.test(r.reason || ""), `${got}: ${r.reason}`);
+    }
+    const [gb, rb2] = bgRun("npm install", { permission_mode: "bypassPermissions" });
+    check("detached + bypassPermissions: `npm install` ⇒ deny (nobody to ask)", gb === "deny" && /never edit the lockfile by hand/.test(rb2.reason || ""), `${gb}: ${rb2.reason}`);
+    check("attended: `npm install -D yaml` is left to the prompt, unchanged", verdict("npm install -D yaml")[0] === "pass");
+  }
   writeProfile(d, { ...profile, verify: { ...profile.verify, db: "remote" } });
   check("safe (COH-58): commands.migrate with verify.db other than local ⇒ not allowed", verdict("npm run db:migrate:local")[0] === "pass");
+  check("safe (audit): …nor its `-w` spelling", verdict("npm run db:migrate:local -w @p/api")[0] === "pass");
   writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(curl:*)"] } }));
   check("safe (COH-58): a settings ask rule on curl keeps its prompt", verdict("curl -sf http://localhost:5173/")[0] !== "allow!");
 }
