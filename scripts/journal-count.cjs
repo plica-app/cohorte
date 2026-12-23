@@ -20,7 +20,8 @@
 // The feature of an entry is its heading id minus the last `-<letters><digits>` segment.
 // Exit 0 always (2 on a usage error); the judgment (synonyms, rejected rules) stays with /cohorte-learn.
 //
-// There is no option: every argument is a path, whatever it looks like (`--help` is a path that does not exist).
+// There is no option: every argument is a path, whatever it looks like — except `-h` / `--help` as the first one,
+// which print the usage and exit 2, as in every port.
 //
 // Differences from the .sh, on purpose:
 //   - a journal saved with CRLF line ends is read as the same journal. The .sh kept the `\r` at the end of every
@@ -36,12 +37,16 @@
 //     ASCII-only or locale-aware depending on which awk the machine has.
 //   - a file whose name holds a line break is read; the .sh cut its list of files on line breaks.
 //   - counts beyond 999999 keep their order (the .sh's `%06d` sort key did not).
-// One limit, as before: a journal is read as UTF-8. Bytes that are not UTF-8 (a file saved in Latin-1 or UTF-16) come
-// out as U+FFFD where the .sh passed them through untouched.
+//   - a journal saved as UTF-16 with its byte-order mark (Windows PowerShell's `>`, old Notepad) is read as the same
+//     journal; the .sh, and a UTF-8 reading, found no entry in it.
+//   - `-h` / `--help` as the first argument: the usage, exit 2 (the .sh read it as a path that does not exist: exit 0).
+//   - on Windows an argument that is a device name (`nul`, `con.md`) is skipped with a line on stderr.
+// One limit, as before: a journal is read as UTF-8. Bytes that are not UTF-8 (a file saved in Latin-1, or in UTF-16
+// without a byte-order mark) come out as U+FFFD where the .sh passed them through untouched.
 
 const fs = require('fs');
 const path = require('path');
-const { readText, byteOrder: bytes, runMain } = require('./lib/index.cjs');
+const { readText, deviceInPath, helpAsked, byteOrder: bytes, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: journal-count.cjs <file-or-dir>...\n';
 
@@ -133,11 +138,17 @@ function main(argv, io = {}) {
   const out = io.out || ((s) => process.stdout.write(s));
   const err = io.err || ((s) => process.stderr.write(s));
 
-  if (argv.length === 0) { err(USAGE); return 2; }
+  if (argv.length === 0 || helpAsked(argv)) { err(USAGE); return 2; }
 
+  // On Windows `nul`, `con.md`… are devices, not journals: reading the console would wait for the keyboard.
+  const named = argv.filter((a) => {
+    const device = deviceInPath(a);
+    if (device) err(`journal-count: skipped ${a} — ${device}\n`);
+    return !device;
+  });
   const texts = [];
-  for (const f of journalFiles(argv, cwd)) {
-    const text = readText(f); // a BOM dropped, CRLF read as LF; a file that cannot be read counts for nothing
+  for (const f of journalFiles(named, cwd)) {
+    const text = readText(f); // a BOM dropped, CRLF read as LF, UTF-16 with its BOM decoded; a file that cannot be read counts for nothing
     if (text !== null) texts.push(text);
   }
   const text = report(count(texts));

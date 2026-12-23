@@ -9,7 +9,7 @@
 //   node scripts/test-journal-count-node.mjs
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -165,8 +165,12 @@ try {
   check("a path given twice is counted twice, as the .sh did", /features=1\tentries=2/.test(motif("missing-authz-check", twice.stdout.split("\n"))), twice.stdout);
 
   // there is no option: nothing to parse, so nothing whose value can be missing
-  const flag = runIn(d, "--help");
+  const flag = runIn(d, "--verbose");
   check("a flag-like argument is a path that does not exist ⇒ nothing printed, exit 0", flag.status === 0 && flag.stdout === "" && flag.stderr === "", `${flag.status} ${flag.stderr}`);
+  for (const h of ["--help", "-h"]) {
+    const help = runIn(d, h, "some.md");
+    check(`${h} as the first argument ⇒ the usage on stderr, exit 2 (as every port; the .sh read it as a missing file: exit 0)`, help.status === 2 && help.stdout === "" && help.stderr === "usage: journal-count.cjs <file-or-dir>...\n", `${help.status} ${help.stderr}`);
+  }
   // run from a folder that holds journals: an empty argument must not be read as "the current folder"
   const blank = runIn(local, "");
   check("an empty argument is skipped, not read as the current folder", blank.status === 0 && blank.stdout === "" && runIn(local, "", shared).stdout === run(shared).stdout, blank.stdout);
@@ -187,6 +191,14 @@ try {
   writeFileSync(join(win, "2026-12-01-FEAT-1.md"), "\uFEFF" + crlf([entry("FEAT-1-R1", "missing-authz-check"), entry("FEAT-1-R2", "missing-authz-check"), entry("FEAT-1-CI1", "flaky-e2e-wait")].join("\n")));
   writeFileSync(join(win, "2026-12-02-FEAT-2.md"), crlf(entry("FEAT-2-R1", "Missing-Authz-Check", "major", "BACKEND-002")));
   writeFileSync(join(win, "2026-11.md"), crlf(["# Journal — 2026-11", "", entry("OLD-7-H1", "secret-in-log", "blocking"), entry("OLD-8-R1", "untested-error-path", "minor", "SH-001, BACKEND-002")].join("\n")));
+  // the same journal as Windows PowerShell's `>` or old Notepad's "Unicode" saves it: UTF-16 with its byte-order mark
+  const win16 = join(d, "saved as utf16"); mkdirSync(win16);
+  for (const name of readdirSync(win)) {
+    const text = readFileSync(join(win, name), "utf8").replace(/^\uFEFF/, "");
+    writeFileSync(join(win16, name), name.includes("FEAT-2") ? Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]) : Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
+  }
+  const w16 = run(win16);
+  check("a journal saved as UTF-16 (little or big endian, with its byte-order mark) counts as the same journal — not as nothing", w16.status === 0 && w16.stdout === EXPECTED, JSON.stringify(w16.stdout));
   const w = run(win);
   check("a journal saved with CRLF and a BOM counts as the same journal — the .sh kept the \\r in every value",
     w.status === 0 && w.stdout === EXPECTED, JSON.stringify(w.stdout));
@@ -227,7 +239,7 @@ try {
       return x.status === y.status && x.stdout === y.stdout && usage(x.stderr) === y.stderr ? "" : `${JSON.stringify(args)}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)}`;
     };
     const cases = [[local, shared, join(d, "absent")], [shared, local], [join(d, "nothing-here")], [], [dir], ["specs/_journal", ".claude/journal"],
-      [join(local, "2026-12-02-FEAT-2.md")], [join(local, "2026-12-02-FEAT-2.md"), join(local, "2026-12-02-FEAT-2.md")], ["--help"], [""], [join(d, "links")], [join(d, "shared-link")], [tail], [sorted], [join(tail, "empty.md")]];
+      [join(local, "2026-12-02-FEAT-2.md")], [join(local, "2026-12-02-FEAT-2.md"), join(local, "2026-12-02-FEAT-2.md")], ["--verbose"], [""], [join(d, "links")], [join(d, "shared-link")], [tail], [sorted], [join(tail, "empty.md")]];
     const diffs = cases.map((c2) => same(d, c2)).filter(Boolean);
     check(`parity with journal-count.sh: same exit code, stdout and stderr on ${cases.length} calls`, diffs.length === 0, diffs.join("\n      "));
 

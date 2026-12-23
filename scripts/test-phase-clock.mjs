@@ -65,6 +65,12 @@ try {
 
   const bad = pc(wt, "start", "../x", "fix");
   check("a feature id that is not a slug ⇒ exit 2, with the reason, nothing written", bad.status === 2 && bad.stderr === "phase-clock: feature id must be a slug: '../x'\n" && bad.stdout === "", bad.stderr);
+  for (const id of ["nul", "CON", "aux.v2", "com1", "feat."]) {
+    const r = pc(wt, "start", id, "fix");
+    if (r.status !== 2 || !r.stderr.startsWith(`phase-clock: feature id cannot name a file: '${id}' — `) || r.stdout !== "" || existsSync(join(wt, "specs", "reports", `${id}.fix.start`))) { check(`a feature id Windows cannot hold as a file name (${id}) ⇒ exit 2 on every OS`, false, `${r.status} ${r.stderr}`); break; }
+    if (id === "feat.") check("a feature id Windows cannot hold as a file name (nul, CON, aux.v2, com1, feat.) ⇒ exit 2 on every OS, with the reason, nothing written", /NUL is a device name on Windows/.test(pc(wt, "start", "nul", "fix").stderr));
+  }
+  check("…a name that only looks like one (console, nulls, com0) is an id like any other", ["console", "nulls", "com0"].every((id) => pc(wt, "start", id, "fix").status === 0));
   const badPhase = pc(wt, "start", "feat-x", "Fix It");
   check("a phase that is not a lowercase word ⇒ exit 2", badPhase.status === 2 && badPhase.stderr === "phase-clock: phase must be a lowercase word: 'Fix It'\n", badPhase.stderr);
   const notObj = pc(wt, "metrics", "feat-x", "fix", "ok");

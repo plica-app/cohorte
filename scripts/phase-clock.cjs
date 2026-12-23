@@ -17,15 +17,19 @@
 // shared temp paths that two worktrees overwrote for each other. The start file lives under the feature's own
 // specs/reports/, which is per checkout and gitignored.
 //
-// Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug, phase not a word, surfaces not a JSON object).
+// Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug or not a file name Windows can hold, phase not a
+// word, surfaces not a JSON object).
 //
 // Differences from the .sh, on purpose:
 //   - surfaces must PARSE as a JSON object. The .sh only looked for `{…}` and appended whatever was between the
 //     braces: `{backend:ok}` (what a Windows shell leaves of '{"backend":"ok"}') became a line no reader can parse.
 //   - surfaces given on several lines is written on one: the sink is one JSON value per line.
+//   - a feature id Windows cannot hold as a file name (`nul`, `con.x`, `aux`, `com1`, a final dot) is refused on
+//     every OS, exit 2: it names specs/<id>.md and specs/reports/<id>.<phase>.start in a checkout that is shared.
+//   - an interrupt ends with 130 / 143 / 129 (lib/entry.cjs), as every port.
 
 const path = require('path');
-const { appendLine, writeText, readText, mainCheckout, runMain } = require('./lib/index.cjs');
+const { appendLine, writeText, readText, mainCheckout, badFileName, runMain } = require('./lib/index.cjs');
 
 const USAGE = "usage: phase-clock.cjs start <feature-id> <phase>\n       phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'\n";
 
@@ -40,6 +44,10 @@ function main(argv, io = {}) {
   if (mode !== 'start' && mode !== 'metrics') { err(USAGE); return 2; }
   if (!/^[A-Za-z0-9._-]+$/.test(feature)) { err(`phase-clock: feature id must be a slug: '${feature}'\n`); return 2; }
   if (!/^[a-z0-9-]+$/.test(phase)) { err(`phase-clock: phase must be a lowercase word: '${phase}'\n`); return 2; }
+  // The id names files that are shared across machines (specs/<id>.md, specs/reports/<id>.<phase>.start): one
+  // Windows cannot hold is refused on every OS, before the first file is written.
+  const unusable = badFileName(feature);
+  if (unusable) { err(`phase-clock: feature id cannot name a file: '${feature}' — ${unusable}\n`); return 2; }
 
   const startFile = path.join(cwd, 'specs', 'reports', `${feature}.${phase}.start`);
 

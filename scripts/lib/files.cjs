@@ -1,7 +1,9 @@
 'use strict';
 // Files, the same on macOS, Linux and Windows.
 //
-//   readText / readLines / readJson     text in: a BOM dropped, CRLF read as LF
+//   readText / readLines / readJson     text in: a BOM dropped, CRLF read as LF, UTF-16 (with its BOM) decoded
+//   textEncoding / decodeText           what a file's bytes are: utf8 · utf16le · utf16be
+//   badFileName / deviceInPath          names Windows keeps for itself (con, nul, aux…), a trailing dot or space
 //   toLF / writeAtomic / writeText / appendLine   text out: LF, a whole file or nothing
 //   canonical / pathKey / sameFile / isInside / toPosix / caseInsensitive   comparing paths
 //   isFile / isDir / byteOrder / cohorteInstallOf   what several ports asked the disk, each its own way
@@ -17,8 +19,65 @@ const { sleepSync, pidAlive, procStart, selfProc } = require('./proc.cjs');
 // ── text in ─────────────────────────────────────────────────────────────────────────────────────────────────────
 /** A text as the scripts compare it: no BOM, LF line ends. */
 const toLF = (s) => String(s).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-/** The file's text (BOM dropped, CRLF → LF), or null when it cannot be read. */
-function readText(p) { try { return toLF(fs.readFileSync(p, 'utf8')); } catch { return null; } }
+// Windows tools still write UTF-16: Windows PowerShell's `>` and `Out-File`, old Notepad's "Unicode". Such a file
+// starts with a byte-order mark (FF FE, or FE FF). Read as UTF-8 it is a NUL between every two letters: no heading,
+// no key, no front matter is found in it, and nothing says why. With its mark it is read for what it is; without
+// one nothing can tell it from binary data, and it is read as UTF-8 like any other file.
+/** The encoding a file's first bytes announce → 'utf16le' | 'utf16be' | 'utf8' (the default, mark or not). */
+function textEncoding(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return 'utf16le';
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf16be';
+  return 'utf8';
+}
+/** The text of these bytes, by the encoding their first bytes announce. A byte-order mark stays (toLF drops it). */
+function decodeText(buf) {
+  const enc = textEncoding(buf);
+  if (enc === 'utf8') return buf.toString('utf8');
+  const even = buf.length - (buf.length % 2);
+  if (enc === 'utf16le') return buf.toString('utf16le', 0, even);
+  const swapped = Buffer.from(buf.subarray(0, even)); // big-endian: the same text with each pair of bytes swapped
+  swapped.swap16();
+  return swapped.toString('utf16le');
+}
+/** The file's text (BOM dropped, CRLF → LF, UTF-16 with a BOM decoded), or null when it cannot be read. */
+function readText(p) { try { return toLF(decodeText(fs.readFileSync(p))); } catch { return null; } }
+
+// ── names Windows keeps for itself ──────────────────────────────────────────────────────────────────────────────
+// CON, PRN, AUX, NUL, COM1-9 and LPT1-9 are devices in EVERY folder of a Windows disk, with any extension and in
+// any case: `specs/nul.md` is the null device (what is written there is gone, what is read is empty), `con.json`
+// is the console (a read waits for the keyboard). A name that ends with a dot or a space loses it when the file is
+// made, so the file written is not the file looked for afterwards.
+const DEVICE = /^(con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+/**
+ * Why `name` (ONE path segment: an id, a file name) cannot name a file on Windows → the reason · null when it can.
+ * For a name the script itself turns into a file that is shared across machines (a feature id → specs/<id>.md):
+ * refuse it on every OS, the checkout has to work on all of them.
+ */
+function badFileName(name) {
+  const s = String(name);
+  const stem = s.split('.')[0].replace(/ +$/, '');
+  if (DEVICE.test(stem)) return `${stem.toUpperCase()} is a device name on Windows (with any extension), not a file`;
+  if (/[. ]$/.test(s)) return 'a name that ends with a dot or a space loses it on Windows';
+  const bad = /[<>:"|?*\\/\u0000-\u001f]/.exec(s);
+  if (bad) return `${JSON.stringify(bad[0])} cannot be in a file name on Windows`;
+  return null;
+}
+/**
+ * A path a user gave, as Windows would take it: the reason when one of its segments is a device name or ends with
+ * a dot or a space · null otherwise — and always null on the other systems, where `build/aux/` is a folder like
+ * any other. (`platform` is a parameter for the tests.)
+ */
+function deviceInPath(p, platform = process.platform) {
+  if (platform !== 'win32') return null;
+  const segs = String(p).replace(/^[A-Za-z]:/, '').replace(/^[\\/]{2}[?.][\\/]/, '').split(/[\\/]/);
+  for (const seg of segs) {
+    if (seg === '' || seg === '.' || seg === '..') continue;
+    const stem = seg.split('.')[0].replace(/ +$/, '');
+    if (DEVICE.test(stem)) return `${seg}: ${stem.toUpperCase()} is a device name on Windows (with any extension), not a file`;
+    if (/[. ]$/.test(seg)) return `${seg}: a name that ends with a dot or a space loses it on Windows`;
+  }
+  return null;
+}
 /** Its lines, without the empty one a final newline leaves; [] when it cannot be read. */
 function readLines(p) {
   const s = readText(p);
@@ -299,7 +358,7 @@ function withLock(lock, opts, fn) {
 }
 
 module.exports = {
-  toLF, readText, readLines, readJson, writeAtomic, writeText, appendLine,
+  toLF, readText, readLines, readJson, textEncoding, decodeText, badFileName, deviceInPath, writeAtomic, writeText, appendLine,
   toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside, isFile, isDir, byteOrder, cohorteInstallOf,
   nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
 };

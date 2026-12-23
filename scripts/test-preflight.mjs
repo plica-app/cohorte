@@ -169,7 +169,13 @@ try {
   unstamp(main);
   r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe]);
   check("a command that needs a shell (`;`, `>`, `||`, `<`) is refused: exit 2, the reason and the command on stderr",
-    r.status === 2 && r.stderr.startsWith("preflight: cannot run this command without a shell — ") && r.stderr.includes(recipe) && /nothing was verified\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+    r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /profile commands are run without one, the same on every OS/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+  r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact --no-banner")]);
+  check("…the documented gitleaks recipe is refused WITH the line to write instead (secret-scan.cjs)", r.status === 2 && r.stderr.includes("preflight: write instead: node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main\n"), r.stderr);
+  r = pf(main, [R, "node ok.js; node ok.js"]);
+  check("…a mechanical rewrite is offered (`a; b` → two commands), what cannot be rewritten gets what to do", r.status === 2 && /preflight: write instead, as 2 commands: node ok\.js {2}· {2}node ok\.js\n/.test(r.stderr)
+    && /already goes to its report/.test(pf(main, [R, "node ok.js > out.txt"]).stderr), r.stderr);
+  r = pf(main, [R, recipe]);
   check("…BEFORE anything ran: the checks ahead of it were not started, no stamp, the reason is in the report",
     !existsSync(join(main, "ran-before.txt")) && stampOf(main) === null && read(report) === r.stderr, JSON.stringify(read(report)));
   for (const [what, cmd] of [["`||`", "node ok.js || true"], ["a redirection", "node ok.js > out.txt"], ["a glob", "node ok.js src/*.js"], ["`$( )`", 'node ok.js "$(pwd)"'], ["an unclosed quote", "node 'ok.js"]]) {

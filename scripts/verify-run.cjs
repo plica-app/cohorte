@@ -44,15 +44,17 @@
 // and asks the human (denies, when unattended) for any it would not approve. The gate stays the authority; this
 // script never widens what it allows.
 //
-// Exit: 0 PASS · 1 FAIL · 3 SKIPPED (nothing verified) · 4 needs the human's confirmation · 2 usage.
+// Exit: 0 PASS · 1 FAIL · 3 SKIPPED (nothing verified) · 4 needs the human's confirmation · 2 usage, or a command
+// that needs a shell (nothing was started; the report says FAIL) · 130 / 143 / 129 interrupted (INT / TERM / HUP).
 // Never touches git state: no checkout, commit, push or merge — it reads HEAD and diffs, that's all.
 //
 // ── process trees ─────────────────────────────────────────────────────────────────────────────────────────────
 // `pnpm dev` is a tree (pnpm → node → watchers). Killing one pid orphans the server on its port, so every command
 // is run by a LEADER: this file again, started as the root of its own tree (`node verify-run.cjs __leader
 // verify-run:<token> <timeout> line "<cmd>"`). The leader reads the command without a shell and starts its programs
-// inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses too); stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its
-// tree (Windows). Every live leader is listed in <evidence>/pgids, one `<pid> <token>` per line: the end of the run
+// inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses
+// too); stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its tree (Windows). Every
+// live leader is listed in <evidence>/pgids, one `<pid> <token>` per line: the end of the run
 // stops them all, and a run that was killed outright (SIGKILL, TerminateProcess: no handler runs) is reaped by
 // `stop` or by the next run from that list.
 //
@@ -64,11 +66,23 @@
 // Differences from the .sh, on purpose:
 //   - A command is read WITHOUT a shell (lib/proc.cjs parseCommandLine): words, quotes, `\`, KEY=value prefixes,
 //     $NAME / ${NAME}, a leading ~/, `a && b`, `a | b` with pipefail, `2>&1`. What only a shell can do (`;`, `||`,
-//     `&`, `>`, `<`, `( )`, backticks, `$( )`, an unquoted glob, a `#` comment) is NOT run: the check is a FAIL
-//     whose note says why, the reason is in its log, and nothing was started for it. Wrap such a command in a
-//     script (`node scripts/x.mjs`, `npm run x`). This holds on macOS and Linux too: one behaviour for one profile.
+//     `&`, `>`, `<`, `( )`, backticks, `$( )`, an unquoted glob, a `#` comment, `export` / `exit`…) is NOT run.
+//     Every command is read BEFORE anything runs: one such command ⇒ exit 2, each one named on stderr with its
+//     reason (and the rewrite, when it is mechanical), the report FAIL with the same note per check — and nothing
+//     is started, not the migration, not the app, not the other checks. It is a mistake in the profile, said the
+//     way preflight says it (exit 2), not a failed check. This holds on macOS and Linux too: one behaviour for
+//     one profile.
+//   - SIGHUP ends the run with 129 (128 + 1), as every port; the .sh's trap exited 143 for INT, TERM and HUP alike
+//     (INT is 130 here, as it already was).
+//   - An id that Windows cannot hold as a file name (`nul`, `con.x`, a final dot) is refused on every OS: it names
+//     <out>/<id>.verify.json in a checkout shared across machines. A check with such a name keeps it in the
+//     report; its log file gets a `_` in front (`_nul.log`).
+//   - A spec saved as UTF-16 with its byte-order mark (Windows PowerShell's `>`) is read; the .sh saw no front
+//     matter in it and answered "no migrations".
 //   - An option that takes a value and is the last argument is a usage error (exit 2). The .sh looped forever.
-//   - A missing <id> / <spec.md> is a usage error, exit 2 with `verify-run: usage: …`. The .sh exited 1 with
+//   - The usage line is `usage: verify-run.cjs …` at the start of the line, as in every port (the .sh prefixed it
+//     with `verify-run: `).
+//   - A missing <id> / <spec.md> is a usage error, exit 2 with `usage: verify-run.cjs …`. The .sh exited 1 with
 //     bash's own `line N: 1: usage: …`, the code that also means "FAIL".
 //   - --ready-timeout, --check-timeout and --deadline must be whole numbers (exit 2); the .sh went on with a
 //     bash arithmetic error.
@@ -86,7 +100,7 @@
 //     LC_ALL=C, so `é` gave `__` there and `_` here).
 //   - A --check / --skip / --env value holding a line break stays ONE entry (the .sh split it in several). In a
 //     command, a line break outside quotes is refused like `;` (never read as a space, which would run another
-//     command than the one written); so is an empty command (`--check "smoke="`), which the .sh reported PASS.
+//     command than the one written); so is an empty command (`--check "smoke="`, exit 2), which the .sh reported PASS.
 //   - An empty --out is a usage error (exit 2): it named a folder at the root of the disk.
 //   - {log} is substituted with forward slashes in a command on Windows (a `\` is an escape character there); in
 //     an --env value it is the native path.
@@ -101,7 +115,8 @@ const https = require('https');
 const crypto = require('crypto');
 const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, parseCommandLine, pidAlive, sleep,
-  readText, readLines, writeText, isFile, cohorteInstallOf, git, repoTop, mainCheckout, runMain,
+  readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
+  git, repoTop, mainCheckout, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -115,8 +130,8 @@ const ABORT = Symbol('interrupted');
 const nowS = () => Math.floor(Date.now() / 1000);
 const isUrl = (s) => /^https?:\/\//.test(s);
 const cut = (s) => { const i = s.indexOf('='); return i === -1 ? [s, s] : [s.slice(0, i), s.slice(i + 1)]; }; // ${s%%=*} ${s#*=}
-const fileSafe = (s) => Array.from(s, (c) => (/[A-Za-z0-9._-]/.test(c) ? c : '_')).join('');
-const needsShell = (reason) => `this command needs a shell (${reason}) and verify-run runs commands without one, the same on every OS — wrap it in a script (node scripts/x.mjs, npm run x)`;
+/** A check's name as a file name: other characters become `_`, and a name Windows keeps for itself (`con`, `nul.x`, a final dot) gets a `_` in front. */
+const fileSafe = (s) => { const f = Array.from(s, (c) => (/[A-Za-z0-9._-]/.test(c) ? c : '_')).join(''); return badFileName(f) ? `_${f.replace(/\.+$/, '')}` : f; };
 
 // What goes between the quotes of a JSON string. As the .sh: no carriage return, and a final line break dropped.
 function jsonStr(s) { return JSON.stringify(String(s).replace(/\r/g, '').replace(/\n$/, '')).slice(1, -1); }
@@ -127,7 +142,9 @@ function jsonStr(s) { return JSON.stringify(String(s).replace(/\r/g, '').replace
 // files), through a symlink or `..` either — and whatever the case of the letters where the disk ignores it.
 function safeOut(out, id, base, env, die) {
   if (id === '' || id.startsWith('.') || /[^A-Za-z0-9._-]/.test(id)) die(`the id must be letters, digits, '.', '_' or '-' (got: ${id})`);
+  if (badFileName(id)) die(`the id cannot name a file: ${id} — ${badFileName(id)}`); // <out>/<id>.verify.json, on every machine
   if (out.split(WIN ? /[\\/]/ : '/').includes('..')) die(`--out must not contain '..' (got: ${out})`);
+  if (deviceInPath(out)) die(`--out ${out} — ${deviceInPath(out)}`);
   const install = cohorteInstallOf(path.resolve(base, out), env);
   if (install) die(`--out ${out} is inside the cohorte install (${install.dir}) — refusing to write there`);
 }
@@ -136,7 +153,8 @@ function safeOut(out, id, base, env, die) {
 function rollbackCheck(args, io) {
   const { out, err, cwd, die } = io;
   const spec = args[0];
-  if (!spec) die('usage: verify-run.cjs rollback-check <spec.md>');
+  if (!spec) io.usage('usage: verify-run.cjs rollback-check <spec.md>');
+  if (deviceInPath(spec)) die(`no such spec: ${spec} — ${deviceInPath(spec)}`);
   const file = path.resolve(cwd, spec);
   const text = isFile(file) ? readText(file) : null;
   if (text === null) die(`no such spec: ${spec}`);
@@ -227,7 +245,7 @@ async function leaderMain(args) {
     try { steps = JSON.parse(payload).map((argv) => ({ pipeline: [{ argv, env: {}, mergeStderr: false }] })); } catch { say2('verify-run: bad leader arguments\n'); return 2; }
   } else if (mode === 'line') {
     const p = parseCommandLine(payload, process.env);
-    if (!p.ok) { say2(`verify-run: not run — ${needsShell(p.reason)}\n`); return 126; }
+    if (!p.ok) { say2(`verify-run: not run — ${refusalText(p.reason)}\n`); return 126; }
     steps = p.steps;
   } else { say2('verify-run: bad leader arguments\n'); return 2; }
   // Backstop: the run that started us enforces the timeout. Were it killed outright, nobody would: we end ourselves.
@@ -284,7 +302,7 @@ async function runCmd(args, io) {
   const { out, err, cwd, die } = io;
   const env = { ...io.env };
   const id = args[0];
-  if (!id) die('usage: verify-run.cjs run <id> [options]');
+  if (!id) io.usage('usage: verify-run.cjs run <id> [options]');
 
   // Arguments, left to right: the first problem wins, as in the .sh's loop.
   const o = { out: 'specs/reports', dev: '', ready: '', migrate: '', down: '', db: '', dbwt: 'false', slots: '.worktrees/slots.tsv',
@@ -351,32 +369,6 @@ async function runCmd(args, io) {
     await reapAll(registry, err);
   }
 
-  // ── ask the gate about every command, before running any ──
-  let gate = path.join(top, '.claude', 'hooks', 'cohorte-gate.py');
-  if (!isFile(gate)) gate = path.join(mainCheckout(top), '.claude', 'hooks', 'cohorte-gate.py');
-  const gateVerdict = (cmd) => { // allow|ask|deny — only exit 0 is an allow; 3 (defer) is an ask, python3 missing too
-    if (!isFile(gate)) return 'allow';
-    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: env, stdout: 'ignore', stderr: 'ignore', timeout: 60000 });
-    return r.status === 0 ? 'allow' : r.status === 2 ? 'deny' : 'ask';
-  };
-  const denied = new Set(); let asks = '';
-  const consider = (name, cmd) => {
-    if (!cmd) return;
-    const v = gateVerdict(cmd);
-    if (v === 'deny') denied.add(name);
-    else if (v === 'ask') asks += `\n  - ${name}: ${cmd}`;
-  };
-  consider('migrate', migrate);
-  consider('migrate-down', down);
-  consider('dev', dev);
-  if (ready && !isUrl(ready)) consider('ready', ready);
-  for (const [name, cmd] of checks) consider(name, cmd);
-  if (asks && !o.confirmed) {
-    err(`verify-run: the project gate asks for confirmation before:${asks}\n`);
-    err('verify-run: nothing was started. Ask the human; on yes re-run with --confirmed.\n');
-    return 4;
-  }
-
   // ── results ──
   const checksJson = []; const evidence = []; let mdRows = '';
   let anyPass = false; let anyFail = false; let e2eState = '';
@@ -403,6 +395,57 @@ async function runCmd(args, io) {
       + `| check | status | evidence | note |\n| --- | --- | --- | --- |\n${mdRows}\nMachine verdict: \`${json}\`. Logs and screenshots: \`${evdir}/\`.\n`);
     finalWritten = true;
   };
+
+  // ── every command is read before anything runs ──
+  // Profile commands are run without a shell. One that needs a shell is a mistake in the profile, not a failed
+  // check: it is said now — exit 2, the report FAIL so that an older PASS does not survive — and nothing is started,
+  // not the migration, not the app, not the checks that could have run (a half-run verify proves nothing).
+  const refused = [];
+  const readCmd = (name, cmd, always) => {
+    if (!cmd && !always) return;
+    const p = parseCommandLine(cmd, env);
+    if (!p.ok) refused.push([name, cmd, p.reason]);
+  };
+  readCmd('migrate', migrate);
+  readCmd('migrate-down', down);
+  readCmd('dev', dev);
+  if (ready && !isUrl(ready)) readCmd('ready', ready);
+  for (const [name, cmd] of checks) readCmd(name, cmd, true); // `--check name=`: an empty command verifies nothing
+  if (refused.length) {
+    for (const [name, cmd, reason] of refused) {
+      err(refusalLines('verify-run', cmd, reason, { name }));
+      addCheck(name, 'FAIL', '', 0, cmd, '', `not run — ${refusalText(reason)}`);
+    }
+    writeReport('FAIL', `${refused.length === 1 ? 'a command needs' : `${refused.length} commands need`} a shell — nothing was started`);
+    err(`verify-run: nothing was started — fix the command${refused.length === 1 ? '' : 's'} in the profile. FAIL — ${json}\n`);
+    return 2;
+  }
+
+  // ── ask the gate about every command, before running any ──
+  let gate = path.join(top, '.claude', 'hooks', 'cohorte-gate.py');
+  if (!isFile(gate)) gate = path.join(mainCheckout(top), '.claude', 'hooks', 'cohorte-gate.py');
+  const gateVerdict = (cmd) => { // allow|ask|deny — only exit 0 is an allow; 3 (defer) is an ask, python3 missing too
+    if (!isFile(gate)) return 'allow';
+    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: env, stdout: 'ignore', stderr: 'ignore', timeout: 60000 });
+    return r.status === 0 ? 'allow' : r.status === 2 ? 'deny' : 'ask';
+  };
+  const denied = new Set(); let asks = '';
+  const consider = (name, cmd) => {
+    if (!cmd) return;
+    const v = gateVerdict(cmd);
+    if (v === 'deny') denied.add(name);
+    else if (v === 'ask') asks += `\n  - ${name}: ${cmd}`;
+  };
+  consider('migrate', migrate);
+  consider('migrate-down', down);
+  consider('dev', dev);
+  if (ready && !isUrl(ready)) consider('ready', ready);
+  for (const [name, cmd] of checks) consider(name, cmd);
+  if (asks && !o.confirmed) {
+    err(`verify-run: the project gate asks for confirmation before:${asks}\n`);
+    err('verify-run: nothing was started. Ask the human; on yes re-run with --confirmed.\n');
+    return 4;
+  }
 
   // ── leaders: started, recorded, stopped ──
   const token = crypto.randomBytes(12).toString('hex');
@@ -434,7 +477,7 @@ async function runCmd(args, io) {
     try {
       if (mode === 'line') {
         const p = parseCommandLine(payload, env);
-        if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${needsShell(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
+        if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${refusalText(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
       }
       const h = startLeader(t, fd, mode, payload);
       state.current = h;
@@ -461,7 +504,7 @@ async function runCmd(args, io) {
   };
   // What `trap … INT TERM HUP` was. Windows delivers Ctrl+C, Ctrl+Break and the console closing; a
   // TerminateProcess (taskkill /F, process.kill) runs nothing: the crash-safe verdict and the list below stay.
-  const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 143, ...(WIN ? { SIGBREAK: 130 } : {}) };
+  const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129, ...(WIN ? { SIGBREAK: 130 } : {}) }; // 128 + n, as every port (lib/entry.cjs)
   const handlers = Object.entries(signals).map(([sig, code]) => {
     const fn = () => { if (state.aborted) return; state.aborted = code; if (state.current) state.current.kill(2000); };
     process.on(sig, fn);
@@ -496,7 +539,7 @@ async function runCmd(args, io) {
     const r = await timed(tmo, log, 'line', cmd);
     const dt = nowS() - t0;
     if (r.status === 0) { addCheck(name, 'PASS', 0, dt, cmd, log, ''); return true; }
-    if (r.unsupported) addCheck(name, 'FAIL', r.status, dt, cmd, log, `not run — ${needsShell(r.unsupported)}`);
+    if (r.unsupported) addCheck(name, 'FAIL', r.status, dt, cmd, log, `not run — ${refusalText(r.unsupported)}`);
     else if (r.status === 124) addCheck(name, 'FAIL', 124, dt, cmd, log, `timed out after ${tmo}s`);
     else addCheck(name, 'FAIL', r.status, dt, cmd, log, `exit ${r.status}`);
     return false;
@@ -569,16 +612,6 @@ async function runCmd(args, io) {
       if (denied.has('ready')) {
         addCheck('ready', 'SKIPPED', '', 0, ready, '', 'the ready probe is denied by the project gate (gate.deny) — app not started');
         verdictAndExit('the ready probe is denied by the gate');
-      }
-      const devParsed = parseCommandLine(dev, env);
-      if (!devParsed.ok) {
-        addCheck('dev', 'FAIL', '', 0, dev, '', `not run — ${needsShell(devParsed.reason)}`);
-        verdictAndExit('the dev command needs a shell — the app was not started');
-      }
-      const readyParsed = isUrl(ready) ? { ok: true } : parseCommandLine(ready, env);
-      if (!readyParsed.ok) {
-        addCheck('ready', 'FAIL', '', 0, ready, '', `not run — ${needsShell(readyParsed.reason)}`);
-        verdictAndExit('the ready probe needs a shell — the app was not started');
       }
       // Something already answering means we would verify someone else's server.
       if (await probe()) {
@@ -675,7 +708,7 @@ async function runCmd(args, io) {
 async function stopCmd(args, io) {
   const { out, err, cwd, die } = io;
   const id = args[0];
-  if (!id) die('usage: verify-run.cjs stop <id> [--out <dir>]');
+  if (!id) io.usage('usage: verify-run.cjs stop <id> [--out <dir>]');
   let dir = 'specs/reports';
   for (let i = 1; i < args.length; i++) {
     if (args[i] !== '--out') die(`unknown option: ${args[i]}`);
@@ -700,6 +733,7 @@ async function main(argv, io = {}) {
     cwd: io.cwd || process.cwd(), env: io.env || process.env, err,
     out: io.out || ((s) => process.stdout.write(s)),
     die: (msg) => { err(`verify-run: ${msg}\n`); throw new Exit(2); },
+    usage: (line) => { err(`${line}\n`); throw new Exit(2); }, // `usage: <script> …` at the start of the line, as every port
   };
   const [cmd = '', ...rest] = argv;
   try {
@@ -707,7 +741,7 @@ async function main(argv, io = {}) {
     if (cmd === 'run') return await runCmd(rest, ctx);
     if (cmd === 'rollback-check') return rollbackCheck(rest, ctx);
     if (cmd === 'stop') return await stopCmd(rest, ctx);
-    ctx.die(USAGE);
+    ctx.usage(USAGE);
   } catch (e) {
     if (e instanceof Exit) return e.code;
     throw e;
@@ -724,6 +758,7 @@ function rollbackCheckOf(spec, io = {}) {
   const ctx = {
     cwd: io.cwd || process.cwd(), out: (t) => { stdout += t; }, err: (t) => { stderr += t; },
     die: (msg) => { stderr += `verify-run: ${msg}\n`; throw new Exit(2); },
+    usage: (line) => { stderr += `${line}\n`; throw new Exit(2); },
   };
   let status;
   try { status = rollbackCheck([spec], ctx); } catch (e) { if (!(e instanceof Exit)) throw e; status = e.code; }

@@ -12,6 +12,7 @@
 //   checkProfileCommands(profile)   → [{ key, command, reason, rewrite, note }] — one per command outside it
 //   profileCommands(profile)        → [{ key, command, list }] — every command a profile declares
 //   refusalText(reason)             → the one sentence every script uses to say "not run, and why"
+//   refusalLines(tool, cmd, reason, opts) → what a script prints when it is handed such a command (with the rewrite)
 //   COMMAND_SUBSET                  → the subset, in one line, for a message or a doc
 //
 // `rewrite` is a suggestion only where it is mechanical: a string (the command to write instead), an array (several
@@ -26,6 +27,22 @@ const COMMAND_SUBSET = 'words, quotes, KEY=value prefixes, $NAME, `&&`, `|` and 
 const WRAP = 'wrap it in a script the profile calls (`node scripts/x.mjs`, `npm run x`)';
 /** "Not run, and why" — one wording for preflight, verify-run and the doctor. */
 const refusalText = (reason) => `it needs a shell (${reason}), and profile commands are run without one, the same on every OS — only ${COMMAND_SUBSET} are understood`;
+
+/**
+ * What a script (preflight, verify-run) prints, and exits 2 on, when it is handed a command outside the subset:
+ * the command and the reason, then the rewrite when there is a mechanical one, else what to do.
+ * opts: name (the check's name, when it has one) · list (the command is one entry of a list). → lines, each ending in \n
+ */
+function refusalLines(tool, cmd, reason, opts = {}) {
+  const found = checkCommand(cmd, { list: !!opts.list });
+  let lines = `${tool}: ${opts.name ? `${opts.name}: ` : ''}not run — ${refusalText(reason)}: ${cmd}\n`;
+  if (found && found.rewrite !== null) {
+    const entries = [].concat(found.rewrite);
+    lines += entries.length === 1 ? `${tool}: write instead: ${entries[0]}\n` : `${tool}: write instead, as ${entries.length} commands: ${entries.join('  ·  ')}\n`;
+    lines += `${tool}: (${found.note})\n`;
+  } else if (found) lines += `${tool}: ${found.note}\n`;
+  return lines;
+}
 
 // ── reading a command into pieces that can be put back together ──────────────────────────────────────────────────
 // kinds: space · newline · continuation (`\`+line break) · comment · op (; && || | & ( )) · redir · word
@@ -289,4 +306,4 @@ function checkProfileCommands(profile) {
   return out;
 }
 
-module.exports = { checkCommand, checkProfileCommands, profileCommands, refusalText, COMMAND_SUBSET, tokenize };
+module.exports = { checkCommand, checkProfileCommands, profileCommands, refusalText, refusalLines, COMMAND_SUBSET, tokenize };

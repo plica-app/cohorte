@@ -61,10 +61,13 @@
 //     whatever the failed diff had printed and compared that.
 //   - ship.ok is written to a temp file and renamed: the gate never reads half a stamp.
 //   - the usage line names ship-check.cjs.
+//   - a feature id Windows cannot hold as a file name (`nul`, `con.x`, `aux`, `lpt1`, a final dot) is refused on
+//     every OS, exit 2 (`not a feature id: … — NUL is a device name on Windows`): it names specs/<id>.md.
+//   - a spec, a report or a profile saved as UTF-16 with its byte-order mark is read (lib/files.cjs readText).
 
 const fs = require('fs');
 const path = require('path');
-const { git, repoTop, mainCheckout, treeDigest, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
+const { git, repoTop, mainCheckout, treeDigest, badFileName, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
@@ -91,6 +94,7 @@ function parse(argv) {
   }
   if (!id) return { error: '' };
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return { error: `not a feature id: ${id}` };
+  if (badFileName(id)) return { error: `not a feature id: ${id} — ${badFileName(id)}` }; // it names specs/<id>.md on every machine
   return { id, json, stamp, confirmed };
 }
 

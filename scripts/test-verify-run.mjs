@@ -74,7 +74,7 @@ c.on("exit", () => process.exit(0));
 `;
 const FILES = {
   "server.js": SERVER, "dev.js": DEV, "migrate.js": MIGRATE, "get.js": GET, "spawner.js": SPAWNER,
-  "ok.js": "", "eq.js": "process.exit(process.argv[2] === process.argv[3] ? 0 : 1);",
+  "ok.js": "", "touch.js": "require('fs').writeFileSync(process.argv[2], 'ran');", "eq.js": "process.exit(process.argv[2] === process.argv[3] ? 0 : 1);",
   "isdir.js": "process.exit(require('fs').statSync(process.argv[2]).isDirectory() ? 0 : 1);",
   "fail3.js": "console.log('first'); console.error('second'); console.log('last'); process.exit(3);",
   ".gitignore": "specs/reports/\nserver.pid\ncheck.pid\ndb.log\nnode_modules/\n",
@@ -224,6 +224,16 @@ async function background(d, port, bin = [NODE, PORT]) {
   check("sigterm: the in-flight check is gone too", checkPid(d) > 0 && await gone([checkPid(d)]));
   check("sigterm: no leader left running", await gone(recorded), String(recorded));
   check("sigterm: the check after the interrupted one was never started", !existsSync(join(d, "after.txt")) && !status(v, "after"), JSON.stringify(v.checks));
+  if (!WIN) {
+    // the terminal closing: 128 + 1, as every port (the .sh's trap said 143 for INT, TERM and HUP alike)
+    const d2 = repo(); const port2 = await freePort();
+    const hup = await background(d2, port2);
+    const rec2 = leaders(d2);
+    hup.kill("SIGHUP");
+    const code2 = await hup.ended;
+    check("SIGHUP ⇒ exit 129, the report says interrupted, no leader left running", code2 === 129 && verdict(d2).reason === "interrupted" && await gone(rec2), `${code2} ${JSON.stringify(verdict(d2))}`);
+    await assertStopped(d2, port2, "sighup");
+  }
 }
 
 // ── 6b. killed outright (no handler runs) ⇒ the pidfile lets `stop` (or the next run) reap it ──
@@ -605,6 +615,12 @@ const SPECS = [
   writeFileSync(join(d, "bom.md"), "\uFEFF" + specText("migrations: true", stub).replace(/\n/g, "\r\n"));
   const bom = run(d, ["rollback-check", "bom.md"]);
   check("a spec saved with a BOM and CRLF (a Windows editor) ⇒ exit 1, not 'no migrations'", bom.status === 1 && /EMPTY/.test(bom.stderr), bom.stdout + bom.stderr);
+  for (const [enc, bytes] of [["UTF-16 LE", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(specText("migrations: true", stub).replace(/\n/g, "\r\n"), "utf16le")])],
+    ["UTF-16 BE", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(specText("migrations: true", stub), "utf16le").swap16()])]]) {
+    writeFileSync(join(d, "u16.md"), bytes);
+    const u16 = run(d, ["rollback-check", "u16.md"]);
+    check(`a spec saved as ${enc} with its byte-order mark (PowerShell's \`>\`) is read: exit 1, not 'no migrations'`, u16.status === 1 && /EMPTY/.test(u16.stderr), u16.stdout + u16.stderr);
+  }
   const filled = run(d, ["rollback-check", "s.md"]);
   check("the answer is one line on stdout", filled.stdout === "rollback: filled (2 line(s))\n" && filled.stderr === "", filled.stdout + filled.stderr);
   const none = run(d, ["rollback-check", "nope.md"]);
@@ -682,11 +698,11 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   let r = run(d, ["stop", "x", "--out"]);
   check("stop: --out without its value ⇒ exit 2", r.status === 2 && r.stderr === "verify-run: --out needs a value\n", r.stderr);
   for (const [args, text] of [
-    [[], "verify-run: usage: verify-run.cjs run <id> [options] | rollback-check <spec.md> | stop <id>\n"],
-    [["frobnicate"], "verify-run: usage: verify-run.cjs run <id> [options] | rollback-check <spec.md> | stop <id>\n"],
-    [["run"], "verify-run: usage: verify-run.cjs run <id> [options]\n"],
-    [["rollback-check"], "verify-run: usage: verify-run.cjs rollback-check <spec.md>\n"],
-    [["stop"], "verify-run: usage: verify-run.cjs stop <id> [--out <dir>]\n"],
+    [[], "usage: verify-run.cjs run <id> [options] | rollback-check <spec.md> | stop <id>\n"],
+    [["frobnicate"], "usage: verify-run.cjs run <id> [options] | rollback-check <spec.md> | stop <id>\n"],
+    [["run"], "usage: verify-run.cjs run <id> [options]\n"],
+    [["rollback-check"], "usage: verify-run.cjs rollback-check <spec.md>\n"],
+    [["stop"], "usage: verify-run.cjs stop <id> [--out <dir>]\n"],
     [["run", "x", "--bogus"], "verify-run: unknown option: --bogus\n"],
     [["stop", "x", "--bogus"], "verify-run: unknown option: --bogus\n"],
     [["run", "x", "--dev", "node dev.js 1"], "verify-run: --dev needs --ready (a server nobody probes is a guess)\n"],
@@ -747,18 +763,38 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   for (const [what, cmd] of [["a `;`", "node ok.js; node ok.js"], ["a redirection", "node ok.js > out.txt"], ["`||`", "node fail3.js || node ok.js"],
     ["a command substitution", "node eq.js $(node ok.js) x"], ["a glob", "node ok.js *.js"], ["a background `&`", "node ok.js &"], ["an unclosed quote", "node ok.js 'x"],
     ["a line break between two commands", "node ok.js\nnode fail3.js"], ["a `\\` line continuation", "node ok.js \\\nfail3.js"], ["nothing in it", ""]]) {
-    r = run(d, ["run", "x", "--check", `smoke=${cmd}`, "--check", `after=${OK}`]);
+    writeFileSync(join(d, "specs", "reports", "x.verify.json"), '{"verdict":"PASS"}\n'); // an older PASS
+    rmSync(join(d, "ran.txt"), { force: true });
+    r = run(d, ["run", "x", "--check", "before=node touch.js ran.txt", "--check", `smoke=${cmd}`, "--check", `after=${OK}`]);
     v = verdict(d);
-    check(`a check with ${what} is not run: FAIL with the reason, the next check still runs`, r.status === 1 && status(v, "smoke") === "FAIL"
-      && /^not run — this command needs a shell \(/.test(note(v, "smoke")) && status(v, "after") === "PASS" && /needs a shell/.test(log("smoke")), JSON.stringify(v.checks));
+    check(`a check with ${what}: exit 2 before anything runs — named on stderr with the reason, the report FAIL, no other check started`, r.status === 2
+      && /^verify-run: smoke: not run — it needs a shell \(/m.test(r.stderr) && /nothing was started/.test(r.stderr) && v.verdict === "FAIL" && /a command needs a shell — nothing was started/.test(v.reason)
+      && status(v, "smoke") === "FAIL" && /^not run — it needs a shell \(/.test(note(v, "smoke")) && !status(v, "before") && !status(v, "after") && !existsSync(join(d, "ran.txt")), `${r.status} ${r.stderr} ${JSON.stringify(v)}`);
   }
   check("…and nothing of it ran", !existsSync(join(d, "out.txt")));
+  r = run(d, ["run", "x", "--check", "a=node ok.js; node ok.js", "--check", "b=node ok.js > out.txt", "--check", `c=${OK}`]);
+  v = verdict(d);
+  check("every refused command is named in one go, with the rewrite when it is mechanical and what to do when it is not", r.status === 2
+    && /verify-run: a: not run[^\n]*\nverify-run: write instead: node ok\.js && node ok\.js\n/.test(r.stderr) && /verify-run: b: not run[^\n]*\nverify-run: a check's output already goes to its report or log file/.test(r.stderr)
+    && /2 commands need a shell/.test(v.reason) && status(v, "a") === "FAIL" && status(v, "b") === "FAIL" && !status(v, "c"), r.stderr + JSON.stringify(v));
   r = run(d, ["run", "x", "--dev", "node dev.js 1 > dev.out", "--ready", OK, "--check", `smoke=${OK}`]);
   v = verdict(d);
-  check("a dev command that needs a shell ⇒ FAIL, the app and the checks not started", r.status === 1 && status(v, "dev") === "FAIL" && !status(v, "smoke") && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
+  check("a dev command that needs a shell ⇒ exit 2, the app and the checks not started", r.status === 2 && status(v, "dev") === "FAIL" && !status(v, "smoke") && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
   r = run(d, ["run", "x", "--dev", "node dev.js 1", "--ready", "node ok.js; node ok.js"]);
   v = verdict(d);
-  check("a ready probe that needs a shell ⇒ FAIL, the app not started", r.status === 1 && status(v, "ready") === "FAIL" && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
+  check("a ready probe that needs a shell ⇒ exit 2, the app not started", r.status === 2 && status(v, "ready") === "FAIL" && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
+  r = run(d, ["run", "x", "--migrate", "node ok.js || true", "--db", "local", "--check", `smoke=${OK}`]);
+  v = verdict(d);
+  check("a migration command that needs a shell ⇒ exit 2, the gate not even asked, nothing migrated", r.status === 2 && status(v, "migrate") === "FAIL" && !status(v, "smoke") && !/asks for confirmation/.test(r.stderr), r.stderr + JSON.stringify(v.checks));
+  r = run(d, ["run", "x", "--check", "con=node ok.js", "--check", "nul.x=node ok.js", "--check", "é/b=node ok.js"]);
+  v = verdict(d);
+  check("a check named like a Windows device keeps its name in the report; its log is _con.log / _nul.x.log", r.status === 0 && status(v, "con") === "PASS" && v.checks.find((c) => c.name === "con").log.endsWith("/_con.log")
+    && v.checks.find((c) => c.name === "nul.x").log.endsWith("/_nul.x.log") && v.checks.find((c) => c.name === "é/b").log.endsWith("/__b.log") && existsSync(join(d, "specs", "reports", "x.verify", "_con.log")), JSON.stringify(v.checks));
+  for (const bad of ["nul", "CON.x", "aux", "a."]) {
+    r = run(d, ["run", bad, "--check", `smoke=${OK}`]);
+    if (r.status !== 2 || !/the id cannot name a file/.test(r.stderr) || existsSync(join(d, "specs", "reports", `${bad}.verify.json`))) { check(`an id Windows cannot hold as a file (${bad}) is refused on every OS: exit 2`, false, `${r.status} ${r.stderr}`); break; }
+    if (bad === "a.") check("an id Windows cannot hold as a file (nul, CON.x, aux, a.) is refused on every OS: exit 2, nothing written", true);
+  }
   // a command as the ready probe: exit 0 means ready
   const port = await freePort();
   r = run(d, ["run", "x", "--dev", `node dev.js ${port} 1500`, "--ready", `node get.js http://127.0.0.1:${port}/`, "--check", `smoke=${OK}`, "--ready-timeout", "30"]);
@@ -825,7 +861,10 @@ else {
   const same = (label, d, args, opts = {}) => {
     reset(d); const a = sh(d, args, opts); const aj = blur(read(d, "x.verify.json")); const am = blur(read(d, "x.verify.md")); const adb = existsSync(join(d, "db.log")) ? readFileSync(join(d, "db.log"), "utf8") : null;
     reset(d); const b = run(d, args, opts); const bj = blur(read(d, "x.verify.json")); const bm = blur(read(d, "x.verify.md")); const bdb = existsSync(join(d, "db.log")) ? readFileSync(join(d, "db.log"), "utf8") : null;
-    const name = (s) => s.replaceAll("verify-run.sh", "verify-run.cjs");
+    // on purpose: the usage line starts with `usage:` in every port (the .sh: `verify-run: usage: …`)
+    // …and bash's own noise is not the script's text: under load `set -m` sometimes prints "child setpgid (N to N):
+    // Operation not permitted" (a race in bash between the fork and the child's exec), on the .sh side only.
+    const name = (s) => s.replace(/^.*: child setpgid \(\d+ to \d+\): .*\n/gm, "").replaceAll("verify-run.sh", "verify-run.cjs").replace(/^verify-run: usage: /, "usage: ");
     check(`${label}: same exit code (${a.status})`, a.status === b.status, `${a.status} vs ${b.status}\n${b.stderr}`);
     check(`${label}: same stdout`, a.stdout === b.stdout, `\n--- sh\n${a.stdout}--- cjs\n${b.stdout}`);
     check(`${label}: same stderr`, name(a.stderr) === b.stderr, `\n--- sh\n${a.stderr}--- cjs\n${b.stderr}`);

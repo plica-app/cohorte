@@ -327,6 +327,7 @@ console.log("ship-check.cjs — usage");
 {
   const { d } = fixture();
   const none = ship(d);
+  check("an id Windows cannot hold as a file name (nul, CON.x, aux, lpt1) ⇒ exit 2 on every OS, with the reason", ["nul", "CON.x", "aux", "lpt1"].every((bad) => { const r = shipOnly(d, bad); return r.status === 2 && r.err.startsWith(`ship-check: not a feature id: ${bad} — `) && /device name on Windows/.test(r.err); }) && shipOnly(d, "console").status !== 2);
   check("no id ⇒ exit 2, the usage line names ship-check.cjs", none.status === 2 && none.out === "" && none.err === "usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n", none.err);
   check("an unknown flag ⇒ exit 2", ship(d, ID, "--force").status === 2);
   check("--confirmed of something else ⇒ exit 2", ship(d, ID, "--confirmed", "verdict").status === 2);

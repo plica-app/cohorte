@@ -268,6 +268,14 @@ setInterval(()=>{},1000);\n`);
     const f = join(d, "crlf.md");
     writeFileSync(f, "\uFEFF---\r\nstatus: ready\r\n---\r\n\r\n## Rollback\r\n");
     check("readText drops the BOM and reads CRLF as LF", L.readText(f) === "---\nstatus: ready\n---\n\n## Rollback\n", JSON.stringify(L.readText(f)));
+    const u16 = "---\r\nstatus: ready\r\n---\r\n\r\n## Rollback é\r\n";
+    writeFileSync(join(d, "le.md"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(u16, "utf16le")]));
+    writeFileSync(join(d, "be.md"), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(u16, "utf16le").swap16()]));
+    check("readText reads UTF-16 with its byte-order mark (PowerShell's `>`, Notepad's \"Unicode\"), little and big endian", L.readText(join(d, "le.md")) === "---\nstatus: ready\n---\n\n## Rollback é\n" && L.readText(join(d, "be.md")) === L.readText(join(d, "le.md")), JSON.stringify(L.readText(join(d, "le.md"))));
+    check("textEncoding says what the first bytes announce; no mark is UTF-8", L.textEncoding(readFileSync(join(d, "le.md"))) === "utf16le" && L.textEncoding(readFileSync(join(d, "be.md"))) === "utf16be" && L.textEncoding(readFileSync(f)) === "utf8" && L.textEncoding(Buffer.alloc(0)) === "utf8" && L.textEncoding(Buffer.from([0xff])) === "utf8");
+    check("decodeText: an odd last byte is dropped, never an exception; UTF-8 bytes are read as before", L.decodeText(Buffer.from([0xff, 0xfe, 0x61, 0x00, 0x62])) === "\uFEFFa" && L.decodeText(Buffer.from("é\n")) === "é\n" && L.decodeText(Buffer.from([0xfe, 0xff, 0x00])) === "\uFEFF");
+    writeFileSync(join(d, "u16.json"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"a":1}\r\n', "utf16le")]));
+    check("readJson and readLines go through the same reading", L.readJson(join(d, "u16.json")).a === 1 && L.readLines(join(d, "le.md"))[1] === "status: ready");
     check("readLines has no phantom last line", L.readLines(f).length === 5 && L.readLines(f)[0] === "---");
     check("a missing file: readText null, readLines [], readJson undefined", L.readText(join(d, "nope")) === null && L.readLines(join(d, "nope")).length === 0 && L.readJson(join(d, "nope")) === undefined);
     writeFileSync(join(d, "bad.json"), "{nope");
@@ -297,6 +305,18 @@ setInterval(()=>{},1000);\n`);
   }
 
   // ── paths ────────────────────────────────────────────────────────────────────────────────────────────────────
+  section("names Windows keeps for itself");
+  {
+    const bad = ["con", "CON", "nul", "NUL.md", "aux", "prn.txt", "com1", "COM9.log", "lpt1", "LPT3.x.y", "nul .md", "conin$", "a.", "a ", "a:b", "a*b", "a?b", "a<b", "a|b", 'a"b', "a/b", "a\\b", "a\tb"];
+    const fine = ["console", "nulls.md", "auxiliary", "com", "com0", "com10", "lpt", "my.con", "a.nul", "COH-71", "feat_1.2", "é", ".hidden", "a b"];
+    check(`badFileName: a reason for each of ${bad.length} names Windows cannot hold`, bad.every((n) => typeof L.badFileName(n) === "string"), bad.filter((n) => !L.badFileName(n)));
+    check(`…and null for ${fine.length} ordinary ones (console, com0, my.con, an accent, a blank inside)`, fine.every((n) => L.badFileName(n) === null), fine.filter((n) => L.badFileName(n)));
+    check("…the reason names the device", /^NUL is a device name on Windows/.test(L.badFileName("nul.md")) && /dot or a space/.test(L.badFileName("a.")));
+    check("deviceInPath (win32): a device in ANY segment, with a drive, `\\` or `/`, an extension, any case", ["C:\\repo\\specs\\nul.md", "specs/reports/CON", "aux/x.md", "a\\Com1.txt\\b", "nul", "a/b./c", "x/trailing /y"].every((p) => typeof L.deviceInPath(p, "win32") === "string"));
+    check("…a drive letter, `.`, `..`, the \\\\?\\ prefix and ordinary names are fine", ["C:\\repo\\specs\\a.md", ".\\a\\..\\b.md", "\\\\?\\C:\\a\\b.md", "specs/reports/x.patch", "console/aux1/x"].every((p) => L.deviceInPath(p, "win32") === null));
+    check("…and never on the other systems, where build/aux/ is a folder like any other", L.deviceInPath("build/aux/nul.md", "linux") === null && L.deviceInPath("nul", "darwin") === null && (WIN || L.deviceInPath("build/aux/x") === null));
+  }
+
   section("paths");
   {
     const dir = join(d, "Vault"); mkdirSync(dir);
@@ -615,6 +635,49 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
       check(`runMain: an uncaught exception (${mode}) is one line and the crash code, not a stack trace`, r.status === 5 && r.stderr === "demo: internal error — boom\n", r.status + r.stderr);
     }
     check("runMain: the exit code is what main returns or resolves to", spawnSync(NODE, [crash, "code"]).status === 7);
+    // an interrupt: the same exit code from every port, and through process.exit() so that temp folders go
+    const sigScript = join(d, "sig.cjs");
+    writeFileSync(sigScript, `const L = require(${JSON.stringify(join(root, "scripts", "lib", "index.cjs"))});
+      const mode = process.argv[2];
+      L.runMain(mode === "sync" ? () => { const t = L.tempDir("cohorte-sig-"); console.log(t); L.sleepSync(1500); return 7; }
+        : mode === "own" ? async () => { const t = L.tempDir("cohorte-sig-"); process.on("SIGTERM", () => { console.log("own handler"); process.exitCode = 99; clearTimeout(timer); }); console.log(t); let timer; await new Promise((r) => { timer = setTimeout(r, 20000); process.on("SIGTERM", r); }); return 99; }
+        : async () => { const t = L.tempDir("cohorte-sig-"); const lock = L.acquireLock(require("path").join(t, "..", require("path").basename(t) + ".lock")); console.log(t); await new Promise((r) => setTimeout(r, 20000)); return 0; }, { name: "sig" });`);
+    const interrupt = (mode, sig) => new Promise((resolve) => {
+      const c = spawn(NODE, [sigScript, mode], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = ""; let sent = false;
+      c.stdout.on("data", (b) => { out += b; if (!sent && out.includes("\n")) { sent = true; setTimeout(() => c.kill(sig), 150); } });
+      c.on("close", (code, signal) => resolve({ code, signal, temp: out.split("\n")[0], out }));
+    });
+    if (WIN) console.log("  - signals: skipped on Windows (process.kill is TerminateProcess there: no handler runs)");
+    else {
+      for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+        const r = await interrupt("async", sig);
+        check(`runMain: ${sig} while main is waiting ⇒ exit ${code}, the temp folder removed and the lock released on the way out`, r.code === code && r.signal === null && r.temp !== "" && !existsSync(r.temp) && !existsSync(`${r.temp}.lock`), JSON.stringify(r));
+      }
+      const own = await interrupt("own", "SIGTERM");
+      check("runMain: a script that listens to the signal itself keeps the say (its handler, its exit code)", own.code === 99 && /own handler/.test(own.out) && !existsSync(own.temp), JSON.stringify(own));
+      const sync = await interrupt("sync", "SIGTERM");
+      check("runMain: a synchronous main is not cut half-way — it finishes, cleans up and ends with its OWN code", sync.code === 7 && sync.signal === null && !existsSync(sync.temp), JSON.stringify(sync));
+      check("SIGNAL_CODES: 128 + n, one table for every port", E.SIGNAL_CODES.SIGINT === 130 && E.SIGNAL_CODES.SIGTERM === 143 && E.SIGNAL_CODES.SIGHUP === 129);
+    }
+    {
+      const ports = ["phase-clock", "journal-count", "preflight", "feature-diff", "ship-check", "kanban-move", "verify-run", "secret-scan"];
+      const odd = ports.filter((n) => { const src = readFileSync(S(n), "utf8"); return !/^if \(require\.main === module\) runMain\(main, \{ name: '[a-z-]+'/m.test(src) || /process\.once\('SIG|process\.exit\(1(30|43|29)\)/.test(src) || /SIGHUP: 143|'SIGHUP', 143/.test(src); });
+      check(`the ${ports.length} entry points end the same way (runMain), none exits on a signal by itself, none maps SIGHUP to 143`, odd.length === 0, odd);
+    }
+    {
+      // one convention for a call the script cannot act on: the usage on stderr, exit 2, nothing on stdout
+      const names = ["phase-clock", "journal-count", "preflight", "feature-diff", "ship-check", "kanban-move", "verify-run", "secret-scan"];
+      const off = [];
+      for (const n of names) {
+        for (const args of [[], ["--help"], ["-h"]]) {
+          const r = spawnSync(NODE, [S(n), ...args], { cwd: d, encoding: "utf8" });
+          if (r.status !== 2 || r.stdout !== "" || !r.stderr.startsWith(`usage: ${n}.cjs `) || r.stderr.split("\n").length > 3) off.push(`${n} ${args.join(" ")} → ${r.status} ${JSON.stringify(r.stderr.slice(0, 80))}`);
+        }
+      }
+      check(`no argument, --help and -h: each of the ${names.length} scripts prints \`usage: <name>.cjs …\` on stderr and exits 2 — never 0`, off.length === 0, off);
+      check("helpAsked: only as the first argument (a later --help is the script's own business)", L.helpAsked(["--help"]) && L.helpAsked(["-h", "x"]) && !L.helpAsked(["x", "--help"]) && !L.helpAsked([]));
+    }
     check("quietPipes is idempotent (one listener per stream)", (() => { const n = process.stdout.listenerCount("error"); E.quietPipes(); E.quietPipes(); return process.stdout.listenerCount("error") <= n + 1; })());
   }
 } finally {

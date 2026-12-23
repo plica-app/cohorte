@@ -57,11 +57,15 @@
 //   - --out into a folder of specs/reports that leads outside the checkout is refused BEFORE any folder is made.
 //     The .sh ran `mkdir -p` first, then refused: the missing folders had been created where the link led.
 //   - a temporary folder that cannot be created, or any other unforeseen failure, is exit 3 with one line.
+//   - an interrupt (INT 130, TERM 143, HUP 129) removes the scratch folder on the way out; the .sh's trap did so
+//     for its temp file on EXIT only when the shell ran it.
+//   - `-h` / `--help` print the usage alone (the .sh: "unknown argument --help", then the usage). Exit 2 either way.
+//   - on Windows `--out` naming a device (`specs/reports/nul.patch`) is refused: the patch would be written nowhere.
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { git, repoTop, tempDir, caseInsensitive, canonical, runMain } = require('./lib/index.cjs');
+const { git, repoTop, tempDir, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
@@ -100,6 +104,8 @@ function outRelative(top, given) {
   const refuse = { refuse: 'feature-diff: --out takes a file under specs/reports/ of this checkout\n' };
   const slashed = process.platform === 'win32' ? given.replace(/\\/g, '/') : given;
   if (slashed.split('/').includes('..')) return refuse;
+  const device = deviceInPath(given); // Windows: specs/reports/nul.patch is the null device — the patch would be gone
+  if (device) return { refuse: `feature-diff: --out ${given} — ${device}\n` };
   let rel = slashed;
   if (path.isAbsolute(given)) {
     const fold = caseInsensitive(top) ? (s) => s.toLowerCase() : (s) => s;
@@ -212,7 +218,7 @@ function main(argv, io = {}) {
   const out = io.out || ((s) => process.stdout.write(s));
   const err = io.err || ((s) => process.stderr.write(s));
 
-  const a = parse(argv);
+  const a = helpAsked(argv) ? { bad: true } : parse(argv);
   if (a.bad) {
     if (a.unknown !== undefined) err(`feature-diff: unknown argument ${a.unknown}\n`);
     err(USAGE);
@@ -311,10 +317,7 @@ function compute(a, top, scratch, st, { out, err, piped, done }) {
 }
 
 module.exports = { main };
-// No process.exit() after writing: on Windows it can cut what was just written to a pipe. The exit code is set,
-// Node ends by itself. An interrupt does exit, so that the scratch folder is removed on the way out.
-if (require.main === module) {
-  process.once('SIGINT', () => process.exit(130));
-  process.once('SIGTERM', () => process.exit(143));
-  runMain(main, { name: 'feature-diff', crashCode: 3 }); // also: a closed stdout/stderr is not a crash
-}
+// runMain (lib/entry.cjs): no process.exit() after writing (on Windows it can cut what was just written to a pipe),
+// a closed stdout/stderr is not a crash, an uncaught exception is one line (exit 3: nothing was computed), and an
+// interrupt removes the scratch folder on the way out.
+if (require.main === module) runMain(main, { name: 'feature-diff', crashCode: 3 });

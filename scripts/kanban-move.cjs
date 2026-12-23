@@ -53,11 +53,18 @@
 //   - a BOM at the top of the board no longer hides a heading on line 1, and is kept.
 //   - a board that is not valid UTF-8 is moved byte for byte, as awk moved it (its headings then compare with
 //     ASCII case folding only).
+//   - a board saved as UTF-16 (a byte-order mark FF FE / FE FF: Windows PowerShell's `>`, old Notepad) is refused,
+//     exit 2, "save it as UTF-8", not one byte changed. The .sh found no heading in it and answered "column not
+//     found" (exit 3). A PIPELINE.md or a config saved that way is read.
+//   - on Windows a board named like a device (`nul.md`, `con.md`) is refused, exit 2.
+//   - an interrupt while waiting for the lock or moving the card: the move is finished (or not started), the lock
+//     released, then the script ends — a synchronous script is never cut half-way (lib/entry.cjs).
 
 const fs = require('fs');
 const path = require('path');
 const {
   parseArgs, readYamlFile, configPath, yaml, profileBlockText, writeAtomic, isFile, cohorteInstallOf,
+  decodeText, textEncoding, deviceInPath,
   acquireLock, lockPathFor, runMain,
 } = require('./lib/index.cjs');
 
@@ -106,7 +113,7 @@ const text = (v) => (typeof v === 'string' || typeof v === 'number' || typeof v 
  */
 function readProjectName(file) {
   let md;
-  try { md = fs.readFileSync(file, 'utf8'); } catch { return ''; }
+  try { md = decodeText(fs.readFileSync(file)); } catch { return ''; } // UTF-8, or UTF-16 with its byte-order mark
   const text = profileBlockText(md);
   if (text === null) return '';
   try {
@@ -263,6 +270,9 @@ function main(argv, io = {}) {
     col = (heading ? `${heading}|` : '') + defaultHeading(col);
   }
 
+  // On Windows `nul.md`, `con.md`… are devices in every folder: the card would be written into nothing.
+  const device = deviceInPath(board);
+  if (device) { err(`error: the board cannot be ${board} — ${device}\n`); return 2; }
   const file = at(board);
   if (!isFile(file)) { err(`error: board not found: ${board}\n`); return 3; }
 
@@ -294,6 +304,12 @@ function main(argv, io = {}) {
   try {
     let buf;
     try { buf = fs.readFileSync(file); } catch (e) { err(`error: cannot read the board ${board}: ${e.message}\n`); return 1; }
+    // A board saved as UTF-16 (Windows PowerShell's `>`, old Notepad's "Unicode") is not moved: read as bytes it has
+    // no heading at all, and written back as UTF-8 Obsidian would no longer be the one that chose its encoding.
+    if (textEncoding(buf) !== 'utf8') {
+      err(`error: the board ${board} is saved as UTF-16 — save it as UTF-8 (the encoding Obsidian writes) and retry; nothing was changed\n`);
+      return 2;
+    }
     // A board is UTF-8. One that is not (saved as Latin-1 or Windows-1252 by an old editor) is moved BYTE FOR BYTE,
     // as awk moved it: decoding it as UTF-8 would turn every accent of every card into U+FFFD on the way back.
     let raw = buf.toString('utf8');

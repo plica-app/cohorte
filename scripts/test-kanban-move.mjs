@@ -657,6 +657,26 @@ console.log("CRLF, BOM, spaces and accents");
   check("a BOM does not hide the heading on line 1, and is kept", r.status === 0 && read(b) === "\uFEFF## Ideas\n\n- [ ] B  #bom\n\n## Done\n", JSON.stringify(read(b)));
 }
 {
+  // A board saved as UTF-16 (Windows PowerShell's `>`, old Notepad's "Unicode"): refused in words, byte for byte untouched.
+  const d = scratch();
+  for (const [enc, bytes] of [["little endian", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("## Ideas\r\n\r\n- [ ] U  #u16\r\n\r\n## Done\r\n", "utf16le")])],
+    ["big endian", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("## Ideas\n\n- [ ] U  #u16\n\n## Done\n", "utf16le").swap16()])]]) {
+    const b = join(d, `U16 ${enc}.md`);
+    writeFileSync(b, bytes);
+    const r = run([b, "u16", "Done"]);
+    check(`a board saved as UTF-16 (${enc}) is refused: exit 2, "save it as UTF-8", not one byte changed`, r.status === 2 && /is saved as UTF-16 — save it as UTF-8/.test(r.err) && readFileSync(b).equals(bytes), `${r.status} ${r.err}`);
+  }
+  // …while a PIPELINE.md saved that way is read: the project name is found
+  const home = join(d, "home"); mkdirSync(home);
+  const b = board(home, { Ideas: ["- [ ] P  #p-1"] }, "Tasks.md");
+  const cfg = join(home, "cohorte.config.yaml");
+  writeFileSync(cfg, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(["enabled: true", "obsidian:", `  vault_path: "${yq(home)}"`, "kanban:", "  enabled: true", "  boards:", '    "Appli 16":', '      board: "Tasks.md"', ""].join("\r\n"), "utf16le")]));
+  const repo = join(d, "repo16"); mkdirSync(repo);
+  writeFileSync(join(repo, "PIPELINE.md"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(["# PIPELINE", "", "```yaml pipeline-profile", 'name: "Appli 16"', "```", ""].join("\r\n"), "utf16le")]));
+  const c = run(["--check"], { cwd: repo, config: cfg });
+  check("a PIPELINE.md and a config saved as UTF-16 are read: --check resolves the board", c.status === 0 && c.out === `kanban: project "Appli 16" -> ${b}`, `${c.status} ${c.out} ${c.err}`);
+}
+{
   // The folder a Windows user really has: C:\Users\Zoé Martin\Mon coffre — spaces and accents all the way,
   // and a config and a PIPELINE.md saved with CRLF and a BOM by a Windows editor.
   const d = scratch();

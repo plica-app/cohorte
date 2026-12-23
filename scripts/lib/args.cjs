@@ -52,4 +52,11 @@ function parseArgs(argv, spec = {}) {
   return { ok: true, error: null, opts, positionals, rest: rest || [] };
 }
 
-module.exports = { parseArgs };
+/**
+ * `-h` or `--help` as the FIRST argument: the caller asks how the script is called. Every port then prints its
+ * usage on stderr and exits 2, as for any call it cannot act on — these scripts are run by agents and workflows,
+ * and a call that did nothing must never read as exit 0, "it passed".
+ */
+const helpAsked = (argv) => argv[0] === '-h' || argv[0] === '--help';
+
+module.exports = { parseArgs, helpAsked };

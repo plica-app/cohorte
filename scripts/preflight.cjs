@@ -35,9 +35,13 @@
 // command empty, a command this script cannot run without a shell, a report that cannot be written).
 //
 // Differences from the .sh, on purpose:
-//   - No shell. A command that needs one (`;`, `||`, `>`, `<`, `$( )`, a glob, …) is refused BEFORE anything runs:
-//     exit 2 with the reason, nothing verified, no stamp. The .sh handed it to bash. Wrap such a check in a script
-//     (`node scripts/x.mjs`, `npm run x`). `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and
+//   - No shell, on any OS: profile commands are read by lib/proc.cjs parseCommandLine (words, quotes, KEY=value,
+//     $NAME, `&&`, `|`, `2>&1`). A command that needs a shell (`;`, `||`, `>`, `<`, `$( )`, a glob, `export`, …) is
+//     refused BEFORE anything runs: exit 2, the reason and — when it is mechanical — the line to write instead
+//     (lib/commands.cjs), nothing verified, no stamp. Exit 2 and not 1: 1 says "a check ran and is red, fix the
+//     code"; here no check ran and the fix is in the profile. verify-run says it the same way. The .sh handed the
+//     command to bash. The documented gitleaks / trufflehog recipe is such a command: scripts/secret-scan.cjs
+//     replaces it. `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and
 //     the `: cohorte-security-scans` marker rely on — are run by the shared runner (lib/proc.cjs runSteps), the same
 //     on every OS and the same as in verify-run.
 //   - A command of several lines (a line break outside quotes) is refused the same way: the .sh ran each line.
@@ -49,13 +53,15 @@
 //     wrote the same file twice).
 //   - The checks read nothing from stdin (it is closed, as for an unattended run).
 //   - Ctrl-C / SIGTERM stops the running check with its whole process tree (on Windows too: each tree is
-//     taskkill'ed), then exits 130 / 143. No stamp is written.
+//     taskkill'ed), then exits 130 / 143 — 129 when the terminal closes (SIGHUP). No stamp is written.
+//   - `-h` / `--help` print the usage and exit 2 (the .sh took `--help` for the report file's name).
+//   - On Windows a report named like a device (`nul`, `con.txt`) is refused: exit 2, nothing run.
 
 const fs = require('fs');
 const path = require('path');
 const {
   parseCommandLine, runSteps, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile, runMain,
+  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, helpAsked, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -111,10 +117,12 @@ async function main(argv, io = {}) {
   const err = io.err || ((s) => process.stderr.write(s));
 
   const [report = '', ...given] = argv;
-  if (!report) { err(USAGE); return 2; }
+  if (!report || helpAsked(argv)) { err(USAGE); return 2; }
   if (!given.length) { err('preflight: no commands given\n'); return 2; }
   const cmds = given.filter((c) => c.trim() !== '');
 
+  const device = deviceInPath(report);
+  if (device) { err(`preflight: cannot write the report ${report} — ${device}; nothing was verified\n`); return 2; }
   const reportPath = path.resolve(cwd, report);
   let fd;
   try {
@@ -137,8 +145,7 @@ async function main(argv, io = {}) {
     for (const cmd of cmds) {
       const p = parseCommandLine(cmd, env); // a line break outside quotes is refused there, like `;`
       if (!p.ok) {
-        const why = `preflight: cannot run this command without a shell — ${p.reason}: ${cmd}\n`
-          + 'preflight: wrap it in a script (node scripts/x.mjs, npm run x) and put that in the profile — nothing was verified\n';
+        const why = `${refusalLines('preflight', cmd, p.reason, { list: true })}preflight: nothing was run, nothing was verified — fix the command in the profile\n`;
         try { fs.writeSync(fd, why); } catch { /* the reason is on stderr anyway */ }
         err(why);
         return 2;

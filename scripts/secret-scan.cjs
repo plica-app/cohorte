@@ -44,10 +44,12 @@
 //   - the two files are written at the top of the checkout, whatever subfolder the command runs from.
 //   - a stale security-scan.patch(.added) from an earlier hit is replaced, and removed on a pass.
 //   - when no patch can be computed nothing is left behind (the recipe left an empty security-scan.patch).
+//   - it is ONE command of the shell-less subset the profile's commands are run in; the recipe needed `;`, `>`, `<`
+//     and `||`, which preflight.cjs refuses.
 
 const fs = require('fs');
 const path = require('path');
-const { run, resolveCommand, repoTop, runMain } = require('./lib/index.cjs');
+const { run, resolveCommand, repoTop, runMain, helpAsked } = require('./lib/index.cjs');
 
 const USAGE = 'usage: secret-scan.cjs <gitleaks|trufflehog> (--default <branch> | --base <sha>) [-- <more scanner arguments>]\n';
 const PATCH = 'specs/reports/security-scan.patch';
@@ -80,7 +82,7 @@ function main(argv, io = {}) {
 
   // Arguments, left to right: the first problem wins.
   const [scanner = '', ...rest] = argv;
-  if (!scanner) return usage('');
+  if (!scanner || helpAsked(argv)) return usage('');
   if (!Object.hasOwn(SCANNERS, scanner)) return usage(`unknown scanner ${scanner} — gitleaks and trufflehog are supported`);
   let base = null; let extra = [];
   for (let i = 0; i < rest.length; i++) {
