@@ -37,8 +37,8 @@ builds itself. Say which mode you ran in your last line.
 - **Feature branch — when nothing else made it.** With `isolation.enabled`, `new-feature.sh` already
   created `<prefix>$ARGUMENTS` with its worktree: confirm you are in it. With isolation **off**,
   nothing does, yet `/cohorte-ship` refuses any other branch: `git rev-parse --abbrev-ref HEAD`, and
-  on `<default_branch>` run `git switch <prefix>$ARGUMENTS 2>/dev/null || git switch -c <prefix>$ARGUMENTS`
-  (uncommitted work carries over). `<prefix>` = `vcs.patch_branch_prefix` (else `fix/`) for
+  on `<default_branch>` run `git switch <prefix>$ARGUMENTS` — and, only if git answers that the branch
+  does not exist, `git switch -c <prefix>$ARGUMENTS` as a second call (uncommitted work carries over). `<prefix>` = `vcs.patch_branch_prefix` (else `fix/`) for
   `kind: patch`, `vcs.feature_branch_prefix` otherwise. On some *other* branch ⇒ say which and ask.
 - **`kind: patch` in the front-matter ⇒ this is a bug fix** frozen by `/cohorte-spec` (Mode P), and it is
   built by this command like any other spec, with two differences called out where they apply: §1.6
@@ -88,7 +88,8 @@ say so and continue. Dispatch (§3) then covers the reconciled surface list.
 `specs/_decisions.md` §Live (`<core>/pipeline/schema/decisions.md`; create from `<core>/templates/decisions.template.md`
 if absent), area `surfaces`, e.g.
 `- <date> · surfaces · <key> owns <path>, single owner of <what> — because <the boundary reason> · $ARGUMENTS`.
-One `>>` in the Bash call you're already making. Nothing added ⇒ nothing to append.
+Add it with the Edit tool (never a `>>` or any other shell redirect: each Bash call is one plain command).
+Nothing added ⇒ nothing to append.
 
 ## 1.6 Readiness verdict — the gate before N dispatches
 
@@ -259,7 +260,8 @@ someone to remember after the merge.
 When all return, flag any contract mismatch or failing test from the handoffs; otherwise print one
 status line per surface (`<key> · tests pass/fail · <n> TODOs`) — do not restate handoff content.
 
-**Questions, assumptions, learnings — route them, do not drop them.** In one Bash heredoc, append to
+**Questions, assumptions, learnings — route them, do not drop them.** With the Write tool (the Edit tool
+when the file is already there — never a shell heredoc or redirect), append to
 `specs/reports/$ARGUMENTS.notes.md` (create it; one `## <surface> · build` heading per surface) the
 handoffs' `Assumptions` and `Learnings` lines verbatim — the human signs the assumptions off at ship
 time and `/cohorte-journal` keeps the learnings. Then, if any handoff has **Questions**, ask them all in

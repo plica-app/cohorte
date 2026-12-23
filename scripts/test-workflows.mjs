@@ -862,6 +862,19 @@ console.log("phase-clock.sh");
         `${m.status} ${m.stderr} ${sink}`);
       const none = pc(wt, "metrics", "feat-x", "review", '{"backend":"SHIP:0"}');
       check("no start file ⇒ seconds null, not a made-up 0", none.status === 0 && /"seconds":null/.test(none.stdout), none.stdout);
+      // fingerprint (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS): /cohorte-review computed it with
+      // `printf … | sort | sha256sum | cut`, a compound call an unattended stage may not run. One plain
+      // command now, same bytes: sha256 over the sorted items, one per line, first 16 hex chars.
+      const { createHash } = await import("node:crypto");
+      const items = ["web|apps/web/b.tsx|z last", "backend|apps/api/a.ts|it's missing auth"];
+      const want = createHash("sha256").update([...items].sort().join("\n") + "\n").digest("hex").slice(0, 16);
+      const fp = pc(wt, "fingerprint", ...items);
+      check("fingerprint prints 16 hex chars of sha256 over the sorted items (same bytes as the old pipe)",
+        fp.status === 0 && fp.stdout.trim() === want, `${fp.status} ${fp.stdout} ${fp.stderr} want ${want}`);
+      check("fingerprint is the same whatever order the items come in",
+        pc(wt, "fingerprint", ...[...items].reverse()).stdout.trim() === want);
+      const fp0 = pc(wt, "fingerprint");
+      check("fingerprint of an empty list is the empty string", fp0.status === 0 && fp0.stdout.trim() === "", `${fp0.status} ${fp0.stdout}`);
       check("a feature id that is not a slug ⇒ exit 2", pc(wt, "start", "../x", "fix").status === 2);
       check("surfaces that are not a JSON object ⇒ exit 2", pc(wt, "metrics", "feat-x", "fix", "ok").status === 2);
     } finally {

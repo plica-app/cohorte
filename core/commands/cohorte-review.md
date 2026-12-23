@@ -203,9 +203,9 @@ between the pipeline and any automated driver, which parses no prose:
   line-bearing identity would change every pass and the drift detection would never fire), and the
   **problem**, not the fix, cut to its first 8 words, lowercased, every run of non-alphanumerics
   collapsed to one space. Identity of a finding, not its wording.
-- **`fingerprint`** — computed in the same Bash call, never by hand:
-  `printf '%s\n' "<item>" … | LC_ALL=C sort | sha256sum | cut -c1-16` (`shasum -a 256` where there
-  is no `sha256sum`). Empty list ⇒ `""`. A driver comparing two consecutive fingerprints detects a
+- **`fingerprint`** — computed by the script, never by hand, in one plain command of its own:
+  `<core>/pipeline/scripts/phase-clock.sh fingerprint '<item>' '<item>' …` (each item single-quoted; it
+  prints the first 16 hex chars of sha256 over the sorted items). Empty list ⇒ `""`, without running it. A driver comparing two consecutive fingerprints detects a
   fix loop that is treading water.
 - **`deferred`** — the count of merged `## Deferred` items §3.5 parked in the backlog. Informational:
   it never enters `blocking`, so it can never cost a driver an iteration.
@@ -229,11 +229,13 @@ exactly the leak this step closes. Append each merged `## Deferred` item to
 
 - **Never into the spec's `## Remediation`** — that list is what `/cohorte-fix` re-dispatches, so a
   deferred item there would re-trigger the very fix round it was deferred out of.
-- **Dedupe before appending:** `grep -F` the backlog for the item's `<file>` + the first words of its
+- **Dedupe before appending:** search the backlog (Grep tool) for the item's `<file>` + the first words of its
   problem; already there (from a prior round or an `/cohorte-audit`) ⇒ skip it, don't stack duplicates round
   after round.
-- Write in ONE Bash call: insert each line directly under its `## <domain>` heading with one `awk`
-  pass (heading absent ⇒ append a new `## <domain>` block with `>>` — a bare `>>` lands under
+- Write with the Edit tool (the Write tool when the file does not exist yet) — never `awk`, `sed` or a `>>`
+  in Bash, which an unattended run cannot get approved: find the `## <domain>` heading with the Grep tool, Read
+  that line alone (offset/limit), and insert the lines directly under it (heading absent ⇒ add a new
+  `## <domain>` block at the end of the file — a line appended at the end without its heading lands under
   whichever domain happens to be last). Never read the whole backlog into context to rewrite it.
 - Report it as **one line** in chat: `deferred: <n> parked in specs/refactor-backlog.md (<domains>)`.
 
@@ -268,9 +270,10 @@ surviving severity** — exactly one row applies:
     feature: a criterion tagged `· runtime` stays open for `/cohorte-verify` (which ticks it on a
     passing check) or for the human who exercised it by hand. Ticking is the lead's job (the reviewer is read-only).
   - **Stamp the freshness gate** so `/cohorte-ship` can refuse code edited after this verdict:
-    `BASE=$(<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only)`, then
-    write into the spec front-matter `reviewed_base: $BASE` and
-    `reviewed_digest: $(<core>/pipeline/scripts/feature-diff.sh --base $BASE --digest)` — the
+    two plain commands, one per Bash call (no `$(…)`, no variable) —
+    `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only` prints the base sha, then
+    `<core>/pipeline/scripts/feature-diff.sh --base <that sha> --digest` prints the digest; write both into
+    the spec front-matter with the Edit tool, as `reviewed_base: <sha>` and `reviewed_digest: <digest>` — the
     fingerprint of exactly the source you reviewed, untracked files included (`specs/` and
     `.claude/` excluded, so DoD ticks and the ship status flip don't trip it).
   - Park the leftover LOWs through §3.5 (never as `## Remediation` items — those re-trigger the fix

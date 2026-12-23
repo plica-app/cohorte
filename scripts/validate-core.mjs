@@ -299,6 +299,25 @@ for (const path of [...allDocs, ...readdirSync(join(root, "core/workflows")).map
   }
 }
 
+// ── the stage commands give ONE plain command per Bash call (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS) ──
+// The autopilot appends a note to every stage (engine/src/agents.ts AUTOPILOT_NOTE): no `;`, `&&`, `||`, pipe,
+// redirect, `$(…)` or assignment — nobody is there to approve one, the stage stalls and lands at CP2. These six
+// commands ARE those stages, and they prescribed a piped fingerprint, a `BASE=$(…)` stamp, `>>` appends and a
+// `;`-chained cleanup in the same prompt. A code span here is something the lead types: it must be a plain
+// command. A span of a few characters only names an operator (`&&`, `>>`, `$(…)`) and is left alone.
+for (const cmd of ["build", "fix", "review", "verify", "ship", "journal"]) {
+  const rel = `core/commands/cohorte-${cmd}.md`;
+  // per line: a code span never wraps here, and pairing backticks across lines mis-reads the prose between two spans
+  for (const m of read(rel).split("\n").flatMap((l) => [...l.matchAll(/`([A-Za-z$<.~\/][^`]{5,}[^`\s])`/g)])) {
+    const span = m[1];
+    if (/\$\(|&&|\|\||(^|\s)\|(\s|$)|;(\s|$)|(^|\s)(2>&1|>{1,2}|2>\S*)(\s|$)|^[A-Z_]+=\S*\s+\S/.test(span))
+      fail(rel, `\`${span.slice(0, 80)}\` is not one plain command — an unattended stage cannot run it (script subcommand, or the Read/Grep/Edit/Write tools)`);
+  }
+  // …and the same instruction given in words
+  for (const [re, what] of [[/Bash heredoc/i, "a Bash heredoc"], [/\bOne `>>`/, "a `>>` append"], [/with one `awk`/, "an awk rewrite"]])
+    if (re.test(read(rel))) fail(rel, `asks for ${what} — an unattended stage cannot run it; use the Edit/Write tools`);
+}
+
 // ── profile ─────────────────────────────────────────────────────────────────
 for (const p of ["profile/PIPELINE.template.md", "profile/SCHEMA.md",
   "profile/cohorte.config.template.yaml"])

@@ -100,11 +100,13 @@ Exit: `0` PASS · `1` FAIL · `2` usage · `3` SKIPPED (nothing verified) · `4`
 ```sh
 phase-clock.sh start   <feature-id> <phase>
 phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
+phase-clock.sh fingerprint ['<blocking item>' ...]
 ```
 
 `start` writes the current epoch to `specs/reports/<feature-id>.<phase>.start` and prints it; `metrics` appends one
 line to the main checkout's `.claude/pipeline-metrics.jsonl` — one plain command each, so no agent improvises the
-clock arithmetic.
+clock arithmetic. `fingerprint` prints the `fingerprint` of the review's `verdict.json`: the first 16 hex chars of
+sha256 over the blocking items, sorted, one per line (an empty line for an empty list).
 
 ## `journal-count.sh` — the journal's motifs, for `/cohorte-learn`
 
