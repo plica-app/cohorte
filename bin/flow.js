@@ -360,6 +360,16 @@ async function drive(ctx, id, { mode }) {
     // audit elsewhere-null-driver-crash: who holds it is what the lease says — a poll of its PR, a sync after a
     // sibling's merge hold the lease without ever being the record's `driver` (null then, or a stale entry)
     if (flow.drivenElsewhere(f)) { const h = flow.leases.holder(p.id, id); return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${(h || f.driver || {}).pid ?? '?'})` }; }
+    // cohorte was updated under this detached drive: the stage that just ended was the last one this process starts —
+    // the next one is a fresh drive's (ctx.succeed), of the version now installed. When that version does not start
+    // it, this drive goes on.
+    const up = ctx.yielded ? ctx.yielded() : null;
+    if (up && f.phase === 'autopilot' && !f.checkpoint) {
+      const handed = await ctx.succeed(id, up);
+      if (handed) return handed;
+      kicked = false;
+      continue;
+    }
     if (mode === 'autopilot') {
       // a sibling merged while it rested: this drive takes the default branch (a re-review, a conflict fix run here)
       if (f.baseStale && !followed && ['cp2', 'cp3', 'pr'].includes(f.phase)) { followed = true; try { flow.followBase(p.id, id); } catch (e) { out.line(`  ${e.message}`); } continue; }
@@ -591,6 +601,15 @@ async function run(argv, globalDir) {
     out.line(`${sid}: follows the merge in the background — cohorte autopilot ${sid} --follow`);
   };
 
+  /**
+   * A decision that moves a ticket of a `cohorte run` whose orchestrator is gone — and not because the person stopped
+   * it — starts that orchestrator again in the background (bin/flow-run.js revive); a run they cancelled, paused or
+   * stopped is said in one line instead. The background half of --detach says nothing: its terminal did.
+   */
+  const revived = async (tid) => {
+    if (driven || readOnly) return;
+    try { for (const r of await require('./flow-run.js').reviveFor({ eng, p, drives, history, restOf, parked, whatOf }, tid)) out.line(r.line); } catch { /* never the decision's failure */ }
+  };
   const finish = async (code) => {
     reader.close();
     if (readOnly) return code; // nothing was moved, nothing to flush
@@ -609,6 +628,27 @@ async function run(argv, globalDir) {
   /** Drives, then reports where the flow rests and what to type next. */
   /** `adjust(rest, feature)`: a verb's own reading of where its drive ended (merge: a refused merge is not a success). */
   const settle = async (id, mode, extra = {}, adjust = null) => {
+    await revived(id); // the decision is taken: a run of this ticket that nobody drives is started again, or said
+    // a detached drive chains the stages of the autopilot in this one process: when the installed package changes
+    // under it (lib/self.js), the stage in flight ends as it is and the next one is left to a fresh drive
+    if (driven && mode === 'autopilot') {
+      const watch = require('../lib/self.js').watch();
+      let up = null;
+      flow.yieldStage = (pid, fid) => { if (pid !== p.id || fid !== id) return false; up = up || watch.changed(); return !!up; };
+      ctx.yielded = () => { const y = up; up = null; return y; };
+      ctx.succeed = async (fid, y) => {
+        out.line(`cohorte was updated to ${y.version} — the next stage starts with it`);
+        let c;
+        try { c = await detach({ args: ['autopilot', fid], id: fid, p, eng, out: { line: () => {}, result: () => {} }, drives, history, again: true }); } catch { c = EXIT.error; }
+        const g = flow.features.get(p.id, fid);
+        if (c === EXIT.error && g && g.phase === 'autopilot' && !g.checkpoint && !flow.drivenElsewhere(g)) {
+          watch.skip(y);
+          out.line('  that version did not start it — this drive goes on with the one it has');
+          return null;
+        }
+        return { code: EXIT.ok, waiting: 'elsewhere', handedOver: true, reason: `cohorte was updated to ${y.version}: a fresh drive goes on with it` };
+      };
+    }
     let stopping = false;
     const onInt = () => {
       // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
@@ -627,6 +667,7 @@ async function run(argv, globalDir) {
     let rest;
     const mirror = trackerMirror.follow(eng, p, id, history, (s) => out.line(s));
     try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup); }
+    if (rest.handedOver) { await mirror.stop(); return finish(EXIT.ok); } // the drive's record and log are its successor's
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
@@ -799,21 +840,22 @@ async function run(argv, globalDir) {
     // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
     // terminal (which may close: the stage would die with it, and a question it asks would be lost)
+    const background = async (args) => { const c = await detach({ args, id, p, eng, out, drives, history }); await revived(id); return c; };
     const cpNow = verb === 'checkpoint' ? flow.features.get(p.id, id)?.checkpoint?.kind : null;
     const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
       || (cpNow === 'cp2' && ['continue', 'correct', 'defer'].includes(pos[0])));
     if (deferrable) {
       flow.checkpoint(p.id, id, { action: pos[0], text: o.note, defer: true });
       out.line(`${cpNow.toUpperCase()} · ${pos[0]} — recorded; what it starts runs in the background`);
-      return finish(await detach({ args: ['autopilot', id], id, p, eng, out, drives, history }));
+      return finish(await background(['autopilot', id]));
     }
     if (confirmed && verb === 'merge') {
       flow.merge(p.id, id, { defer: true });
-      return finish(await detach({ args: ['autopilot', id], id, p, eng, out, drives, history }));
+      return finish(await background(['autopilot', id]));
     }
     // (`--detach=true`, `--json=false`: the forms parse() accepts are dropped as the bare ones — left in, the child
     // detached a child of its own, which did the same, without end, and the feature was never driven)
-    if (!confirmed) return finish(await detach({ args: argv.filter((a) => !/^--(detach|json)(=|$)/.test(a)), id, p, eng, out, drives, history }));
+    if (!confirmed) return finish(await background(argv.filter((a) => !/^--(detach|json)(=|$)/.test(a))));
     out.line('(this decision runs here, in the foreground)'); // abandon and the rest: short, and the person's
   }
   if (verb === 'autopilot' && (o.follow || o.status)) {
@@ -878,13 +920,15 @@ async function run(argv, globalDir) {
 // Detached drives: one background process per feature, its log, and the ways back to it
 
 /** Starts the same verb as `--driven` in a background process; returns once it holds the feature (or ended). */
-async function detach({ args, id, p, eng, out, drives, history }) {
+async function detach({ args, id, p, eng, out, drives, history, again = false }) {
   fs.mkdirSync(drives, { recursive: true });
   const log = path.join(drives, `${id}.log`);
   const info = path.join(drives, `${id}.json`);
   const prev = readJson(info);
   if (prev && history.alive(prev.pid, prev.start) && prev.pid !== process.pid) throw new Error(`a detached drive of ${id} is already running (pid ${prev.pid}) — cohorte autopilot ${id} --follow`);
-  fs.writeFileSync(log, `# cohorte ${args.join(' ')} — ${new Date().toISOString()}\n`);
+  // `again`: a drive that hands its feature to a fresh one (cohorte was updated) — the log goes on, it is not started over
+  const head = `# cohorte ${args.join(' ')} — ${new Date().toISOString()}\n`;
+  if (again) fs.appendFileSync(log, head); else fs.writeFileSync(log, head);
   const fd = fs.openSync(log, 'a');
   const env = { ...process.env };
   const child = require('child_process').spawn(process.execPath, [path.join(__dirname, 'cli.js'), ...args, '--driven', '--project', p.root],
@@ -899,7 +943,7 @@ async function detach({ args, id, p, eng, out, drives, history }) {
   while (exited === null && Date.now() < end && eng.flow.features.get(p.id, id)?.driver?.pid !== child.pid) await sleep(100);
   const rel = (s) => s.replace(os.homedir(), '~');
   if (exited !== null) {
-    out.line(fs.readFileSync(log, 'utf8').split('\n').slice(1).join('\n').trim());
+    if (!again) out.line(fs.readFileSync(log, 'utf8').split('\n').slice(1).join('\n').trim());
     out.result('detached', { detached: null, exitCode: exited, log, feature: eng.flow.features.get(p.id, id) }, null);
     return exited;
   }
@@ -944,7 +988,15 @@ function status({ id, p, eng, out, drives, history }) {
 
 /** Attaches to a detached drive: prints its log as it grows and asks its parked questions here, until it ends. */
 async function follow({ id, p, eng, out, ask, drives, history }) {
-  const info = readJson(path.join(drives, `${id}.json`));
+  let info = readJson(path.join(drives, `${id}.json`));
+  // a drive that handed its feature to a fresh one (cohorte was updated under it) left that one's record: followed on
+  const live = () => {
+    if (info && history.alive(info.pid, info.start)) return true;
+    const now = readJson(path.join(drives, `${id}.json`));
+    if (!info || !now || now.pid === info.pid || now.log !== info.log || !history.alive(now.pid, now.start)) return false;
+    info = now;
+    return true;
+  };
   let pos = 0;
   const flush = () => {
     if (!info) return;
@@ -953,7 +1005,7 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
       if (buf.length > pos) { out.prompt(buf.subarray(pos).toString("utf8")); pos = buf.length; } // stderr under --json
     } catch { /* not yet */ }
   };
-  if (!info || !history.alive(info.pid, info.start)) {
+  if (!live()) {
     flush();
     out.line(info ? '(the detached drive has ended)' : `no detached drive of ${id} — start one with: cohorte autopilot ${id} --detach`);
     // COH-47: what a stage asked before its drive stopped or died is kept on the feature — answered here, applied
@@ -970,7 +1022,7 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
     }
   }
   const told = new Set();
-  while (info && history.alive(info.pid, info.start)) {
+  while (live()) {
     flush();
     const qs = parked(eng, p, id).filter(([, x]) => x.kind === 'question'); // a permission is never answered from here
     if (qs.length) {

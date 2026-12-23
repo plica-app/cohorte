@@ -1203,3 +1203,51 @@ describe.skipIf(process.platform === 'win32')('audit T11-recover-branches — wh
     } finally { s.done(); }
   });
 });
+
+describe('yieldStage — a detached drive leaves the next stage to a fresh process (cohorte was updated under it)', () => {
+  it('advance() starts nothing while the drive yields: the feature stays in the autopilot, free; the next advance starts the stage', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('yield');
+      const rep = reports(f.worktree as string, 'yield');
+      rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+      f.stages.push(stage('build')); f.reservationsAck = true;
+      s.flow.features.phase(f, 'autopilot');
+      const asked: string[] = [];
+      s.flow.yieldStage = (pid, id) => { asked.push(`${pid}/${id}`); return true; };
+      await s.flow.advance(s.project, f);
+      const g = s.flow.features.get(s.project.id, 'yield') as Feature;
+      expect(asked).toEqual([`${s.project.id}/yield`]);
+      expect(s.started).toEqual([]);
+      expect(g).toMatchObject({ phase: 'autopilot', checkpoint: null });
+      expect(typeof g.yielded?.at).toBe('string');
+      expect(g.stages.map((x) => x.status)).toEqual(['done']); // the stage that ended is as it ended
+      expect(s.flow.leases.holder(s.project.id, 'yield')).toBeNull();
+      expect(s.flow.active(s.project.id, 'yield')).toBe(false);
+      // the process that takes it over (or this one, when the new version would not start) starts the stage
+      s.flow.yieldStage = null;
+      await s.flow.advance(s.project, g);
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+      expect((s.flow.features.get(s.project.id, 'yield') as Feature).yielded).toBeNull();
+    } finally { s.done(); }
+  });
+
+  it('the process that takes it over does not read a dead driver in that idle autopilot — for two minutes; after them, CP2 as after any restart', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('heir');
+      f.stages.push(stage('build'));
+      s.flow.features.phase(f, 'autopilot');
+      s.flow.yieldStage = () => true;
+      await s.flow.advance(s.project, f);
+      const next = s.make(); // the fresh drive: its engine recovers what dead drivers left
+      try {
+        expect(next.features.get(s.project.id, 'heir')).toMatchObject({ phase: 'autopilot', checkpoint: null });
+        const g = next.features.get(s.project.id, 'heir') as Feature;
+        g.yielded = { at: iso(-180000) }; next.features.save(g);
+      } finally { next.stop(); }
+      const late = s.make(); // nobody took it: it is not left there for ever
+      try { expect(late.features.get(s.project.id, 'heir')).toMatchObject({ phase: 'cp2', checkpoint: { kind: 'cp2' } }); } finally { late.stop(); }
+    } finally { s.done(); }
+  });
+});
