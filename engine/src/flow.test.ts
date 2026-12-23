@@ -51,7 +51,8 @@ function setup() {
     flow.features.save(f);
     return f;
   };
-  const done = () => { flow.stop(); fs.rmSync(base, { recursive: true, force: true }); };
+  // Windows: a child that just exited can still hold the folder for a moment (EPERM/EBUSY) — rmSync retries those.
+  const done = () => { flow.stop(); fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); };
   return { base, proj, project, flow, make, started, feature, done };
 }
 
