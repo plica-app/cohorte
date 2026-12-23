@@ -12,9 +12,10 @@ else `origin/HEAD`, `main`, `master`):
   `git reset <rev>` of a commit that is not already in its history (an ancestor of the local
   default branch or of a remote's copy of it), and `git pull` of another branch;
 - `gh pr merge --admin` (it skips the host's branch protection) and `gh api` calls that change
-  branch protection or rulesets.
+  branch protection or rulesets, or move the default branch's ref — read the way gh reads its
+  options (`-iX DELETE`, `-fname=x`, `--method=PUT`: options.py).
 
-`gh pr merge` without `--admin`, a `gh api` merge and `glab mr merge` get "ask": merging is the
+`gh pr merge` without `--admin`, a `gh api` merge and `glab mr merge|accept` get "ask": merging is the
 human's call, and the host's own protection still applies. `git commit` on the default branch is
 not this floor's business (a new project's first commit is one): `ask_on_default_branch` decides.
 """
@@ -24,6 +25,7 @@ import re
 
 from .runtime import run_git
 from .shell import DYN, is_flag_word, static_word
+from .options import go_bool, OptSpec, read_options
 from .git import normalize_ref
 from .patterns import flag_names
 
@@ -87,11 +89,64 @@ CHERRY_WITH_ARG = {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-opt
 PULL_WITH_ARG = {"-s", "--strategy", "-X", "--strategy-option", "--depth", "--deepen",
                  "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
                  "--negotiation-tip", "--recurse-submodules", "-o", "--server-option"}
-GH_WITH_ARG = {"-R", "--repo", "-t", "--subject", "-b", "--body", "-F", "--body-file",
-               "--author-email", "--match-head-commit", "-X", "--method", "-H", "--header",
-               "-f", "--field", "--raw-field", "--jq", "-q", "--template", "--hostname",
-               "--input", "--cache"}
+# gh and glab: the options that take a value, so that it is not read as a subcommand
+GH_SPEC = OptSpec("R|repo= t|subject= b|body= F|body-file= author-email= match-head-commit= "
+                  "H|head= B|base= title= a|assignee= l|label= m|milestone= p|project= "
+                  "r|reviewer= template= json= q|jq= L|limit= S|search= s|state= hostname= "
+                  "admin auto d|delete-branch merge rebase squash disable-auto",
+                  abbrev=False, short_eq=True)
+GLAB_SPEC = OptSpec("R|repo= m|message= sha= squash-message= d|remove-source-branch s|squash "
+                    "r|rebase y|yes when-pipeline-succeeds auto-merge", abbrev=False, short_eq=True)
+GH_API_SPEC = OptSpec("X|method= f|raw-field= F|field= H|header= input= q|jq= t|template= "
+                      "hostname= cache= p|preview= i|include paginate silent slurp verbose help",
+                      abbrev=False, short_eq=True)
 GH_API_GUARDED_RE = re.compile(r"/branches/[^/]+/protection|/rulesets\b|/rules/branches")
+GH_API_MERGE_RE = re.compile(r"/pulls/[^/\s]+/merge\b|/merges(?![\w./-])")
+GH_GRAPHQL_DENY_RE = re.compile(r"\b(updateRef|deleteRef|createRef|\w*BranchProtectionRule|"
+                                r"\w*Ruleset\w*|updateRefs)\b")
+GH_GRAPHQL_MERGE_RE = re.compile(r"\b(mergePullRequest|mergeBranch|enablePullRequestAutoMerge|"
+                                 r"enqueuePullRequest)\b")
+
+
+class GhApi(object):
+    """One `gh api` call, read the way gh (pflag) reads it: `-iX DELETE`, `-XDELETE`,
+    `--method=PUT`, `-fname=x`, `-if a=b`."""
+    __slots__ = ("method", "sure", "fields", "input", "endpoint", "options", "text")
+
+    @property
+    def reads(self):
+        """Provably a GET that sends no file."""
+        return self.sure and self.method == "GET" and not self.input
+
+
+def gh_api(args):
+    """Read the words after `gh api`."""
+    a = GhApi()
+    o = read_options(args, GH_API_SPEC)
+    a.options = o
+    a.fields = o.values.get("--raw-field", []) + o.values.get("--field", [])
+    a.input = bool(o.values.get("--input"))
+    a.endpoint = o.positionals[0] if o.positionals else None
+    # an option gh does not have, a run-time word that may be one, an option missing its value
+    a.sure = not (o.unknown or o.dynamic or len(o.positionals) != 1
+                  or any(c in o.flags and c not in o.values
+                         for c in ("--method", "--raw-field", "--field", "--input")))
+    m = o.value("--method")
+    if m is None:
+        a.method = "POST" if (a.fields or a.input) else "GET"
+    elif m.dynamic:
+        a.method = None
+        a.sure = False
+    else:
+        a.method = m.value.upper()
+    a.text = " ".join(w.value.replace(DYN, "$…") for w in args)
+    return a
+
+
+def subcommand_at(vals, pair):
+    """Do the positional words `vals` name the subcommand `pair` (`pr merge`)?"""
+    return any(tuple(vals[k:k + 2]) in pair for k in range(0, min(len(vals), 3)))
+
 
 
 def positional_words(args, with_arg):
@@ -165,8 +220,8 @@ class DefaultBranch(object):
             self.gh_floor(inv)
             return
         if inv.name == "glab":
-            vals = [w.value for w in inv.args if not is_flag_word(w)]
-            if vals[:2] == ["mr", "merge"]:
+            o = read_options(inv.args, GLAB_SPEC)
+            if subcommand_at([w.value for w in o.positionals], (("mr", "merge"), ("mr", "accept"))):
                 self.ask("`glab mr merge` merges a merge request into its target branch — merging "
                          "is the developer's call; confirm")
             return
@@ -330,12 +385,13 @@ class DefaultBranch(object):
 
     def gh_floor(self, inv):
         args = inv.args
-        pos = positional_words(args, GH_WITH_ARG)
-        vals = [w.value for w in pos]
-        if vals[:2] == ["pr", "merge"]:
-            admin = [w for w in args if not w.dynamic and (w.value == "--admin" or
-                                                           w.value.startswith("--admin="))]
-            if any(w.value in ("--admin", "--admin=true", "--admin=1") for w in admin):
+        o = read_options(args, GH_SPEC)
+        vals = [w.value for w in o.positionals]
+        if subcommand_at(vals, (("pr", "merge"),)) if o.unknown else vals[:2] == ["pr", "merge"]:
+            val = o.value("--admin")       # (`--admin=$X`: asked below, with the run-time words)
+            admin = o.has("--admin") and (val is None or (not val.dynamic
+                                                          and go_bool(val.value) is not False))
+            if admin:
                 self.deny(self.default_message("`gh pr merge --admin` merges past the host's "
                                                "branch protection (required reviews and checks)"))
             elif any(w.dynamic for w in args):
@@ -346,30 +402,52 @@ class DefaultBranch(object):
                          "the developer's call (the host's branch protection still applies); "
                          "confirm")
             return
-        if vals[:1] == ["api"]:
-            text = " ".join(w.value.replace(DYN, "$…") for w in args)
-            method = "GET"
-            for k, w in enumerate(args):
-                v = w.value
-                if v in ("-X", "--method") and k + 1 < len(args):
-                    method = args[k + 1].value.upper()
-                elif v.startswith("--method="):
-                    method = v.split("=", 1)[1].upper()
-                elif v.startswith("-X") and len(v) > 2:
-                    method = v[2:].upper()
-                elif v in ("-f", "-F", "--field", "--raw-field", "--input") and method == "GET":
-                    method = "POST"
-            if method == "GET":
-                return
-            if GH_API_GUARDED_RE.search(text):
-                self.deny("`gh api %s %s` changes the host's branch protection or rulesets — the "
-                          "boundary the default branch rests on. Never an agent's change: the "
-                          "developer does it in the host's settings" % (method, " ".join(vals[1:2])))
-            elif re.search(r"/pulls/[^/\s]+/merge\b", text):
-                self.ask("`gh api` merges a pull request — merging is the developer's call; confirm")
-            elif re.search(r"/git/refs/heads/", text):
-                for d in self.ctx.defaults():
-                    if re.search(r"/git/refs/heads/%s\b" % re.escape(d), text):
-                        self.deny(self.default_message("`gh api` would move the remote default "
-                                                       "branch `%s`" % d))
-                        return
+        if vals[:1] != ["api"]:
+            return
+        k = next(i for i, w in enumerate(args) if w is o.positionals[0])
+        api = gh_api(args[k + 1:])
+        if api.reads:
+            return
+        text, method = api.text, api.method
+        low = text.lower()
+        moved = None
+        for d in self.ctx.defaults():
+            if re.search(r"/git/refs/heads/%s(?![\w./-])|/branches/%s/rename(?![\w./-])"
+                         % (re.escape(d.lower()), re.escape(d.lower())), low):
+                moved = d
+        graphql = api.endpoint is not None and api.endpoint.value.strip("/") == "graphql"
+        body = " ".join(w.value for w in api.fields)
+        hidden = api.input or any(w.dynamic or w.value.partition("=")[2].startswith("@")
+                                  for w in api.fields)
+        if method == "GET":
+            # read like a GET, but not provably one: an option gh does not have, a word built
+            # at run time, a file sent as the body
+            if GH_API_GUARDED_RE.search(text) or GH_API_MERGE_RE.search(text) or moved or \
+                    (graphql and (hidden or "mutation" in body)):
+                self.unsure("`gh api` on `%s` with options the gate can't read: it may be a write "
+                            "— spell the method and fields out (`-X GET`); confirm"
+                            % (api.endpoint.value.replace(DYN, "$…") if api.endpoint else "…"))
+            return
+        if GH_API_GUARDED_RE.search(text):
+            self.deny("`gh api %s %s` changes the host's branch protection or rulesets — the "
+                      "boundary the default branch rests on. Never an agent's change: the "
+                      "developer does it in the host's settings"
+                      % (method or "(a method computed at run time)", " ".join(vals[1:2])))
+        elif graphql:
+            if GH_GRAPHQL_DENY_RE.search(body):
+                self.deny("`gh api graphql` with a mutation that moves a ref or changes the "
+                          "host's branch protection or rulesets — never an agent's change: the "
+                          "default branch moves only through a reviewed pull request")
+            elif GH_GRAPHQL_MERGE_RE.search(body):
+                self.ask("`gh api graphql` merges a pull request or a branch — merging is the "
+                         "developer's call; confirm")
+            elif hidden:
+                self.unsure("`gh api graphql` sends a query the gate can't read (a file or a "
+                            "run-time value): it may merge or move the default branch — write "
+                            "the query in the command; confirm")
+        elif GH_API_MERGE_RE.search(text):
+            self.ask("`gh api` merges a pull request or a branch — merging is the developer's "
+                     "call; confirm")
+        elif moved:
+            self.deny(self.default_message("`gh api` would move the remote default "
+                                           "branch `%s`" % moved))

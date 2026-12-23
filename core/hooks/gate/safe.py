@@ -52,6 +52,7 @@ from .config import git_top_and_common
 from .shell import ASSIGN_RE, cmd_name, parse_command, ParseError, RESERVED_HEADER, RESERVED_SKIP, Word
 from .patterns import READ_ONLY
 from .analyze import WRITE_OPS
+from .defaultbranch import gh_api
 from .approve import norm_cmd, QUIET_SUFFIX, rule_matches
 
 # ── commands allowed without asking ──────────────────────────────────────────
@@ -93,7 +94,6 @@ STRICT_ARGS = {"find", "rg", "sort", "date", "git", "env", "uniq", "tee", "mkdir
 GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "list", "watch"},
            "repo": {"view"}}
 GH_BAD = {"-w", "--web", "--browser"}
-GH_API_BAD = {"-f", "-F", "--field", "--raw-field", "--input"}
 COHORTE_BAD = {"--pause", "--cancel", "--resume", "--follow", "--detach", "--note", "--parallel"}
 GIT_COLOR_RE = re.compile(r"^(color(\.[A-Za-z0-9.-]+)?|core\.quotepath|column\.ui|log\.decorate)=[A-Za-z0-9_-]*$")
 GIT_PAGER_RE = re.compile(r"^(core\.pager=(cat|less)|pager\.[a-z-]+=(true|false|0|1|off|on))$")
@@ -838,23 +838,11 @@ class SafeCommands(object):
         if any(v.split("=", 1)[0] in GH_BAD for v in vals):
             raise NotSafe()
         if vals[0] == "api":
-            i = 1
-            while i < len(vals):
-                v = vals[i]
-                flag = v.split("=", 1)[0]
-                if flag in GH_API_BAD or (v.startswith("-f") and v != "-f" and not v.startswith("--")) \
-                        or (v.startswith("-F") and not v.startswith("--")):
-                    raise NotSafe()
-                if flag in ("-X", "--method"):
-                    m = v.split("=", 1)[1] if "=" in v else (vals[i + 1] if i + 1 < len(vals) else "")
-                    if m.upper() != "GET":
-                        raise NotSafe()
-                    i += 1 if "=" in v else 2
-                    continue
-                if v.startswith("-X") and v[2:].upper() != "GET":
-                    raise NotSafe()
-                i += 1
-            if "graphql" in vals[1:2]:
+            # read the way gh reads it (`-iX DELETE`, `-if a=b`, `--method=PUT`): allowed only
+            # when it is provably a GET of one endpoint — an explicit `-X GET` with fields is
+            # a query, not a write
+            api = gh_api(args[1:])
+            if not api.reads or api.endpoint.value.strip("/") == "graphql":
                 raise NotSafe()
             return
         subs = GH_READ.get(vals[0])

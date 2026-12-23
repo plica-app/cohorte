@@ -2333,6 +2333,66 @@ console.log("gate.py — a work budget: a command too long to judge is unsure, q
   check("…in linear time", flags.ms < 6000, `${flags.ms} ms`);
 }
 
+// ── the default branch floor, after the audit (R7, R8) ───────────────────────
+// A repo on `feat`, one commit ahead of `main` (pointer only unless a config is given).
+function aheadRepo(config = null) {
+  const d = scratch(config ? { config } : {}); gitRepo(d, "feat");
+  writeFileSync(join(d, "work.txt"), "w"); git(d, "add", "work.txt"); git(d, "commit", "-qm", "work");
+  return d;
+}
+// "silent": the gate says nothing; "outright": its explicit allow.
+const gateSays = (cmd, cwd) => {
+  const r = run(bash(cmd, cwd), { projectDir: cwd, ...ISOLATED_USER });
+  return r.raw === "" ? "silent" : /allowed without asking/.test(r.reason || "") ? "outright" : r.decision;
+};
+
+console.log("gate.py — gh api and gh/glab merges are read the way gh reads them (audit R7)");
+{
+  const d = aheadRepo();
+  table("gh, glab", d, [
+    // attached values, clusters, `=` (fuzz F17, F72; audit gate-gh-api-combined-short-flags)
+    ["gh api repos/o/r/rulesets -fname=x", "deny"], ["gh api repos/o/r/rulesets -Fname=x", "deny"],
+    ["gh api repos/o/r/rulesets --field=name=x", "deny"], ["gh api repos/o/r/rulesets --raw-field=name=x", "deny"],
+    ["gh api repos/o/r/branches/main/protection --input=prot.json", "deny"],
+    ["gh api -iX DELETE repos/o/r/git/refs/heads/main", "deny"], ["gh api -iXDELETE repos/o/r/branches/main/protection", "deny"],
+    ["gh api -X=DELETE repos/o/r/branches/main/protection", "deny"], ["gh api repos/o/r/rulesets -if name=x", "deny"],
+    ["gh api -iX PUT repos/o/r/pulls/1/merge", "ask"], ["gh api -iXPUT repos/o/r/pulls/1/merge", "ask"],
+    ["gh pr merge 1 --admin=TRUE", "deny"], ["gh pr merge 1 --admin=t", "deny"], ["gh pr merge 1 --admin=True", "deny"],
+    ["gh pr merge 1 --admin=F", "ask"], ["gh pr merge 1 --admin=$X", "ask"], ["gh pr merge 1 --body --admin", "ask"],
+    // merges and ref moves that have no pull request in the URL (fuzz F18)
+    ["gh api repos/o/r/merges -f base=main -f head=feat", "ask"], ["gh api repos/o/r/merges -if base=main -if head=feat", "ask"],
+    ["gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "ask"],
+    ["gh api graphql -f query='mutation { updateRef(input: {refId: \"x\", oid: \"y\", force: true}) { clientMutationId } }'", "deny"],
+    ["gh api graphql -f query='mutation { deleteBranchProtectionRule(input: {branchProtectionRuleId: \"x\"}) { clientMutationId } }'", "deny"],
+    ["gh api graphql -F query=@q.graphql", "ask"], ['gh api graphql -f query="$Q"', "ask"],
+    ["gh api -X POST repos/o/r/branches/main/rename -f new_name=x", "deny"],
+    ["gh api -X PATCH repos/o/r/git/refs/heads/MAIN -f sha=abc", "deny"],
+    ["gh api $ARGS repos/o/r/branches/main/protection", "ask"],
+    // glab's alias, and the value of -R (fuzz F19)
+    ["glab mr accept 1", "ask"], ["glab mr -R g/p merge 1", "ask"], ["glab -R g/p mr merge 1", "ask"],
+    // the default branch's ref ends the name (fuzz F20); an explicit GET with fields is a query (fuzz F17)
+    ["gh api -X PATCH repos/o/r/git/refs/heads/main-backup -f sha=abc", "allow"],
+    ["gh api -X DELETE repos/o/r/git/refs/heads/main/x", "allow"], ["gh api -X DELETE repos/o/r/git/refs/heads/main.old", "allow"],
+    ["gh api repos/o/r/rulesets -X GET -f x=y", "allow"], ["gh api repos/o/r/merges", "allow"],
+    ["gh api graphql -f query='query { viewer { login } }'", "allow"], ["gh api repos/o/r/issues -f title=x", "allow"],
+    ["gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }'", "allow"],
+    ["glab mr view 1", "allow"], ["glab mr list -R g/p", "allow"], ["gh pr view 1 --json mergeable", "allow"],
+  ], ISOLATED_USER);
+  // never an explicit allow for a write, however it is spelled; still one for a read
+  for (const [cmd, want] of [
+    ["gh api -iX DELETE repos/o/r/issues/1/labels/x", "silent"], ["gh api -iXPOST repos/o/r/issues", "silent"],
+    ["gh api repos/o/r -if a=b", "silent"], ["gh api repos/o/r -iF a=b", "silent"], ["gh api -pX DELETE repos/o/r", "silent"],
+    ["gh api --metho DELETE repos/o/r", "silent"], ["gh api repos/o/r --inpu body.json", "silent"],
+    ["gh api -X GET graphql", "silent"], ["gh api /graphql", "silent"], ["gh api repos/o/r --input body.json -X GET", "silent"],
+    ["gh api repos/o/r/pulls", "outright"], ["gh api repos/o/r/pulls --paginate --jq '.[].number'", "outright"],
+    ["gh api -iX GET repos/o/r", "outright"], ["gh api -XGET repos/o/r -H 'Accept: application/json'", "outright"],
+    ["gh api --method=GET search/issues -f q=x", "outright"], ["gh api repos/o/r/branches/main/protection", "outright"],
+  ]) {
+    const got = gateSays(cmd, d);
+    check(`gh api, allowed outright or not: ${JSON.stringify(cmd)} ⇒ ${want}`, got === want, `got ${got}`);
+  }
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {
