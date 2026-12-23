@@ -532,7 +532,12 @@ const staging = await agent(
 // freshness stamp + DoD ticks. If it died, none of that is on disk — returning
 // `report: <path>` and "/cohorte-ship" would point the human at a file that does not
 // exist and certify a stamp that was never written.
-const staged_ok = staging != null && /done/i.test(String(staging))
+// Its reply must BE the word (case and punctuation aside): `/done/` also matched "could not get it done".
+const staged_ok = staging != null && /^\W*done\W*$/i.test(String(staging))
+// Not staged ⇒ the verdict.json on disk is still the PREVIOUS round's, and its freshness stamp may still
+// match the tree: a SHIP from round 1 would ship round 2's CRITICAL. Same rule as every abort above —
+// overwrite it, with the smallest possible agent (audit review-workflow-stale-verdict-when-staging-dies).
+if (!staged_ok) await writeAborted('stage-report')
 
 return {
   verdict,

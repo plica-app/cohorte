@@ -415,6 +415,34 @@ console.log("dead-agent sweep");
     /NEVER written/.test(result.next), result.next);
 }
 {
+  // audit review-workflow-stale-verdict-when-staging-dies: round 1 left verdict.json = SHIP and a stamp that
+  // still matches the tree; round 2 finds a CRITICAL but its staging agent dies. Every abort path overwrites
+  // verdict.json for exactly that reason — the last step did not, and /cohorte-ship read the old SHIP.
+  let verdictPrompt = "";
+  const dead = stager => run("review.js", (prompt, opts) => {
+    const label = opts.label || "";
+    if (label === "stage-verdict") { verdictPrompt = prompt; return "done"; }
+    if (label === "stage-report") return stager;
+    if (label.startsWith("verify:")) return { refuted: false, reason: "holds" };
+    if (label === "review:backend") return { verdict: "REVISE", findings: [finding({ severity: "CRITICAL" })] };
+    if (label.startsWith("review:")) return { verdict: "SHIP", findings: [] };
+    return replier(BASE_REVIEW)(prompt, opts);
+  });
+  const { result, calls } = await dead(null);
+  check("review: dead report-stager ⇒ the stale verdict.json is overwritten (aborted: stage-report, BLOCK)",
+    calls.includes("stage-verdict") && /"aborted":"stage-report"/.test(verdictPrompt) && /"verdict":"BLOCK"/.test(verdictPrompt)
+      && !/"verdict":"SHIP"/.test(verdictPrompt), `${calls.join(",")} ${verdictPrompt.slice(-160)}`);
+  check("…and the returned verdict is still the real one", result.verdict === "REVISE" && result.reportStaged === false, JSON.stringify(result.verdict));
+  verdictPrompt = "";
+  const refused = await dead("I could not get it done: the Write was denied");
+  check("review: a stager that says it could NOT get it done is not 'done'",
+    refused.result.reportStaged === false && /"aborted":"stage-report"/.test(verdictPrompt), `${refused.result.reportStaged} ${verdictPrompt.slice(-80)}`);
+  verdictPrompt = "";
+  const ok = await dead(" Done.\n");
+  check("review: `Done.` is done — no abort written over a staged report",
+    ok.result.reportStaged === true && verdictPrompt === "" && !ok.calls.includes("stage-verdict"), `${ok.result.reportStaged} ${ok.calls.join(",")}`);
+}
+{
   const { result } = await run("audit.js", replier([
     ["profile", PROFILE], ["gates", { failures: [] }],
     ["audit:backend", null],
