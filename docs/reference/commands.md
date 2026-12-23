@@ -89,8 +89,10 @@ closes a ticket whose PR you merged on the forge. It answers nothing for you. `-
 
 `--detach` (on `take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt`) runs the verb in a background
 process that holds the feature until its next checkpoint and logs to `~/.claude/cohorte-ui/drives/`;
-its questions wait for `--follow` (a permission ask parks it at CP2: it is
-granted only where its run runs). Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
+its questions wait for `--follow`. A permission a background stage would ask for is refused with its
+reason and the run goes on without it — `cohorte autopilot <id> --status` lists them under "Denied in the
+background"; only an ask the gate itself raises (a gate `ask` pattern, a settings `ask` rule) still parks the
+feature at CP2, answered with `cohorte autopilot <id>` in a terminal. Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
 on you, `3` a question was parked (the feature is at CP2), `4` another process drives the feature, `5` a
 person's decision refused here (no terminal, or an agent), `1` an error.
 

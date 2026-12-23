@@ -118,9 +118,10 @@ brief to `specs/design/$ARGUMENTS.md` when the feature has UI.
   not build yourself. Then
   tell the developer, in plain words: the autopilot now builds, reviews, fixes and verifies on its own,
   each step in a fresh session; what it cannot settle from the spec appears as a question in a terminal with `cohorte autopilot $ARGUMENTS --follow` (which also shows its
-  progress), where a permission an agent asks for also lands — the background run itself stops at CP2 on
-  one, since only a terminal running it may grant it; `cohorte autopilot $ARGUMENTS --status` says where it is at
-  any time; it stops at CP3, where they sign off the result themselves with
+  progress); a permission a background stage would ask for is refused with its reason and the run goes on
+  without it — `cohorte autopilot $ARGUMENTS --status` lists those under "Denied in the background", and says
+  where the run is at any time (only an ask the project's gate itself raises stops it at CP2, answered with
+  `cohorte autopilot $ARGUMENTS` in a terminal); it stops at CP3, where they sign off the result themselves with
   `cohorte checkpoint $ARGUMENTS approve` typed in their terminal (it asks them to confirm; never run it for them).
 - If `cohorte take` says the project's gate asks before creating the worktree, that confirmation is the
   developer's: give them the command to run in their terminal, and wait.

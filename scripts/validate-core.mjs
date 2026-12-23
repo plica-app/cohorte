@@ -668,6 +668,19 @@ for (const p of ["README.md", "docs/guide/getting-started.md", "docs/guide/what-
     fail("docs/guide/feature-cycle.md", "lists `cohorte metrics` as a reader of pipeline-metrics.jsonl — it reads the transcripts");
 }
 
+// DOC-DETACH-PERMISSION: since 1.5.4 a detached drive refuses the permission a stage would ask for and goes on
+// (gate.py detached_deny, flow.ts denyInBackground; `--status` prints "Denied in the background"). Saying it parks
+// at CP2 has the reader wait for a checkpoint that does not come and never look at that list.
+if (!read("bin/flow.js").includes("Denied in the background"))
+  fail("bin/flow.js", "no longer lists what a background run was denied — re-read the DOC-DETACH-PERMISSION ratchet below");
+for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md", "docs/guide/company-flow.md", "README.md"]) {
+  const t = docFlat(p);
+  if (/a permission ask parks it at CP2|the background run itself stops at CP2 on one/.test(t))
+    fail(p, "says a permission asked in a detached drive parks the feature at CP2 — it is refused with its reason and the run goes on (only a gate `ask` still parks it)");
+}
+for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md"])
+  if (!docFlat(p).includes("Denied in the background")) fail(p, "must say where the refused permissions of a background run are listed (`autopilot <id> --status`, \"Denied in the background\")");
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
