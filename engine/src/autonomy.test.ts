@@ -32,6 +32,16 @@ describe('COH-37 — the review converges', () => {
     for (const off of [false, 'False', 'FALSE', 'false', ' no ', 'off', 'Off', '0', 0]) expect(policyOf({ autopilot: { web: off } }).web, String(off)).toBe(false);
     for (const on of [true, 'True', 'yes', 'on', 'x', '', null, undefined, 1]) expect(policyOf({ autopilot: { web: on } }).web, String(on)).toBe(true);
   });
+  // audit POLICY-NULL-BECOMES-ZERO: `review_budget_usd:` left empty is "not set", not "no cap"
+  it('an empty, null or boolean budget or escalation keeps the default; a written 0 is kept', () => {
+    for (const unset of [null, '', '  ', true, false, undefined, 'x', -1]) {
+      expect(policyOf({ autopilot: { review_budget_usd: unset } }).reviewBudgetUsd, String(unset)).toBe(POLICY.reviewBudgetUsd);
+      expect(policyOf({ autopilot: { max_escalation: unset } }).maxEscalation, String(unset)).toBe(POLICY.maxEscalation);
+    }
+    expect(policyOf({ autopilot: { review_budget_usd: 0, max_escalation: 0 } })).toMatchObject({ reviewBudgetUsd: 0, maxEscalation: 0 });
+    expect(policyOf({ autopilot: { review_budget_usd: '2.5', max_escalation: '2' } })).toMatchObject({ reviewBudgetUsd: 2.5, maxEscalation: 2 });
+    expect(policyOf({ autopilot: { max_escalation: 4 } }).maxEscalation).toBe(POLICY.maxEscalation);
+  });
   it('after the first round only CRITICAL/HIGH/security block: MEDIUMs are deferred, verify goes on', () => {
     const stages = [st('build'), st('review'), st('fix'), st('review')];
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 2) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'verify' });
