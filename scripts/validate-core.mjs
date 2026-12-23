@@ -722,6 +722,15 @@ if (/\bpr\b|gh /i.test((read("bin/report.js").match(/function specRecords[\s\S]*
 if (/`cohorte specs` reports\s+as a clickable link/.test(docFlat("docs/guide/kanban.md")))
   fail("docs/guide/kanban.md", "says `cohorte specs` shows the PR as a live link — it prints id · status · branch · title");
 
+// DOC-PO-FROM-TERMINAL: `cohorte ticket ask` (bin/flow-talk.js, 1.6.8) is the product owner from a terminal. The
+// guide's table still said there was none, and neither the README nor `cohorte --help` listed it.
+if (existsSync(join(root, "bin/flow-talk.js"))) {
+  if (/Talk to the PO, CP0 drafts \| — \(the chat is Claude Code itself\)/.test(read("docs/guide/company-flow.md")))
+    fail("docs/guide/company-flow.md", "says the PO cannot be reached from a terminal — `cohorte ticket ask \"<need>\"` does it");
+  for (const p of ["docs/guide/company-flow.md", "README.md", "bin/cli.js"])
+    if (!read(p).includes("cohorte ticket ask")) fail(p, "does not list `cohorte ticket ask` (the product owner from a terminal)");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

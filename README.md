@@ -116,6 +116,7 @@ cohorte version
 
 cohorte                        one screen over the flow: tickets, what waits on you, live log, approve, ship (cohorte tui)
 cohorte ticket list|show <id>|create --title T …|move <id> <status>|pull [--epic KEY]|push <id>
+cohorte ticket ask "<need>"                        the product owner writes the ticket with you; --to RUN --note TEXT | --drop RUN
 cohorte run <epic|ticket…> [--parallel N] [--detach]   the orchestrator; --status | --pause | --cancel | --resume
 cohorte take <ticket> [--no-lead]                  worktree + feature record, the lead frames it → CP1
 cohorte lead <ticket> --note TEXT                  reply to the lead

@@ -162,7 +162,7 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 
 | Step | From a terminal | From a Claude Code session |
 | --- | --- | --- |
-| Talk to the PO, CP0 drafts | — (the chat is Claude Code itself) | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
+| Talk to the PO, CP0 drafts | `cohorte ticket ask "<need>"` — it asks, you answer with `cohorte ticket ask --to RUN --note "…"` (or drop it: `--drop RUN`); what it writes is filed `validate` | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
 | CP0 Validate / Reject | `cohorte ticket move <id> backlog` / `rejected` (you type `yes`) | `/cohorte-ticket` tells the requester the command — never runs it |
 | New tech ticket | `cohorte ticket create --title … [--body-file …]` (you type `yes`: no CP0) | — |
 | The board | `cohorte ticket list`, `cohorte ticket show <id>` | the same commands |
