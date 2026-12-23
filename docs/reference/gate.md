@@ -194,8 +194,18 @@ command line:
   writes, pushes); a Python/JS/Perl/Ruby file like inline `-c`/`-e` code — a protected path or the
   install named in it is asked about; when it starts processes, a deny pattern in its text is a
   deny, its string literals are judged as commands, and it is asked about if it names `git`,
-  `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow). A script
-  larger than 256 KB gets **ask**.
+  `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow;
+  `node:child_process` names a module, not the command `node`). A script larger than 256 KB
+  gets **ask**;
+- a file the same call wrote is not the file the gate can read: after `> y.sh`, `tee`, `cp`,
+  `mv`, `ln`, `install`, `sed -i`, `dd of=`, `sort -o`, `curl -o`/`-O`, `wget -O`, a `git clone`
+  or an unpacked archive, running it — `./y.sh`, `sh y.sh`, `. ./y.sh`, `sh < y.sh`,
+  `python3 y.py`, a file under the cloned or unpacked folder — is **unsure** (asked in an
+  interactive mode);
+- a script whose path is computed at run time is read when the call itself gave the variable a
+  literal value (`F=x.sh; sh "$F"`); let through when only its folder is computed
+  (`node "$S/smoke-t1.mjs"`: the project's own file); **unsure** when the file itself is unknown
+  (`python3 $F`, `bash <(curl …)`).
 
 Expect a confirmation on a new shell script the lexer can't fully parse, or that builds commands
 from variables — in unattended mode that is a deny, which is the point: commit-and-review is
@@ -220,15 +230,32 @@ these files (`rm -r .claude`, `find . -delete`, `rm -rf ~`).
 These operations are covered:
 
 - redirections (`>`, `>>`, `>|`, `&>`) and `tee`
-- `cp`/`mv`/`ln`/`install`/`rsync`, including into a directory
-- `rm`/`unlink`/`shred`, `truncate`, `dd of=`, `curl -o`/`wget -O`
-- `sed -i`, `perl -pi`
-- `git rm` (but not `git rm --cached`) and `git mv`
+- `cp`/`mv`/`ln`/`install`/`rsync`/`scp`/`ditto`, including into a directory (`-t <dir>`)
+- `rm`/`unlink`/`shred`, `truncate`, `touch`, `dd of=`, `sort -o`, `tar -cf <file>`
+- `curl -o`/`-O`/`--output-dir`/`-D`/`-c`/`--trace…` and `wget -O`/`-P`/`-o`/`-a`, a download saved
+  under its remote name included (`cd .claude && curl -O …/settings.json`)
+- `sed -i` (BSD `-I` too), `perl -pi`
+- `find … -delete` and `find … -exec <a command that writes> {}`: a test on the name in front of
+  the action limits what is reached (`find . -name '*.pyc' -delete` touches none of them;
+  `find .claude -name gate-config.json -exec unlink {} \;` does)
+- `git rm` (but not `git rm --cached`) and `git mv`, their pathspecs read as git reads them
+  (`git rm '.claude/*.json'`, `:/`, `:(glob)…`)
 - `preflight.sh`'s report argument, which it truncates
 
-Paths are resolved through `cd`, globs, `~`, `$HOME`, `$PWD` and `$CLAUDE_PROJECT_DIR`. A
-target the gate can't resolve but that looks like one of these files gets **ask**. So do
-`chmod`/`chown` on them and inline `python -c` / `node -e` code that mentions them.
+Each command's options are read from a table the way the command reads them: clusters
+(`curl -sSLo f`), a value attached or after `=`, a long option shortened (`--in-pl`).
+
+Paths are resolved through `cd`, globs, `~`, `$HOME`, `$PWD`, `$CLAUDE_PROJECT_DIR`, and a variable the
+call itself gave a literal value (`F=.claude/gate-config.json; truncate -s 0 "$F"`,
+`for f in .claude/*.json; do rm "$f"; done` — every literal the call gave the name stays a
+candidate). A path is compared **by the file it names**, not by its spelling: another letter
+case on a volume that ignores it (`.claude/SETTINGS.JSON`), a symlink, a second mount of the
+same volume (`/System/Volumes/Data/…`) are the same file. A glob is matched name by name, as
+the shell does: `rm *.json` at the root reaches nothing under `.claude/`; `rm .claude/*.json`
+does. A target the gate can't resolve but that looks like one of these files gets **ask**. So do
+`chmod`/`chown` on them (a symbolic mode such as `-w` included) and inline `python -c` /
+`node -e` code that names them — in one piece, in pieces (`Path('.claude') / 'settings.json'`)
+or by their bare name from inside `.claude/`.
 
 `git checkout [<rev>] -- <file>` and `git restore [--source=<rev>] <file>` naming one of them
 are writes to it, and are **denied** like any other. A broader pathspec (`.`, `.claude/`,
@@ -365,10 +392,22 @@ command, so all of these pass:
 
 The gate follows indirection when the inner text is static:
 
-- `sh`/`bash`/`zsh -c '…'`
-- `bash <<EOF … EOF`, `bash <<< '…'`
-- `echo '…' | sh`, `printf '…' | sh`
-- `eval "…"`
+- `sh`/`bash`/`zsh -c '…'`, with the shell's other options and `--` wherever the shell accepts
+  them (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`)
+- `bash <<EOF … EOF`, `bash <<< '…'`, `bash -s -- args <<EOF`, `sh < file` (the file is read
+  like `sh file`)
+- `echo '…' | sh`, `printf '…' | sh`, `cat <<EOF | sh` — only when the gate knows the text to the
+  letter: `echo` without `-e` or a backslash, `printf` with nothing but `%s`, `%%` and `\n`, `cat`
+  of a heredoc or a here-string. Anything else fed to a shell (`printf '\147it …' | sh`,
+  `curl … | sh`, `cat f | sh`) is **unsure**
+- `eval "…"`, `eval -- "…"`, `trap -- '…' EXIT`
+- `ssh host [options] [--] '…'`, and what `ssh host` or `ssh host bash -s` reads from a heredoc
+  or a pipe
+- inline code: `python -c`, `node -e`/`--eval=`, `perl -e`, `ruby -e`, `php -r`, `deno eval`,
+  found behind each interpreter's own options (`ruby -rfileutils -e …`, `python3 -X dev -c …`).
+  Every string of the code that reads as a command is judged as one — also given word by word
+  (`['git', 'push', '--force']`): a forbidden one is a **deny** whatever starts it. Code that
+  starts processes is **unsure**; code built at run time (`python3 -c "$(curl …)"`) too
 - `$(…)` and backticks, judged on their own
 - `find -exec`, `xargs`, `watch`, `timeout`, `env -S`
 - `alias x='…'`
@@ -540,6 +579,10 @@ must be one of:
 
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
+a bad option in any form the command accepts (`sort --outp=f`, `sort -uo f`, `git grep -O'cmd'`,
+`git grep --open-files-in-p=sh`, `rg --hostname-bin`, a second `sed` expression that writes), `git
+symbolic-ref` with anything but `-q`/`--short` and one name, `rm`/`rmdir` of the temporary
+directory itself (`$TMPDIR` is replaced by its value, then judged like a path written out),
 `source`, a `sh -c`/`bash -c` whose script is built at run time or not itself safe, `xargs`, an unquoted expansion or glob where it could become an
 option (`find`, `git`, `sort`, `rg`, …), network tools (except a local `curl`), `git push`/`fetch`/`pull`, and any command
 a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
@@ -617,13 +660,28 @@ permission would decide; a script about to run the command without a prompt trea
 only read before the command (or before `--`): a `--cwd=` or `--unattended` inside the command
 is part of the command. Pass the command as one quoted string; several arguments are re-quoted.
 
+**The chain's directory.** A `cd` into a folder of the project (or of one of its worktrees) moves
+the chain there, and what follows is judged from that folder (`cd src && npm test`). Any other
+`cd` — home, `-`, another tree, a path computed at run time — and `pushd`/`popd` end what is the
+project's: from there on only reads and writes to an absolute temporary path are allowed
+outright (`cd /etc && echo x > specs/reports/a.txt` and `cd ~ && npx prettier --write .` are
+Claude Code's to decide).
+
+**Words appended to a profile command.** `npm test -- src/a.test.ts` and `npx eslint .
+--max-warnings 0` are the profile's commands with more words; `npm test --prefix /tmp/e`,
+`make build -f /tmp/evil.mk` and `npx eslint . -o .claude/settings.json` are not. An appended
+word may not be `--prefix`, `-C`, `--cwd`, `--dir`, `-f`, `--file`, `--makefile`, `--script-shell` or
+`--userconfig`; may not name a file the gate depends on; and every path among them (a word, or
+the value of `--opt=value`) stays inside the project or the temporary directory. A word
+computed at run time (`npm test -- $FILE`) is accepted as before.
+
 ### The company flow — what an agent can and cannot forge
 
 Who decides is enforced in layers; know which one holds where.
 
 | An agent of a run, with… | it cannot | it can still |
 | --- | --- | --- |
-| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `VAR=`); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, python/node `pty`); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned; propose things in its answer |
+| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `export`, `VAR=` — read from the parsed words: a `grep 'COHORTE_X='` or a commit message that quotes one is not that); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, `pty` in the code of any interpreter the gate knows); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned; propose things in its answer |
 | **broad interpreter permissions** (`Bash(python3:*)`, `Bash(node:*)`, or a script it wrote and is allowed to run) | — parsing cannot see inside a program: such an agent can write any file the user can | forge the flow's files — a feature record, a ticket note, the decision log, a lock. What it still cannot do: make the autopilot ship or merge on it. Shipping and merging happen only in the process where a person approved them (the page, or a terminal's `yes`), or in the background drive that terminal started — which checks the approval against the append-only decision log first; and a record another process rewrote past a person's checkpoint with no decision of theirs on file is flagged "changed outside cohorte" and nothing automatic runs on it. Forging both files consistently, from the right process ancestry, is beyond what a careless or prompt-injected agent does by accident — but it is not a signature: grant broad interpreter permissions only to agents you would let edit your shell profile |
 
 The `cohorte` CLI also refuses a state-changing verb when any of its ancestor processes is the `claude` of a live
@@ -641,9 +699,9 @@ agent that runs it directly.
   interpreter can do anything the user can.
 - **Other tools are mostly out of scope.** Beyond `gh pr merge`, `gh api` writes to branch
   protection/rulesets/refs and `glab mr merge`, host CLIs (`gh api -X DELETE …` on other
-  endpoints, `gh repo edit`, cloud CLIs) and inline code that builds argv lists the gate can't
-  see (`subprocess.run(["git", "push", "-f"])` only gets the generic "starts processes" ask)
-  get past the specific rules.
+  endpoints, `gh repo edit`, cloud CLIs) and inline code that builds its argv at run time
+  (`subprocess.run(args)` only gets the generic "starts processes" ask; a literal list —
+  `["git", "push", "-f"]` — is read) get past the specific rules.
 - **Self-protection covers direct writes, not every way to change a file.** These can revert
   or remove a protected file without being flagged: `git checkout`/`restore`/`reset --hard`/
   `stash` (an uncommitted change to `settings.json`), `git clean -x` (the gitignored stamp or

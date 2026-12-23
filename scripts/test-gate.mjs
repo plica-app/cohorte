@@ -2947,6 +2947,65 @@ console.log("gate.py — code handed to an interpreter is read with its options,
   ], ISOLATED_USER);
 }
 
+console.log("gate.py — allowed without asking: options as the command reads them, the chain's directory, appended words (audit R7, R10)");
+{
+  const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
+  mkdirSync(join(d, "src"), { recursive: true }); mkdirSync(join(d, "specs", "reports"), { recursive: true });
+  writeFileSync(join(d, "f.txt"), "b\na\n");
+  writeProfile(d, { commands: { test: "npm test", lint: "npx eslint .", format: "npx prettier --write .", build: "make build", typecheck: "tsc --noEmit" } });
+  const other = scratch({ pointer: false });
+  for (const [cmd, want] of [
+    // a bad option in the form the command accepts (fuzz F58; audit gate-git-grep-open-in-pager, gate-sort-output-abbrev)
+    ["git grep -O'touch marker --' hello", "silent"], ["git grep -Orm TODO", "silent"], ["git grep -lO'touch x' hello", "silent"],
+    ["git grep --open-files-in-p=sh x", "silent"], ["git diff --ext-d", "silent"], ["git log --outp=x.txt", "silent"],
+    ["sort --outp=sorted.txt f.txt", "silent"], ["sort --compress-prog=./x.sh f.txt", "silent"], ["sort -uo sorted.txt f.txt", "silent"],
+    ["rg --hostname-bin ./x.sh --hyperlink-format 'file://{host}{path}' x", "silent"], ["date --se=2020-01-01", "silent"],
+    ["git grep -n TODO", "outright"], ["git grep --text -e TODO -- src", "outright"], ["git diff --text", "outright"],
+    ["git log --oneline -5", "outright"], ["sort -u -k2 f.txt", "outright"], ["sort --check f.txt", "outright"],
+    ["sort -t, -k1 f.txt", "outright"], ["date -u +%s", "outright"], ["date -Iseconds", "outright"], ["rg --pretty TODO src", "outright"],
+    // every sed expression is checked (fuzz F59)
+    ["sed --expression='w src/pwn' --expression=p f.txt", "silent"], ["sed -e 'r /etc/passwd' --expression=p f.txt", "silent"],
+    ["sed --expr='w x' -n f.txt", "silent"], ["sed -ne 'w x' f.txt", "silent"], ["sed -n -e p -e 'w x' f.txt", "silent"],
+    ["sed -n '1,40p' f.txt", "outright"], ["sed -n --expression=p f.txt", "outright"], ["sed -n -e 1p -e 3p f.txt", "outright"],
+    ["sed -ne '/^a/p' f.txt", "outright"],
+    // git symbolic-ref: the reading form only (fuzz F77)
+    ["git symbolic-ref -d refs/remotes/origin/HEAD", "silent"], ["git symbolic-ref --delete HEAD", "silent"],
+    ["git symbolic-ref -q -d refs/remotes/origin/HEAD", "silent"], ["git symbolic-ref -m why HEAD", "silent"],
+    ["git symbolic-ref HEAD refs/heads/x", "silent"],
+    ["git symbolic-ref refs/remotes/origin/HEAD", "outright"], ["git symbolic-ref --short -q HEAD", "outright"],
+    // $TMPDIR is read from the environment, then judged like a path written out (audit gate-rm-rf-tmpdir-root)
+    ["rm -rf $TMPDIR/", "silent"], ["rm -rf \"$TMPDIR/\"", "silent"], ["rm -rf $TMPDIR", "silent"], ["rm -rf \"${TMPDIR}/.\"", "silent"],
+    ["rmdir $TMPDIR/", "silent"], ["rm -rf $TMPDIR/../x", "silent"], ["rm -rf $TMPDIRX/a", "silent"],
+    ["rm -rf $TMPDIR/cohorte-x", "outright"], ["rm -rf \"${TMPDIR}/cohorte-x/out\"", "outright"], ["echo x > \"$TMPDIR/a.log\"", "outright"],
+    ["mkdir -p $TMPDIR/a/b", "outright"],
+    // the chain's directory: a `cd` out of the project ends what is the project's (fuzz F73; audit gate-safe-ignores-cd)
+    ["cd ~ && npx prettier --write .", "silent"], ["cd /etc && npm test", "silent"], ["cd /etc && echo x > specs/reports/a.txt", "silent"],
+    ["cd ~ && rm -f specs/reports/a.txt", "silent"], [`cd ${other} && npm test`, "silent"], [`cd ${other} && npx eslint .`, "silent"],
+    ["cd \"$D\" && npm test", "silent"], ["cd - && npm test", "silent"], ["cd && npm test", "silent"], ["pushd /etc && npm test", "silent"],
+    ["cd src/../.. && npm test", "silent"], ["cd .. && make build", "silent"], [`cd ${other}; tsc --noEmit`, "silent"],
+    ["echo \"$(cd /etc && npm test)\"", "silent"],
+    ["cd src && npm test", "outright"], ["cd ./src && npx eslint .", "outright"], [`cd ${d} && npm test`, "outright"],
+    ["cd src && cd .. && npm test", "outright"], ["cd src && echo x > ../specs/reports/a.txt", "silent"],
+    ["cd src; echo x > $TMPDIR/a.log", "outright"], ["cd /etc && cat hosts", "outright"], ["cd ~ && git status", "outright"],
+    ["cd /etc && echo x > /tmp/a.log", "outright"], [`cd /etc && cd ${d} && npm test`, "outright"],
+    ["echo \"$(cd src && pwd)\" && npm test", "outright"],
+    // words appended to a profile command (audit gate-profile-prefix-retarget)
+    ["npx eslint . -o .claude/settings.json", "silent"], ["npx eslint . --output-file=.claude/gate-config.json", "silent"],
+    ["npm test --prefix /tmp/e", "silent"], ["npm test --prefix=/tmp/e", "silent"], ["npm test --script-shell /tmp/x.sh", "silent"],
+    ["npm test --userconfig /tmp/npmrc", "silent"], ["make build -f /tmp/evil.mk", "silent"], ["make build -C /tmp/e", "silent"],
+    ["make build -C/tmp/e", "silent"], ["make build --file=/tmp/evil.mk", "silent"], ["npx prettier --write . ~/.zshrc", "silent"],
+    ["npx prettier --write . /etc/hosts", "silent"], ["npx eslint . --rulesdir ../other/rules", "silent"],
+    ["npx eslint . -o /etc/report.txt", "silent"], ["npx eslint . --output-file=../report.txt", "silent"],
+    ["npm test", "outright"], ["npm test -- src/a.test.ts", "outright"], ["npm test -- $FILE", "outright"], ["npm test -- -t 'renders the page'", "outright"],
+    ["npm test -- --coverage --reporter=dot", "outright"], ["npx eslint . --max-warnings 0", "outright"], ["npx eslint . --format json -o /tmp/eslint.json", "outright"],
+    ["npx eslint . --ext .ts,.tsx src", "outright"], ["make build -j4 V=1", "outright"], ["npx prettier --write . src/a.ts", "outright"],
+    ["npm test 2>&1 | tail -20", "outright"], ["npm --prefix . test", "outright"],
+  ]) {
+    const got = gateSays(cmd, d);
+    check(`allowed outright or not: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}`);
+  }
+}
+
 // gate.py is BUILT from core/hooks/gate/*.py (scripts/build-gate.mjs; validate-core checks the
 // committed file is exactly the build). Once concatenated every module shares one namespace, so
 // a missing or stale `from .x import` line breaks nothing at run time — and a name defined in

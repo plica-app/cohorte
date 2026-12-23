@@ -61,12 +61,23 @@ from .approve import norm_cmd, QUIET_SUFFIX, rule_matches
 BAD_FLAGS = {
     "find": {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
              "-fls"},
-    "rg": {"--pre", "--pre-glob"},
+    "rg": {"--pre", "--pre-glob", "--hostname-bin"},
     "sort": {"-o", "--output", "--compress-program"},
     "date": {"-s", "--set", "-f", "--file"},
     # Only after a read-only subcommand: git's global options never reach here.
     "git": {"--output", "--ext-diff", "--textconv", "-O", "--open-files-in-pager"},
 }
+# The short options of BAD_FLAGS, wherever they sit in a cluster (`sort -uo f`, `git grep
+# -lO'cmd'`): the letters that may come before them, and those that take the rest of the word.
+BAD_SHORT = {"sort": ("o", "kStT"), "date": ("sf", "Idrvz"), "git": ("O", "ACBSGLUMneEf")}
+# A long option that is also the start of a bad one, and is harmless as written
+LONG_EXACT = {"git": {"--text", "--ext"}, "sort": {"--check"}}
+# `git symbolic-ref`: the reading form only
+GIT_SYMREF_OK = {"-q", "--quiet", "--short", "--no-recurse", "--recurse"}
+# Words appended to a profile command that send it somewhere else, or hand it another file to run
+RETARGET_OPTS = {"--prefix", "-C", "--cwd", "--dir", "-f", "--file", "--makefile", "--script-shell",
+                 "--userconfig", "--globalconfig", "--directory"}
+TMPDIR_VAR_RE = re.compile(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])")
 GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "branch", "blame", "grep",
             "merge-base", "rev-list", "cat-file", "describe", "shortlog", "ls-tree",
             "symbolic-ref",
@@ -141,7 +152,7 @@ TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
 RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
 SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
-TMPDIR_RAW_RE = re.compile(r"""^["']?\$\{?TMPDIR\}?/[^$`'"\\]*["']?$""")
+TMPDIR_RAW_RE = re.compile(r"""^["']?(?:\$TMPDIR|\$\{TMPDIR\})(?:/[^$`'"\\]*)?["']?$""")
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
                 "generate"}
 PKG_MANAGERS = {"npm", "pnpm", "yarn"}
@@ -178,6 +189,9 @@ class SafeCommands(object):
         self.writers = set()       # 1.5.4: tools a profile format command runs in writing form (prettier --write, eslint --fix)
         self.scripts = []          # literal `sh -c` scripts met, for the settings rules
         self._inside = {}
+        self.cwd = ctx.cwd0        # where the chain stands: a `cd` inside the project moves it…
+        self.cwd_known = True      # …any other one loses it (only reads and temp writes go on)
+        self.assigned = set()      # variables the command itself sets (`printf -v NAME`)
         self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
         self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
@@ -257,6 +271,8 @@ class SafeCommands(object):
         text = norm_cmd(" ".join(w.raw for w in ws))
         for cmd, env in self.e2e:
             if text != cmd and not text.startswith(cmd + " "):
+                continue
+            if text != cmd and not self.appended_ok(ws[len(cmd.split()):]):
                 continue
             if all(k in env and self.e2e_value(env[k], v) for k, v in given):
                 return True
@@ -367,7 +383,11 @@ class SafeCommands(object):
         c = self.pkg_canon([w.value for w in words])
         if not c:
             return False
-        return any(c == p or c.startswith(p + " ") for p in self.pkg_profile)
+        for p in self.pkg_profile:
+            if c == p or (c.startswith(p + " ")
+                          and self.appended_ok([Word(v, v) for v in c[len(p):].split()])):
+                return True
+        return False
 
     # ── the verdict ──
     def judge(self, cmd):
@@ -381,6 +401,7 @@ class SafeCommands(object):
             if not segs or not any(s.words for s in segs):
                 return None
             self.scripts = []
+            self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
@@ -410,14 +431,15 @@ class SafeCommands(object):
             raise NotSafe()
         for h in seg.heredocs:
             for sub in h.substs:
-                self.segs(sub)
+                self.apart(sub)
         for w in seg.words:
             if w.raw.startswith("<(") or w.raw.startswith(">("):
                 raise NotSafe()
             for sub in w.substs:
-                self.segs(sub)
+                self.apart(sub)
         words = list(seg.words)
-        if words and self.e2e_seg(words):
+        here = self.cwd_known
+        if words and here and self.e2e_seg(words):
             self.gate_patterns(words)
             self.redirs(seg)
             return
@@ -431,17 +453,22 @@ class SafeCommands(object):
             return
         self.gate_patterns(words)
         self.redirs(seg)
-        if self.profile_seg(words) or self.pkg_seg(words):
+        # (a profile command is the project's: it is one only where the chain still stands in it)
+        if here and (self.profile_seg(words) or self.pkg_seg(words)):
             return
-        if not any(w.dynamic or w.glob for w in words) \
+        if here and not any(w.dynamic or w.glob for w in words) \
                 and norm_cmd(" ".join(w.raw for w in words)) in self.exact:
             return
         head = words[0]
         if head.dynamic or head.glob or head.value in RESERVED_SKIP or head.value in RESERVED_HEADER:
             raise NotSafe()
-        if self.core_script(words):
+        if here and self.core_script(words):
             return
         name = head.value
+        if name in ("cd", "pushd", "popd"):
+            return self.chdir(name, words[1:])
+        if name == "printf" and len(words) > 2 and words[1].value == "-v":
+            self.assigned.add(words[2].value)
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
@@ -472,6 +499,9 @@ class SafeCommands(object):
             return self.gh(args)
         if name == "cohorte":
             return self.cohorte(args)
+        if name == "npx" or name in CHECK_TOOLS:
+            if not here:
+                raise NotSafe()          # another folder's configuration would be the one loaded
         if name == "npx":
             return self.npx(args)
         if name == "curl":
@@ -484,13 +514,8 @@ class SafeCommands(object):
             return self.check_tool(name, args)
         if name not in READ_ONLY:
             raise NotSafe()
-        bad = BAD_FLAGS.get(name, ())
         for w in args:
-            v = w.value
-            flag = v.split("=", 1)[0]
-            if flag in bad or (name == "find" and v.startswith("-fprint")):
-                raise NotSafe()
-            if name == "sort" and re.match(r"^-[A-Za-z]*o", v):
+            if self.bad_flag(name, w.value):
                 raise NotSafe()
         if name == "env" and args:
             raise NotSafe()
@@ -500,6 +525,93 @@ class SafeCommands(object):
             self.sed(args)
         if name == "git":
             self.git(args)
+
+    def bad_flag(self, name, v):
+        """Is `v` an option that makes the read-only `name` write or run something — as the
+        command reads it: a long option shortened to any prefix (`sort --outp=f`, `git grep
+        --open-files-in-p=sh`), a short one inside a cluster or with its value attached
+        (`sort -uo f`, `git grep -O'cmd'`)."""
+        bad = BAD_FLAGS.get(name, ())
+        if not bad or not v.startswith("-") or v in ("-", "--"):
+            return False
+        flag = v.split("=", 1)[0]
+        if flag in bad:
+            return True
+        if name == "find":
+            return v.startswith("-fprint")
+        if v.startswith("--"):
+            return len(flag) > 2 and flag not in LONG_EXACT.get(name, ()) \
+                and any(b.startswith(flag) for b in bad if b.startswith("--"))
+        letters, valued = BAD_SHORT.get(name, ("", ""))
+        for c in v[1:]:
+            if c in letters:
+                return True
+            if c in valued or not c.isalpha():
+                return False             # the rest of the word is that option's value
+        return False
+
+    def apart(self, segs):
+        """A substitution runs in its own shell: what it does to the directory stays there."""
+        keep = (self.cwd, self.cwd_known)
+        try:
+            self.segs(segs)
+        finally:
+            self.cwd, self.cwd_known = keep
+
+    def chdir(self, name, args):
+        """`cd <a folder of the project or of one of its worktrees>` moves the chain there:
+        what follows is judged from that folder. Any other `cd` (home, `-`, another tree, a
+        path computed at run time), `pushd` and `popd` lose it: from there on only reads and
+        writes to an absolute temporary path are allowed without asking."""
+        vals = [w for w in args if not (w.value in ("-L", "-P", "-e", "-@", "--") and not w.dynamic)]
+        target = None
+        if name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
+                and vals[0].value not in ("-", ""):
+            p = expand_home(vals[0].value)
+            if not (os.path.isabs(p) or p.startswith("/")):
+                p = os.path.join(self.cwd, p) if self.cwd_known and self.cwd else None
+            if p:
+                p = os.path.normpath(p)
+                if self.inside(p):
+                    target = p
+        if target is None:
+            self.cwd_known = False
+        else:
+            self.cwd, self.cwd_known = target, True
+
+    def appended_ok(self, words):
+        """The words written after a profile command (`npm test -- src/a.test.ts`, `npx eslint .
+        --max-warnings 0`): none may send the command to another folder or hand it another file
+        to run (RETARGET_OPTS), none may name a file the gate depends on, and every path among
+        them — a word or the value of `--opt=value` — stays inside the project or the
+        temporary directory. A word computed at run time is accepted as before, unless the
+        command itself set the variable."""
+        for w in words:
+            if w.dynamic:
+                if any(re.search(r"\$\{?%s(?![A-Za-z0-9_])" % re.escape(n), w.raw) for n in self.assigned):
+                    return False
+                continue
+            v = w.value
+            flag = v.split("=", 1)[0]
+            if flag in RETARGET_OPTS:
+                return False
+            if re.match(r"^-[Cf].*[/\\.~]", v):
+                return False             # `-C/elsewhere`, `-f../x.mk`: the value attached
+            for cand in ([v.split("=", 1)[1]] if v.startswith("-") and "=" in v else
+                         [] if v.startswith("-") else [v, v.split("=", 1)[1]] if "=" in v else [v]):
+                if not cand:
+                    continue
+                p = self._abs(cand)
+                if p and (self.ctx.is_protected(p) or self.ctx.in_core(p)):
+                    return False
+                rel = expand_home(cand)
+                if not (w.glob or "/" in cand or "\\" in cand or cand[0] in ".~" or os.path.isabs(rel)):
+                    continue             # a name, a number, a pattern: not a path
+                if cand in (".", "./"):
+                    continue
+                if not (self.inside(cand) or self.is_tmp(Word(cand, cand))):
+                    return False
+        return True
 
     def find_exec(self, args):
         """1.6.1: the arguments without their `-exec <read-only command> … {} ;|+`; NotSafe on
@@ -579,39 +691,44 @@ class SafeCommands(object):
             for w in args[1:]:
                 if w.value.split("=", 1)[0] not in GIT_BRANCH_OK:
                     raise NotSafe()
-        if sub == "symbolic-ref" and len([w for w in args[1:] if not w.value.startswith("-")]) > 1:
-            raise NotSafe()
+        if sub == "symbolic-ref":
+            # `git symbolic-ref [-q] [--short] <name>` reads; a second name, -d and -m write
+            opts = [w.value for w in args[1:] if w.value.startswith("-")]
+            if len(args) - 1 - len(opts) > 1 or any(o not in GIT_SYMREF_OK for o in opts):
+                raise NotSafe()
         if sub in GIT_READ_SUB and (len(args) < 2 or args[1].value not in GIT_READ_SUB[sub]):
             raise NotSafe()
 
     def sed(self, args):
         """COH-51: `sed -n '1,40p' f`, `sed -n '/^## /p' f` — printing only."""
-        script = None
+        scripts = []                    # every expression is checked, not the last one
         i = 0
-        files = []
+        rest = []
         while i < len(args):
             v = args[i].value
-            if v in ("-e", "--expression") and i + 1 < len(args):
-                if script is not None:
+            if v in ("-e", "--expression") or re.match(r"^-[nErsuz]*e$", v):
+                if i + 1 >= len(args):
                     raise NotSafe()
-                script = args[i + 1].value
+                scripts.append(args[i + 1].value)
                 i += 2
                 continue
-            if v.startswith("--expression="):
-                script = v.split("=", 1)[1]
+            if v.startswith("--") and "=" in v and len(v.split("=", 1)[0]) > 2 \
+                    and "--expression".startswith(v.split("=", 1)[0]):
+                scripts.append(v.split("=", 1)[1])
             elif v.startswith("-") and v != "-":
                 if v not in SED_OK_FLAGS and not (re.match(r"^-[nErsuz]+$", v)):
                     raise NotSafe()
-            elif script is None:
-                script = v
             else:
-                files.append(v)
+                rest.append(v)
             i += 1
-        if script is None:
-            raise NotSafe()
-        for part in re.split(r"[;\n]", script):
-            if part.strip() and not SED_CMD_RE.match(part):
+        if not scripts:
+            if not rest:
                 raise NotSafe()
+            scripts.append(rest.pop(0))
+        for script in scripts:
+            for part in re.split(r"[;\n]", script):
+                if part.strip() and not SED_CMD_RE.match(part):
+                    raise NotSafe()
 
     def gate_patterns(self, words):
         vals = [w.value.lower() for w in words]
@@ -641,9 +758,9 @@ class SafeCommands(object):
 
     def is_tmp(self, w):
         if w.dynamic:
-            if not TMPDIR_RAW_RE.match(w.raw) or ".." in w.raw:
+            w = self.tmpdir_word(w)
+            if w is None:
                 return False
-            return bool(os.environ.get("TMPDIR"))
         if w.glob:
             return False
         v = w.value
@@ -662,6 +779,21 @@ class SafeCommands(object):
                 return False
         return True
 
+    def tmpdir_word(self, w):
+        """`$TMPDIR/x`, `"${TMPDIR}/x"`: the word with the variable replaced by its value in
+        the hook's environment — then judged like any path written out (the temporary
+        directory itself included: `rm -rf $TMPDIR/` is `rm -rf` of that folder). None for
+        any other run-time word."""
+        tmp = os.environ.get("TMPDIR")
+        if not tmp or not os.path.isabs(tmp) or not TMPDIR_RAW_RE.match(w.raw) or ".." in w.raw:
+            return None
+        text = TMPDIR_VAR_RE.sub(lambda m: tmp, w.raw.strip("'\""))
+        return Word(text, text)
+
+    def is_tmp_root(self, v):
+        p = os.path.normpath(expand_home(v))
+        return any(self.ctx.same(p, t) for t in self.tmps)
+
     def reports_target(self, w, glob_ok=False):
         """COH-51: a static path under a project checkout's specs/reports/ (never the folder itself)."""
         if w.dynamic or (w.glob and not glob_ok):
@@ -677,13 +809,15 @@ class SafeCommands(object):
         for w in paths:
             if w.glob and not w.dynamic and not recursive and self.reports_target(w, glob_ok=True):
                 continue                      # `rm -f specs/reports/<id>.verify/*`: the glob stays in the buffer
-            if w.dynamic or w.glob:
-                if not self.is_tmp(w):
+            if w.dynamic:
+                w = self.tmpdir_word(w)
+                if w is None:
                     raise NotSafe()
-                continue
+            if w.glob:
+                raise NotSafe()
             if not self.is_tmp(w) and not (not recursive and self.reports_target(w)):
                 raise NotSafe()
-            if name in ("rm", "rmdir") and w.value.rstrip("/") in {t.rstrip("/") for t in self.tmps}:
+            if name in ("rm", "rmdir") and self.is_tmp_root(w.value):
                 raise NotSafe()
 
     def spill_copy(self, args):
@@ -706,9 +840,9 @@ class SafeCommands(object):
     def _abs(self, v):
         p = expand_home(v)
         if not (os.path.isabs(p) or p.startswith("/")):
-            if not self.ctx.cwd0:
-                return None
-            p = os.path.join(self.ctx.cwd0, p)
+            if not self.cwd or not self.cwd_known:
+                return None              # (after a `cd` elsewhere a relative path names nothing known)
+            p = os.path.join(self.cwd, p)
         return os.path.normpath(p)
 
     def _under(self, p, root):
@@ -746,7 +880,9 @@ class SafeCommands(object):
             return False
         text = norm_cmd(" ".join(w.raw for w in words))
         for p in self.profile:
-            if text == p or text.startswith(p + " "):
+            if text == p:
+                return True
+            if text.startswith(p + " ") and self.appended_ok(words[len(p.split()):]):
                 return True
         return False
 
@@ -808,10 +944,10 @@ class SafeCommands(object):
             return False
         cands = [p, os.path.realpath(p)]
         rel = expand_home(v)
-        if self.ctx.cwd0 and not (os.path.isabs(rel) or rel.startswith("/")):
+        if self.cwd and not (os.path.isabs(rel) or rel.startswith("/")):
             # the cwd's real path: on Windows it may carry an 8.3 short name (RUNNER~1) the roots don't,
             # and a path that does not exist yet is not expanded by realpath
-            cands.append(os.path.normpath(os.path.join(os.path.realpath(self.ctx.cwd0), rel)))
+            cands.append(os.path.normpath(os.path.join(os.path.realpath(self.cwd), rel)))
         for c in cands:
             if any(self.ctx.under(c, r) for r in self.ctx.roots):
                 return True
@@ -936,4 +1072,4 @@ class SafeCommands(object):
         inner = parse_command(script)
         if not inner or not any(s.words for s in inner):
             raise NotSafe()
-        self.segs(inner)
+        self.apart(inner)
