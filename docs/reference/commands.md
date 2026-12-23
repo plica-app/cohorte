@@ -55,7 +55,11 @@ tracker), the same state the Claude Code commands drive. Every verb takes `--pro
 current folder; a feature worktree counts as its repo), `--json` (the result on stdout, progress on
 stderr) and `--no-interactive` (never ask, even at a terminal). A person's decisions — `ticket move`, `ticket
 create` to the backlog, CP3 `approve`/`correct`, CP2 `reframe`/`defer`, `abandon`, `merge`, `take-over` — need a
-terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`correct`, CP2 `continue`/`correct` and
+terminal (stdin a TTY; exit 5 from a pipe). How the person confirms depends on where they are: the one-shot verbs
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask for a typed `yes`; at the
+checkpoint prompt of `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word typed is the
+decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, an abandon and a merge; in
+[the screen](/guide/tui) it is the key, then `y` (an abandon is typed `yes` in the terminal). CP1 `approve`/`correct`, CP2 `continue`/`correct` and
 `lead` may come from a pipe with `--note "<the developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only read.
 
 | Verb | Does |

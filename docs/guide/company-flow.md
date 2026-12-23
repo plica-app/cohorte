@@ -185,7 +185,11 @@ refused) is not a PR: the feature rests at CP3 with the cause, the tracker does 
 the PR body to `specs/reports/<id>.pr.md` and passes it with `gh pr create --body-file`.
 
 **Who may decide.** A person's decisions — CP0, a ticket straight to the backlog, shipping at CP3,
-merging, abandoning, taking over — are typed at a terminal (`yes`).
+merging, abandoning, taking over — are taken at a terminal. The one-shot verbs of the table above
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask you to type `yes`. At the
+checkpoint prompt of a foreground `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word
+you type is the decision — `approve` at CP3 ships and opens the PR, with no second question; `cohorte run`
+asks `yes` before a ship, an abandon and a merge; the screen asks `y` after the key.
 From a pipe (a script, a Claude Code session's Bash call) they are refused with exit code `5` and the
 command to type. What a session relays for you — CP1 approve, CP2 continue/correct, a reply to the lead
 — passes from a pipe with `--note "<your words>"`, and is recorded as relayed. An agent of a run cohorte

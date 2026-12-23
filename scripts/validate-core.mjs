@@ -681,6 +681,25 @@ for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md", 
 for (const p of ["docs/reference/commands.md", "core/commands/cohorte-plan.md"])
   if (!docFlat(p).includes("Denied in the background")) fail(p, "must say where the refused permissions of a background run are listed (`autopilot <id> --status`, \"Denied in the background\")");
 
+// DOC-TYPED-YES: a typed `yes` is asked by confirm() — the one-shot verbs of bin/flow.js. The checkpoint prompt of
+// the foreground drive hands what is typed straight to flow.checkpoint(): `approve` at CP3 ships. The guides
+// promised a `yes` everywhere, so a reader typed `approve` expecting a second question. (Whether that prompt
+// SHOULD confirm is the owner's decision; until it does, the docs say what happens.)
+{
+  const flowJs = read("bin/flow.js");
+  const loop = flowJs.match(/const c = await ask\.checkpoint\(f\);[\s\S]{0,400}?flow\.checkpoint\(p\.id, id, \{ action: c\.action, text: c\.text \}\)/);
+  if (!loop || /confirm\(/.test(loop[0]))
+    fail("bin/flow.js", "the foreground checkpoint prompt changed (it now confirms, or moved) — update the three passages the DOC-TYPED-YES ratchet guards");
+  else for (const [p, bad] of [
+    ["docs/reference/commands.md", /need a terminal \(stdin a TTY\) and a typed `yes`/],
+    ["README.md", /need a `yes` typed at a terminal/],
+    ["docs/guide/company-flow.md", /are typed at a terminal \(`yes`\)/],
+  ]) {
+    if (bad.test(docFlat(p))) fail(p, "promises a typed `yes` for every person's decision — the checkpoint prompt of `cohorte autopilot` applies the word typed");
+    if (!/the word (you type|typed)[^.]*is the decision/.test(docFlat(p))) fail(p, "must say that at the checkpoint prompt of `cohorte autopilot` the word typed is the decision");
+  }
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

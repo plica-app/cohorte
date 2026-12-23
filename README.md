@@ -129,8 +129,8 @@ cohorte watch [--all] [--interval MS] [--once] --json   one NDJSON line per chan
 
 Every flow verb takes `--project PATH`, `--json` (versioned, `schemas/`) and `--no-interactive`. A person's
 decisions (CP0, a ticket created straight to the backlog, CP3 ship or correct, CP2 reframe or defer, merge,
-abandon, take-over) need a `yes` typed at a terminal — an agent cannot make
-them. `cohorte --help` and `cohorte ticket --help` give the details.
+abandon, take-over) are taken at a terminal — an agent cannot make them. The one-shot verbs ask for a typed
+`yes`; at the checkpoint prompt of `cohorte autopilot` the word you type (`approve`, `abandon`…) is the decision. `cohorte --help` and `cohorte ticket --help` give the details.
 
 ## Privacy
 
