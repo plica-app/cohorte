@@ -595,16 +595,22 @@ async function run(argv, globalDir) {
   const settle = async (id, mode, extra = {}) => {
     let stopping = false;
     const onInt = () => {
-      if (stopping) process.exit(130);
+      // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
+      // process are their own process groups (no signal reaches them when we exit) and are killed first
+      if (stopping) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); }
       stopping = true;
-      out.line('\n(stopping — Ctrl-C again to quit at once)');
+      try { out.line('\n(stopping — Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ }
       flow.park(p.id, id, 'stopped from the terminal — continue to resume').then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
     };
+    // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
+    // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
+    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onInt);
+    process.on('SIGHUP', onHup);
     let rest;
     const mirror = trackerMirror.follow(eng, p, id, history, (s) => out.line(s));
-    try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); }
+    try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup); }
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);

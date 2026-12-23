@@ -112,7 +112,7 @@ if (!argv.includes("--input-format")) {           // the decider: one prompt on 
 
 const sid = opt("--resume") || require("crypto").randomUUID(); // a real session id is a UUID
 const rl = require("readline").createInterface({ input: process.stdin });
-let pending = null;
+let pending = null; let outlives = false;
 const text = (t) => out({ type: "assistant", message: { content: [{ type: "text", text: t }] } });
 const done = (t, cost = 0.01) => out({ type: "result", subtype: "success", is_error: false, result: t, total_cost_usd: cost, duration_ms: 5, num_turns: 1 });
 const ask = (header, question, labels, then) => { pending = then; out({ type: "control_request", request_id: "q1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions: [{ question, header, multiSelect: false, options: labels.map((l) => ({ label: l, description: "" })) }] } } }); };
@@ -159,7 +159,13 @@ rl.on("line", (line) => {
     return done("proposed");
   }
   if (cmd === "cohorte-plan") {
-    if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) return; // a lead still at work (a suite kills it)
+    if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) { // a lead still at work (a suite kills it)
+      // "outlive": it goes on after its input closes, as a real agent finishes its turn; "deaf": and ignores SIGTERM
+      const how = fs.readFileSync(${JSON.stringify(join(home, "hang-plan"))}, "utf8");
+      if (/outlive|deaf/.test(how)) { outlives = true; setInterval(() => {}, 1000); }
+      if (/deaf/.test(how)) process.on("SIGTERM", () => {});
+      return;
+    }
     if (fs.existsSync(${JSON.stringify(join(home, "lead-asks"))})) { // a lead that reads outside the project, then asks the developer
       fs.unlinkSync(${JSON.stringify(join(home, "lead-asks"))});
       spec(id, "draft");
@@ -222,7 +228,7 @@ rl.on("line", (line) => {
   if (cmd === "cohorte-product") { W("PRODUCT.md", "# app — what it does\\n"); text("mapped"); return done("mapped"); }
   text("unknown " + cmd); done("unknown");
 });
-rl.on("close", () => process.exit(0));
+rl.on("close", () => { if (!outlives) process.exit(0); });
 `);
 chmodSync(fake, 0o755);
 process.env.COHORTE_CLAUDE_BIN = fake;

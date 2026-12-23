@@ -274,6 +274,9 @@ export class Flow {
     const f = this.mustFeature(p.id, id);
     this.noteHuman(p, f, 'take-over');
     f.driver = null; f.integrity = null; f.pending = null;
+    // audit orphaned-claude-never-reaped: a holder that vanished may have left its agent at work in the worktree
+    // (a holder still running keeps its own: it is no longer obeyed, as the confirmation says)
+    if (!was || !alive(was.pid, was.start)) this.reap(f);
     if (!this.mine(p.id, id)) this.keepQuestions(f);
     const approval = f.phase === 'shipping' && !this.mine(p.id, id) ? this.shipApproval(f) : null;
     if (approval) this.shipLater(f, approval);
@@ -2167,6 +2170,7 @@ export class Flow {
         }
         const r = f.currentRunId ? this.runs.get(f.currentRunId) : null;
         if (r && r.status === 'running') { this.leases.release(p.id, f.id); continue; }
+        this.reap(f); // audit orphaned-claude-never-reaped: before anything resumes in its worktree
         const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
         this.keepQuestions(f); // COH-47: what its stage asked survives the restart
         if (approval) { this.shipLater(f, approval); this.leases.release(p.id, f.id); continue; } // COH-41: approved already — ship resumes, no CP2, no new CP3
@@ -2223,9 +2227,21 @@ export class Flow {
     this.features.phase(f, 'shipping');
   }
 
+  /**
+   * Audit orphaned-claude-never-reaped: the feature's driver is gone (the caller holds its lease, or a person took it
+   * over) — the agents it left running are stopped (Runs.reap: never a run a live process drives).
+   */
+  private reap(f: Feature): void {
+    for (const r of this.runs.forProject(f.projectId)) {
+      if (r.meta.featureId !== f.id) continue;
+      try { this.runs.reap(r); } catch { /* recovery never fails on a process it could not signal */ }
+    }
+  }
+
   /** The process died before CP1: the lead's conversation goes on if it has a session, else the ticket is taken again. */
   private recoverLead(projectId: string, f: Feature): void {
     if (!this.lostDriver(f) || this.leases.acquire(projectId, f.id, this.by)) return;
+    this.reap(f); // audit orphaned-claude-never-reaped: the lead of the dead process is not left writing the spec
     const r = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
     f.driver = null;
     if (r?.sessionId) this.features.phase(f, 'framing', null, 'the process running the lead died mid-turn — reply to the lead to go on');

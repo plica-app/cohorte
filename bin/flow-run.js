@@ -364,8 +364,11 @@ async function runVerb(h) {
     return s;
   };
   let stop = false; let code = 0; let polled = Date.now();
-  const onInt = () => { if (stop) process.exit(130); stop = true; out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); };
-  process.on('SIGINT', onInt); process.on('SIGTERM', onInt);
+  // audit orphaned-claude-never-reaped: what this process itself drives (an answer applied in the foreground) is
+  // killed before it quits at once; a terminal that closes (SIGHUP) stops the run as Ctrl-C does
+  const onInt = () => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
+  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+  process.on('SIGINT', onInt); process.on('SIGTERM', onInt); process.on('SIGHUP', onHup);
   try {
     for (;;) {
       plan.tick++;
@@ -424,7 +427,7 @@ async function runVerb(h) {
       await sleep(500);
     }
   } finally {
-    process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt);
+    process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup);
     plan.pid = null;
     if (plan.state === 'running') plan.state = 'stopped';
     const { rows, waits } = look();

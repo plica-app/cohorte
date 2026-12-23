@@ -512,6 +512,40 @@ try {
     await post(`${P}/settings`, { autonomy: "balanced" });
   }
 
+  console.log("a terminal that closes, or quits at once, leaves no agent at work (audit orphaned-claude-never-reaped)");
+  {
+    const hang = join(home, "hang-plan");
+    const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    /** `cohorte take <id>` in a process of its own, its lead at work; resolves with the driver and the lead's `claude`. */
+    const taking = async (title, tid, how) => {
+      writeFileSync(hang, how);
+      term(["ticket", "create", "--title", title, "--type", "tech"], "yes\n");
+      const driver = spawn(process.execPath, [cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
+      const ended = new Promise((r) => driver.on("exit", (code, signal) => r(signal || code)));
+      const agent = await until(`the lead of ${tid} is at work`, async () => { const f = host.flow.features.get(id, tid); const r = f?.leadRunId ? host.runs.get(f.leadRunId) : null; return r?.childPid && !gone(r.childPid) ? r.childPid : null; });
+      return { driver, ended, agent };
+    };
+    const a = await taking("Closed terminal", "closed-terminal", "outlive");
+    a.driver.kill("SIGHUP");
+    const how = await Promise.race([a.ended, sleep(15000).then(() => "still running")]);
+    check("SIGHUP (the terminal closed): the drive parks and exits by itself, as on Ctrl-C — not killed by the signal", typeof how === "number", String(how));
+    check("…its agent is stopped with it — not left working in the worktree", await until("the lead's claude is gone", async () => gone(a.agent), 6000) === true);
+    const fa = host.flow.features.get(id, "closed-terminal");
+    check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
+    try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+
+    // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
+    const b = await taking("Quit at once", "quit-at-once", "deaf");
+    b.driver.kill("SIGINT");
+    await sleep(700);
+    check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
+    b.driver.kill("SIGINT");
+    check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    check("…and leaves no agent behind", await until("the deaf lead's claude is gone", async () => gone(b.agent), 3000) === true);
+    try { process.kill(b.agent, "SIGKILL"); } catch { /* killed, as it should */ }
+    rmSync(hang);
+  }
+
   console.log("ticket providers (markdown)");
   {
     const pl = cli(["ticket", "pull", "--json"]);

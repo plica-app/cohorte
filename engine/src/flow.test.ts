@@ -3,11 +3,12 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
+import { RunStore } from './history';
 import { registry } from './legacy';
 import type { Feature } from './features';
 import type { StageRecord } from '../shared/api';
@@ -559,5 +560,67 @@ describe('audit take-leaves-orphan-provisioning-record — a take the gate or an
       // …but never one that is being provisioned: its job runs in this process
       expect(() => s.flow.take(s.project.id, 'o', { confirmed: true })).toThrow(/already being worked on/);
     } finally { s.done(); }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reaped — the agent a dead driver left at work is stopped before the feature resumes', () => {
+  /** A stand-in for `claude` that outlives its driver: its own process group, as Runs spawns it. */
+  const agent = () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const gone = new Promise<NodeJS.Signals | number | null>((res) => child.on('exit', (code, signal) => res(signal || code)));
+    return { child, gone, start: Math.round(Date.now() / 1000) };
+  };
+  /** The run file a driver that died (pid 999999) left: still `running`, its child on record. */
+  const orphanRun = (dataDir: string, projectId: string, id: string, featureId: string, role: string, a: { child: { pid?: number }; start: number }, o: Record<string, unknown> = {}): void =>
+    write(path.join(dataDir, 'runs', projectId, `${id}.json`), JSON.stringify({ v: 1, id, projectId, cwd: '/', command: '/cohorte-build x', permissionMode: 'default', status: 'running', startedAt: iso(-5000), endedAt: null,
+      events: [], pid: 999999, pidStart: 1, meta: { role, stage: role === 'stage' ? 'build' : undefined, featureId }, childPid: a.child.pid, childStart: a.start, ...o }));
+  const world = () => {
+    const s = setup();
+    const dataDir = path.join(s.base, 'data');
+    const restart = (): Flow => new Flow({ globalDir: path.join(s.base, 'claude'), runs: new Runs({ bin: '/nonexistent', store: new RunStore(path.join(dataDir, 'runs')) }), jobs: new Jobs(), dataDir, by: 'cli' });
+    return { ...s, dataDir, restart };
+  };
+  const within = <T>(pr: Promise<T>, ms = 5000): Promise<T | 'still alive'> => Promise.race([pr, new Promise<'still alive'>((res) => setTimeout(() => res('still alive'), ms))]);
+
+  it('a build whose driver died: its agent is stopped, then CP2 opens', async () => {
+    const w = world(); const a = agent(); let next: Flow | null = null;
+    try {
+      const f = w.feature('b');
+      f.stages.push(stage('build', { status: 'running', runId: 'run-b', endedAt: null }));
+      f.currentRunId = 'run-b'; f.driver = { pid: 999999, start: 1, by: 'cli', at: iso() };
+      w.flow.features.phase(f, 'autopilot');
+      orphanRun(w.dataDir, w.project.id, 'run-b', 'b', 'stage', a);
+      next = w.restart(); // recover() runs here
+      expect(next.features.get(w.project.id, 'b')).toMatchObject({ phase: 'cp2', driver: null });
+      expect(await within(a.gone)).toBe('SIGTERM');
+    } finally { try { process.kill(-(a.child.pid as number), 'SIGKILL'); } catch { /* stopped, as it should */ } next?.stop(); w.done(); }
+  });
+
+  it('a lead whose driver died before CP1: stopped too', async () => {
+    const w = world(); const a = agent(); let next: Flow | null = null;
+    try {
+      const f = w.feature('l');
+      f.leadRunId = 'run-l'; f.driver = { pid: 999999, start: 1, by: 'cli', at: iso() };
+      w.flow.features.phase(f, 'framing');
+      orphanRun(w.dataDir, w.project.id, 'run-l', 'l', 'lead', a, { sessionId: 'sess' });
+      next = w.restart();
+      expect(next.features.get(w.project.id, 'l')).toMatchObject({ phase: 'framing', driver: null, error: expect.stringMatching(/died mid-turn/) });
+      expect(await within(a.gone)).toBe('SIGTERM');
+    } finally { try { process.kill(-(a.child.pid as number), 'SIGKILL'); } catch { /* stopped */ } next?.stop(); w.done(); }
+  });
+
+  it('never the agent of a run a live process drives, nor a pid that names another process now', async () => {
+    const w = world(); const live = agent(); const reused = agent(); let next: Flow | null = null;
+    try {
+      const f = w.feature('k');
+      f.stages.push(stage('build', { status: 'running', runId: 'run-dead', endedAt: null }));
+      f.currentRunId = 'run-dead'; f.driver = { pid: 999999, start: 1, by: 'cli', at: iso() };
+      w.flow.features.phase(f, 'autopilot');
+      orphanRun(w.dataDir, w.project.id, 'run-live', 'k', 'stage', live, { pid: process.pid, pidStart: Math.round(Date.now() / 1000 - process.uptime()) }); // written by a process that runs: this one
+      orphanRun(w.dataDir, w.project.id, 'run-dead', 'k', 'stage', { child: reused.child, start: reused.start - 3600 }); // same pid, started an hour "later" than on file
+      next = w.restart();
+      expect(next.features.get(w.project.id, 'k')!.phase).toBe('cp2');
+      expect(await within(Promise.race([live.gone, reused.gone]), 800)).toBe('still alive');
+    } finally { for (const x of [live, reused]) { try { process.kill(-(x.child.pid as number), 'SIGKILL'); } catch { /* gone */ } } next?.stop(); w.done(); }
   });
 });
