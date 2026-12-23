@@ -655,6 +655,19 @@ for (const p of ["README.md", "docs/guide/getting-started.md", "docs/guide/what-
     fail(p, "offers to go on by hand after /cohorte-plan — the command has no such branch");
 }
 
+// DOC-METRICS-SOURCE: `cohorte metrics` is scripts/metrics/collect.mjs — it reads Claude Code's transcripts and
+// groups by command; it deliberately never opens pipeline-metrics.jsonl and has no feature or phase column.
+{
+  const collect = read("scripts/metrics/collect.mjs");
+  if (/readFileSync\([^)]*pipeline-metrics/.test(collect))
+    fail("scripts/metrics/collect.mjs", "now reads pipeline-metrics.jsonl — re-read the DOC-METRICS-SOURCE ratchet below");
+  if (/`cohorte metrics` reports it per feature and per phase/.test(docFlat("docs/guide/token-economy.md")))
+    fail("docs/guide/token-economy.md", "`cohorte metrics` reports per command, from the transcripts — not per feature and per phase");
+  const row = read("docs/guide/feature-cycle.md").split("\n").find((l) => l.startsWith("| `<state>/pipeline-metrics.jsonl`")) || "";
+  if (/, `cohorte metrics` \|\s*$/.test(row))
+    fail("docs/guide/feature-cycle.md", "lists `cohorte metrics` as a reader of pipeline-metrics.jsonl — it reads the transcripts");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
