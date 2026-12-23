@@ -240,7 +240,7 @@ Already-wired projects: run  /cohorte-update  inside each to pick up this versio
       if (!fs.existsSync(path.join(globalDir, 'cohorte', 'pipeline', 'VERSION'))) {
         console.log('  ! cohorte is not installed on this machine — run `cohorte install` for the commands.');
       }
-      if (r.changes.length) console.log(`  Commit ${require('../lib/project.js').COMMIT_LIST}.`);
+      if (r.changes.length) console.log(`  ${require('../lib/project.js').commitHint(r.changes)}`);
     } else if (mode === 'uninstall') {
       if (projectScope) {
         const { unsync } = require('../lib/project.js');

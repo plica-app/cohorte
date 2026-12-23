@@ -103,9 +103,11 @@ Detect the mode from the input:
    - Print ONLY the path + a one-line summary — never echo the brief into chat (it would sit in this
      session's history; echo it only if the human asks). Tell the human: copy it from
      `specs/design/<id>.md` into the design tool (if any — typically a fresh design project for this
-     feature), then run `/cohorte-build <id>` and hand its design gate the resulting page link(s) — a full
-     `https://claude.ai/design/p/<projectId>?file=<file>` link carries its own project + page, no
-     profile change needed. (They can also paste the links into the spec's `design_files` themselves.)
+     feature), then run `/cohorte-build <id>` and hand its design gate the resulting frame link(s) — a full link (Figma:
+     `https://www.figma.com/design/<fileKey>/…?node-id=<id>`; Claude Design:
+     `https://claude.ai/design/p/<projectId>?file=<file>`) carries its own file + frame, no
+     profile change needed. The stages open it through the design server of `.mcp.json`
+     (`<core>/pipeline/schema/design.md`): `cohorte doctor` says beforehand if they cannot. (They can also paste the links into the spec's `design_files` themselves.)
      **Recommend a `/clear` before `/cohorte-build`** — the frozen spec + `specs/design/<id>.md` are the whole
      handoff.
 7. **Tell the human the next step** (with or without a design brief):
