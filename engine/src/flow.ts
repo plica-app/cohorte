@@ -1910,7 +1910,9 @@ export class Flow {
     const src = path.join(f.worktree, 'specs', 'reports', `${f.id}.journal.md`);
     if (!fs.existsSync(src)) return null;
     const dir = path.join(root, 'specs', 'journal');
-    const done = (d: string) => fs.existsSync(d) && fs.readdirSync(d).some((n) => n.endsWith(`-${f.id}.md`));
+    // audit JOURNAL-ID-SUFFIX-COLLISION: the whole name, <YYYY-MM-DD>-<id>.md — `export` is not journaled because
+    // 2026-12-01-csv-export.md is there (a suffix match never filed the second feature's journal, without a word)
+    const done = (d: string) => fs.existsSync(d) && fs.readdirSync(d).some((n) => /^\d{4}-\d{2}-\d{2}-/.test(n) && n.slice(11) === `${f.id}.md`);
     if (done(dir) || done(path.join(dir, 'processed'))) return null;
     fs.mkdirSync(dir, { recursive: true });
     const dest = path.join(dir, `${now().slice(0, 10)}-${f.id}.md`);

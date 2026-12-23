@@ -454,3 +454,21 @@ describe('audit PLAN-QUESTIONS-NOT-HONOURED — a plan that still asks is not an
     } finally { s.done(); }
   });
 });
+
+describe('audit JOURNAL-ID-SUFFIX-COLLISION — a journal is "filed already" only under its own id', () => {
+  it('csv-export journaled, then export: export is filed too — once', () => {
+    const s = setup();
+    try {
+      const f = s.feature('export');
+      write(path.join(f.worktree as string, 'specs', 'reports', 'export.journal.md'), '## export-R1\n\n- motif: x\n');
+      write(path.join(s.proj, 'specs', 'journal', '2026-12-01-csv-export.md'), '## csv-export-R1\n');
+      write(path.join(s.proj, 'specs', 'journal', 'processed', '2026-11-02-pdf-export.md'), '## pdf-export-R1\n');
+      const dest = Flow.fileJournal(s.proj, f);
+      expect(dest).toBe(path.join(s.proj, 'specs', 'journal', `${iso().slice(0, 10)}-export.md`));
+      expect(fs.readFileSync(dest as string, 'utf8')).toMatch(/export-R1/);
+      expect(Flow.fileJournal(s.proj, f)).toBeNull(); // its own: journaled already
+      fs.renameSync(dest as string, path.join(s.proj, 'specs', 'journal', 'processed', path.basename(dest as string)));
+      expect(Flow.fileJournal(s.proj, f)).toBeNull(); // …and once /cohorte-learn processed it
+    } finally { s.done(); }
+  });
+});
