@@ -4773,6 +4773,10 @@ SPAWN_RE = {
                      r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
 }
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
+# A string that is the first argument of a function that prints: text, not a command
+PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
+                        r"\bconsole\.\w+|\blogging\.\w+|\bprocess\.std(?:out|err)\.write|"
+                        r"\bsys\.std(?:out|err)\.write|\bSTDERR\.puts|\bthrow new \w+)\s*\(?\s*f?$")
 # `'git', ['push', '--force']`: the words of a command given one by one
 ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[^'\\\n]*'|"[^"\\\n]*"))+""")
 # A file the gate depends on, named in pieces (`Path('.claude') / 'settings.json'`) or from
@@ -4787,9 +4791,9 @@ INTERP_OPTS = {
     "python": {"code": "c", "module": "m", "value": "WXQ", "attached": "", "flags": "bBdEhiIOPqRsSuvVx3",
                "long_value": {"--check-hash-based-pycs"}, "long_flags": {"--version", "--help", "--help-all",
                                                                            "--help-env", "--help-xoptions"}},
-    "perl": {"code": "eE", "module": "", "value": "I", "attached": "MmFiCDVlx0", "flags": "acdfhnpsStTuUvwWX",
+    "perl": {"code": "eE", "module": "", "value": "I", "attached": "MmFiCDVx", "digits": "l0", "flags": "acdfhnpsStTuUvwWX",
              "long_value": set(), "long_flags": {"--version", "--help"}},
-    "ruby": {"code": "e", "module": "", "value": "rIECF", "attached": "KiWTx0", "flags": "acdhlnpsSvwy",
+    "ruby": {"code": "e", "module": "", "value": "rIECF", "attached": "KiTx", "digits": "W0", "flags": "acdhlnpsSvwy",
              "long_value": {"--encoding", "--external-encoding", "--internal-encoding", "--backtrace-limit"},
              "long_flags": {"--version", "--help", "--verbose", "--debug", "--yydebug", "--copyright", "--jit",
                             "--yjit", "--disable-gems", "--disable-all"}},
@@ -4956,6 +4960,11 @@ def interp_args(name, args):
                 break
             if c in t["attached"]:
                 break
+            if c in t.get("digits", ""):
+                j += 1                      # `-l`, `-0777`: digits may follow, then more letters
+                while j < len(v) and v[j] in "0123456789abcdefxABCDEF"[:10 if c != "0" else 22]:
+                    j += 1
+                continue
             if c not in t["flags"]:
                 unknown(k + 1)
                 break
@@ -5190,11 +5199,16 @@ class Indirection(object):
         return None, args[k], args[k + 1:]
 
     def run_script(self, name, script, sargs, state, depth):
-        if script.dynamic and self.known_text(script, state) is not None:
-            script = static_word(self.known_text(script, state))   # $CLAUDE_PROJECT_DIR/x.sh
         if script.dynamic:
-            self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
-            return
+            # $CLAUDE_PROJECT_DIR/x.sh, `F=x.sh; sh "$F"`: read. A pattern (`for f in *.sh; do
+            # sh $f`) or anything else names a file the gate cannot tell.
+            known = self.known_words(script, state)
+            if known is None or any(k.glob for k in known):
+                self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
+                return
+            for k in known[1:]:
+                self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
+            script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
         if cmd_name(script.value) == "preflight.sh":
             self.preflight_args(sargs, state, depth)
@@ -5337,8 +5351,8 @@ class Indirection(object):
         `python3 <(curl …)`)."""
         if script.dynamic:
             known = self.known_words(script, state)
-            if known is None:
-                if static_basename(script) is None:
+            if known is None or any(k.glob for k in known):
+                if known is not None or static_basename(script) is None:
                     self.opaque("`%s` runs a script whose path is computed at run time" % name, script.raw)
                 return
             for w in known:
@@ -5369,6 +5383,8 @@ class Indirection(object):
         for m in STRING_LIT_RE.finditer(joined):
             lit = m.group(1) if m.group(1) is not None else m.group(2)
             if lit and " " in lit and "\n" not in lit:
+                if not spawns and PRINTED_RE.search(joined[max(0, m.start() - 200):m.start()]):
+                    continue                # (`print('never run rm -rf build')`: a message)
                 lits.append(lit)
         for m in ARGV_LIT_RE.finditer(joined):
             words = [x.group(1) if x.group(1) is not None else x.group(2)
@@ -5423,8 +5439,10 @@ class Indirection(object):
                 return
             if r.op == "<":
                 target = r.target
-                if target.dynamic and self.known_text(target, state) is not None:
-                    target = static_word(self.known_text(target, state))
+                if target.dynamic:
+                    known = self.known_words(target, state)
+                    if known is not None and len(known) == 1 and not known[0].glob:
+                        target = known[0]
                 if target.dynamic:
                     self.opaque("`%s` reads commands from a file computed at run time" % name,
                                 seg.text)
@@ -5436,9 +5454,32 @@ class Indirection(object):
             if text is not None:
                 feed(text, True)
             else:
+                loose = loose_output(prev_inv)
+                if loose is not None and lang == "sh":
+                    # not known to the letter (an escape, another conversion): what it plainly
+                    # spells is still refused when it is forbidden — and the rest is unsure
+                    n = len(self.findings)
+                    self.analyze_text(loose, state.copy(), depth + 1)
+                    self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
                 bodies = "".join("\n" + h.body for h in getattr(prev, "heredocs", ()))
                 self.opaque("`%s` executes whatever the pipe feeds it" % name,
                             prev.text + " | " + seg.text + bodies)
+
+
+def loose_output(inv):
+    """The words of an `echo`/`printf` put end to end, escapes and conversions left as they
+    are: a reading of what it prints, good enough to refuse what it plainly spells."""
+    if inv is None or inv.name not in ("echo", "printf") or any(a.dynamic for a in inv.args):
+        return None
+    vals = [a.value for a in inv.args]
+    if inv.name == "echo":
+        while vals and re.match(r"^-[neE]+$", vals[0]):
+            vals.pop(0)
+        return " ".join(vals)
+    text = vals[0] if vals else ""
+    for v in vals[1:]:
+        text = text.replace("%s", v, 1) if "%s" in text else text + " " + v
+    return text.replace("\\n", "\n")
 
 
 def static_output(prev, inv):

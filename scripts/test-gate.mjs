@@ -3006,6 +3006,24 @@ console.log("gate.py — allowed without asking: options as the command reads th
   }
 }
 
+console.log("gate.py — replay follow-ups: a printed message, a script named by a pattern, what a printf plainly spells");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  table("follow-ups", d, [
+    // a string handed to a function that prints is a message, not a command
+    ["python3 -c \"print('git push --force')\"", "allow"], ["node <<'EOF2'\nconsole.log('git push --force')\nEOF2", "allow"],
+    ["ruby -e 'puts \"rm -rf build\"'", "allow"], ["python3 -c \"print('x'); s('rm -rf build')\"", "deny"],
+    ["python3 -c \"from os import system as s; s('rm -rf build')\"", "deny"],
+    // perl's -l and -0 take digits, then the cluster goes on
+    ["perl -le 'system(\"rm -rf build\")'", "deny"], ["perl -0777 -ne 'system(\"rm -rf build\")'", "deny"], ["perl -lne 'print if /x/' f.txt", "allow"],
+    // a script named by a pattern is not one the gate can read
+    ["for f in *.sh; do sh $f; done", "ask"], ["for f in scripts/*.py; do python3 \"$f\"; done", "ask"],
+    // not known to the letter, but what it plainly spells is still refused
+    ["printf 'git push %*s origin main' 7 --force | sh", "deny"], ["echo -e 'git push --force origin main\\n' | sh", "deny"],
+    ["printf '%b' 'echo hi' | sh", "ask"],
+  ], ISOLATED_USER);
+}
+
 // gate.py is BUILT from core/hooks/gate/*.py (scripts/build-gate.mjs; validate-core checks the
 // committed file is exactly the build). Once concatenated every module shares one namespace, so
 // a missing or stale `from .x import` line breaks nothing at run time — and a name defined in
