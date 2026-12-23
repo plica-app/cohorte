@@ -430,6 +430,62 @@ console.log("publish.yml — the tested tarball is the published one");
   check("smoke-tarball.sh: no tarball ⇒ usage (exit 2)", smoke(join(d, "nope.tgz")).status === 2);
 }
 
+// ── discord-releases.yml: the notice follows what was PUBLISHED (audit REL-DISCORD-WRONG-BASE) ──
+// The two scripts of the workflow are run as they are written in it, with a stand-in `gh` and `curl`.
+console.log("discord-releases.yml — a published version is announced, an unpublished one is not");
+{
+  const wf = workflow("discord-releases");
+  const steps = wf.jobs.notify.steps;
+  const step = (name) => steps.find((s) => s.name === name) || {};
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-discord-"))); tmps.push(d);
+  W(d, "bin/gh", '#!/bin/sh\ncat "$GH_JSON"\n');
+  W(d, "bin/curl", '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$CURL_LOG"; echo >> "$CURL_LOG" ;; esac; done\n');
+  spawnSync("chmod", ["+x", join(d, "bin", "gh"), join(d, "bin", "curl")]);
+  const env = { ...ENV, PATH: `${join(d, "bin")}:${ENV.PATH}`, GITHUB_REPOSITORY: "o/r", RUN_ID: "7", GITHUB_STEP_SUMMARY: join(d, "summary.md"), CURL_LOG: join(d, "curl.log") };
+  const hasJq = spawnSync("jq", ["--version"], { stdio: "ignore" }).status === 0;
+  if (!hasJq) console.log("  - skipped: the workflow's scripts need jq, which is not on PATH here");
+  else {
+    // which version did the Publish run publish? — the jobs of that run, as the API lists them
+    const published = (jobs) => {
+      J(d, "jobs.json", { total_count: jobs.length, jobs: jobs.map(([name, conclusion]) => ({ name, conclusion })) });
+      const r = spawnSync("bash", ["-c", step("Published version").run], { cwd: d, encoding: "utf8", env: { ...env, GH_JSON: join(d, "jobs.json"), GITHUB_OUTPUT: join(d, "out.txt") } });
+      const out = existsSync(join(d, "out.txt")) ? readFileSync(join(d, "out.txt"), "utf8") : ""; rmSync(join(d, "out.txt"), { force: true });
+      return r.status === 0 ? (/^version=(.*)$/m.exec(out) || [, "?"])[1] : `exit ${r.status} ${r.stderr}`;
+    };
+    check("the publish job succeeded ⇒ its version", published([["Sanity check", "success"], ["Publish v1.7.1", "success"]]) === "1.7.1");
+    check("a pre-release that was published ⇒ its version", published([["Sanity check", "success"], ["Publish v2.0.0-rc.1", "success"]]) === "2.0.0-rc.1");
+    check("the publish job was skipped (a -dev version, or one already on the registry) ⇒ nothing published",
+      published([["Sanity check", "success"], ["Publish v1.8.0-dev.1", "skipped"]]) === "" && published([["Sanity check", "success"], ["Publish v${{ needs.check.outputs.version }}", "skipped"]]) === "");
+    check("the publish job failed ⇒ nothing published", published([["Sanity check", "success"], ["Publish v1.7.1", "failure"]]) === "");
+    check("publish.yml still names that job `Publish v<version>`", workflow("publish").jobs.publish.name === "Publish v${{ needs.check.outputs.version }}");
+
+    // the notice: a release commit whose PARENT already carried the version (the bump's own publish run
+    // had failed; this commit fixed it) — the case the parent comparison never announced
+    const repo = join(d, "repo"); mkdirSync(repo); git(repo, "init", "-q");
+    W(repo, "package.json", '{ "name": "@o/app", "version": "1.2.3" }\n'); W(repo, "CHANGELOG.md", "# Changelog\n\n## 1.2.3 — 2026-12-01\n\n- the orders page\n\n## 1.2.2 — 2026-11-01\n\n- older\n");
+    git(repo, "add", "-A"); git(repo, "commit", "-qm", "release 1.2.3 (its publish run failed)");
+    W(repo, "README.md", "fixed\n"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "fix the release");
+    const notify = (vars) => {
+      rmSync(join(d, "curl.log"), { force: true });
+      const r = spawnSync("bash", ["-c", step("Notify Discord").run], { cwd: repo, encoding: "utf8",
+        env: { ...env, PACKAGES: ".\n", DISCORD_FORUM_WEBHOOK: "https://discord.invalid/api/webhooks/1/t", DISCORD_THREAD_ID: "42", DISCORD_THREAD_MAP: "", REPO_NAME: "app", FORCE: "false", PUBLISHED_VERSION: "", ...vars } });
+      return { status: r.status, out: r.stdout + r.stderr, sent: existsSync(join(d, "curl.log")) ? readFileSync(join(d, "curl.log"), "utf8") : "" };
+    };
+    const a = notify({ PUBLISHED_VERSION: "1.2.3" });
+    check("published 1.2.3, the parent commit already said 1.2.3 ⇒ announced, with its changelog section", a.status === 0 && /"title": ?"app v1\.2\.3"/.test(a.sent) && /the orders page/.test(a.sent) && !/older/.test(a.sent), a.out + a.sent);
+    const none = notify({ PUBLISHED_VERSION: "" });
+    check("nothing published by the run ⇒ no notice", none.status === 0 && none.sent === "" && /rien publié/.test(none.out), none.out + none.sent);
+    const other = notify({ PUBLISHED_VERSION: "1.2.4" });
+    check("the checkout is not the published version ⇒ no notice, a warning", other.status === 0 && other.sent === "" && /::warning::/.test(other.out), other.out + other.sent);
+    const forced = notify({ FORCE: "true" });
+    check("a manual run still announces the current version", forced.status === 0 && /"title": ?"app v1\.2\.3"/.test(forced.sent), forced.out + forced.sent);
+  }
+  const gated = "github.event_name == 'workflow_dispatch' || steps.published.outputs.version != ''";
+  check("the checkout and the notice run only for a manual run or a published version", step("Checkout").if === gated && step("Notify Discord").if === gated && steps.indexOf(step("Published version")) === 0);
+  check("the checkout is the published tag, not a commit guessed from the run", /format\('refs\/tags\/v\{0\}', steps\.published\.outputs\.version\)/.test(step("Checkout").with.ref) && !/head_sha/.test(JSON.stringify(steps)));
+  check("the workflow may read the Publish run's jobs, and write nothing", wf.permissions.actions === "read" && canPublish(wf.permissions).length === 0, JSON.stringify(wf.permissions));
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-ship-check: ${failures} failure(s)`); process.exit(1); }
