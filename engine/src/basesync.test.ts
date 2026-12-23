@@ -223,6 +223,48 @@ describe('audit sibling-stage-orphaned — a process that drives one ticket neve
   });
 });
 
+describe('audit sibling-conflict-overrides-cp2 — a sibling\'s merge never answers a CP2 for the developer', () => {
+  const paused = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, cp: { reason: string; cause?: 'security' }) => {
+    const wt = r.worktree(id);
+    write(path.join(wt, 'app.txt'), 'one\nTWO from the feature\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', id);
+    const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`;
+    flow.features.phase(f, 'cp2', { kind: 'cp2', openedAt: iso(), ...cp });
+    return { a: flow.features.create(projectId, 'a', 'A') };
+  };
+
+  it('paused at CP2, then a sibling\'s merge conflicts: still at CP2, no fix stage — the conflict joins the reason, the pause is kept', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 'p', { reason: 'paused from a terminal — resume (continue) to go on' });
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      const g = flow.features.get(project.id, 'p')!;
+      expect(started).toEqual([]);
+      expect(g.phase).toBe('cp2');
+      expect(g.checkpoint).toMatchObject({ kind: 'cp2', cause: 'conflict' });
+      expect(g.checkpoint!.reason).toMatch(/a merged: merging origin\/main left conflicts in 1 file \(app\.txt\).* — it was already waiting on you: paused from a terminal/);
+      // a second sibling merges meanwhile: the reason does not pile up
+      flow.syncSiblings(project, a);
+      expect(flow.features.get(project.id, 'p')!.checkpoint!.reason.match(/it was already waiting on you/g)).toHaveLength(1);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a security CP2 stays one: continue is still refused after the conflict', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 's', { reason: 'the review found a security issue (BLOCK)', cause: 'security' });
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      expect(flow.features.get(project.id, 's')!.checkpoint).toMatchObject({ cause: 'security', reason: expect.stringMatching(/left conflicts.*security issue/) });
+      expect(() => flow.checkpoint(project.id, 's', { action: 'continue' })).toThrow(/does not clear a security finding/);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-62 — a PR behind the default branch is never merged as it is', () => {
   const pr = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, file: string, body: string) => {
     const wt = r.worktree(id);

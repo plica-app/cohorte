@@ -1597,8 +1597,14 @@ export class Flow {
       if (phase !== 'pr') { Flow.staleReview(f); Flow.staleVerify(f); }
       // COH-64: an open PR whose conflict a fix resolves: that code is reviewed, verified and approved again (CP3)
       if (phase === 'pr') { Flow.staleReview(f); f.shipOnClean = null; }
-      if (onConflict === 'cp2') {
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why), openedAt: now(), cause: 'conflict' });
+      // audit sibling-conflict-overrides-cp2: a feature that waits on its developer at CP2 (a pause, a reservation to
+      // look at, a stopped stage, a security finding) stays theirs. The conflict joins what the CP2 says — its answers
+      // resolve it — and no fix stage starts, nor the autopilot after it, on a decision nobody took
+      const was = phase === 'cp2' ? f.checkpoint : null;
+      if (onConflict === 'cp2' || was) {
+        const before = was ? (was.cause === 'conflict' ? was.reason.split(Flow.WAITED)[1] || '' : was.reason) : '';
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why)}${before ? `${Flow.WAITED}${before}` : ''}`, openedAt: now(),
+          cause: was?.cause === 'security' ? 'security' : 'conflict', ...(was?.answerAt ? { answerAt: was.answerAt } : {}) });
         this.setTicket(p, f.id, { status: 'building' });
         return r;
       }
@@ -1633,6 +1639,9 @@ export class Flow {
       this.features.save(f);
     } catch { /* framing never fails on this */ }
   }
+
+  /** What a conflict CP2 keeps of the CP2 it replaced: why the feature was already waiting. */
+  static readonly WAITED = ' — it was already waiting on you: ';
 
   /** COH-53: a CP2 over conflicts — the files, and what each answer does. */
   static conflictReason(base: string, files: string[], why: string): string {
