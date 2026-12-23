@@ -10,8 +10,10 @@ Ask ONLY what you couldn't confidently detect. Batch related questions. Cover:
   says the kind has no design step, skip the **Design system** question below (`design.enabled: false`,
   every `uses_design: false`); where it has no RBAC check, default **RBAC** to `enabled: false`.
 - **Surfaces & ownership** — confirm the surface list and each one's path + owning agent name. (If a
-  single-app repo, one surface.) Confirm the `tools` each agent needs (add `DesignSync` only to a
-  surface with `uses_design: true`), and each surface's `model` tier: `sonnet` (Recommended default —
+  single-app repo, one surface.) Confirm the `tools` each agent needs (only a surface with
+  `uses_design: true` gets the design server's read tools, written `mcp__<design.mcp_server>__<tool>` —
+  `<core>/pipeline/schema/design.md` lists them; never a claude.ai connector's `mcp__claude_ai_…` names,
+  even though you may see those in this session: no stage loads them), and each surface's `model` tier: `sonnet` (Recommended default —
   implementers mostly apply a frozen contract, which Sonnet handles at a fraction of the Opus-lead
   cost), `haiku` for purely mechanical surfaces (scaffolding), `inherit` only for surfaces with real
   design decisions worth running on the lead's model.
@@ -63,7 +65,12 @@ Ask ONLY what you couldn't confidently detect. Batch related questions. Cover:
   don't ask; leave `release_notes.enabled: false`.
 - **UI language** — language of all user-facing copy.
 - **RBAC** — is there a role hierarchy? If yes, list it highest→lowest.
-- **Design system** — enabled? provider (Claude Design / Figma / none) + project ids + kit/token paths.
+- **Design system** — enabled? provider (Figma / Claude Design / none) + project ids + kit/token paths.
+  Say what it implies: the stages read designs through a server of this repo's `.mcp.json`
+  (`design.mcp_server` — Figma: `figma`, written by `<sync>` in Phase 4), and the developer signs in to it
+  once (`claude mcp login figma`). Claude Design has no server cohorte knows: ask for the `.mcp.json` entry
+  that serves the pages, or leave `design.mcp_server` unset and say the stages will then build from the
+  written brief only (`cohorte doctor` keeps warning).
 - **Code retrieval** — confirm the provider (see `<core>/pipeline/schema/retrieval.md`): `serena` (Recommended
   default — live LSP symbol navigation, no index to maintain), `graphify` (persistent knowledge graph
   over code + docs — better on very large or mixed code+docs repos, but needs an index step + rescans),

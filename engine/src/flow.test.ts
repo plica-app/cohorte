@@ -508,7 +508,7 @@ describe('design access — a spec that names design files no stage can open say
     } finally { s.done(); }
   });
 
-  it('every stage that reads designs is told, in its own prompt, whether its run can open them', () => {
+  it('the stages whose agents open designs (build, fix) are told, in their own prompt, whether their run can open them', () => {
     const s = setup();
     try {
       const f = s.feature('d8');
@@ -521,10 +521,12 @@ describe('design access — a spec that names design files no stage can open say
         (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
         return prompt;
       };
-      expect(promptOf('review')).toMatch(/Design files: NO ACCESS — no "figma" server in/);
+      expect(promptOf('build')).toMatch(/Design files: NO ACCESS — no "figma" server in/);
+      expect(promptOf('fix')).toMatch(/Design files: NO ACCESS/);
       write(path.join(f.worktree as string, '.mcp.json'), FIGMA);
       write(path.join(f.worktree as string, '.claude', 'profile.json'), PROFILE('Read mcp__figma__get_design_context'));
-      expect(promptOf('review')).toMatch(/Design files: this run and its subagents open them through the MCP server `figma`/);
+      expect(promptOf('build')).toMatch(/Design files: this run and its subagents open them through the MCP server `figma`/);
+      expect(promptOf('review')).not.toMatch(/Design files:/); // it reads the code, not the frames
       expect(promptOf('ship')).not.toMatch(/Design files:/);
     } finally { s.done(); }
   });

@@ -60,7 +60,7 @@ that change the *contract*; `/cohorte-fix` is for everything else.
   paste a diff — the agent computes its own, scoped to its tree). Fill the template's **Remediation
   slot** with that surface's open `- [ ]` item lines **verbatim**, so the agent needs no spec re-read to
   find its work; fill the design slot with `none` when a `uses_design` surface's open items are all
-  non-visual (no DesignSync re-fetch for a type fix), and the readiness-gaps slot with `none` (a fix
+  non-visual (no design re-fetch for a type fix), and the readiness-gaps slot with `none` (a fix
   loop has no fresh §1.6 verdict). Surfaces without findings are NOT re-dispatched —
   that is the point.
 

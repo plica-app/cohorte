@@ -14,6 +14,7 @@ exact file it needs (`<core>/pipeline/schema/<file>.md`); this index is for find
 | `spec-status.md` | the spec `status` state machine and `kind: patch` | reading or writing a spec's `status` / `kind` |
 | `dead-agents.md` | roll call: a silent agent is never a clean result | integrating any parallel fan-out |
 | `readiness.md` | the `readiness.json` gate between a frozen spec and N implementers | `/cohorte-build` §1.6, or a driver reading it |
+| `design.md` | design access: the one `.mcp.json` server a stage reads designs through, the probe, what to say when a file does not open | rendering a design surface, wiring or checking design, opening a design file |
 | `deferred.md` | out-of-scope review findings → `specs/refactor-backlog.md` | routing review findings; rewriting the backlog |
 | `decisions.md` | the `specs/_decisions.md` journal: who writes it, who reads it | freezing a spec, adding a surface, ratifying a rule |
 | `learning.md` | the learning journal (local + committed `specs/_journal/`), the motif count, rule ids | `/cohorte-journal`, `/cohorte-learn` |

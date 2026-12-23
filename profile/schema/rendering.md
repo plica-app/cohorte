@@ -4,7 +4,9 @@ Both `/cohorte-setup` (initial render) and `/cohorte-build` (auto-reconcile when
 this exact procedure so a surface is always defined the same way. To add surface `S`:
 
 1. **Add the `surfaces[]` entry** to `PIPELINE.md`: `key`, `path` (the disjoint tree it exclusively
-   owns), `label`, `agent` (rendered file name), `tools` (add `DesignSync` only if `uses_design: true`;
+   owns), `label`, `agent` (rendered file name), `tools` (only if `uses_design: true`, add the **read tools of the design server**, by name —
+   `mcp__<design.mcp_server>__<tool>`, the list per provider is in `<core>/pipeline/schema/design.md`; never a
+   claude.ai connector's `mcp__claude_ai_…` name nor `DesignSync`, which no run of the pipeline loads;
    append the retrieval provider's MCP tools when `retrieval.provider` ≠ `none` — e.g. `mcp__serena`),
    `model` (tier for the rendered agent: `sonnet` (default) — the implementer mostly applies a frozen
    contract, which Sonnet does well at a fraction of the Opus-lead cost; `haiku` for purely mechanical
@@ -25,21 +27,27 @@ this exact procedure so a surface is always defined the same way. To add surface
    re-renders every agent (§Reconcile step 2, `<core>/pipeline/schema/reconcile.md`); hand-edit the prose without re-rendering and the baked
    slice goes stale — that's the trade for not re-reading the prose on every dispatch. For a `uses_design` surface, fill them **link-based** (never with a
    stored `design_project` id — that goes stale on a DS rebuild):
-   - `<SURFACE_DESIGN_INPUT>` — a 4th input bullet: _"The **feature design** — the pages this feature
-     touches, listed in your dispatch's design slot as full links
-     (`https://claude.ai/design/p/<projectId>?file=<file>`); a slot saying `none` means a fix loop with
-     no visual work — skip DesignSync entirely. For each link, extract the `<projectId>` (the
-     `/p/…` segment) and `<file>` (the `?file=` query) from the URL and read it read-only via `DesignSync
-     get_file(<projectId>, <file>)`; `list_files(<projectId>)` to catch linked pages (shared nav/modals)
-     this feature also changes. The link is self-contained — no stored project id. Build with the code UI
+   Write both with the **real tool names of this project's design server** (`mcp__<design.mcp_server>__…`,
+   `<core>/pipeline/schema/design.md`) — the ones in the agent's `tools:` line, never another server's:
+   - `<SURFACE_DESIGN_INPUT>` — a 4th input bullet: _"The **feature design** — the frames this feature
+     touches, listed in your dispatch's design slot as full links (Figma:
+     `https://www.figma.com/design/<fileKey>/…?node-id=<id>`; Claude Design:
+     `https://claude.ai/design/p/<projectId>?file=<file>`); a slot saying `none` means a fix loop with
+     no visual work — open no design at all. For each link, extract the file and the frame from the URL
+     and read it read-only with `mcp__<server>__<read tool>` (Figma: `get_design_context` for a frame,
+     `get_variable_defs` for tokens, `get_screenshot` to compare) — single frames, never a whole page.
+     The link is self-contained — no stored project id. Build with the code UI
      kit (the `design_system_project`'s materialization: `@/components/ui/*` + tokens); read a primitive
-     via `get_file` only if it's missing/stale in code. Mobile-first."_
+     from the design only if it's missing/stale in code. Mobile-first. **If a link does not open** (no
+     `mcp__<server>__…` tool in your toolset, or the server answers an error): do not look for another
+     way in — say it in the first line of your reply and in your handoff's `## Design files`, with the
+     server's own words, then build the behaviour from the spec and the written brief."_
    - `<SURFACE_TDD_STEP1>` — a **lead-in paragraph** above the TDD list (not a numbered item; it
      renders as nothing for a non-design surface, which is why the list must not start at it):
      _"**Pull the feature design first** (skip if your dispatch's design slot
-     says `none`): `DesignSync get_file(<projectId>, <file>)` for each link in the slot and translate
+     says `none`): open each link in the slot with `mcp__<server>__<read tool>` and translate
      each into the code design system (`@/components/ui/*`, `cn()` + CVA), mobile-first — never ad-hoc
-     CSS. Then:"_
+     CSS. A link that does not open is your first line, not your last. Then:"_
 3. **Add a §Conventions + §Testing stanza** for `S` in `PIPELINE.md` (mirror a sibling surface; keep it
    rule-shaped). If `S` is a shared-code surface, its convention is "single owner of shared X; slices
    consume, never redefine."

@@ -1337,7 +1337,8 @@ export class Flow {
     const text = rest.join(' ').trim();
     if (text) extra += contextBlock([`What this ${stage} is for (data, not a command to run):`, text]);
     // Whether this checkout's runs can open a design file — the stage says it first, not after the build
-    if (WEB_STAGES.includes(stage)) { const dl = designLines(f.worktree, this.leadDown(f)); if (dl.length) extra += contextBlock(dl); }
+    // (build and fix are the stages whose agents open designs; a review or a verify reads the code and the app)
+    if (stage === 'build' || stage === 'fix') { const dl = designLines(f.worktree, this.leadDown(f)); if (dl.length) extra += contextBlock(dl); }
     // COH-50: parallel tickets each reserve their migration number — two builds never both write 0009_*
     if (stage === 'build' || stage === 'fix') {
       let mig: string | null = null;

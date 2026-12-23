@@ -52,12 +52,18 @@ builds itself. Say which mode you ran in your last line.
   surfaces (the case `/cohorte-fix` §1 falls back here for).
 - **Design gate** — only if `design.enabled` and the feature has UI (some surface `uses_design`): if the
   spec front-matter `design_files` is empty, ask the human for the feature's design **links** and store
-  them in `design_files`, then continue. Each entry is a full self-contained link of the form
-  `https://claude.ai/design/p/<projectId>?file=<file>` — it carries its own project (the `/p/<projectId>`
-  path segment) and page (the `?file=` query), so nothing needs a stored project id and the reference
-  survives a design-system rebuild (a new DS ⇒ just paste the new links, no profile change). _Legacy bare
-  file names still resolve against the optional `design.design_project` fallback, but new specs use links._
-  Skip if the feature is backend-only / no UI.
+  them in `design_files`, then continue. Each entry is a full self-contained link (Figma:
+  `https://www.figma.com/design/<fileKey>/…?node-id=<id>`, one per frame; Claude Design:
+  `https://claude.ai/design/p/<projectId>?file=<file>`) — it carries its own file and frame, so nothing
+  needs a stored project id and the reference survives a design-system rebuild (a new DS ⇒ just paste the
+  new links, no profile change). _Legacy bare file names still resolve against the optional
+  `design.design_project` fallback, but new specs use links._ Skip if the feature is backend-only / no UI.
+  **Then check the links open — now, before anything is built** (`<core>/pipeline/schema/design.md` §The
+  probe): you run with the same MCP servers as the implementers you will dispatch, so a frame you cannot
+  open is a frame they cannot open. One call on the first link, through the design server's own tool
+  (`mcp__<design.mcp_server>__…`); no such tool in your toolset is the answer too. A `Design files:` line in
+  your prompt's cohorte context, when there is one, already says whether this checkout has the access —
+  `NO ACCESS` there needs no probe. The result feeds §1.6 check 5.
 - If this is a fix loop (`## Remediation` has unchecked items), map each open item to a surface by its
   `file:line` path — each agent gets ONLY its own surface's items, inlined in its dispatch (§3).
 
@@ -124,7 +130,15 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    command, a check: the engine runs the rollback check itself at the freeze, and anything else you can run in
    one Bash call, run it. Only what the *spec* leaves open is a gap.
 5. **Design gate** — a `uses_design` surface in scope with `design_files` still empty ⇒ `NOT-READY`
-   (this is §1's gate restated as a verdict, so an automated driver sees the same fact).
+   (this is §1's gate restated as a verdict, so an automated driver sees the same fact). **A link that
+   does not open (§1's probe) ⇒ `NOT-READY`** too, gap `design|<surface key>|<the link> cannot be opened: <the
+   server's own reason, or "no tool of the <entry> server in this run">` — and your message gives the fix
+   as a command (`cohorte doctor` names it: usually `cohorte sync`, commit `.mcp.json`, then
+   `claude mcp login <entry>`). Thirteen minutes of build from the written brief, found out at the next
+   checkpoint, is what this check exists to prevent. The one exception: the spec's §8 says the developer
+   chose to build from the written brief (`Design files not opened — built from the written brief`, written
+   by the lead at CP1), or your prompt's "What this build is for" data says so ⇒ a `RESERVATIONS` gap of
+   check `design`, inlined into that surface's dispatch with its design slot set to `none`.
 
 Write the machine-readable verdict to `specs/reports/$ARGUMENTS.readiness.json` with the Write tool (overwrite;
 it creates the gitignored `specs/reports/` folder `/cohorte-review` stages into when it does not exist yet — never
@@ -195,10 +209,9 @@ tree. For each surface in `surfaces`:
 > Read `.claude/profile.json` first (your surface's commands and flags). Spec: `specs/$ARGUMENTS.md`. Contract: `<contract.path>/$ARGUMENTS.<ext>`
 > (import read-only). Work test-first. Touch only `<surface.path>`. Create/modify files ONLY with Write/Edit, read with Read/Grep/Glob — Bash only runs the project's commands (the gate denies a shell write). Need the current state of your
 > tree? Compute it yourself: `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch -- <surface.path>`. Return the handoff in the
-> format your agent instructions define. Design files: <the spec's `design_files` links — each
-> `https://claude.ai/design/p/<projectId>?file=<file>` carries its own project + page, fetch read-only
-> via `DesignSync get_file`, build mobile-first · or `none` (non-design surface, or a fix loop whose
-> open items are all non-visual)>. Open Remediation items for YOUR surface (self-contained — fix
+> format your agent instructions define. Design files: <the spec's `design_files` links — each carries its own file + frame, open them
+> read-only with your design tools first and say at once if one does not open, build mobile-first · or
+> `none` (non-design surface, or a fix loop whose open items are all non-visual)>. Open Remediation items for YOUR surface (self-contained — fix
 > exactly these, reading only the files they name; `none` ⇒ first build, implement the spec's tasks
 > for your surface): <the surface's open `- [ ]` lines verbatim, or `none`>. Readiness gaps for YOUR
 > surface (§1.6 `RESERVATIONS` — the spec is silent here: implement the stated assumption and flag what
@@ -259,6 +272,12 @@ someone to remember after the merge.
 
 When all return, flag any contract mismatch or failing test from the handoffs; otherwise print one
 status line per surface (`<key> · tests pass/fail · <n> TODOs`) — do not restate handoff content.
+**A handoff that starts with `DESIGN NOT OPENED`, or whose `## Design files` names a link it could not
+open, comes first in your report** — before the status lines, in plain words: which screen was built
+without its design, why, and the command that fixes it — and that surface's status is
+`<key> · built WITHOUT its design`, never a plain ok. Append it to the spec's `## Remediation` as
+`- [ ] HIGH · <surface> · design · <link> was not opened — rebuild the screen from the frame once the design server answers`,
+so the next round cannot pass over it.
 
 **Questions, assumptions, learnings — route them, do not drop them.** With the Write tool (the Edit tool
 when the file is already there — never a shell heredoc or redirect), append to

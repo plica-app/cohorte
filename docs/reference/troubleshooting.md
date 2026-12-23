@@ -66,6 +66,33 @@ launcher entry in `.mcp.json`, or `uv tool update-shell`), the tool uninstalled,
 entry. After repair, a **session restart** is needed before the tools appear — `/cohorte-check` says so
 explicitly rather than reporting success on registration alone.
 
+## Design
+
+**A build says "the Figma frames could not be opened, so the layout comes from the written brief".**
+The stages had no design access. Every run of the flow loads only the servers of the repo's `.mcp.json` —
+never your claude.ai connectors, never the servers of your own Claude Code configuration — so a Figma
+connector that answers in your interactive session does not exist in a build. Run `cohorte doctor`: its
+**Design system** row names what is missing and the command for it. In order: `cohorte sync` (adds the
+`figma` server to `.mcp.json` and allows its read tools), `/cohorte-update` (moves the design agent's tools
+from `mcp__claude_ai_Figma__…` to `mcp__figma__…`), commit and merge `.mcp.json`, `PIPELINE.md` and
+`.claude/`, then `claude mcp login figma` once on your machine. Since this fix the same state is said
+before the build: at CP1 (*To look at before approving*) and at the build's design gate.
+
+**`cohorte doctor` says the design server "is not signed in".**
+`claude mcp login <entry>` in the project folder (or `claude` there, then `/mcp` → the server →
+Authenticate). A headless run cannot open a browser to sign in: it starts without the server's tools, and
+the run's first line says `MCP server "<entry>" is not connected (needs-auth)`.
+
+**The doctor's design row is green but says "sign-in not checked".**
+Claude Code has not connected to the project's server in an interactive session yet ("pending approval"),
+so the doctor cannot ask it. Sign in with the command above; the first run of a ticket checks for real, and
+CP1 says so if the server did not connect.
+
+**`design.provider: claude-design` — the row warns that no stage can open a design file.**
+The agents of that provider call a `DesignSync` tool that no headless run has. Add the MCP server that
+serves your designs to `.mcp.json` and name it in `PIPELINE.md` (`design.mcp_server: <entry>`), or move the
+designs to Figma; until then the stages build from the written brief and say so.
+
 ## Gate & permissions
 
 **Every Bash call in the project is refused (and edits and agent dispatches with it).**

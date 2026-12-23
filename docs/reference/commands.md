@@ -321,7 +321,7 @@ session can see. Nine check groups, each failure with its exact fix: **1** core 
 scripts present & executable), **2** profile ↔ agents (orphans, tool lists,
 **model pins** on agents and commands), **3** hooks & gate (config drift, the committed
 `cohorte-gate.py` registered once for `Bash|Task|Agent` and `Write|Edit|MultiEdit|NotebookEdit`, `python3`
-present), **4** retrieval health, **5** design paths, **6** isolation (rendered scripts, slot table,
+present), **4** retrieval health, **5** design paths and design access (the `.mcp.json` server the stages read designs through, the agents' tools, the sign-in), **6** isolation (rendered scripts, slot table,
 stale slots / zombie worktrees), **7** the kanban board link, **8** workflows (CLI ≥ 2.1.154, the two
 `cohorte-*.js` scripts, `cohorte-profile-reader`, runtime in-session, preflight wiring — with the
 one-line path summary), **9** specs & metrics hygiene (including `shipped` specs whose PR has merged

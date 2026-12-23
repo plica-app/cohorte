@@ -137,6 +137,9 @@ model to `/cohorte-build` and `/cohorte-fix`, which hand it to every implementer
 
 Every flow run loads **only the project's own MCP servers** (`.mcp.json`). A machine with many MCP
 servers can carry 200k+ tokens of tool schemas into every session; the agents of this flow need none of them.
+That includes your claude.ai connectors: none is loaded. What a stage needs from outside — the retrieval
+provider, the design server ([Design system](/guide/design-system)) — is an entry of `.mcp.json`, committed with
+the repo; a run that starts without one of them says so in its first line.
 
 ## Where tickets live
 

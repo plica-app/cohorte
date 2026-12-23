@@ -16,7 +16,9 @@ export const now = (): string => new Date().toISOString();
 /**
  * Every flow run loads only the project's own MCP servers. A user's machine-wide servers (mail, docs, design tools…)
  * can weigh 200k+ tokens of tool schemas on EVERY turn — measured at 230k for a one-word reply — and no PO, lead or
- * pipeline stage needs them. The project's .mcp.json (a retrieval provider, say) is still loaded.
+ * pipeline stage needs them. The project's .mcp.json (a retrieval provider, the design server) is still loaded.
+ * Checked on Claude Code 2.1.357: under --strict-mcp-config the run's init lists no claude.ai connector either, and a
+ * subagent's inline `mcpServers` is refused. So whatever a stage must reach is an entry of that file (designAccess).
  */
 export const mcp = (cwd: string): { strictMcp: true; mcpConfig: string | null } => {
   const f = path.join(cwd, '.mcp.json');
@@ -88,7 +90,7 @@ export function designLines(cwd: string, down: { name: string; status: string }[
 export function designCoherence(cwd: string, specText: string, down: { name: string; status: string }[] = []): string | null {
   const a = designAccess(cwd, down);
   if (!a || !a.problem || !namesDesignFiles(specText)) return null;
-  return `The stages cannot open the design files this spec names: ${a.problem}. Approved as is, the screens are built from the written brief alone. Fix first: ${a.fix}.`;
+  return `The stages cannot open the design files this spec names: ${a.problem}. Fix it before approving: ${a.fix}. Approved as is, the build stops at its design gate before any agent starts — unless you tell the lead to build from the written brief alone, which it then records in the spec.`;
 }
 
 /** The run's own messages — a subagent's (its HANDOFF, its REVIEW REPORT) are never read as the lead's blocks. */
