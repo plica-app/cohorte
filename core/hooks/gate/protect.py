@@ -15,7 +15,7 @@ import re
 from .runtime import expand_home, home_dir, run_git, warn
 from .shell import cmd_name, command_prefix, DYN, INTERP_RE, is_flag_word, SCRIPT_INTERPS, SHELLS, static_word
 from .config import git_top_and_common
-from .patterns import flag_names, READ_ONLY
+from .patterns import flag_names, READ_ONLY, runner_split
 from .options import OptSpec, read_options, tail_word
 from .git import GIT_SPECS
 from .context import CORE_TAIL_RE, CORE_TEXT_RE, fold, glob_norm, name_match, split_glob
@@ -30,7 +30,9 @@ chown chgrp chflags chattr setfacl xattr find sort rimraf del del-cli trash-cli"
 # words the gate reads in their own way: a protected file among their arguments is no write.
 READERS = READ_ONLY | set("""gh glab cohorte source . xargs eval less more bat file du tree od hexdump
 strings cksum sum readlink open code exec command builtin type hash man help kill export unset
-set alias trap wait sleep exit return shellcheck""".split())
+set alias trap wait sleep exit return shellcheck jsonlint yamllint ajv""".split())
+HANDED_READS = {"--check", "--list-different", "-l", "--dry-run", "--diff", "--validate", "--lint", "--help", "--version"}
+HANDED_WRITES = {"--write", "--fix", "-w", "-i", "--in-place", "-o", "--output", "--output-file", "--out"}
 REMOVERS = ("rm", "unlink", "shred", "rmdir", "srm", "trash", "trash-put", "rimraf", "del", "del-cli",
             "trash-cli")
 
@@ -686,6 +688,11 @@ class SelfProtection(object):
         one (`osascript -e 'do shell script "rm .claude/settings.json"'`): it may rewrite or
         delete it. Unsure — the commands that only read are known (READERS)."""
         name = inv.name
+        flags = set(w.value.split("=", 1)[0] for w in inv.args if not w.dynamic and w.value.startswith("-"))
+        if flags & HANDED_READS and not flags & HANDED_WRITES:
+            return                      # (`prettier --check f`, `eslint --dry-run`: it says it only reads)
+        if runner_split(name, inv.args) is not None:
+            return                      # (`npx <program> …`: the program is judged, with its own words)
         if state.cwd_known and not relocated and self.ctx.in_core(state.cwd):
             self.unsure("`%s` runs inside the machine-wide cohorte install, which agents never "
                         "write — run it from the project; confirm" % name)

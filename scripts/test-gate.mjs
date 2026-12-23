@@ -3379,6 +3379,8 @@ console.log("gate.py — closing pass: file protection");
     ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "ask"],
     [`npm --prefix ${sh(core)} install`, "ask"], [`make -C ${sh(core)}`, "ask"], [`cd ${sh(core)} && npm install`, "ask"],
     ["jq . .claude/settings.json", "allow"], ["diff .claude/settings.json /tmp/x.json", "allow"],
+    ["npx prettier --check .claude/profile.json", "allow"], ["npx jsonlint .claude/gate-config.json", "allow"],
+    ["npx prettier --check --write .claude/profile.json", "ask"],
     ["echo \"see .claude/settings.json for the rules\"", "allow"], ["gzip apps/a.txt", "allow"],
     // writers inside a script: sed's w, awk's redirection, uniq's output file
     ["sed -n 'w .claude/settings.json' f.txt", "deny"], ["sed 's/a/b/w .claude/settings.json' f.txt", "deny"],
@@ -3430,7 +3432,7 @@ console.log("gate.py — closing pass: the default branch floor");
     ["git push . feat:refs/remotes/origin/main", "deny"], ["git update-ref refs/remotes/origin/feat feat", "allow"],
     // patterns that reach refs/heads, send-pack, replay, subtree, what rewrites branches
     ["git push --force origin 'refs/h*:refs/h*'", "deny"], ["git push -f origin 'ref*:ref*'", "deny"],
-    ["git fetch . '+refs/h*:refs/h*'", "deny"], ["git push --force origin 'refs/tags/*'", "allow"],
+    ["git fetch ../am '+refs/h*:refs/h*'", "deny"], ["git fetch . '+refs/h*:refs/h*'", "allow"], ["git push --force origin 'refs/tags/*'", "allow"],
     ["git send-pack --force . feat:main", "deny"], ["git send-pack git@github.com:o/r.git +feat:main", "deny"],
     ["git replay --advance main main..feat", "deny"], ["git subtree split --prefix=src -b main", "deny"],
     ["git filter-branch -f --msg-filter cat -- main", "ask"], ["git fast-import < dump.fi", "ask"],
@@ -3466,6 +3468,8 @@ console.log("gate.py — closing pass: the default branch floor");
     ["gh api -X PATCH repos/o/r -f default_branch=feat", "ask"], ["gh api -X DELETE repos/o/r", "ask"],
     ["gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA== -f branch=feat", "allow"],
     ["gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA==", "ask"],
+    ["gh api graphql -f query='mutation{createCommitOnBranch(input:{branch:{repositoryNameWithOwner:\"o/r\",branchName:\"main\"},message:{headline:\"x\"}}){clientMutationId}}'", "ask"],
+    ["gh api graphql -f query='mutation{createCommitOnBranch(input:{branch:{repositoryNameWithOwner:\"o/r\",branchName:\"feat\"},message:{headline:\"x\"}}){clientMutationId}}'", "allow"],
     ["gh repo edit --default-branch feat", "ask"], ["gh alias set fp '!git push --force origin main'", "deny"],
     ["gh alias set pm 'pr merge --admin'", "deny"], ["gh alias set co 'pr checkout'", "allow"],
     ["glab api -X DELETE projects/1/repository/branches/main", "deny"], ["glab api -X DELETE projects/1/protected_branches/main", "deny"],
@@ -3482,7 +3486,7 @@ console.log("gate.py — closing pass: the default branch floor");
     ["git branch -f tmp feat && git merge tmp", "deny"], ["git fetch origin feat && git merge FETCH_HEAD", "deny"],
     ["git branch -u origin/feat && git merge", "ask"], ["git -c branch.main.merge=refs/heads/feat pull", "ask"],
     ["git config branch.main.merge refs/heads/feat && git pull", "ask"],
-    ["git rebase $Q feat", "ask"], ["git pull ../c.git main", "deny"],
+    ["git rebase $Q feat", "ask"], ["git pull ../c.git main", "deny"], ["git pull . main", "allow"], ["git pull origin main", "allow"],
     // gh fills {branch} in with the branch checked out
     ["gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/{branch}", "deny"],
     // a relocated or switched checkout is resolved for a bare push

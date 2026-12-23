@@ -16,6 +16,9 @@ from .shell import INTERP_RE, is_appended, SCRIPT_INTERPS, static_word
 from .findings import short
 
 
+PUSH_REFS_MAX = 12          # branches of one push whose upstream is looked up
+
+
 class RuleChecks(object):
     def branch_at(self, state):
         """The branch checked out at state.cwd: the one an earlier `git switch -c` of this
@@ -160,6 +163,8 @@ class RuleChecks(object):
                 unknown = True     # `git push origin feat` maps through push.default / remote.*.push
             elif fresh and ":" not in v and (made[1] or self.fresh_upstream(src, state)):
                 unknown = True     # just created, but it may already track something
+            elif ":" not in v and not here_unknown and n == src and not fresh and len(dests) > PUSH_REFS_MAX:
+                unknown = True     # (a push of that many branches: their upstreams are not looked up)
             elif ":" not in v and not here_unknown and n == src and not fresh:
                 rr = run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name",
                               src + "@{upstream}"], state.cwd)

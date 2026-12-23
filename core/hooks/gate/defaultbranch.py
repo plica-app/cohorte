@@ -292,6 +292,8 @@ class DefaultBranch(object):
         if not repo:
             return True
         w = repo[0]
+        if not w.dynamic and w.value == ".":
+            return True                 # (this repository: its `main` is the default branch itself)
         chain = state.chain
         if w.dynamic or w.value not in self.ctx.remotes() or w.value in chain.remotes or None in chain.remotes:
             return False
@@ -793,6 +795,14 @@ class DefaultBranch(object):
         elif api.method != "GET" and api.endpoint is not None and api.endpoint.dynamic:
             self.unsure("`%s api` writes to an endpoint computed at run time — confirm" % tool)
 
+    def commit_elsewhere(self, body):
+        """A `createCommitOnBranch` mutation (and no other guarded one) on a branch that is
+        named and is not the default branch."""
+        if [m for m in GH_GRAPHQL_MERGE_RE.findall(body)] != ["createCommitOnBranch"]:
+            return False
+        m = re.search(r"branchName\s*:\s*\\?\"([^\"\\$]+)\\?\"", body)
+        return bool(m) and not self.ctx.is_default(m.group(1).replace("refs/heads/", ""))
+
     def gh_floor(self, inv, state=None):
         args = inv.args
         o = read_options(args, GH_SPEC)
@@ -881,7 +891,7 @@ class DefaultBranch(object):
                 self.deny("`gh api graphql` with a mutation that moves a ref or changes the "
                           "host's branch protection or rulesets — never an agent's change: the "
                           "default branch moves only through a reviewed pull request")
-            elif GH_GRAPHQL_MERGE_RE.search(body):
+            elif GH_GRAPHQL_MERGE_RE.search(body) and not self.commit_elsewhere(body):
                 self.ask("`gh api graphql` merges a pull request or a branch — merging is the "
                          "developer's call; confirm")
             elif hidden:

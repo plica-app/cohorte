@@ -375,8 +375,23 @@ STATIC_VARS = ("HOME", "CLAUDE_CONFIG_DIR")
 KNOWN_VARS = STATIC_VARS + ("CLAUDE_PROJECT_DIR", "PWD")
 REBINDERS_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(export|declare|typeset|local|readonly|read|readarray|mapfile|eval|"
-    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])|(?<![A-Za-z0-9_./-])printf\b[^\n;&|]*\s-v"
+    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])"
     r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)\s*\.(?=\s)")
+PRINTF_RE = re.compile(r"(?<![A-Za-z0-9_./-])printf\b")
+PRINTF_V_RE = re.compile(r"\s-v")
+
+
+def printf_assigns(text):
+    """Does `text` hold a `printf … -v` (which assigns a variable)? Read command by command,
+    one search each: a pattern that looks for `-v` after every `printf` takes a time that
+    grows with the square of a long command."""
+    if "printf" not in text or "-v" not in text:
+        return False
+    for chunk in re.split(r"[\n;&|]", text):
+        m = PRINTF_RE.search(chunk)
+        if m and PRINTF_V_RE.search(chunk, m.end()):
+            return True
+    return False
 SAFE_VALUE_RE = re.compile(r"^[^\s*?\[\]$`'\"\\{}]*$")
 
 
@@ -401,7 +416,7 @@ def rebound_vars(text, names):
     """The names in `names` that `text` may assign: all of them when it uses a builtin that
     assigns by a computed name (REBINDERS_RE), else those it names other than as a plain
     expansion — quotes and backslashes removed first, so `HO\\ME=` and `HO""ME=` count."""
-    if REBINDERS_RE.search(text):
+    if REBINDERS_RE.search(text) or printf_assigns(text):
         return set(names)
     flat = re.sub(r"[\\'\"]", "", text)
     out = set()
@@ -3635,6 +3650,9 @@ class Findings(object):
 
 
 # ══ core/hooks/gate/rules.py ═════════════════════════════════════════════════
+PUSH_REFS_MAX = 12          # branches of one push whose upstream is looked up
+
+
 class RuleChecks(object):
     def branch_at(self, state):
         """The branch checked out at state.cwd: the one an earlier `git switch -c` of this
@@ -3779,6 +3797,8 @@ class RuleChecks(object):
                 unknown = True     # `git push origin feat` maps through push.default / remote.*.push
             elif fresh and ":" not in v and (made[1] or self.fresh_upstream(src, state)):
                 unknown = True     # just created, but it may already track something
+            elif ":" not in v and not here_unknown and n == src and not fresh and len(dests) > PUSH_REFS_MAX:
+                unknown = True     # (a push of that many branches: their upstreams are not looked up)
             elif ":" not in v and not here_unknown and n == src and not fresh:
                 rr = run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name",
                               src + "@{upstream}"], state.cwd)
@@ -3934,7 +3954,9 @@ chown chgrp chflags chattr setfacl xattr find sort rimraf del del-cli trash-cli"
 # words the gate reads in their own way: a protected file among their arguments is no write.
 READERS = READ_ONLY | set("""gh glab cohorte source . xargs eval less more bat file du tree od hexdump
 strings cksum sum readlink open code exec command builtin type hash man help kill export unset
-set alias trap wait sleep exit return shellcheck""".split())
+set alias trap wait sleep exit return shellcheck jsonlint yamllint ajv""".split())
+HANDED_READS = {"--check", "--list-different", "-l", "--dry-run", "--diff", "--validate", "--lint", "--help", "--version"}
+HANDED_WRITES = {"--write", "--fix", "-w", "-i", "--in-place", "-o", "--output", "--output-file", "--out"}
 REMOVERS = ("rm", "unlink", "shred", "rmdir", "srm", "trash", "trash-put", "rimraf", "del", "del-cli",
             "trash-cli")
 
@@ -4590,6 +4612,11 @@ class SelfProtection(object):
         one (`osascript -e 'do shell script "rm .claude/settings.json"'`): it may rewrite or
         delete it. Unsure — the commands that only read are known (READERS)."""
         name = inv.name
+        flags = set(w.value.split("=", 1)[0] for w in inv.args if not w.dynamic and w.value.startswith("-"))
+        if flags & HANDED_READS and not flags & HANDED_WRITES:
+            return                      # (`prettier --check f`, `eslint --dry-run`: it says it only reads)
+        if runner_split(name, inv.args) is not None:
+            return                      # (`npx <program> …`: the program is judged, with its own words)
         if state.cwd_known and not relocated and self.ctx.in_core(state.cwd):
             self.unsure("`%s` runs inside the machine-wide cohorte install, which agents never "
                         "write — run it from the project; confirm" % name)
@@ -6457,6 +6484,8 @@ class DefaultBranch(object):
         if not repo:
             return True
         w = repo[0]
+        if not w.dynamic and w.value == ".":
+            return True                 # (this repository: its `main` is the default branch itself)
         chain = state.chain
         if w.dynamic or w.value not in self.ctx.remotes() or w.value in chain.remotes or None in chain.remotes:
             return False
@@ -6958,6 +6987,14 @@ class DefaultBranch(object):
         elif api.method != "GET" and api.endpoint is not None and api.endpoint.dynamic:
             self.unsure("`%s api` writes to an endpoint computed at run time — confirm" % tool)
 
+    def commit_elsewhere(self, body):
+        """A `createCommitOnBranch` mutation (and no other guarded one) on a branch that is
+        named and is not the default branch."""
+        if [m for m in GH_GRAPHQL_MERGE_RE.findall(body)] != ["createCommitOnBranch"]:
+            return False
+        m = re.search(r"branchName\s*:\s*\\?\"([^\"\\$]+)\\?\"", body)
+        return bool(m) and not self.ctx.is_default(m.group(1).replace("refs/heads/", ""))
+
     def gh_floor(self, inv, state=None):
         args = inv.args
         o = read_options(args, GH_SPEC)
@@ -7046,7 +7083,7 @@ class DefaultBranch(object):
                 self.deny("`gh api graphql` with a mutation that moves a ref or changes the "
                           "host's branch protection or rulesets — never an agent's change: the "
                           "default branch moves only through a reviewed pull request")
-            elif GH_GRAPHQL_MERGE_RE.search(body):
+            elif GH_GRAPHQL_MERGE_RE.search(body) and not self.commit_elsewhere(body):
                 self.ask("`gh api graphql` merges a pull request or a branch — merging is the "
                          "developer's call; confirm")
             elif hidden:
@@ -7476,7 +7513,10 @@ class ShipGate(object):
         sid = branch.rsplit("/", 1)[-1]
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", sid) or self.ctx.is_default(branch):
             return
-        top = git_top_and_common(state.cwd)[0]
+        tops = self.__dict__.setdefault("_ship_tops", {})     # (one lookup per directory, not per branch)
+        if state.cwd not in tops:
+            tops[state.cwd] = git_top_and_common(state.cwd)[0]
+        top = tops[state.cwd]
         roots = [r for r in [top] + list(self.ctx.roots) if r]
         spec = None
         for r in dict.fromkeys(roots):

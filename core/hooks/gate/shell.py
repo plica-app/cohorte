@@ -93,8 +93,23 @@ STATIC_VARS = ("HOME", "CLAUDE_CONFIG_DIR")
 KNOWN_VARS = STATIC_VARS + ("CLAUDE_PROJECT_DIR", "PWD")
 REBINDERS_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(export|declare|typeset|local|readonly|read|readarray|mapfile|eval|"
-    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])|(?<![A-Za-z0-9_./-])printf\b[^\n;&|]*\s-v"
+    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])"
     r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)\s*\.(?=\s)")
+PRINTF_RE = re.compile(r"(?<![A-Za-z0-9_./-])printf\b")
+PRINTF_V_RE = re.compile(r"\s-v")
+
+
+def printf_assigns(text):
+    """Does `text` hold a `printf … -v` (which assigns a variable)? Read command by command,
+    one search each: a pattern that looks for `-v` after every `printf` takes a time that
+    grows with the square of a long command."""
+    if "printf" not in text or "-v" not in text:
+        return False
+    for chunk in re.split(r"[\n;&|]", text):
+        m = PRINTF_RE.search(chunk)
+        if m and PRINTF_V_RE.search(chunk, m.end()):
+            return True
+    return False
 SAFE_VALUE_RE = re.compile(r"^[^\s*?\[\]$`'\"\\{}]*$")
 
 
@@ -119,7 +134,7 @@ def rebound_vars(text, names):
     """The names in `names` that `text` may assign: all of them when it uses a builtin that
     assigns by a computed name (REBINDERS_RE), else those it names other than as a plain
     expansion — quotes and backslashes removed first, so `HO\\ME=` and `HO""ME=` count."""
-    if REBINDERS_RE.search(text):
+    if REBINDERS_RE.search(text) or printf_assigns(text):
         return set(names)
     flat = re.sub(r"[\\'\"]", "", text)
     out = set()

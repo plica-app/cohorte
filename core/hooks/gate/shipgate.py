@@ -222,7 +222,10 @@ class ShipGate(object):
         sid = branch.rsplit("/", 1)[-1]
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", sid) or self.ctx.is_default(branch):
             return
-        top = git_top_and_common(state.cwd)[0]
+        tops = self.__dict__.setdefault("_ship_tops", {})     # (one lookup per directory, not per branch)
+        if state.cwd not in tops:
+            tops[state.cwd] = git_top_and_common(state.cwd)[0]
+        top = tops[state.cwd]
         roots = [r for r in [top] + list(self.ctx.roots) if r]
         spec = None
         for r in dict.fromkeys(roots):
