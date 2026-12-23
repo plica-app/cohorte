@@ -676,6 +676,47 @@ try {
     check("…in a detached drive of its own (its log)", existsSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`)) && /▶ review/.test(readFileSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`), "utf8")));
   }
 
+  console.log("take: the project's own worktree script, and its gate (audit T08-worktree-failure-and-gate-ask)");
+  {
+    // as a real cohorte project: scripts/new-feature.sh makes the worktree, .claude/hooks/cohorte-gate.py is asked first
+    const script = join(proj, "scripts", "new-feature.sh");
+    const gate = join(proj, ".claude", "hooks", "cohorte-gate.py");
+    const leaseOf = (t) => join(globalDir, "cohorte-ui", "leases", id, `${t}.lock`);
+    mkdirSync(join(proj, "scripts"), { recursive: true });
+    const B = "broken-script";
+    term(["ticket", "create", "--title", "Broken script", "--type", "tech"], "yes\n");
+    writeFileSync(script, 'echo "installing dependencies"\necho "boom: the database container did not start" >&2\nexit 3\n');
+    const bad = cli(["take", B, "--json"]);
+    const fb = bad.json?.feature;
+    check("the worktree script fails: take exits 1, the feature failed — never left provisioning", bad.code === 1 && fb?.phase === "failed" && bad.json.rest?.waiting === "failed", `${bad.code} ${JSON.stringify(bad.json?.rest)} ${bad.err.slice(-300)}`);
+    const logFile = (fb?.error || "").split("full output: ")[1];
+    check("…its error is one line: the script's last word and where its whole output is", /^the worktree could not be created: boom: the database container did not start — full output: /.test(fb?.error || "") && !!logFile && /installing dependencies\nboom/.test(readFileSync(logFile, "utf8")), fb?.error);
+    check("…no worktree, no lead, no driver, no lease", fb && !fb.worktree && !fb.leadRunId && !fb.driver && !existsSync(leaseOf(B)) && !existsSync(join(home, `app-${B}`)), JSON.stringify(fb && { w: fb.worktree, d: fb.driver }));
+    check("…and the host shows it failed", (await call(`${P}/features/${B}`)).json.phase === "failed");
+    // the script is repaired: the same take starts again, on the script's worktree
+    writeFileSync(script, 'git worktree add -q --no-track -b "feature/$1" "../app-$1" HEAD\n');
+    const again = cli(["take", B, "--json"]);
+    check("the script repaired: take starts again → the script's worktree, the lead, CP1", again.code === 2 && again.json?.feature?.phase === "cp1" && again.json.feature.worktree === join(home, `app-${B}`) && again.json.feature.branch === `feature/${B}` && again.json.feature.error === null, `${again.code} ${JSON.stringify(again.json?.rest)} ${again.err.slice(-300)}`);
+
+    // the gate asks before the script runs: a person's yes, never a pipe's
+    const G = "gate-asks";
+    term(["ticket", "create", "--title", "Gate asks", "--type", "tech"], "yes\n");
+    mkdirSync(join(proj, ".claude", "hooks"), { recursive: true });
+    writeFileSync(gate, 'import sys\nprint("the isolation script starts containers")\nsys.exit(1 if "new-feature.sh" in sys.argv[-1] else 3)\n');
+    const asked = cli(["take", G, "--json"]);
+    check("the gate asks: take from a pipe is refused (exit 5), with what the gate said", asked.code === 5 && /gate asks before `scripts\/new-feature\.sh gate-asks` \(the isolation script starts containers\)/.test(asked.err), `${asked.code} ${asked.err.slice(-300)}`);
+    check("…nothing was created: no feature, no worktree, no lease, the ticket still in the backlog", !cli(["ticket", "show", G, "--json"]).json?.feature && !existsSync(join(home, `app-${G}`)) && !existsSync(leaseOf(G)) && cli(["ticket", "show", G, "--json"]).json?.ticket?.status === "backlog");
+    const no = term(["take", G, "--json"], "no\n");
+    check("…a person who says no: refused the same, nothing created", no.code === 5 && !existsSync(join(home, `app-${G}`)) && !cli(["ticket", "show", G, "--json"]).json?.feature, `${no.code} ${no.out.slice(-300)}`);
+    const yes = term(["take", G, "--json"], "yes\n");
+    check("…a person who says yes: asked once, the script runs, the lead frames it → CP1", yes.code === 2 && (yes.out.match(/gate asks before/g) || []).length === 1 && yes.json?.feature?.phase === "cp1" && yes.json.feature.worktree === join(home, `app-${G}`) && existsSync(join(home, `app-${G}`)), `${yes.code} ${yes.out.slice(-400)}`);
+    writeFileSync(gate, 'import sys\nprint("worktrees are frozen this week")\nsys.exit(2)\n');
+    term(["ticket", "create", "--title", "Gate denies", "--type", "tech"], "yes\n");
+    const deny = term(["take", "gate-denies", "--json"], "yes\n");
+    check("the gate denies: refused whoever asks, nothing to confirm, nothing created", deny.code !== 0 && /the project's gate refuses this command: worktrees are frozen this week/.test(deny.out) && !/gate asks before/.test(deny.out) && !cli(["ticket", "show", "gate-denies", "--json"]).json?.feature, `${deny.code} ${deny.out.slice(-300)}`);
+    rmSync(gate); rmSync(script);
+  }
+
   console.log("json contract");
   for (const n of ["ticket", "ticket-list", "ticket-show", "flow-step", "autopilot-status", "autopilot-control", "detached", "take-over", "watch-event", "error"])
     check(`a ${n} output was produced and checked against schemas/${n}.json`, seenSchemas.has(n), [...seenSchemas].join(","));
