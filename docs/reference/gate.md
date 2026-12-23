@@ -593,9 +593,22 @@ Claude Code settings names. `--check` answers `gate: allow` for the same command
 
 A detached drive (`--detach`, `cohorte run`) has nobody to answer a permission prompt, which used to stop the
 ticket at CP2. The engine sets `COHORTE_DETACHED=1` on its agents; the gate then **denies** a command it would
-otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with
-Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands" — the agent adapts and the
-stage continues. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
+otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with the Read tool
+or the read-only shell commands the gate allows (cat, grep, rg, find, ls, `sed -n`, `git diff`, `git log`, `git show`),
+write with Write/Edit, and run the commands the project's profile declares" — the agent adapts and the
+stage continues. (The reason names no tool a stage session may lack: `Grep` and `Glob` are not in every stage's tools.)
+
+What the gate finds has three levels, and each permission situation maps them its own way:
+
+| Level | Attended | `bypassPermissions` / `dontAsk` | Detached drive |
+|---|---|---|---|
+| deny | deny | deny | deny |
+| ask (a policy: a person decides) | ask | deny, with what a human can change | ask, held at CP2 |
+| unsure (the gate cannot read the command) | ask | deny | deny, logged in `COHORTE_DENY_LOG` |
+
+An unattended **unsure** is refused with how to write the command so that the gate can read it ("one command per
+call, literal command names and paths, no code computed, downloaded or piped into a shell or an interpreter"); a
+question held for a person would only say that the gate does not know. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
 (`COHORTE_ALLOWED`, e.g. the ship's push). Since 1.6.1, a permission asked by another tool than Bash (a `Read` outside the project, an MCP
 call) is refused the same way by the engine, instead of stopping the run. Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
 --status` lists them and `cohorte run --status` counts them ("denied in background").

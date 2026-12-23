@@ -84,8 +84,31 @@ def edit_ownership(ctx, tool, targets):
 
 
 DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
-                   "with Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands "
-                   "(test, lint, typecheck, build, format, generate). Adapt and go on — do not retry this command.")
+                   "with the Read tool or the read-only shell commands the gate allows (cat, grep, rg, find, ls, "
+                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
+                   "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
+                   "— do not retry this command.")
+# What an agent can do about a command the gate could not read, where nobody can confirm it.
+UNSURE_HOW = ("Write it so the gate can read it: one command per call, literal command names and paths, no "
+              "code computed, downloaded or piped into a shell or an interpreter")
+
+
+def log_denied(cmd):
+    """One line per command refused in a detached drive (COHORTE_DENY_LOG), for `--status` and
+    the autonomy metrics."""
+    log = os.environ.get("COHORTE_DENY_LOG")
+    if not log:
+        return
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as fh:
+            fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
+    except Exception:
+        pass
+
+
+def is_detached():
+    return os.environ.get("COHORTE_DETACHED") == "1"
 
 
 def detached_deny(ctx, cmd):
@@ -93,7 +116,7 @@ def detached_deny(ctx, cmd):
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
     Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
-    if os.environ.get("COHORTE_DETACHED") != "1":
+    if not is_detached():
         return None
     try:
         if ctx.approvals().judge(cmd) == "allow":
@@ -116,14 +139,7 @@ def detached_deny(ctx, cmd):
             contents.append(m.group(1))
     if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
         return None
-    log = os.environ.get("COHORTE_DENY_LOG")
-    if log:
-        try:
-            os.makedirs(os.path.dirname(log), exist_ok=True)
-            with open(log, "a") as fh:
-                fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
-        except Exception:
-            pass
+    log_denied(cmd)
     return ("deny", DETACHED_REASON)
 
 
@@ -247,12 +263,28 @@ def evaluate(payload):
         return None
     level, reason = decision
     if level == "unsure":
-        # The gate could not read or determine what would run: a person confirms, like an "ask".
-        level = "ask"
+        # The gate could not read or determine what would run. Where a person is there, they
+        # confirm, like an "ask". Where nobody is (an unattended permission mode, a detached
+        # drive), it is refused, with how to write the command so that the gate can read it — a
+        # question held for a person would only say "the gate does not know".
+        where = ("permission mode `%s` has nobody to confirm" % mode if mode in UNATTENDED_MODES
+                 else "a background run has nobody to confirm" if is_detached() else None)
+        if where is None:
+            level = "ask"
+        else:
+            if is_detached() and isinstance(ti.get("command"), str):
+                log_denied(ti["command"])
+            # ("— confirm" is for a person: nobody is asked here)
+            return "deny", "Cohorte gate: " + re.sub(r"\s+—\s+confirm\b", "", reason) + unsure_hint(where)
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
         reason += unattended_hint(mode, reason)
     return level, "Cohorte gate: " + reason
+
+
+def unsure_hint(where):
+    """What the agent can do about a command the gate could not read, where nobody confirms."""
+    return " (refused, not asked: %s. %s.)" % (where, UNSURE_HOW)
 
 
 def unattended_hint(mode, reason):
