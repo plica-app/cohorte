@@ -639,6 +639,22 @@ for (const f of readdirSync(join(root, ".github/workflows")).filter((f) => /\.ya
   }
 }
 
+// ── the guides say what the commands and the CLI do ─────────────────────────
+// Ratchets from the documentation audit: each one is a sentence that sent a reader to a behaviour the code does
+// not have. A guide may be reworded freely; it may not say these again.
+const docFlat = (p) => read(p).replace(/\s+/g, " ");
+// DOC-PLAN-CHAIN: /cohorte-plan freezes the spec and starts the autopilot in the background on approval
+// (core/commands/cohorte-plan.md §4). A "by hand" chain that goes on to /cohorte-spec and /cohorte-build after it
+// has the reader building the feature a second time, against the drive that holds its lease.
+if (!docFlat("core/commands/cohorte-plan.md").includes("cohorte checkpoint $ARGUMENTS approve --detach"))
+  fail("core/commands/cohorte-plan.md", "no longer starts the autopilot on approval — re-read the DOC-PLAN-CHAIN ratchet below");
+for (const p of ["README.md", "docs/guide/getting-started.md", "docs/guide/what-is-cohorte.md", "docs/guide/feature-cycle.md"]) {
+  if (/\/cohorte-plan(`| <ticket>)[^.]{0,120}?(→|\/clear)\s*`?\/cohorte-spec/.test(docFlat(p)))
+    fail(p, "chains /cohorte-plan → /cohorte-spec by hand — /cohorte-plan already freezes the spec and starts the autopilot; the manual chain starts at /cohorte-spec <ticket>");
+  if (/or you go on by hand/.test(docFlat(p)))
+    fail(p, "offers to go on by hand after /cohorte-plan — the command has no such branch");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);

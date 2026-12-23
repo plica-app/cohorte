@@ -139,12 +139,12 @@ A product owner (or you) writes it:
 Then hand it to the orchestrator from a terminal — `cohorte run <epic|ticket…>` (or `cohorte take <id>`
 and `cohorte autopilot <id>` for one) — see [The company flow](/guide/company-flow). Or type `cohorte` in the
 project: one screen with every ticket, what waits on you first, and the keys to validate, take, approve, ship and
-merge ([The screen](/guide/tui)). Or drive it yourself, step by step:
+merge ([The screen](/guide/tui)). Or, from a Claude Code session, `/cohorte-plan <ticket>`: the lead frames it
+with you and, once you approve the plan (CP1), freezes the spec and starts that same autopilot in the background —
+nothing left to run by hand until CP3. Or drive it yourself, step by step:
 
 ```
-/cohorte-plan <ticket>       ← the lead frames it with you; you approve the plan (CP1)
-/clear
-/cohorte-spec                ← freeze specs/<id>.md — the single source of truth
+/cohorte-spec <ticket>       ← freeze specs/<id>.md — the single source of truth
 /clear
 /cohorte-build <id>          ← contract authored, one implementer per surface in parallel
 /clear

@@ -28,8 +28,10 @@ canonical format ([tickets](../reference/tickets.md)); the ones you confirm are 
 `/cohorte-plan <ticket>` takes a validated ticket (`cohorte take <id> --no-lead`: a worktree and a feature
 record), proposes an approach, asks the decisions only the developer may own, writes `specs/<id>.md` as a
 draft and posts the plan — criteria, contract, work per surface, risks — for **CP1**. On approval the spec
-freezes; the plan may hand straight over to the autopilot (`cohorte checkpoint <id> approve --detach`), or
-you go on by hand below.
+freezes and the plan hands over to the autopilot (`cohorte checkpoint <id> approve --detach`): build, review,
+fix and verify then run on their own, up to CP3. The steps below are the other path — every step by hand,
+starting from `/cohorte-spec <ticket>` — and are not run after a `/cohorte-plan`: its background autopilot
+already holds the feature.
 
 ## 2. `/cohorte-spec` — freeze the source of truth
 

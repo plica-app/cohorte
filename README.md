@@ -43,8 +43,11 @@ notification when something starts waiting on you.
 **Drive it yourself**, one command per step, in Claude Code:
 
 ```
-/cohorte-plan <ticket> → /cohorte-spec → /cohorte-build <id> → /cohorte-review <id> → (/cohorte-fix <id>) → /cohorte-verify <id> → /cohorte-ship <id>
+/cohorte-spec <ticket> → /cohorte-build <id> → /cohorte-review <id> → (/cohorte-fix <id>) → /cohorte-verify <id> → /cohorte-ship <id>
 ```
+
+(`/cohorte-plan <ticket>` is the other way in: the lead frames the ticket with you and, once you approve the
+plan, freezes the spec and starts the autopilot in the background — do not run the steps above by hand after it.)
 
 The spec is frozen to disk before any code; one stateless implementer per surface (API, web, mobile…)
 works from a frozen contract; a read-only reviewer that never saw the conversation audits the result; a
