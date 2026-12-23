@@ -132,7 +132,23 @@ if ((mode === 'install' || mode === 'update') && target) {
     + `       To wire a project, run \`cohorte sync ${path.relative(process.cwd(), target) || '.'}\` (or /cohorte-setup inside it).`);
   process.exit(2);
 }
-const project = target || process.cwd();
+// No path given: the project is the one the current folder is in, as for the flow verbs — the nearest folder, up to
+// the repository's root, that holds PIPELINE.md or the pointer. From repo/packages/api, `cohorte sync` wired that
+// subfolder (its own gate, settings.json, pointer, .gitignore) and `cohorte doctor` said "PIPELINE.md not found"
+// (audit sync-subdir). A folder with neither above it is taken as it is (the first sync of a project), and so is a
+// path given by hand, `.` included.
+function projectOfCwd() {
+  const cwd = process.cwd();
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+  if (top.status !== 0 || !top.stdout.trim()) return cwd;
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const root = real(top.stdout.trim());
+  for (let d = cwd; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'PIPELINE.md')) || fs.existsSync(path.join(d, '.claude', 'pipeline.json'))) return d;
+    if (real(d) === root || path.dirname(d) === d) return cwd;
+  }
+}
+const project = target || projectOfCwd();
 
 // --- read-only reports -------------------------------------------------------
 if (mode === 'specs' || mode === 'doctor') {

@@ -536,6 +536,43 @@ console.log("cli — flags");
   check("version prints the package version", cli(sb, "version").out.trim() === pkg.version);
 }
 
+// ── K. the project of the current folder ──────────────────────────────────────
+console.log("cli — run from inside a project");
+{
+  // The CLI as a person types it in a folder: no path, its own cwd, stdout alone (what `| jq` reads).
+  const sb = sandbox();
+  cli(sb, "install");
+  const from = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", input: "", maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g, COHORTE_NO_VERSION_CHECK: "1", CI: "1", COHORTE_CLAUDE_BIN: join(sb.home, "no-claude") } });
+    return { status: r.status, stdout: r.stdout || "", out: (r.stdout || "") + (r.stderr || "") };
+  };
+  // Audit sync-subdir: from repo/packages/api, `cohorte sync` wired the subfolder and doctor found no PIPELINE.md.
+  const { d } = gitRepo();
+  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: Deep\n```\n");
+  const sub = join(d, "packages", "api");
+  mkdirSync(sub, { recursive: true });
+  const r = from(sub, "sync");
+  check("`cohorte sync` from a subfolder wires the project above it", r.status === 0
+    && existsSync(join(d, ".claude/hooks/cohorte-gate.py")) && existsSync(join(d, ".claude/pipeline.json")), r.out);
+  check("…and writes nothing into the subfolder", readdirSync(sub).length === 0, readdirSync(sub).join(","));
+  const doc = from(sub, "doctor", "--json");
+  check("`cohorte doctor` from a subfolder reads that project's PIPELINE.md", (() => {
+    try { const j = JSON.parse(doc.stdout); return j.profile.name === "Deep" && j.checks.find((c) => c.id === "profile").detail !== "PIPELINE.md not found"; } catch { return false; }
+  })(), doc.out.slice(0, 300));
+  // A path given by hand is taken as it is, `.` included: a package of a monorepo can be a project of its own.
+  const own = join(d, "packages", "own");
+  mkdirSync(own, { recursive: true });
+  check("`cohorte sync .` wires the folder named, even under a wired project",
+    from(own, "sync", ".").status === 0 && existsSync(join(own, ".claude/pipeline.json")));
+  // The first sync of a project: nothing above says where it is, the current folder is the project.
+  const fresh = gitRepo().d;
+  const deep = join(fresh, "apps", "web");
+  mkdirSync(deep, { recursive: true });
+  check("no PIPELINE.md and no pointer above ⇒ the current folder, as before",
+    from(deep, "sync").status === 0 && existsSync(join(deep, ".claude/pipeline.json")) && !existsSync(join(fresh, ".claude")));
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-install: ${failures} failure(s)`); process.exit(1); }
