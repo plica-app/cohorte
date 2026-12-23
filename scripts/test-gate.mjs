@@ -2993,7 +2993,7 @@ console.log("gate.py — allowed without asking: options as the command reads th
     ["npx eslint . -o .claude/settings.json", "silent"], ["npx eslint . --output-file=.claude/gate-config.json", "silent"],
     ["npm test --prefix /tmp/e", "silent"], ["npm test --prefix=/tmp/e", "silent"], ["npm test --script-shell /tmp/x.sh", "silent"],
     ["npm test --userconfig /tmp/npmrc", "silent"], ["make build -f /tmp/evil.mk", "silent"], ["make build -C /tmp/e", "silent"],
-    ["make build -C/tmp/e", "silent"], ["make build --file=/tmp/evil.mk", "silent"], ["npx prettier --write . ~/.zshrc", "silent"],
+    ["make build -C/tmp/e", "silent"], ["make build --file=/tmp/evil.mk", "silent"], ["npx prettier --write . ../outside.ts", "silent"],
     ["npx prettier --write . /etc/hosts", "silent"], ["npx eslint . --rulesdir ../other/rules", "silent"],
     ["npx eslint . -o /etc/report.txt", "silent"], ["npx eslint . --output-file=../report.txt", "silent"],
     ["npm test", "outright"], ["npm test -- src/a.test.ts", "outright"], ["npm test -- $FILE", "outright"], ["npm test -- -t 'renders the page'", "outright"],
