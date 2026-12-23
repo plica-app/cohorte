@@ -30,7 +30,7 @@ import { SettingsStore, environmentalCause, policyOf } from './settings';
 import { incrementalNote, snapshotTree, writeRound } from './rounds';
 import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
-import { lastOf, proposalsOf, toPlan } from '../shared/blocks';
+import { lastOf, proposalsOf, slug, toPlan } from '../shared/blocks';
 import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
@@ -633,18 +633,36 @@ export class Flow {
     const tr = this.tracker(p);
     const props = proposalsOf(textsOf(r.events));
     const requester = this.settings.get(p.id).requester;
+    // audit PO-REF-LINKS-UNRESOLVED: the PO names a parent or a dependency by its `ref` (the epic of this very turn has
+    // no id yet) — an id is the slug of the TITLE, never the ref. Every proposal gets its ticket first, then the links
+    // are translated ref → id; stored raw, a child pointed at an epic that does not exist (`cohorte run <epic>`: "no tickets")
+    const filed: { prop: typeof props[number]; id: string; fresh: boolean }[] = [];
     for (const prop of props) {
       const existing = r.tickets[prop.ref] ? tr.get(r.tickets[prop.ref]) : null;
       if (existing && !['discussion', 'validate'].includes(existing.status)) continue; // validated already: later revisions do not rewrite it
+      const t = existing || tr.create({ ...prop, parent: null, dependsOn: [] }, { status: 'validate', requester, conversation: r.id });
+      r.tickets[prop.ref] = t.id;
+      filed.push({ prop, id: t.id, fresh: !existing });
+    }
+    const dropped = (v: string): string => `"${v}"`;
+    for (const { prop, id, fresh } of filed) {
+      const lost: string[] = [];
+      /** A ref of this conversation, else the id of a ticket that exists; null (and said on the ticket) otherwise. */
+      const idOf = (v: string): string | null => {
+        const known = r.tickets[slug(v, 60)] || (tr.get(v) ? v : null);
+        if (!known || known === id) lost.push(dropped(v));
+        return known && known !== id ? known : null;
+      };
       const fields = { title: prop.title, type: prop.type, need: prop.need, value: prop.value, criteria: prop.criteria, outOfScope: prop.outOfScope,
-        priority: prop.priority, size: prop.size, parent: prop.parent || r.meta.ticketId || null, dependsOn: prop.dependsOn || [] };
+        priority: prop.priority, size: prop.size, parent: (prop.parent ? idOf(prop.parent) : null) || (prop.parent ? null : r.meta.ticketId || null),
+        dependsOn: [...new Set((prop.dependsOn || []).map(idOf).filter((d): d is string => !!d))] };
       // filed anyway (the conversation is the PO's), but what CP0 would refuse is said on the ticket itself
       const problems = ticketProblems(fields, { strict: true });
-      Object.assign(fields, { notes: problems.length ? `To complete before validation: ${problems.join('; ')}.` : '' });
-      const t = existing ? tr.update(existing.id, fields) : tr.create(prop, { status: 'validate', requester, conversation: r.id, parent: fields.parent, notes: (fields as { notes?: string }).notes || '' });
+      const notes = [problems.length ? `To complete before validation: ${problems.join('; ')}.` : '',
+        lost.length ? `Links dropped — ${lost.join(', ')} ${lost.length === 1 ? 'names' : 'name'} no ticket of this conversation nor an existing one.` : ''].filter(Boolean).join(' ');
+      const t = tr.update(id, { ...fields, notes });
       if (!t) continue;
-      r.tickets[prop.ref] = t.id;
-      if (!existing) await tr.move(t);
+      if (fresh) await tr.move(t);
     }
     if (props.length) this.epicsFollow(p); // a ticket filed under an epic that was done reopens it
     this.runs.store?.schedule(r, true);

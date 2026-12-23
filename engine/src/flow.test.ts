@@ -351,3 +351,36 @@ describe('audit freezing-lead-question-dropped — a question the lead asks whil
     } finally { s.done(); }
   });
 });
+
+describe('audit PO-REF-LINKS-UNRESOLVED — the PO\'s parent and dependsOn are refs: they are stored as ticket ids', () => {
+  const block = (o: unknown): string => '```cohorte-ticket\n' + JSON.stringify(o) + '\n```';
+  const poEnds = (s: ReturnType<typeof setup>, r: unknown) => (s.flow as unknown as { onPOEnd: (r: unknown) => Promise<void> }).onPOEnd(r);
+
+  it('children name their epic and each other by ref — whatever the order of the blocks; a link to nothing is dropped and said', async () => {
+    const s = setup();
+    try {
+      const tr = s.flow.tracker(s.project);
+      const old = tr.create({ title: 'Already there', type: 'tech' });
+      const text = [
+        block({ ref: 'send', title: 'Send the welcome email', type: 'feature', need: 'a new client hears from us', criteria: ['an email leaves'], parent: 'onboarding', dependsOn: ['form', old.id, 'made-up'] }),
+        block({ ref: 'form', title: 'Shorter sign-up form', type: 'feature', need: 'fewer drop-offs', criteria: ['three fields'], parent: 'onboarding' }),
+        block({ ref: 'onboarding', title: 'Simplify the onboarding of new clients', type: 'epic', need: 'half of them give up' }),
+      ].join('\n');
+      const r = { id: 'po-1', projectId: s.project.id, meta: { role: 'po' }, tickets: {} as Record<string, string>, events: [{ kind: 'text', text }] };
+      await poEnds(s, r);
+      const epic = 'simplify-the-onboarding-of-new-clients';
+      expect(r.tickets).toEqual({ send: 'send-the-welcome-email', form: 'shorter-sign-up-form', onboarding: epic });
+      expect(tr.get(epic)).toMatchObject({ type: 'epic', parent: null, status: 'validate' });
+      expect(tr.list().filter((t) => t.parent === epic).map((t) => t.id).sort()).toEqual(['send-the-welcome-email', 'shorter-sign-up-form']);
+      const send = tr.get('send-the-welcome-email')!;
+      expect(send.dependsOn).toEqual(['shorter-sign-up-form', old.id]);
+      expect(send.notes).toMatch(/Links dropped — "made-up" names no ticket/);
+      expect(tr.get('shorter-sign-up-form')!.notes).toBe('');
+
+      // the next turn revises one of them: still by ref, still its ids
+      r.events.push({ kind: 'text', text: block({ ref: 'send', title: 'Send the welcome email', type: 'feature', need: 'a new client hears from us', criteria: ['an email leaves'], parent: 'onboarding', dependsOn: ['form'] }) });
+      await poEnds(s, r);
+      expect(tr.get('send-the-welcome-email')).toMatchObject({ parent: epic, dependsOn: ['shorter-sign-up-form'], notes: '' });
+    } finally { s.done(); }
+  });
+});
