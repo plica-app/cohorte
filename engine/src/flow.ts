@@ -45,6 +45,7 @@ import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
+import { outOfReachOf } from './outofreach';
 import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
@@ -1105,8 +1106,16 @@ export class Flow {
       // COH-37: continuing would only open the same CP2 again (a `cohorte run` would loop on it)
       if (action === 'continue' && f.checkpoint?.cause === 'security')
         throw new FlowError('continue does not clear a security finding: correct it (correct --note "…"), or abandon', 409);
-      if (action === 'defer') {
-        if (f.checkpoint?.cause !== 'not-converging') throw new FlowError('defer is offered only when the review is not converging', 409);
+      if (action === 'defer' && f.checkpoint?.cause === 'out-of-reach') {
+        // the person leaves the item no stage can do open until CP3: the line goes on from where it stopped (the
+        // review after the fix, the next fix round…) — only a NEW such item stops it again
+        if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        f.outOfReachAck = f.outOfReachSeen || 0; f.failures = {};
+        this.features.phase(f, 'autopilot');
+        if (later) pend('advance', 'cp2-defer');
+        else void this.track(this.advance(p, f), f);
+      } else if (action === 'defer') {
+        if (f.checkpoint?.cause !== 'not-converging') throw new FlowError('defer is offered only when the review is not converging, or on an item no stage can do', 409);
         // the developer lives with what is left: one review run parks the open findings (Deferred, verdict.json) and
         // writes the clean bill — then verify and CP3, where each deferred finding may become a ticket
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
@@ -1130,6 +1139,7 @@ export class Flow {
         f.reservationsAck = true; f.failures = {};
         // COH-53: continue at "not ready" runs the readiness check again — never re-reads the verdict that stopped it
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
+        if (f.checkpoint?.cause === 'out-of-reach') f.outOfReachAck = f.outOfReachSeen || 0; // go on without it, as defer does
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
         // COH-45: a stage the person answers with continue (stopped on a permission, a pause, a restart) is run again
@@ -1152,6 +1162,7 @@ export class Flow {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.reservationsAck = true; f.failures = {};
+        if (f.checkpoint?.cause === 'out-of-reach') f.outOfReachAck = 0; // what was missing is given: the item is tried again, and said again if it still cannot be done
         const lead = f.checkpoint?.cause === 'not-ready' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
         if (lead && !this.runs.reply(lead, Flow.notReadyBrief(f.id, text))) {
@@ -1161,6 +1172,7 @@ export class Flow {
           this.features.phase(f, 'freezing');
         } else {
           let input = `${f.id} ${text.replace(/\s+/g, ' ')}`;
+          if (f.checkpoint?.cause === 'out-of-reach') input += ' — this answers the stop on an item no stage could do: what was missing may be there now, so try the Remediation items marked "out of reach" again (and say it again in fix.json if one still cannot be done)';
           if (f.checkpoint?.cause === 'conflict' && f.worktree) {
             const st = conflictState(f.worktree);
             input += ` — and ${conflictBrief(this.defaultRef(p, f), [...new Set([...st.unmerged, ...st.markers])], this.generateCmd(p))}`;
@@ -1179,7 +1191,7 @@ export class Flow {
         f.freezeOpen = false; // a new plan is asked for: CP1 again
         this.own(f);
         this.features.phase(f, 'framing');
-      } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' ? 'defer, ' : ''}correct, reframe or abandon`);
+      } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' || f.checkpoint?.cause === 'out-of-reach' ? 'defer, ' : ''}correct, reframe or abandon`);
     } else if (cp === 'cp3') {
       if (action === 'approve') {
         for (const d of f.decisions) if (d.by === 'remote' && !d.contested) d.confirmed = true; // signed off, never learned
@@ -1232,7 +1244,13 @@ export class Flow {
     Flow.staleReadiness(f, false); // COH-53: a NOT-READY verdict older than the spec says nothing about this spec
     const rep = reportsOf(wt, f.id);
     const sev = (rep.verdict?.severity || {}) as Record<string, number>;
+    // the fix run's own report counts only when THAT run wrote it: an older one says nothing about this round
+    const fix = [...f.stages.slice(f.epoch || 0)].reverse().find((x) => x.stage === 'fix' && x.status === 'done');
+    const fixFresh = !!fix && (() => { try { return fs.statSync(path.join(wt, 'specs', 'reports', `${f.id}.fix.json`)).mtimeMs >= new Date(fix.startedAt).getTime() - 1000; } catch { return false; } })();
+    const first = rep.verdict && !rep.verdict.aborted ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))).findings[0] : null;
     return {
+      outOfReach: { fix: fixFresh ? outOfReachOf(rep.fix) : [], review: outOfReachOf(rep.verdict) },
+      open: first ? `${first.file ? `${first.file} · ` : ''}${first.problem}`.slice(0, 200) : null,
       pipeline: pipelineOf(wt, spec), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
@@ -1296,6 +1314,7 @@ export class Flow {
       }
       if (step.kind === 'checkpoint') {
         f.shipOnClean = null;
+        if (step.outOfReach) f.outOfReachSeen = step.outOfReach;
         this.features.phase(f, step.cp, { kind: step.cp, reason: step.reason, openedAt: now(), ...(step.cause ? { cause: step.cause } : {}) });
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
@@ -1364,6 +1383,12 @@ export class Flow {
       const first = reviewed(f.stages.slice(f.epoch || 0)).length === 0;
       const round = !first && lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+      // what the fix run before this review could not do, and no stage can: said to the review, so it never comes back
+      // as a finding with a "fix" (which the next fix round could not apply either)
+      const oor = lastDone?.stage === 'fix' ? outOfReachOf(reportsOf(f.worktree, f.id).fix) : [];
+      if (oor.length) extra += contextBlock(['Items the fix run before this review could not do, and that no stage can (specs/reports/' + f.id + '.fix.json):',
+        ...oor.map((x) => `- ${x.item}${x.why ? ` — ${x.why}` : ''}${x.needs ? ` — needs: ${x.needs}` : ''}`),
+        'They are the developer\'s: carry each one still open into verdict.json\'s `out_of_reach` and the report\'s Notes — never a finding, never a severity count, never a "fix".']);
     }
     // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
     const kept = stage !== 'learn' ? (f.questions || []).filter((k) => k.stage !== 'lead') : [];
@@ -1858,7 +1883,7 @@ export class Flow {
    * and read as "the close-out was cut short" it closed the ticket as done at the first CP2 continue), its loop counters.
    */
   static newAttempt(f: Feature): void {
-    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
     f.freezeOpen = false;
   }
@@ -1920,7 +1945,7 @@ export class Flow {
 
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
   static newPlan(f: Feature): void {
-    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     Flow.staleReadiness(f, true);
   }
 

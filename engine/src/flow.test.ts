@@ -100,8 +100,15 @@ describe('audit closing-on-stale-learn — a ticket taken again after an abandon
   });
 });
 
+const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+/** The stage in flight ends `done`: the flow's own hook, then advance — as when its run ends. */
+const ends = async (flow: Flow, f: Feature): Promise<void> => {
+  const last = f.stages[f.stages.length - 1];
+  await (flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
+    { id: last.runId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: last.stage, featureId: f.id }, events: [] }, f);
+};
+
 describe('audit lastblocking-self-compare — a fix round is judged against the review before it, not against itself', () => {
-  const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
   /** The review in flight ends `done` on this verdict: the flow's own hook, then advance — as when its run ends. */
   const reviewEnds = async (flow: Flow, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
     const last = f.stages[f.stages.length - 1];
@@ -141,7 +148,7 @@ describe('audit lastblocking-self-compare — a fix round is judged against the 
       for (const blocking of [5, 5]) await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking, severity: { CRITICAL: blocking } });
       expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['opus', 'no progress last round — one model up']]);
       await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking: 5, severity: { CRITICAL: 5 } });
-      expect(s.flow.features.get(s.project.id, 'stuck')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/5 blocking findings, not going down/) } });
+      expect(s.flow.features.get(s.project.id, 'stuck')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/\(5 blocking findings still open, after 2 fix rounds, no fewer than before the last one\)/) } });
     } finally { s.done(); }
   });
 
@@ -154,7 +161,102 @@ describe('audit lastblocking-self-compare — a fix round is judged against the 
       await reviewEnds(s.flow, f, ship(1));
       expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['sonnet', '']]);
       await reviewEnds(s.flow, f, ship(1));
-      expect(s.flow.features.get(s.project.id, 'high')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/1 blocking finding, not going down/) } });
+      expect(s.flow.features.get(s.project.id, 'high')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/\(1 HIGH finding still open, after 2 fix rounds, no fewer than before the last one\)/) } });
+    } finally { s.done(); }
+  });
+});
+
+describe('an item no stage can do — CP2 at its first occurrence, never round the fix loop', () => {
+  // The run this comes from: at CP2 the developer corrected "compare the screen with the Figma frames"; no stage had a
+  // Figma tool. The review kept it as a HIGH whose fix was "in a session with Figma access…", and the autopilot ran
+  // fix → review → fix (one model up) → review before stopping on "0 blocking findings, not going down".
+  const figma = { item: 'compare the Cohorte screen with the Figma frames', why: 'no run of this project can open Figma', needs: 'a Figma server the runs can open' };
+  const clean = { verdict: 'SHIP', blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] };
+  const built = (s: ReturnType<typeof setup>, id: string): Feature => {
+    const f = s.feature(id);
+    const rep = reports(f.worktree as string, id);
+    rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+    f.stages.push(stage('build')); f.reservationsAck = true;
+    return f;
+  };
+  const reviewEnds = async (s: ReturnType<typeof setup>, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
+    reports(f.worktree as string, f.id)('verdict', verdict);
+    await ends(s.flow, f);
+  };
+
+  it('the fix run of a CP2 correction says it: CP2 at once with the item, why and what to do — no review, no second fix', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'figma');
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the spec had a reservation', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'figma', { action: 'correct', text: 'compare the screen with the Figma frames' });
+      expect(s.started.map((x) => [x.stage, x.note])).toEqual([['fix', 'correction from the developer at CP2']]);
+      reports(f.worktree as string, 'figma')('fix', { id: 'figma', phase: 'fix', out_of_reach: [figma] });
+      await ends(s.flow, f);
+      const g = s.flow.features.get(s.project.id, 'figma')!;
+      expect(g).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'out-of-reach',
+        reason: 'no stage can do this: compare the Cohorte screen with the Figma frames (no run of this project can open Figma) — it needs a Figma server the runs can open — give what is missing, then correct; or defer it to CP3' } });
+      expect(s.started).toHaveLength(1); // nothing ran after the fix: no review, no fix on a bigger model
+      expect(g.stages.some((x) => x.escalated)).toBe(false);
+
+      // defer: the item stays open, the line goes on from where it stopped — the review of that fix round
+      s.flow.checkpoint(s.project.id, 'figma', { action: 'defer' });
+      await tick();
+      expect(s.started.map((x) => [x.stage, x.note])).toEqual([['fix', 'correction from the developer at CP2'], ['review', 'after a fix round']]);
+      // the review carries it in out_of_reach, in no severity row: no fix load, no CP2 again — verify comes next
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.started.map((x) => x.stage)).toEqual(['fix', 'review', 'verify']);
+      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachAck: 1 });
+    } finally { s.done(); }
+  });
+
+  it('the review marks it: CP2 instead of a fix round; correct tries it again (said in its brief), and an empty fix.json lets the review run', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'rv');
+      s.flow.features.phase(f, 'autopilot');
+      await s.flow.advance(s.project, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.flow.features.get(s.project.id, 'rv')).toMatchObject({ phase: 'cp2', rounds: 0, checkpoint: { cause: 'out-of-reach', reason: expect.stringMatching(/^no stage can do this: compare the Cohorte screen/) } });
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+
+      s.flow.checkpoint(s.project.id, 'rv', { action: 'correct', text: 'Figma is signed in now' });
+      expect(s.started[1]).toMatchObject({ stage: 'fix', args: expect.stringMatching(/^rv Figma is signed in now — this answers the stop on an item no stage could do: .*marked "out of reach" again/) });
+      reports(f.worktree as string, 'rv')('fix', { id: 'rv', phase: 'fix', out_of_reach: [] });
+      await ends(s.flow, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review', 'fix', 'review']);
+      // still out of reach after the person's answer: said again, once — one fix run per answer, never a loop
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.flow.features.get(s.project.id, 'rv')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'out-of-reach' } });
+      expect(s.started).toHaveLength(3);
+      // continue goes on without it, as defer does
+      s.flow.checkpoint(s.project.id, 'rv', { action: 'continue' });
+      await tick();
+      expect(s.started.map((x) => x.stage)).toEqual(['review', 'fix', 'review', 'verify']);
+    } finally { s.done(); }
+  });
+
+  it('a fix.json older than the fix run that just ended says nothing about this round', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'old');
+      reports(f.worktree as string, 'old')('fix', { id: 'old', phase: 'fix', out_of_reach: [figma] });
+      const past = new Date(Date.now() - 3600000);
+      fs.utimesSync(path.join(f.worktree as string, 'specs', 'reports', 'old.fix.json'), past, past);
+      f.stages.push(stage('fix', { status: 'running', runId: 'fx', endedAt: null }));
+      s.flow.features.phase(f, 'autopilot');
+      await ends(s.flow, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+    } finally { s.done(); }
+  });
+
+  it('defer stays refused at a CP2 that is neither', () => {
+    const s = setup();
+    try {
+      const f = built(s, 'no');
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'a surface failed', openedAt: iso() });
+      expect(() => s.flow.checkpoint(s.project.id, 'no', { action: 'defer' })).toThrow(/defer is offered only when the review is not converging, or on an item no stage can do/);
     } finally { s.done(); }
   });
 });

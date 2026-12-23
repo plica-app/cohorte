@@ -18,6 +18,8 @@ import type { Checkpoint, DecisionRecord, FeaturePhase, FeatureView } from '../s
 const SAFE = /^[A-Za-z0-9._-]+$/;
 export type Feature = FeatureView & {
   v: 1; reservationsAck: boolean; lastBlocking: number | null; failures: Record<string, number>;
+  /** Items no stage can do (outofreach.ts): how many the open CP2 names, and how many the person left open (defer). */
+  outOfReachSeen?: number; outOfReachAck?: number;
   /** Taken from a plain Claude Code session that IS the lead (`cohorte take --no-lead`): no lead run is started, and
    *  CP1 is approved on a spec that session already froze. */
   sessionLead?: boolean;

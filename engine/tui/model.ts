@@ -228,6 +228,7 @@ export interface Action {
 function cp2(cp: Checkpoint): ActionName[] {
   if (cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
+  if (cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
   return ['continue', 'correct', 'reframe', 'abandon'];
 }
 
@@ -240,7 +241,8 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     correct: { key: 'c', name: 'correct', label: 'correct', input: { prompt: 'What must change?', required: true } },
     reframe: { key: 'f', name: 'reframe', label: 'reframe', input: { prompt: 'What should the lead change in the plan?', required: true } },
     continue: { key: 'o', name: 'continue', label: 'continue', input: { prompt: 'A note for the next stage (Enter: none)', required: false } },
-    defer: { key: 'd', name: 'defer', label: 'defer the rest', confirm: 'Park the remaining findings and go on to verify?' },
+    defer: f?.checkpoint?.cause === 'out-of-reach' ? { key: 'd', name: 'defer', label: 'defer to CP3', confirm: 'Leave it open until CP3 and go on with the rest?' }
+      : { key: 'd', name: 'defer', label: 'defer the rest', confirm: 'Park the remaining findings and go on to verify?' },
     reply: { key: 'c', name: 'reply', label: 'reply to the lead', input: { prompt: 'Your reply to the lead', required: true } },
     resume: { key: 'o', name: 'resume', label: 'resume' },
   };

@@ -690,6 +690,23 @@ try {
     }, 60000);
     check("…its stages ran to their end (sync → review → verify), none stopped, no 'cohorte restarted' CP2", end && end.stages.map((x) => `${x.stage}:${x.status}`).join() === "build:done,sync:done,review:done,verify:done" && !end.baseStale, JSON.stringify(end && { s: end.stages.map((x) => `${x.stage}:${x.status}`), c: end.checkpoint }));
     check("…in a detached drive of its own (its log)", existsSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`)) && /▶ review/.test(readFileSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`), "utf8")));
+
+    // An item no stage can do (the fix run said so in fix.json): the autopilot rests at CP2 at once and says what to do
+    const C = "sib-figma";
+    const fc = rec(C, "Sib figma");
+    writeFileSync(join(fc.worktree, "specs", `${C}.md`), `---\nfeature_id: ${C}\ntitle: Sib figma\nstatus: frozen\n---\n`);
+    mkdirSync(join(fc.worktree, "specs", "reports"), { recursive: true });
+    fc.stages.push(stg("build"), stg("fix"));
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: C, surfaces: { api: "ok" }, dead: [] },
+      fix: { id: C, phase: "fix", out_of_reach: [{ item: "compare the screen with the Figma frames", why: "no run can open Figma", needs: "a Figma server the runs can open" }] } }))
+      writeFileSync(join(fc.worktree, "specs", "reports", `${C}.${k}.json`), JSON.stringify(v));
+    fl.features.phase(fc, "cp2", { kind: "cp2", reason: "paused", openedAt: new Date().toISOString() });
+    const oor = cli(["checkpoint", C, "continue", "--note", "go on", "--json"]);
+    check("an item no stage can do: the autopilot rests at CP2 at once — the item, why, what it needs; no review, no second fix",
+      oor.json?.feature?.phase === "cp2" && oor.json.feature.checkpoint.cause === "out-of-reach"
+        && /^no stage can do this: compare the screen with the Figma frames \(no run can open Figma\) — it needs a Figma server the runs can open — give what is missing, then correct; or defer it to CP3$/.test(oor.json.feature.checkpoint.reason)
+        && oor.json.feature.stages.map((x) => x.stage).join() === "build,fix", `${oor.code} ${JSON.stringify(oor.json?.feature?.checkpoint)} ${oor.err.slice(-300)}`);
+    check("…and the next step it prints is correct (once what is missing is given) or defer", new RegExp(`cohorte checkpoint ${C} correct --note "…"   \\(once you gave what is missing — or defer: it stays open until CP3\\)`).test(oor.json?.next || ""), oor.json?.next);
   }
 
   console.log("take: the project's own worktree script, and its gate (audit T08-worktree-failure-and-gate-ask)");

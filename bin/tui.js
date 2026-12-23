@@ -312,7 +312,7 @@ function createHost({ globalDir, version, scope }) {
           // at "not ready" the correction goes to the lead, which answers in the process that asks it
           if (f && f.checkpoint && f.checkpoint.cause === 'not-ready') return drive(p, id, ['checkpoint', id, 'correct', '--note', text], 'Sent to the lead');
           return decide('correct', 'The correction is running');
-        case 'defer': return decide('defer', 'The remaining findings are parked; verify comes next');
+        case 'defer': return decide('defer', f && f.checkpoint && f.checkpoint.cause === 'out-of-reach' ? 'Left open until CP3; the rest goes on' : 'The remaining findings are parked; verify comes next');
         case 'abandon': return { ok: true, message: '', terminal: ['checkpoint', id, 'abandon'] };
         case 'answer': {
           const { ask, answers } = req;

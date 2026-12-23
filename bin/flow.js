@@ -97,7 +97,8 @@ function usage() {
   cohorte lead <ticket> --note TEXT           reply to the lead
   cohorte checkpoint <ticket> <action> [--note TEXT]
         CP1 approve | correct (= reply to the lead) | abandon   — approve freezes the spec, starts the autopilot
-        CP2 continue | correct | reframe | abandon  (+ defer when the review is not converging; no continue on a security BLOCK)
+        CP2 continue | correct | reframe | abandon  (+ defer when the review is not converging, or on an item no stage
+            can do; no continue on a security BLOCK)
         CP3 approve (ships: opens the PR) | correct | abandon
   cohorte autopilot <ticket>                  run build → review → fix → verify here, ask CP2/CP3 and questions here
   cohorte autopilot <ticket> --follow         attach to a detached drive: its log, and its questions asked here
@@ -213,10 +214,12 @@ function jiraOf(root) {
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
 }
 
-/** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer. */
+/** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
+ *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3). */
 function cp2Actions(cp) {
   if (cp && cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp && cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
+  if (cp && cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
   return ['continue', 'correct', 'reframe', 'abandon'];
 }
 
@@ -429,6 +432,7 @@ function asker(reader, out, interactive, flow, p) {
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
       if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
       if (cp.kind === 'cp2' && cp.cause === 'not-converging') lines.push('  defer: the open findings are parked (Deferred), then verify and CP3 — where each may become a ticket');
+      if (cp.kind === 'cp2' && cp.cause === 'out-of-reach') lines.push('  correct: once you gave what is missing, a fix run tries it again (say what you gave) · defer: it stays open, listed at CP3 — the rest goes on');
       if (cp.kind === 'cp2' && cp.cause === 'not-ready') lines.push('  correct: the lead completes the spec with your note · continue: the readiness check runs again');
       if (cp.kind === 'cp2' && cp.cause === 'conflict') lines.push('  correct: a fix stage resolves the conflict markers (your note joins its brief) · continue: once you resolved them yourself');
       if (cp.kind === 'cp1' && f.plan) {
@@ -509,6 +513,7 @@ const NEXT = {
   lost: (id) => `cohorte autopilot ${id}   (its driver died: this opens CP2 — continue resumes it)`,
   cp2: (id, cp) => cp && cp.cause === 'security' ? `cohorte checkpoint ${id} correct --note "…"   (or abandon — continue does not clear a security finding)`
     : cp && cp.cause === 'not-converging' ? `cohorte checkpoint ${id} defer   (or abandon, correct, continue)`
+      : cp && cp.cause === 'out-of-reach' ? `cohorte checkpoint ${id} correct --note "…"   (once you gave what is missing — or defer: it stays open until CP3)`
       : `cohorte autopilot ${id}   (or cohorte checkpoint ${id} continue|correct|reframe|abandon)`,
   cp3: (id) => `cohorte checkpoint ${id} approve   (ships: opens the PR — or correct --note "…", abandon)`,
   lead: (id) => `cohorte lead ${id} --note "…"`,
