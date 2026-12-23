@@ -35,7 +35,7 @@ spec, the reports, the feature's record. Context is shed by the system at every 
 | --- | --- | --- | --- |
 | **CP0 Ticket** | the requester | the ticket the PO drafted (need, value, business acceptance criteria, out of scope) | validate → backlog, or reject |
 | **CP1 Plan** | the developer | the lead's plan: criteria, contract, work per surface, risks, assumptions | approve → the spec freezes and the autopilot starts |
-| **CP2 Course check** | the developer | why the autopilot stopped | continue, correct the code, re-frame with the lead, abandon — plus `defer` when the review is not converging; no `continue` on a security finding |
+| **CP2 Course check** | the developer | why the autopilot stopped | continue, correct the code, re-frame with the lead, abandon — plus `defer` when the review is not converging or on an item no stage can do; no `continue` on a security finding |
 | **CP3 Ship** | the developer | the verdict, the Definition of Done, the implementers' assumptions, the diff, every decision taken on their behalf | ship (opens the PR), correct first, abandon |
 
 **CP2 opens only on a signal** — the point is that a feature with a good plan goes from CP1 to CP3
@@ -80,9 +80,19 @@ earlier finding is resolved; the rest of the feature is re-reviewed only for CRI
 the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to
 the report's **Deferred** block, which CP3 lists so you can turn any of them into a ticket (the threshold is the
 profile's `autopilot.block_after_first_round`). Past `maxRounds` fix rounds, or once the fix and review runs
-cost more than `autopilot.review_budget_usd` (default $10), CP2 says plainly *the review is not converging* and
-offers `defer` (park what is left, then verify and CP3) or `abandon`. On a security BLOCK, `continue` is not
-offered: it would only open the same CP2 again — correct the finding, or abandon.
+cost more than `autopilot.review_budget_usd` (default $10), CP2 says plainly *the review is not converging* —
+with what is still open, in the review's own words (`1 HIGH finding still open — <the finding>, after 2 fix
+rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a
+security BLOCK, `continue` is not offered: it would only open the same CP2 again — correct the finding, or abandon.
+
+**An item no stage can do stops at once.** A finding, or a correction you gave, may need something the runs do
+not have: a design file no run can open, an access, a credential, a device, something only you can do. A fix
+round cannot close it, so it is never sent round the fix loop: the fix stage names it in
+`specs/reports/<id>.fix.json` (`out_of_reach`), the review in `verdict.json` (`out_of_reach`, in no severity
+count), and the autopilot opens CP2 the first time it is named — *no stage can do this: \<the item\> (\<why\>) —
+it needs \<what\> — give what is missing, then correct; or defer it to CP3*. `correct --note "…"` once you gave
+it: one fix run tries again (and says so again if it still cannot). `defer` (or `continue`) leaves it open: the
+rest goes on, and CP3 names it beside "ready to ship". No model is escalated for it, no second round is paid.
 
 **Model escalation is capped (1.5).** A failed stage is retried once, at most `autopilot.max_escalation` models
 above the stage's own (default 1); a fix round that makes no progress climbs the same way. A failure of the
@@ -137,6 +147,9 @@ model to `/cohorte-build` and `/cohorte-fix`, which hand it to every implementer
 
 Every flow run loads **only the project's own MCP servers** (`.mcp.json`). A machine with many MCP
 servers can carry 200k+ tokens of tool schemas into every session; the agents of this flow need none of them.
+That includes your claude.ai connectors: none is loaded. What a stage needs from outside — the retrieval
+provider, the design server ([Design system](/guide/design-system)) — is an entry of `.mcp.json`, committed with
+the repo; a run that starts without one of them says so in its first line.
 
 ## Where tickets live
 
@@ -162,7 +175,7 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 
 | Step | From a terminal | From a Claude Code session |
 | --- | --- | --- |
-| Talk to the PO, CP0 drafts | — (the chat is Claude Code itself) | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
+| Talk to the PO, CP0 drafts | `cohorte ticket ask "<need>"` — it asks, you answer with `cohorte ticket ask --to RUN --note "…"` (or drop it: `--drop RUN`); what it writes is filed `validate` | `/cohorte-ticket` files what the requester confirms with `cohorte ticket create --status validate` |
 | CP0 Validate / Reject | `cohorte ticket move <id> backlog` / `rejected` (you type `yes`) | `/cohorte-ticket` tells the requester the command — never runs it |
 | New tech ticket | `cohorte ticket create --title … [--body-file …]` (you type `yes`: no CP0) | — |
 | The board | `cohorte ticket list`, `cohorte ticket show <id>` | the same commands |
@@ -185,7 +198,11 @@ refused) is not a PR: the feature rests at CP3 with the cause, the tracker does 
 the PR body to `specs/reports/<id>.pr.md` and passes it with `gh pr create --body-file`.
 
 **Who may decide.** A person's decisions — CP0, a ticket straight to the backlog, shipping at CP3,
-merging, abandoning, taking over — are typed at a terminal (`yes`).
+merging, abandoning, taking over — are taken at a terminal. The one-shot verbs of the table above
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask you to type `yes`. At the
+checkpoint prompt of a foreground `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word
+you type is the decision — `approve` at CP3 ships and opens the PR, with no second question; `cohorte run`
+asks `yes` before a ship, an abandon and a merge; the screen asks `y` after the key.
 From a pipe (a script, a Claude Code session's Bash call) they are refused with exit code `5` and the
 command to type. What a session relays for you — CP1 approve, CP2 continue/correct, a reply to the lead
 — passes from a pipe with `--note "<your words>"`, and is recorded as relayed. An agent of a run cohorte
@@ -217,7 +234,15 @@ with `cohorte take-over <id>`.
 take its ticket (`cohorte take <id> --no-lead` creates the worktree), move the spec there, approve CP1.
 
 Exit codes: `0` nothing waits on you · `2` a checkpoint or the lead waits on you · `3` a question was
-parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error.
+parked · `4` another process drives the feature · `5` a person's decision, refused here · `1` an error ·
+`130` you stopped it.
+
+**Ctrl-C** (or SIGTERM) on a verb that is driving in the foreground — `autopilot`, `take`, `lead`,
+`checkpoint`, `merge`, `adopt` — stops what is running and exits `130`. A build, review, fix or verify stage in
+flight rests the feature at CP2 with the reason "stopped from the terminal — continue to resume"
+(`cohorte checkpoint <id> continue`, or `cohorte autopilot <id>`, goes on). A lead's turn is only stopped (the
+feature stays in framing: reply to the lead again), and a ship you approved stays approved — the next
+`cohorte autopilot <id>` takes it up. A second Ctrl-C quits at once.
 
 ## A whole epic: `cohorte run`
 
@@ -246,11 +271,15 @@ it — from take to merge:
 - **The tracker.** The flow moves each ticket's card as it goes (framing, building, pr, done); the run marks a
   ticket resting at CP2/CP3 `checkpoint`, and pushes each change to the project's remote tracker when it has one.
 
-Stopping `cohorte run` (Ctrl-C) leaves its drives running; running it again picks the run up where it is.
+Stopping `cohorte run` (Ctrl-C) leaves its drives running and exits `130`; running it again picks the run up
+where it is.
 
 `cohorte run <epic> --detach` runs the orchestrator itself in the background. It stays until every ticket has
 ended: it starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host
 app), and closes a ticket within about a minute of its PR being merged on the forge. It answers nothing for you.
+Updating cohorte under it needs nothing from you (it hands the run to a process of the new version), and a run
+whose orchestrator is gone says so in `cohorte run --status` — your next decision on one of its tickets starts it
+again, unless you cancelled, paused or stopped it yourself ([commands](/reference/commands)).
 
 ## What stays a human's
 

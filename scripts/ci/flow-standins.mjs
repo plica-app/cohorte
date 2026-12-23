@@ -5,7 +5,7 @@
 // and writes the reports the real commands would write. Nothing here talks to a model. Shebang scripts: POSIX only.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,18 +33,62 @@ writeFileSync(storePath, JSON.stringify({ projects: { [home]: { hasTrustDialogAc
 for (const c of ["ticket", "plan", "build", "review", "fix", "verify", "ship", "journal", "product"])
   write(join(globalDir, "commands", `cohorte-${c}.md`), `---\ndescription: stub ${c}\n---\nSTUB ${c} ARGS=$ARGUMENTS END\n`);
 
-// ---- fake gh: one PR per branch, merged on `gh pr merge` ----
+// ---- fake gh: one PR per branch (audit T09-fake-gh-ignores-head) ----
+// `gh pr list --head <branch>` answers that branch's PR alone: numbered from 7 in the order the branches were first
+// asked for, OPEN until `gh pr merge <its number>`. A head that names no branch of the repository, or the default
+// branch, has no PR (`[]`); no `--head` at all is an error. `gh pr merge <n>` merges the PR that has this number and
+// no other, and keeps what it was called with (`merges`). A test sets a PR's state, its checks (`checks`: the
+// statusCheckRollup gh would print) or a refusal of its merge (`refuse`: what gh says on stderr, exit 1) with the
+// `gh.set(branch, {…})` this function returns.
+// Kept from before: `branches: { "<branch>": "MERGED" }` written to the state file overrides one branch's state, and a
+// top-level `state` other than OPEN is the state of every PR.
 const bin = join(home, "bin");
 const ghState = join(home, "gh-state.json");
-writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
+writeFileSync(ghState, JSON.stringify({ state: "OPEN", prs: {} }));
+// the host's poll and a terminal's verb ask at once: one writer at a time (a lock nobody gave back is taken after 2 s)
+const ghLib = `
+const lock = st + ".lock";
+const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const locked = (fn) => {
+  for (let i = 0; i < 400; i += 1) { try { fs.mkdirSync(lock); break; } catch { nap(5); } }
+  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { /* taken over */ } }
+};
+const read = () => { let s = {}; for (let i = 0; i < 50; i += 1) { try { s = JSON.parse(fs.readFileSync(st, "utf8")); break; } catch { nap(5); } } s.prs = s.prs || {}; return s; };
+const save = (s) => { fs.writeFileSync(st + ".tmp", JSON.stringify(s)); fs.renameSync(st + ".tmp", st); };
+const prOf = (s, head) => { if (!s.prs[head]) { s.prs[head] = { number: 7 + Object.keys(s.prs).length, state: "OPEN" }; s.dirty = true; } return s.prs[head]; };
+`;
 write(join(bin, "gh"), `#!/usr/bin/env node
 const fs = require("fs"); const st = ${JSON.stringify(ghState)};
-const a = process.argv.slice(2); const s = JSON.parse(fs.readFileSync(st, "utf8"));
+const a = process.argv.slice(2);
 if (a[0] === "--version") { console.log("gh version 9.9.9"); process.exit(0); }
-if (a[0] === "pr" && a[1] === "list") { console.log(JSON.stringify([{ number: 7, state: s.state, url: "https://example.test/pr/7", title: "feat", isDraft: false, reviewDecision: null, statusCheckRollup: [{ conclusion: "SUCCESS", state: "SUCCESS", status: "COMPLETED" }] }])); process.exit(0); }
+${ghLib}
+if (a[0] === "pr" && a[1] === "list") {
+  const head = a.includes("--head") ? a[a.indexOf("--head") + 1] : null;
+  if (!head || head.startsWith("--")) { console.error("fake gh: pr list was not given a --head"); process.exit(1); }
+  const git = (...g) => require("child_process").spawnSync("git", g, { cwd: process.cwd(), encoding: "utf8" });
+  const base = (git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout || "").trim().replace(/^origin\\//, "") || "main";
+  if (head === base || git("rev-parse", "--verify", "-q", "refs/heads/" + head).status !== 0) { console.log("[]"); process.exit(0); }
+  const s = locked(() => { const s = read(); prOf(s, head); if (s.dirty) { delete s.dirty; save(s); } return s; });
+  const pr = s.prs[head];
+  const state = (s.branches && s.branches[head]) || (s.state && s.state !== "OPEN" ? s.state : pr.state);
+  console.log(JSON.stringify([{ number: pr.number, state, url: "https://example.test/pr/" + pr.number, title: "feat", isDraft: false, reviewDecision: null,
+    statusCheckRollup: pr.checks || [{ conclusion: "SUCCESS", state: "SUCCESS", status: "COMPLETED" }] }]));
+  process.exit(0);
+}
 if (a[0] === "api" && a[1] === "user") { console.log(a.includes("--jq") ? "octo" : JSON.stringify({ login: "octo", id: 583231, name: "Octo Cat" })); process.exit(0); }
-if (a[0] === "repo" && a[1] === "create") { require("child_process").spawnSync("git", ["remote", "add", "origin", "https://github.com/octo/" + a[2] + ".git"], { cwd: process.cwd() }); s.created = a; fs.writeFileSync(st, JSON.stringify(s)); console.log("created"); process.exit(0); }
-if (a[0] === "pr" && a[1] === "merge") { s.state = "MERGED"; s.merged = a; fs.writeFileSync(st, JSON.stringify(s)); console.log("merged"); process.exit(0); }
+if (a[0] === "repo" && a[1] === "create") { require("child_process").spawnSync("git", ["remote", "add", "origin", "https://github.com/octo/" + a[2] + ".git"], { cwd: process.cwd() }); locked(() => { const s = read(); s.created = a; save(s); }); console.log("created"); process.exit(0); }
+if (a[0] === "pr" && a[1] === "merge") {
+  const said = locked(() => {
+    const s = read();
+    const head = Object.keys(s.prs).find((b) => String(s.prs[b].number) === a[2]);
+    if (!head) return "no pull requests found for #" + a[2];
+    if (s.prs[head].refuse) return s.prs[head].refuse;
+    s.prs[head].state = "MERGED"; s.merges = [...(s.merges || []), { number: s.prs[head].number, branch: head, args: a.slice(3) }]; s.merged = a;
+    save(s); return null;
+  });
+  if (said) { console.error(said); process.exit(1); }
+  console.log("merged"); process.exit(0);
+}
 process.exit(1);
 `);
 chmodSync(join(bin, "gh"), 0o755);
@@ -111,7 +155,7 @@ if (!argv.includes("--input-format")) {           // the decider: one prompt on 
 
 const sid = opt("--resume") || require("crypto").randomUUID(); // a real session id is a UUID
 const rl = require("readline").createInterface({ input: process.stdin });
-let pending = null;
+let pending = null; let outlives = false;
 const text = (t) => out({ type: "assistant", message: { content: [{ type: "text", text: t }] } });
 const done = (t, cost = 0.01) => out({ type: "result", subtype: "success", is_error: false, result: t, total_cost_usd: cost, duration_ms: 5, num_turns: 1 });
 const ask = (header, question, labels, then) => { pending = then; out({ type: "control_request", request_id: "q1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions: [{ question, header, multiSelect: false, options: labels.map((l) => ({ label: l, description: "" })) }] } } }); };
@@ -158,7 +202,13 @@ rl.on("line", (line) => {
     return done("proposed");
   }
   if (cmd === "cohorte-plan") {
-    if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) return; // a lead still at work (a suite kills it)
+    if (fs.existsSync(${JSON.stringify(join(home, "hang-plan"))})) { // a lead still at work (a suite kills it)
+      // "outlive": it goes on after its input closes, as a real agent finishes its turn; "deaf": and ignores SIGTERM
+      const how = fs.readFileSync(${JSON.stringify(join(home, "hang-plan"))}, "utf8");
+      if (/outlive|deaf/.test(how)) { outlives = true; setInterval(() => {}, 1000); }
+      if (/deaf/.test(how)) process.on("SIGTERM", () => {});
+      return;
+    }
     if (fs.existsSync(${JSON.stringify(join(home, "lead-asks"))})) { // a lead that reads outside the project, then asks the developer
       fs.unlinkSync(${JSON.stringify(join(home, "lead-asks"))});
       spec(id, "draft");
@@ -185,6 +235,12 @@ rl.on("line", (line) => {
       W("specs/reports/" + id + ".notes.md", "## api · build\\n- assumed UTF-8 output\\n");
       text("built with " + JSON.stringify(r.updatedInput && r.updatedInput.answers)); done("built", 0.5);
     });
+  }
+  if (cmd === "cohorte-review" && fs.existsSync(path.join(process.cwd(), "specs/reports/.slow-review"))) {   // a review that outlasts a sibling's close-out
+    fs.unlinkSync(path.join(process.cwd(), "specs/reports/.slow-review"));
+    W("specs/reports/" + id + ".verdict.json", JSON.stringify({ verdict: "SHIP", blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] }));
+    setTimeout(() => { text("slow review"); done("reviewed", 0.3); }, 4000);
+    return;
   }
   if (cmd === "cohorte-review") {
     const n = Number(R("specs/reports/.reviews") || "0") + 1; W("specs/reports/.reviews", String(n));
@@ -215,9 +271,23 @@ rl.on("line", (line) => {
   if (cmd === "cohorte-product") { W("PRODUCT.md", "# app — what it does\\n"); text("mapped"); return done("mapped"); }
   text("unknown " + cmd); done("unknown");
 });
-rl.on("close", () => process.exit(0));
+rl.on("close", () => { if (!outlives) process.exit(0); });
 `);
 chmodSync(fake, 0o755);
 process.env.COHORTE_CLAUDE_BIN = fake;
-  return { home, globalDir, storePath, proj, vault, bin, ghState, log, fake, hameauLog };
+  // the fake forge, from the test's side: `gh.set("feature/x", { state: "MERGED" })`, `{ checks: [...] }`, `{ refuse: "…" }`
+  // (null removes a key) — the PR is created if nobody asked for it yet; `gh.pr(branch)`, `gh.read()` look at it
+  const fs = { mkdirSync, rmdirSync, readFileSync, writeFileSync, renameSync };
+  const st = ghState;
+  const { locked, read, save, prOf } = new Function("fs", "st", `${ghLib}; return { locked, read, save, prOf };`)(fs, st);
+  const gh = {
+    read,
+    pr: (branch) => read().prs[branch] || null,
+    set: (branch, patch = {}) => locked(() => {
+      const s = read(); const pr = prOf(s, branch); delete s.dirty;
+      for (const [k, v] of Object.entries(patch)) { if (v === null) delete pr[k]; else pr[k] = v; }
+      save(s); return { ...pr };
+    }),
+  };
+  return { home, globalDir, storePath, proj, vault, bin, ghState, gh, log, fake, hameauLog };
 }

@@ -166,6 +166,21 @@ read_config() {
         print "BCOL." substr(path, length("kanban.boards." proj ".columns.") + 1) "\t" v; return
       }
     }
+    # Where the key ends: the first colon followed by a space (or ending the line), outside a
+    # quoted key — the rule of lib/yaml.js keyValue(), which the engine reads this same file
+    # with. A board keyed by a project name with a space (`My App:`) or in quotes (`"My App":`)
+    # must resolve here as it does there, or the tickets live on a board the commands never
+    # move a card on (audit KANBAN-BOARD-KEY-TWO-PARSERS).
+    function keyend(s,   i, n, c, q) {
+      q = ""; n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = ""; continue }
+        if (i == 1 && (c == "\"" || c == "\047")) { q = c; continue }
+        if (c == ":" && (i == n || substr(s, i + 1, 1) ~ /[ \t]/)) return i
+      }
+      return 0
+    }
     BEGIN { proj = ENVIRON["PROJ"]; top = 0 }
     {
       line = $0; sub(/\r$/, "", line)
@@ -173,10 +188,12 @@ read_config() {
       match(line, /^[ ]*/); ind = RLENGTH
       rest = substr(line, ind + 1)
       if (rest ~ /^- /) next
-      p = index(rest, ":")
+      p = keyend(rest)
       if (p == 0) next
       key = substr(rest, 1, p - 1)
-      if (key ~ /[ \t]/) next
+      sub(/[ \t]+$/, "", key)
+      if (key ~ /^".*"$/ || key ~ /^\047.*\047$/) key = substr(key, 2, length(key) - 2)
+      if (key == "") next
       raw = substr(rest, p + 1)
       while (top > 0 && indent[top] >= ind) top--
       top++; indent[top] = ind; keyat[top] = key

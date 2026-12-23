@@ -45,6 +45,7 @@ const SUITE = [
   ["cli-run", ["scripts/test-cli-run.mjs"]],
   ["tui", ["scripts/test-tui.mjs"]],
   ["json", ["scripts/test-json.mjs"]],
+  ["decider-cases", ["scripts/ci/decider-eval.mjs", "--dry"]], // the eval's cases file is sound; the plain rule only, no model call
 ];
 // Later lots add their scripts here; a script listed above that does not exist is a failure, not a skip.
 

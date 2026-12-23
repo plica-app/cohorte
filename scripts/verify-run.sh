@@ -283,6 +283,13 @@ run() {
   nchecks=0; nshots=0; nskips=0
   checks_file=$(mktemp) || die "mktemp failed"; shots_file=$(mktemp); skips_file=$(mktemp); env_file=$(mktemp)
   while [ "$#" -gt 0 ]; do
+    # An option with no value is a usage error: `shift 2` with one argument left fails WITHOUT
+    # shifting (no `set -e` here), so the loop would spin forever and the unattended stage would
+    # hang with no verdict (audit verify-run-shift-loop).
+    case "$1" in
+      --confirmed) ;;
+      --*) [ "$#" -ge 2 ] || die "$1 needs a value" ;;
+    esac
     case "$1" in
       --dev) dev="${2-}"; shift 2 ;;
       --ready) ready="${2-}"; shift 2 ;;

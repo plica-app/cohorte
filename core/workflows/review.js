@@ -168,7 +168,9 @@ const DEFERRED = {
   properties: {
     severity: { enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] },
     file: { type: 'string' }, line: { type: 'integer' },
-    kind: { enum: ['quality', 'security', 'rule', 'complexity'] },
+    // The agent's §Deferred template is the one list (`rule` is the audit's word, which the report
+    // parser, engine/src/findings.ts, reads as the start of the problem) — audit WORKFLOW-REPORT-FORMAT.
+    kind: { enum: ['quality', 'security', 'complexity'] },
     problem: { type: 'string', description: 'one line, no code excerpts' },
     fix: { type: 'string', description: 'one concrete change, one line' },
     outOfScope: { type: 'string', description: 'one line: why this feature does not own it' },
@@ -181,6 +183,14 @@ const REPORT = {
     verdict: { enum: ['SHIP', 'REVISE', 'BLOCK'] },
     findings: { type: 'array', maxItems: 20, items: FINDING },
     deferred: { type: 'array', maxItems: 10, items: DEFERRED },
+    // Open, but no fix round can close it (a tool, an access no stage has): never a finding, never a severity
+    // count — the agent's §Out of reach. Carried to verdict.json's `out_of_reach`, where the autopilot stops on it.
+    outOfReach: {
+      type: 'array', maxItems: 10, items: {
+        type: 'object', required: ['item', 'why', 'needs'], additionalProperties: false,
+        properties: { item: { type: 'string' }, why: { type: 'string' }, needs: { type: 'string' } },
+      },
+    },
     overflow: { type: 'integer', description: 'findings beyond the 20-item cap, if any' },
     notes: { type: 'string', description: 'RBAC / mobile-first assessment only, when the profile enables them' },
   },
@@ -349,7 +359,9 @@ const reviewPrompt = s =>
   'Review one feature surface against its frozen spec, per your agent instructions (read the staged ' +
   'diff FIRST; open a full source file only when a finding demands it; capped shape — max 20 findings, ' +
   'one line each, no code excerpts). Put anything real but OUT of this feature\'s scope in `deferred` ' +
-  '(max 10, each with its out-of-scope reason) per your §Deferred rules — never in `findings`. — Variable slots: ' +
+  '(max 10, each with its out-of-scope reason) per your §Deferred rules — never in `findings`; and anything open ' +
+  'that no fix round can close (a tool or an access no stage has) in `outOfReach`, per your §Out of reach — never ' +
+  'in `findings`. — Variable slots: ' +
   `feature ${feature} · scope: the ${s.key} surface only · spec: specs/${feature}.md · ` +
   `staged diff: ${s.diff} · changed files: ${s.files.join(', ')}` +
   (security.length ? ` · preflight report: ${preflightReport} (security section from the line \`$ ${SECURITY_MARKER}\`)` : '')
@@ -405,6 +417,9 @@ const refuted = results.flatMap(r => r.refuted.map(f => ({ ...f, surface: r.key 
 // Deferred findings are deliberately kept OUT of `counts`, out of `verdict` and out
 // of `clean`: they belong to the backlog, not to this feature's fix loop.
 const deferredAll = results.flatMap(r => (r.deferred || []).map(f => ({ ...f, surface: r.key })))
+// Out-of-reach items: like the deferred ones, in no count and no verdict — a count would send the feature to a
+// fix round that cannot fix it. One per distinct item.
+const outOfReach = [...new Map(results.flatMap(r => (r.report.outOfReach || []).map(o => [o.item, o]))).values()]
 const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }
 for (const f of kept) counts[f.severity] = (counts[f.severity] || 0) + 1
 // blocking = CRITICAL + security findings, each counted once — the conversational
@@ -435,8 +450,11 @@ const clean = verdict === 'SHIP' && kept.every(f => f.severity === 'LOW')
 
 // ── Phase 5 — stage the merged report; only the verdict leaves the workflow ──
 phase('Merge')
+// The agent's line shape, bold severity included: engine/src/findings.ts reads this file back for
+// the checkpoint's "deferred by the review" list and the screen, and matches `- **[SEV]**` only —
+// a bare `- [SEV]` gave a verdict and counts over zero findings (audit WORKFLOW-REPORT-FORMAT).
 const findingLine = f =>
-  `- [${f.severity}] \`${f.file}:${f.line}\` · ${f.kind} · ${f.problem} → **Fix:** ${f.fix}`
+  `- **[${f.severity}]** \`${f.file}:${f.line}\` · ${f.kind} · ${f.problem} → **Fix:** ${f.fix}`
 const reportBody = [
   '# REVIEW REPORT', `feature_id: ${feature} · merged by cohorte-review workflow`, '',
   '| Severity | Count |', '| -------- | ----- |',
@@ -445,8 +463,12 @@ const reportBody = [
   kept.length ? kept.map(findingLine).join('\n') : 'None.',
   '', '## Deferred', '',
   deferredAll.length
-    ? deferredAll.map(f => `${findingLine(f)} · out of scope: ${f.outOfScope} · deferred:${feature}`).join('\n')
+    // The line ends on the reason: the `deferred:<id>` tag belongs to the backlog line (step 4),
+    // and here the parser would read it as part of the reason.
+    ? deferredAll.map(f => `${findingLine(f)} · out of scope: ${f.outOfScope}`).join('\n')
     : 'None.',
+  ...(outOfReach.length ? ['', '## Notes', '',
+    outOfReach.map(o => `- out of reach: ${o.item} · why: ${o.why} · needs: ${o.needs}`).join('\n')] : []),
   ...(unreviewed.length ? ['', '## NOT reviewed (reviewer died — no verdict on these)', '',
     unreviewed.map(k => `- \`${k}\` — re-run /cohorte-review ${feature} (or the review workflow)`).join('\n')] : []),
   ...(refuted.length ? ['', '## Refuted by cross-check (no action needed)', '',
@@ -468,7 +490,7 @@ const verdictJson = JSON.stringify({
     verdict: verdictOf(r.kept, false), findings: r.kept.length,
     blocking: r.kept.filter(f => f.severity === 'CRITICAL' || f.kind === 'security').length,
   }])),
-  blocking_items: blockingItems, fingerprint: '<FP>',
+  blocking_items: blockingItems, out_of_reach: outOfReach, fingerprint: '<FP>',
 })
 const staging = await agent(
   `Stage a cohorte review report and its metrics, mechanically ` +
@@ -525,7 +547,14 @@ const staging = await agent(
 // freshness stamp + DoD ticks. If it died, none of that is on disk — returning
 // `report: <path>` and "/cohorte-ship" would point the human at a file that does not
 // exist and certify a stamp that was never written.
-const staged_ok = staging != null && /done/i.test(String(staging))
+// Its reply must OPEN with the word, or carry it on a line of its own: `/done/` also matched "could not get
+// it done". Not "be the word and nothing else": a stager that staged everything and answers "Done. Report
+// staged." would have its real verdict.json overwritten by the abort below.
+const staged_ok = staging != null && (/^\W*done\b/i.test(String(staging)) || /^\W*done\W*$/im.test(String(staging)))
+// Not staged ⇒ the verdict.json on disk is still the PREVIOUS round's, and its freshness stamp may still
+// match the tree: a SHIP from round 1 would ship round 2's CRITICAL. Same rule as every abort above —
+// overwrite it, with the smallest possible agent (audit review-workflow-stale-verdict-when-staging-dies).
+if (!staged_ok) await writeAborted('stage-report')
 
 return {
   verdict,
@@ -536,6 +565,7 @@ return {
   refutedByCrossCheck: refuted.length,
   reportStaged: staged_ok,
   unreviewedSurfaces: unreviewed,   // reviewers that died — these carry NO verdict
+  outOfReach,                       // open, but no fix round can close it — the developer's, never a fix loop's
   criticals: kept.filter(f => f.severity === 'CRITICAL' || f.kind === 'security')
     .map(f => `[${f.surface}] ${f.file}:${f.line} — ${f.problem}`),
   report: staged_ok ? `specs/reports/${feature}.md` : '(NOT written — the staging agent died)',
@@ -543,6 +573,8 @@ return {
     ? `the report/metrics/freshness stamp were NEVER written (staging agent died) — the verdict above is real, but nothing is on disk: re-run the review workflow, or /cohorte-review ${feature}`
     : unreviewed.length
       ? `re-run the review — no reviewer completed on: ${unreviewed.join(', ')}`
+      : clean && outOfReach.length
+        ? `${outOfReach.length} item(s) no stage can do still open (${outOfReach[0].item}: ${outOfReach[0].why}) — give what is missing (${outOfReach[0].needs}) then /cohorte-fix ${feature}; or /cohorte-ship ${feature} to ship with it open`
       : clean
         ? `/cohorte-ship ${feature} (DoD ticked + freshness stamped)`
         : verdict === 'SHIP'

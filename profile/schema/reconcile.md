@@ -38,6 +38,16 @@ files automatically. It works because every generated artifact is a **determinis
    provider whose MCP server isn't registered yet), run its wiring step from `/cohorte-setup` Phase 4.
    Even when nothing new was added, re-run the provider's health check (§Code retrieval, `<core>/pipeline/schema/retrieval.md`) — wiring
    rots (PATH changes, uninstalls, hand-edits) — and repair whatever fails.
+4b. **Design access** (only if `design.enabled`; `<core>/pipeline/schema/design.md`). Step 3's `<sync>` wrote
+   the design server's entry in `.mcp.json` when the provider has one (`figma`) and printed what is left.
+   Finish it: **(a)** top up `design.mcp_server` in the profile (the entry's name); **(b)** in every
+   `uses_design` surface, replace in `surfaces[].tools` any design tool no run loads — a claude.ai
+   connector's `mcp__claude_ai_<Name>__<tool>`, `DesignSync` — with the server's read tools
+   (`mcp__<entry>__<tool>`, same tool names; the list is in `design.md`), then re-render that agent (step 2)
+   so its `tools:` line and its design paragraphs name the same tools, and run `<sync>` again; **(c)** run
+   `cohorte doctor` and relay its `Design system` row — when it asks for a sign-in, give the developer the
+   command (`claude mcp login <entry>`) and say it is theirs to run, once per machine; never run it for them.
+   A project set up with Figma on cohorte 1.8.0 or older has all three to do: without them a build runs without the frames.
 5. **Global config seed.** If `<config>` is absent, seed it from the template
    (`profile/cohorte.config.template.yaml`) so the kanban + shared-vault config has a home. Never
    clobber an existing filled file; report what was seeded.

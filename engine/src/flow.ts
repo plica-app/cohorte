@@ -30,12 +30,12 @@ import { SettingsStore, environmentalCause, policyOf } from './settings';
 import { incrementalNote, snapshotTree, writeRound } from './rounds';
 import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
-import { lastOf, proposalsOf, toPlan } from '../shared/blocks';
+import { lastOf, proposalsOf, slug, toPlan } from '../shared/blocks';
 import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { nextStep, type Memory, type Signals, type Stage } from './next';
+import { fixLoad, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
 import { tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
@@ -45,8 +45,9 @@ import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
+import { outOfReachOf } from './outofreach';
 import { conflictBrief, conflictState, containsDefault, defaultRef, finishMerge, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
-import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
+import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
@@ -109,6 +110,21 @@ export class Flow {
   private talksDir = '';
   /** Projects a read-only engine was shown without registering them (registry.resolve): read, never added. */
   private transient = new Map<string, Project>();
+  /**
+   * Audit sibling-stage-orphaned: set by a process that drives ONE ticket and then exits (a CLI verb, a detached drive).
+   * When that ticket merges, a sibling's re-review or conflict fix must not start in it — the run would die with the
+   * process, nobody would hear its end, and the sibling would read "lost". The sibling is only marked (`baseStale`) and
+   * handed to a drive of its own, which takes the default branch there (followBase). Unset (a host, which stays): the
+   * sibling's stage starts in this process.
+   */
+  handOff: ((projectId: string, id: string) => void) | null = null;
+  /**
+   * Set by a detached drive, which chains the stages of one feature in one process: asked by advance() right before it
+   * would start the next stage. True leaves that stage unstarted — the feature stays in `autopilot`, nothing of it in
+   * flight, the lease given back — for the drive that asked to hand it to a fresh process (bin/flow.js: cohorte was
+   * updated under this one, lib/self.js). The stage in flight is never touched: this is only read between two stages.
+   */
+  yieldStage: ((projectId: string, id: string) => boolean) | null = null;
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
@@ -266,10 +282,16 @@ export class Flow {
     const f = this.mustFeature(p.id, id);
     this.noteHuman(p, f, 'take-over');
     f.driver = null; f.integrity = null; f.pending = null;
+    // audit orphaned-claude-never-reaped: a holder that vanished may have left its agent at work in the worktree
+    // (a holder still running keeps its own: it is no longer obeyed, as the confirmation says)
+    if (!was || !alive(was.pid, was.start)) this.reap(f);
     if (!this.mine(p.id, id)) this.keepQuestions(f);
     const approval = f.phase === 'shipping' && !this.mine(p.id, id) ? this.shipApproval(f) : null;
     if (approval) this.shipLater(f, approval);
-    else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
+    else if (this.unfrozen(f) && !this.mine(p.id, id)) {
+      f.currentRunId = null;
+      this.features.phase(f, 'cp1', { kind: 'cp1', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} while the lead was freezing the spec, which is still a draft — approve again, or answer the lead`, openedAt: now() });
+    } else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
       f.currentRunId = null;
       this.features.phase(f, 'cp2', { kind: 'cp2', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} — continue to resume`, openedAt: now() });
@@ -339,6 +361,9 @@ export class Flow {
       }
       const { stage, input, why } = f.pending;
       f.pending = null;
+      // audit stale-pending-after-recover: the step was decided for the phase that decision left the feature in. Once
+      // the feature has moved on (a checkpoint opened since, another decision taken), it is not started on the old one
+      if (f.phase !== Flow.pendingPhase(stage)) { this.features.save(f); this.changed(p.id); return f; }
       const models = this.settings.get(p.id).models;
       if (stage === 'ship') this.shipFresh(p, f, input || f.id, why || 'approved at CP3');
       else if (stage === 'merge') { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
@@ -348,6 +373,11 @@ export class Flow {
       this.changed(p.id);
       return f;
     } finally { this.release(p.id, id); }
+  }
+
+  /** The phase a `pending` step waits in: where the decision that left it put the feature. */
+  static pendingPhase(stage: NonNullable<Feature['pending']>['stage']): Feature['phase'] {
+    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : 'autopilot';
   }
 
   /** The person's decision a `pending` step rests on (checked on file before the background drive starts it). */
@@ -376,7 +406,8 @@ export class Flow {
       }
     }
     // COH-58: the lead's, when its turn is stopped on them (a background drive has nobody to ask): answered as a reply
-    const lead = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    // (the freeze too: the lead asks while it completes a spec CP1 approved — audit freezing-lead-question-dropped)
+    const lead = ['framing', 'freezing'].includes(f.phase) && f.leadRunId ? this.runs.get(f.leadRunId) : null;
     if (lead && lead.status === 'running') for (const x of lead.pending.values()) {
       if (x.kind !== 'question' || kept.some((k) => k.runId === lead.id && k.requestId === x.requestId)) continue;
       kept.push({ runId: lead.id, requestId: x.requestId, stage: 'lead', at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers: null, answeredAt: null });
@@ -451,7 +482,16 @@ export class Flow {
       this.setTicket(p, f.id, { status: 'building' });
     }
     for (const r of this.runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === f.id && r.status === 'running' && r.child) this.runs.stop(r);
+    // audit park-does-not-stop-jobs: the worktree being created is this process's too. Left running, park waited for
+    // the whole isolation script (minutes), whose end then started the lead — and waited for its whole turn. Stopped
+    // with the rest: the take failed, said as such, and `cohorte take` starts it again
+    const job = f.phase === 'provisioning' ? this.jobs.find(p.id, 'worktree-create', f.id) : null;
+    if (job) {
+      this.features.phase(f, 'failed', null, `${reason.split(' — ')[0]} while its worktree was being created — cohorte take ${f.id} starts it again`);
+      this.jobs.stop(job);
+    }
     await this.idle(p.id, f.id);
+    if (job) this.release(p.id, f.id); // onJob no longer does: the feature is not provisioning any more
     this.changed(p.id);
     return this.mustFeature(p.id, id);
   }
@@ -613,18 +653,36 @@ export class Flow {
     const tr = this.tracker(p);
     const props = proposalsOf(textsOf(r.events));
     const requester = this.settings.get(p.id).requester;
+    // audit PO-REF-LINKS-UNRESOLVED: the PO names a parent or a dependency by its `ref` (the epic of this very turn has
+    // no id yet) — an id is the slug of the TITLE, never the ref. Every proposal gets its ticket first, then the links
+    // are translated ref → id; stored raw, a child pointed at an epic that does not exist (`cohorte run <epic>`: "no tickets")
+    const filed: { prop: typeof props[number]; id: string; fresh: boolean }[] = [];
     for (const prop of props) {
       const existing = r.tickets[prop.ref] ? tr.get(r.tickets[prop.ref]) : null;
       if (existing && !['discussion', 'validate'].includes(existing.status)) continue; // validated already: later revisions do not rewrite it
+      const t = existing || tr.create({ ...prop, parent: null, dependsOn: [] }, { status: 'validate', requester, conversation: r.id });
+      r.tickets[prop.ref] = t.id;
+      filed.push({ prop, id: t.id, fresh: !existing });
+    }
+    const dropped = (v: string): string => `"${v}"`;
+    for (const { prop, id, fresh } of filed) {
+      const lost: string[] = [];
+      /** A ref of this conversation, else the id of a ticket that exists; null (and said on the ticket) otherwise. */
+      const idOf = (v: string): string | null => {
+        const known = r.tickets[slug(v, 60)] || (tr.get(v) ? v : null);
+        if (!known || known === id) lost.push(dropped(v));
+        return known && known !== id ? known : null;
+      };
       const fields = { title: prop.title, type: prop.type, need: prop.need, value: prop.value, criteria: prop.criteria, outOfScope: prop.outOfScope,
-        priority: prop.priority, size: prop.size, parent: prop.parent || r.meta.ticketId || null, dependsOn: prop.dependsOn || [] };
+        priority: prop.priority, size: prop.size, parent: (prop.parent ? idOf(prop.parent) : null) || (prop.parent ? null : r.meta.ticketId || null),
+        dependsOn: [...new Set((prop.dependsOn || []).map(idOf).filter((d): d is string => !!d))] };
       // filed anyway (the conversation is the PO's), but what CP0 would refuse is said on the ticket itself
       const problems = ticketProblems(fields, { strict: true });
-      Object.assign(fields, { notes: problems.length ? `To complete before validation: ${problems.join('; ')}.` : '' });
-      const t = existing ? tr.update(existing.id, fields) : tr.create(prop, { status: 'validate', requester, conversation: r.id, parent: fields.parent, notes: (fields as { notes?: string }).notes || '' });
+      const notes = [problems.length ? `To complete before validation: ${problems.join('; ')}.` : '',
+        lost.length ? `Links dropped — ${lost.join(', ')} ${lost.length === 1 ? 'names' : 'name'} no ticket of this conversation nor an existing one.` : ''].filter(Boolean).join(' ');
+      const t = tr.update(id, { ...fields, notes });
       if (!t) continue;
-      r.tickets[prop.ref] = t.id;
-      if (!existing) await tr.move(t);
+      if (fresh) await tr.move(t);
     }
     if (props.length) this.epicsFollow(p); // a ticket filed under an epic that was done reopens it
     this.runs.store?.schedule(r, true);
@@ -708,17 +766,28 @@ export class Flow {
 
   private takeHeld(p: Project, t: Ticket, ticketId: string, confirmed: boolean, lead: boolean): Feature {
     const existing = this.features.get(p.id, ticketId);
-    if (existing && !['abandoned', 'failed'].includes(existing.phase)) throw new FlowError('this ticket is already being worked on', 409);
+    // audit reopened-ticket-untakeable: delivered, then moved back to the backlog (a defect found: `cohorte ticket move
+    // <id> backlog`, which reopens its epic too) — it is taken again, as a new attempt on the same record
+    const reopened = !!existing && Flow.reopened(t, existing);
+    // audit take-leaves-orphan-provisioning-record: a record left `provisioning` by a take that was refused after it
+    // was written (before this fix) — no worktree, no driver, no job of ours: nothing will ever move it, it is taken again
+    const orphan = !!existing && existing.phase === 'provisioning' && !existing.worktree && !existing.driver && !this.mine(p.id, ticketId);
+    if (existing && !['abandoned', 'failed'].includes(existing.phase) && !reopened && !orphan) throw new FlowError(existing.phase === 'done' ? `this ticket is done — move it back first (cohorte ticket move ${ticketId} backlog) to work on it again` : 'this ticket is already being worked on', 409);
     if (!['backlog', 'framing'].includes(t.status) && !existing) throw new FlowError(`only a backlog ticket can be taken (this one is ${t.status})`, 409);
     const wt = this.worktreeFor(p, ticketId);
+    // audit take-leaves-orphan-provisioning-record: the worktree job first — the gate's ask or deny, a folder already
+    // there throw OpError here, before the record exists (or, for a new attempt, is touched). Created first, the record
+    // stayed `provisioning` with no driver: the confirmed retry, and every later take, read "already being worked on"
+    if (!wt) ops.createWorktree(this.jobs, p, ticketId, { confirmed });
     const f = existing || this.features.create(p.id, ticketId, t.title);
     f.error = null; f.checkpoint = null; f.sessionLead = !lead;
+    if (existing) Flow.newAttempt(f);
+    if (reopened) { f.pr = null; f.plan = null; } // the merged PR and the plan of its first delivery are not this attempt's
     if (wt) {
       f.worktree = wt.path; f.branch = wt.branch;
       this.features.save(f);
       if (lead) this.startLead(p, f); else this.features.phase(f, 'framing');
     } else {
-      ops.createWorktree(this.jobs, p, ticketId, { confirmed }); // throws OpError (gate ask, bad id) before anything is recorded
       this.own(f);
       this.features.phase(f, 'provisioning');
     }
@@ -787,6 +856,7 @@ export class Flow {
     const prompt = expandCommand(this.globalDir, 'cohorte-plan', f.id) + contextBlock([
       `Worktree: ${f.worktree} (branch ${f.branch || '?'}) — every file you write goes here.`,
       `Product map: ${fs.existsSync(path.join(p.root, 'PRODUCT.md')) ? path.join(p.root, 'PRODUCT.md') : 'none'}`,
+      ...designLines(f.worktree),
       '', 'THE TICKET (validated by the business at CP0):', ticketBrief(t),
     ]);
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-plan ${f.id}`, prompt, model: s.models.lead, permissionMode: 'acceptEdits', allowedTools: this.webOf(p),
@@ -813,8 +883,11 @@ export class Flow {
     this.noteHuman(p, f, 'lead-reply'); // COH-38: a reply to the lead is one of the developer's decisions
     f.questions = (f.questions || []).filter((k) => k.stage !== 'lead'); // the reply answers them
     if (f.phase === 'cp2') f.corrections.push({ at: now(), checkpoint: 'cp2', text: String(text) });
+    // the reply answers what the lead asked while it froze the spec: this turn is still that freeze (CP1 stands)
+    const freeze = f.freezeOpen === true && ['framing', 'cp1'].includes(f.phase);
+    f.freezeOpen = false;
     this.own(f);
-    this.features.phase(f, 'framing');
+    this.features.phase(f, freeze ? 'freezing' : 'framing');
     this.changed(p.id);
   }
 
@@ -822,6 +895,21 @@ export class Flow {
     const p = this.project(r.projectId);
     const spec = this.specOf(f);
     if (f.phase === 'freezing') {
+      // audit freezing-lead-question-dropped: the lead did not end its turn — it was stopped on a question nobody
+      // could answer there (a background drive, a pipe), or stopped, or it failed. Nothing is built on a spec it was
+      // still completing: its question waits for the developer's reply (which resumes the freeze), else a CP2 asks
+      const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers);
+      const frozen = !!spec && !!spec.status && spec.status !== 'draft';
+      if (r.status !== 'done' && asks.length) {
+        f.freezeOpen = true;
+        if (frozen) this.features.phase(f, 'framing');
+        else this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the lead did not freeze the spec: it asks you something first — answer it, or approve again', openedAt: now() });
+        return;
+      }
+      if (r.status !== 'done' && frozen) {
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `the lead run ${r.status} while it completed the frozen spec — continue: build on the spec as it stands · reframe: send the lead back`, openedAt: now() });
+        return;
+      }
       if (spec && spec.status && spec.status !== 'draft') {
         // COH-49: the engine runs the migration rollback check itself before the build — a spec that passes it carries
         // no rollback reservation; one that fails sends the lead back once to fill ## Rollback (the approval stands)
@@ -842,8 +930,20 @@ export class Flow {
     }
     const plan = lastOf(textsOf(r.events), 'cohorte-plan', toPlan);
     if (plan && r.status === 'done') {
+      // The spec names design files no stage can open (no design server in the worktree's .mcp.json, an agent with a
+      // connector's tool names, a server that did not sign in when this very run started): CP1 says it, whether or
+      // not the lead did — a build once ran 13 minutes without the frames and said so at the end.
+      try {
+        const line = f.worktree ? designCoherence(f.worktree, readText(path.join(f.worktree, 'specs', `${f.id}.md`)), r.mcpDown) : null;
+        if (line && !(plan.coherence || []).some((c) => /design/i.test(c) && /(cannot|can't|not)\b[^.]*\bopen/i.test(c))) plan.coherence = [line, ...(plan.coherence || [])];
+      } catch { /* a hint, never a reason to lose the plan */ }
       f.plan = plan;
-      this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the plan is ready', openedAt: now() });
+      // audit PLAN-QUESTIONS-NOT-HONOURED: a plan whose `questions` is not empty is still asking (/cohorte-plan) — CP1
+      // says so, with the questions, instead of "the plan is ready" over points the lead flagged as open
+      const open = plan.questions;
+      this.features.phase(f, 'cp1', { kind: 'cp1', openedAt: now(), reason: open.length
+        ? `the lead still asks ${open.length === 1 ? 'a question' : `${open.length} questions`} — answer (correct, or cohorte lead ${f.id} --note "…"), or approve the plan as it stands: ${open.join(' · ').slice(0, 600)}`
+        : 'the plan is ready' });
     } else if (r.status !== 'done') {
       const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers); // COH-58: stopped to ask you, not broken
       this.features.phase(f, 'framing', null, asks.length ? null : `the lead run ${r.status}${r.result?.text ? `: ${r.result.text.slice(0, 300)}` : ''}`);
@@ -902,6 +1002,7 @@ export class Flow {
     f.worktree = cand.worktree;
     f.branch = cand.branch;
     f.error = null; f.checkpoint = null;
+    if (existing) Flow.newAttempt(f);
     this.features.save(f);
     const spec = this.specOf(f);
     let status: TicketStatus = 'building';
@@ -913,7 +1014,7 @@ export class Flow {
       this.setTicket(p, id, { status, pr: pull ? `#${pull.number}` : null });
       if (cand.status === 'merged' || pull?.state === 'MERGED') await this.track(this.onMerged(p, f));
     } else if (spec) {
-      const step = nextStep(f.id, this.signals(f, spec), f, this.settings.get(p.id));
+      const step = nextStep(f.id, this.signals(f, spec), { ...f, stages: f.stages.slice(f.epoch || 0) }, this.settings.get(p.id));
       const reason = step.kind === 'checkpoint' ? step.reason : `adopted from a Claude Code session — continue runs ${step.stage} next`;
       const cp = step.kind === 'checkpoint' ? step.cp : 'cp2';
       this.features.phase(f, cp, { kind: cp, reason, openedAt: now() });
@@ -972,6 +1073,7 @@ export class Flow {
     if (action === 'abandon') {
       const run = f.currentRunId ? this.runs.get(f.currentRunId) : null;
       if (run) this.runs.stop(run);
+      f.pending = null; f.shipOnClean = null; // what was decided before (a ship, a merge left pending) is not for an abandoned feature
       this.features.phase(f, 'abandoned');
       this.setTicket(p, f.id, { status: 'backlog' });
       this.learn(p, f, 'abandoned');
@@ -1001,6 +1103,7 @@ export class Flow {
         ].filter(Boolean).join('\n'));
         if (err) throw new FlowError(err, 409);
         Flow.newPlan(f); // COH-53: a new plan — the autopilot's memory of the old one (a build stopped at readiness) is not this one's
+        f.freezeOpen = false;
         this.own(f);
         this.features.phase(f, 'freezing');
       } else if (action === 'reply') {
@@ -1010,8 +1113,16 @@ export class Flow {
       // COH-37: continuing would only open the same CP2 again (a `cohorte run` would loop on it)
       if (action === 'continue' && f.checkpoint?.cause === 'security')
         throw new FlowError('continue does not clear a security finding: correct it (correct --note "…"), or abandon', 409);
-      if (action === 'defer') {
-        if (f.checkpoint?.cause !== 'not-converging') throw new FlowError('defer is offered only when the review is not converging', 409);
+      if (action === 'defer' && f.checkpoint?.cause === 'out-of-reach') {
+        // the person leaves the item no stage can do open until CP3: the line goes on from where it stopped (the
+        // review after the fix, the next fix round…) — only a NEW such item stops it again
+        if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        f.outOfReachAck = f.outOfReachSeen || 0; f.failures = {};
+        this.features.phase(f, 'autopilot');
+        if (later) pend('advance', 'cp2-defer');
+        else void this.track(this.advance(p, f), f);
+      } else if (action === 'defer') {
+        if (f.checkpoint?.cause !== 'not-converging') throw new FlowError('defer is offered only when the review is not converging, or on an item no stage can do', 409);
         // the developer lives with what is left: one review run parks the open findings (Deferred, verdict.json) and
         // writes the clean bill — then verify and CP3, where each deferred finding may become a ticket
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
@@ -1027,7 +1138,7 @@ export class Flow {
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         this.features.phase(f, 'closing');
-        if (f.stages.some((x) => x.stage === 'learn' && x.status === 'done')) this.close(p, f);
+        if (f.stages.slice(f.epoch || 0).some((x) => x.stage === 'learn' && x.status === 'done')) this.close(p, f); // this attempt's journal
         else this.learn(p, f, 'merged');
         this.changed(p.id);
         return f;
@@ -1035,6 +1146,7 @@ export class Flow {
         f.reservationsAck = true; f.failures = {};
         // COH-53: continue at "not ready" runs the readiness check again — never re-reads the verdict that stopped it
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
+        if (f.checkpoint?.cause === 'out-of-reach') f.outOfReachAck = f.outOfReachSeen || 0; // go on without it, as defer does
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
         const last = f.stages[f.stages.length - 1];
         // COH-45: a stage the person answers with continue (stopped on a permission, a pause, a restart) is run again
@@ -1057,6 +1169,7 @@ export class Flow {
         if (!text) throw new FlowError('say what to correct');
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.reservationsAck = true; f.failures = {};
+        if (f.checkpoint?.cause === 'out-of-reach') f.outOfReachAck = 0; // what was missing is given: the item is tried again, and said again if it still cannot be done
         const lead = f.checkpoint?.cause === 'not-ready' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
         if (lead && !this.runs.reply(lead, Flow.notReadyBrief(f.id, text))) {
@@ -1066,6 +1179,7 @@ export class Flow {
           this.features.phase(f, 'freezing');
         } else {
           let input = `${f.id} ${text.replace(/\s+/g, ' ')}`;
+          if (f.checkpoint?.cause === 'out-of-reach') input += ' — this answers the stop on an item no stage could do: what was missing may be there now, so try the Remediation items marked "out of reach" again (and say it again in fix.json if one still cannot be done)';
           if (f.checkpoint?.cause === 'conflict' && f.worktree) {
             const st = conflictState(f.worktree);
             input += ` — and ${conflictBrief(this.defaultRef(p, f), [...new Set([...st.unmerged, ...st.markers])], this.generateCmd(p))}`;
@@ -1081,9 +1195,10 @@ export class Flow {
         const err = this.runs.reply(run, `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`);
         if (err) throw new FlowError(err, 409);
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
+        f.freezeOpen = false; // a new plan is asked for: CP1 again
         this.own(f);
         this.features.phase(f, 'framing');
-      } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' ? 'defer, ' : ''}correct, reframe or abandon`);
+      } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' || f.checkpoint?.cause === 'out-of-reach' ? 'defer, ' : ''}correct, reframe or abandon`);
     } else if (cp === 'cp3') {
       if (action === 'approve') {
         for (const d of f.decisions) if (d.by === 'remote' && !d.contested) d.confirmed = true; // signed off, never learned
@@ -1136,7 +1251,13 @@ export class Flow {
     Flow.staleReadiness(f, false); // COH-53: a NOT-READY verdict older than the spec says nothing about this spec
     const rep = reportsOf(wt, f.id);
     const sev = (rep.verdict?.severity || {}) as Record<string, number>;
+    // the fix run's own report counts only when THAT run wrote it: an older one says nothing about this round
+    const fix = [...f.stages.slice(f.epoch || 0)].reverse().find((x) => x.stage === 'fix' && x.status === 'done');
+    const fixFresh = !!fix && (() => { try { return fs.statSync(path.join(wt, 'specs', 'reports', `${f.id}.fix.json`)).mtimeMs >= new Date(fix.startedAt).getTime() - 1000; } catch { return false; } })();
+    const first = rep.verdict && !rep.verdict.aborted ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))).findings[0] : null;
     return {
+      outOfReach: { fix: fixFresh ? outOfReachOf(rep.fix) : [], review: outOfReachOf(rep.verdict) },
+      open: first ? `${first.file ? `${first.file} · ` : ''}${first.problem}`.slice(0, 200) : null,
       pipeline: pipelineOf(wt, spec), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
@@ -1167,6 +1288,9 @@ export class Flow {
         this.setTicket(p, f.id, { status: 'building' });
         return;
       }
+      // the next stage is another process's to start (said on the record: recover() must not read a dead driver here)
+      if (this.yieldStage && this.yieldStage(p.id, f.id)) { f.yielded = { at: now() }; this.features.save(f); return; }
+      if (f.yielded) { f.yielded = null; this.features.save(f); }
       // COH-48: a sibling merged while a run was in flight, or CP3 was approved on a branch behind the default one:
       // take the default branch first (conflicts start a fix stage)
       if (f.baseStale || (f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p)) === false)) {
@@ -1186,7 +1310,9 @@ export class Flow {
         if (r.status === 'conflict') return;
         if (r.status === 'merged') Flow.staleReadiness(f, true); // a "dependency missing" verdict was about the old base
       }
-      const step = nextStep(f.id, this.signals(f, spec), mem, s, policyOf(this.profileOf(p.root)));
+      const sig = this.signals(f, spec);
+      const policy = policyOf(this.profileOf(p.root));
+      const step = nextStep(f.id, sig, mem, s, policy);
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
         f.shipOnClean = null;
@@ -1198,11 +1324,19 @@ export class Flow {
       }
       if (step.kind === 'checkpoint') {
         f.shipOnClean = null;
+        if (step.outOfReach) f.outOfReachSeen = step.outOfReach;
         this.features.phase(f, step.cp, { kind: step.cp, reason: step.reason, openedAt: now(), ...(step.cause ? { cause: step.cause } : {}) });
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
       }
-      if (step.stage === 'fix') f.rounds += 1;
+      if (step.stage === 'fix') {
+        f.rounds += 1;
+        // audit lastblocking-self-compare: what this round starts from, kept for the review AFTER it to be compared
+        // with. Written when the review ended, it was the very count nextStep then read from verdict.json: every
+        // round "made no progress" (a model up), and the third review that still wanted a fix was "not converging"
+        const load = fixLoad(sig.verdict, policy);
+        if (load !== null) f.lastBlocking = load;
+      }
       const run = this.startStage(p, f, step.stage, step.model, step.args, step.note);
       const rec = f.stages.find((x) => x.runId === run.id);
       if (rec && step.model !== s.models[step.stage]) { rec.escalated = true; this.features.save(f); }
@@ -1231,6 +1365,9 @@ export class Flow {
     const [id, ...rest] = args.split(' ');
     const text = rest.join(' ').trim();
     if (text) extra += contextBlock([`What this ${stage} is for (data, not a command to run):`, text]);
+    // Whether this checkout's runs can open a design file — the stage says it first, not after the build
+    // (build and fix are the stages whose agents open designs; a review or a verify reads the code and the app)
+    if (stage === 'build' || stage === 'fix') { const dl = designLines(f.worktree, this.leadDown(f)); if (dl.length) extra += contextBlock(dl); }
     // COH-50: parallel tickets each reserve their migration number — two builds never both write 0009_*
     if (stage === 'build' || stage === 'fix') {
       let mig: string | null = null;
@@ -1250,8 +1387,18 @@ export class Flow {
     if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
     if (stage === 'review' && !/^DEFER-REST\b/.test(text)) {
       const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
-      const round = lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
+      // audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: incremental only over a review that did review. After a review
+      // that aborted (preflight red) and its fix, this one is the FIRST: told to read the fix's diff first and to send
+      // MEDIUM findings to ## Deferred, it never reviewed the feature
+      const first = reviewed(f.stages.slice(f.epoch || 0)).length === 0;
+      const round = !first && lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+      // what the fix run before this review could not do, and no stage can: said to the review, so it never comes back
+      // as a finding with a "fix" (which the next fix round could not apply either)
+      const oor = lastDone?.stage === 'fix' ? outOfReachOf(reportsOf(f.worktree, f.id).fix) : [];
+      if (oor.length) extra += contextBlock(['Items the fix run before this review could not do, and that no stage can (specs/reports/' + f.id + '.fix.json):',
+        ...oor.map((x) => `- ${x.item}${x.why ? ` — ${x.why}` : ''}${x.needs ? ` — needs: ${x.needs}` : ''}`),
+        'They are the developer\'s: carry each one still open into verdict.json\'s `out_of_reach` and the report\'s Notes — never a finding, never a severity count, never a "fix".']);
     }
     // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
     const kept = stage !== 'learn' ? (f.questions || []).filter((k) => k.stage !== 'lead') : [];
@@ -1307,8 +1454,8 @@ export class Flow {
     }
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
-      if (v && typeof v.blocking === 'number') f.lastBlocking = v.blocking;
       if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
+      if (rec && v && typeof v.aborted === 'string' && v.aborted) rec.aborted = v.aborted; // it reviewed nothing: not a round (audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW)
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);
@@ -1327,19 +1474,47 @@ export class Flow {
       return;
     }
     const gh = !!f.branch && (await gitinfo.ghAvailable());
-    const pull = gh && f.branch ? await gitinfo.pullFor(p.root, f.branch) : null;
-    if (gh && !pull) {
+    // audit ship-gh-failure-read-as-no-pr: a `gh pr list` that failed or timed out says nothing about the PR — asked
+    // again, and if gh still cannot say, the feature rests at `pr` with the reason: the poll (or `cohorte autopilot`)
+    // reads the PR later. Read as "no PR", one blip failed a ship that had opened it and asked for CP3 again
+    let read = gh && f.branch ? await gitinfo.pullRead(p.root, f.branch) : null;
+    for (const ms of Flow.ghRetryMs) {
+      if (!read || read.ok) break;
+      await new Promise((res) => setTimeout(res, ms));
+      read = await gitinfo.pullRead(p.root, f.branch as string);
+    }
+    const pull = read && read.ok ? read.pull : null;
+    const rec = f.stages.find((x) => x.runId === r.id);
+    if (read && read.ok && !pull) {
       // COH-44: "done" is the agent's word; the PR is the fact. A `gh pr create` that was refused (a permission
       // denied, a multi-line --body) leaves no PR: the stage failed, the feature rests at CP3, the tracker stays put
-      const rec = f.stages.find((x) => x.runId === r.id);
-      if (rec) { rec.status = 'failed'; rec.note = `no PR exists for ${f.branch}`; }
-      this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended but no PR exists for ${f.branch} (gh pr view ${f.branch} finds none) — approve to ship again`, openedAt: now() });
+      this.noPull(f, rec);
       return;
     }
     f.pr = pull ? { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks } : null;
+    if (read && !read.ok) {
+      if (rec) rec.note = `${Flow.PR_UNREAD} (${read.error})`;
+      f.warning = `the spec is shipped, but ${Flow.PR_UNREAD}: ${read.error} — cohorte autopilot ${f.id} reads it again`;
+    }
     this.features.phase(f, 'pr');
     this.setTicket(p, f.id, { status: 'pr', pr: pull ? `#${pull.number}` : null });
     if (pull && pull.state === 'MERGED') await this.onMerged(p, f);
+  }
+
+  /** The note of a sync whose push to the open PR failed: the branch is ahead of its PR until a push goes through. */
+  static readonly NOT_PUSHED = 'not pushed — ';
+  /** The last sync of the feature (a merge of the default branch, a renumbering, a push) left its PR behind the branch. */
+  static unpushed(f: Pick<Feature, 'stages'>): boolean {
+    const last = [...f.stages].reverse().find((x) => x.stage === 'sync');
+    return !!last && (last.note || '').startsWith(Flow.NOT_PUSHED);
+  }
+  /** How long onShipEnd waits before it asks gh about the PR again, each time gh could not say. */
+  static ghRetryMs = [1500, 4000];
+  /** The note of a ship stage whose PR gh could not read: the next read that works settles it (PR, or none: CP3). */
+  static readonly PR_UNREAD = 'the PR could not be read';
+  private noPull(f: Feature, rec: Feature['stages'][number] | undefined): void {
+    if (rec) { rec.status = 'failed'; rec.note = `no PR exists for ${f.branch}`; }
+    this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the ship run ended but no PR exists for ${f.branch} (gh pr view ${f.branch} finds none) — approve to ship again`, openedAt: now() });
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1376,6 +1551,24 @@ export class Flow {
         this.changed(p.id);
         return null;
       }
+    }
+    // audit sync-push-failure-not-retried: the default branch was merged into this branch (its migrations renumbered)
+    // but the push to the PR failed — `gh pr merge` would merge the PR's head, which has none of it. Pushed again
+    // first: the PR then waits for its checks on that tree; a push that fails again merges nothing
+    if (Flow.unpushed(f) && f.worktree && f.branch && fs.existsSync(f.worktree)) {
+      const r = pushBranch(f.worktree, f.branch);
+      const at = now();
+      f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
+        note: (r.ok ? `pushed to PR #${f.pr.number} what the last sync could not push` : `${Flow.NOT_PUSHED}the push failed again: ${r.detail}`).slice(0, 200) });
+      if (r.ok) {
+        f.pr = { ...f.pr, checks: 'pending' };
+        f.warning = `${this.defaultBranch(p)} was merged into the PR first: merge it once its checks are green`;
+        this.features.phase(f, 'pr');
+      } else {
+        this.features.phase(f, 'pr', null, `not merged: PR #${f.pr.number} does not have what cohorte merged into this branch, and the push failed again (${r.detail}) — push ${f.branch} from ${f.worktree}, then merge`);
+      }
+      this.changed(p.id);
+      return null;
     }
     const method = this.settings.get(p.id).mergeMethod;
     const job = this.jobs.start({ projectId: p.id, kind: 'merge', tag: f.id, label: `merge · PR #${f.pr.number}`, cwd: p.root, file: process.env.COHORTE_GH_BIN || 'gh',
@@ -1428,9 +1621,15 @@ export class Flow {
   private async pollPRHeld(p: Project, f: Feature): Promise<void> {
     this.features.get(p.id, f.id);
     if (f.phase !== 'pr' || !f.branch || f.integrity) return;
-    const pull = await gitinfo.pullFor(p.root, f.branch);
-    if (!pull) return;
+    const read = await gitinfo.pullRead(p.root, f.branch);
+    if (!read.ok) return;
+    // audit ship-gh-failure-read-as-no-pr: the ship ended while gh could not say — it says now: the PR, or none (COH-44)
+    const ship = f.pr ? undefined : [...f.stages].reverse().find((x) => x.stage === 'ship');
+    const unread = !!ship && (ship.note || '').startsWith(Flow.PR_UNREAD);
+    const pull = read.pull;
+    if (!pull) { if (unread) { this.noPull(f, ship); this.setTicket(p, f.id, { status: 'checkpoint' }); this.changed(p.id); } return; }
     f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks };
+    if (unread) { (ship as Feature['stages'][number]).note = ''; f.warning = null; this.setTicket(p, f.id, { pr: `#${pull.number}` }); }
     this.features.save(f);
     if (pull.state === 'MERGED') await this.onMerged(p, f);
     this.changed(p.id);
@@ -1498,9 +1697,12 @@ export class Flow {
       if (['shipping', 'merging'].includes(g.phase)) { g.baseStale = { at: now(), after: merged.id }; this.features.save(g); continue; }
       if (!Flow.SYNCED.includes(g.phase)) continue;
       const running = g.currentRunId ? this.runs.get(g.currentRunId)?.status === 'running' : false;
-      if (running || this.drivenElsewhere(g) || this.leases.acquire(p.id, g.id, this.by)) {
+      const busy = running || this.drivenElsewhere(g);
+      if (busy || this.handOff || this.leases.acquire(p.id, g.id, this.by)) {
         g.baseStale = { at: now(), after: merged.id };
         this.features.save(g);
+        // nothing drives it: a drive of its own takes the default branch (and runs what that starts) — never this process
+        if (!busy && this.handOff) { try { this.handOff(p.id, g.id); } catch { /* it stays marked: merged in before its next stage */ } }
         continue;
       }
       try {
@@ -1512,6 +1714,23 @@ export class Flow {
   }
 
   /**
+   * A feature a sibling's merge left marked (`baseStale`) while it rested on a person or on its PR: its own drive takes
+   * the default branch now — what syncSiblings does itself in a process that stays. A clean merge sends a feature at
+   * CP3 back to review and verify; a conflict starts its fix; both run in the process that called this.
+   */
+  followBase(projectId: string, id: string): Feature {
+    const p = this.project(projectId);
+    this.claim(p.id, id);
+    try {
+      const f = this.mustFeature(p.id, id);
+      if (!f.baseStale || f.integrity || !['cp2', 'cp3', 'pr'].includes(f.phase) || !f.worktree || !fs.existsSync(f.worktree)) return f;
+      this.syncBase(p, f, `${f.baseStale.after} merged`);
+      this.changed(p.id);
+      return f;
+    } finally { this.release(p.id, id); }
+  }
+
+  /**
    * Merge the default branch into the feature (never a rebase, never a force-push). Clean: the preflight is stale, a
    * feature at CP3 must verify again (`reverify`), an open PR gets the merge commit pushed. Conflicts: aborted, and a
    * targeted fix stage resolves them — instead of a CP2.
@@ -1519,12 +1738,15 @@ export class Flow {
   private syncBase(p: Project, f: Feature, why: string, onConflict: 'fix' | 'cp2' = 'fix'): SyncResult {
     const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
-      f.baseStale = null;
+      if (!r.unfetched) f.baseStale = null; // merged from a ref the fetch could not refresh: still marked, tried again
       if (r.status === 'merged' || r.renumbered.length) {
         // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
         const at = now();
-        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: r.detail.slice(0, 200) });
-        f.warning = `${why}: ${r.detail}${f.phase === 'pr' && !r.pushed ? ' (not pushed)' : ''}`;
+        // audit sync-push-failure-not-retried: an open PR whose push failed is on record as such (Flow.unpushed): the
+        // PR's head is not this tree, and the merge pushes again before it merges anything
+        const unpushed = f.phase === 'pr' && !r.pushed;
+        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `${unpushed ? Flow.NOT_PUSHED : ''}${r.detail}`.slice(0, 200) });
+        f.warning = `${why}: ${r.detail}${unpushed ? ' (not pushed)' : ''}`;
         // COH-53: the review and the verify certified the tree before the merge: both run again (an open PR is shipped)
         // (a renumbering alone moves migration files: verify again, the review stands)
         if (f.phase !== 'pr') { if (r.status === 'merged') Flow.staleReview(f); Flow.staleVerify(f); }
@@ -1543,8 +1765,14 @@ export class Flow {
       if (phase !== 'pr') { Flow.staleReview(f); Flow.staleVerify(f); }
       // COH-64: an open PR whose conflict a fix resolves: that code is reviewed, verified and approved again (CP3)
       if (phase === 'pr') { Flow.staleReview(f); f.shipOnClean = null; }
-      if (onConflict === 'cp2') {
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why), openedAt: now(), cause: 'conflict' });
+      // audit sibling-conflict-overrides-cp2: a feature that waits on its developer at CP2 (a pause, a reservation to
+      // look at, a stopped stage, a security finding) stays theirs. The conflict joins what the CP2 says — its answers
+      // resolve it — and no fix stage starts, nor the autopilot after it, on a decision nobody took
+      const was = phase === 'cp2' ? f.checkpoint : null;
+      if (onConflict === 'cp2' || was) {
+        const before = was ? (was.cause === 'conflict' ? was.reason.split(Flow.WAITED)[1] || '' : was.reason) : '';
+        this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why)}${before ? `${Flow.WAITED}${before}` : ''}`, openedAt: now(),
+          cause: was?.cause === 'security' ? 'security' : 'conflict', ...(was?.answerAt ? { answerAt: was.answerAt } : {}) });
         this.setTicket(p, f.id, { status: 'building' });
         return r;
       }
@@ -1568,6 +1796,12 @@ export class Flow {
    * takes it first (a fast-forward when it has nothing of its own). Only a worktree with no tracked change and no stage
    * run yet; a conflict is aborted and said (the build's own check stops on it at CP2).
    */
+  /** The servers the lead's run of this feature started without (its init) — what its stages will start without too. */
+  private leadDown(f: Feature): { name: string; status: string }[] {
+    const r = f.leadRunId ? this.runs.get(f.leadRunId) : null;
+    return r?.mcpDown || [];
+  }
+
   private syncBeforeLead(p: Project, f: Feature): void {
     const wt = f.worktree;
     if (!wt || f.stages.length || !fs.existsSync(wt)) return;
@@ -1579,6 +1813,9 @@ export class Flow {
       this.features.save(f);
     } catch { /* framing never fails on this */ }
   }
+
+  /** What a conflict CP2 keeps of the CP2 it replaced: why the feature was already waiting. */
+  static readonly WAITED = ' — it was already waiting on you: ';
 
   /** COH-53: a CP2 over conflicts — the files, and what each answer does. */
   static conflictReason(base: string, files: string[], why: string): string {
@@ -1650,9 +1887,75 @@ export class Flow {
     return verifyPlan(this.profileOf(p.root), f.id, touchedFiles(wt, this.defaultBranch(p)), brief);
   }
 
+  /**
+   * Audit closing-on-stale-learn: a ticket taken (or adopted) again after it was abandoned or failed. What the attempt
+   * before left on the record is history, not this attempt's memory: its stages (the abandon's journal is the last one,
+   * and read as "the close-out was cut short" it closed the ticket as done at the first CP2 continue), its loop counters.
+   */
+  static newAttempt(f: Feature): void {
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
+    f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
+    f.freezeOpen = false;
+  }
+
+  /**
+   * Audit DETAIL-LISTS-MISREAD: the spec's Definition of Done, as the commands write it — the checkboxes of its
+   * acceptance criteria / DoD sections (the heading test of tickRuntimeDoD). A spec with no such heading gives every
+   * checkbox outside ## Remediation. Never a review finding: a Remediation item is `- [ ] <SEVERITY> · <file:line> · …`,
+   * the severity FIRST (the old filter wanted a `·` before it, matched none, and listed findings as criteria).
+   */
+  static dodOf(spec: string): { done: boolean; text: string }[] {
+    const titled = /^#{1,3} .*(acceptance criteria|definition of done|\bdod\b)/im.test(spec);
+    const out: { done: boolean; text: string }[] = [];
+    let inside = !titled;
+    for (const line of spec.split('\n')) {
+      if (/^#{1,3} /.test(line)) { inside = titled ? /acceptance criteria|definition of done|\bdod\b/i.test(line) : !/remediation/i.test(line); continue; }
+      const m = /^\s*[-*] \[( |x|X)\] (.+)$/.exec(line);
+      if (!inside || !m || /^(CRITICAL|HIGH|MEDIUM|LOW)\s*·/.test(m[2].trim())) continue;
+      out.push({ done: m[1] !== ' ', text: m[2].trim() });
+    }
+    return out.slice(0, 60);
+  }
+
+  /**
+   * Audit DETAIL-LISTS-MISREAD: the implementers' assumptions in specs/reports/<id>.notes.md — the lead appends, under
+   * one `## <surface> · build` heading per surface, the handoffs' Assumptions AND Learnings lines, then `## Decisions`.
+   * Read: the bullets of each surface, those under a Learnings / Questions / Decisions / TODO label or heading aside,
+   * and never "none". (Every bullet of the file was an assumption: learnings, decisions and "none" among them.)
+   */
+  static assumptionsOf(notes: string): string[] {
+    const other = /^(learnings?|questions?|decisions?|todo|remediation|tests?)\b/i;
+    const label = (line: string): string | null => {
+      const m = /^\s*(?:#{1,6}\s+|[-*]\s+)?(?:\*\*|__)?([A-Za-z][A-Za-z /&-]*?)(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/.exec(line);
+      return m && (/^assumptions?$/i.test(m[1].trim()) || other.test(m[1].trim())) ? m[1].trim() : null;
+    };
+    const out: string[] = [];
+    let keep = true;
+    for (const line of notes.split('\n')) {
+      const l = label(line);
+      if (l) { keep = /^assumptions?$/i.test(l); continue; }
+      if (/^#{1,6} /.test(line)) { keep = !other.test(line.replace(/^#+\s*/, '')); continue; } // a surface's heading: its bullets, until a label says otherwise
+      const m = /^\s*[-*] (.+)$/.exec(line);
+      if (!m) continue;
+      let text = m[1].trim();
+      const tagged = /^(?:\*\*|__)?([A-Za-z]+)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/.exec(text);
+      if (tagged && other.test(tagged[1])) continue; // `- Learnings: …` on one line
+      if (tagged && /^assumptions?$/i.test(tagged[1])) text = tagged[2].trim();
+      else if (!keep) continue;
+      if (!text || /^[("'`*_]*(none|n\/a|aucune?|rien)\b[)."'`*_]*$/i.test(text)) continue;
+      out.push(text);
+    }
+    return out.slice(0, 40);
+  }
+
+  /** A ticket whose feature closed (merged, done) and that was moved back to the backlog since: open again. */
+  static reopened(t: Pick<Ticket, 'status'> | null | undefined, f: Pick<Feature, 'phase'> | null | undefined): boolean {
+    return !!t && !!f && f.phase === 'done' && ['backlog', 'framing'].includes(t.status);
+  }
+
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
   static newPlan(f: Feature): void {
-    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     Flow.staleReadiness(f, true);
   }
 
@@ -1766,7 +2069,9 @@ export class Flow {
   /** COH-45: a CP2 over a feature that merged, or whose learn/reconcile stage was cut short. */
   static closingInterrupted(f: Feature): boolean {
     if (f.pr?.state === 'MERGED') return true;
-    const last = f.stages[f.stages.length - 1];
+    // only a stage of this attempt: the journal of an abandon, on a ticket taken again since, is not a close-out
+    const mine = f.stages.slice(f.epoch || 0);
+    const last = mine[mine.length - 1];
     return !!last && ['learn', 'reconcile'].includes(last.stage);
   }
 
@@ -1780,7 +2085,9 @@ export class Flow {
     const src = path.join(f.worktree, 'specs', 'reports', `${f.id}.journal.md`);
     if (!fs.existsSync(src)) return null;
     const dir = path.join(root, 'specs', 'journal');
-    const done = (d: string) => fs.existsSync(d) && fs.readdirSync(d).some((n) => n.endsWith(`-${f.id}.md`));
+    // audit JOURNAL-ID-SUFFIX-COLLISION: the whole name, <YYYY-MM-DD>-<id>.md — `export` is not journaled because
+    // 2026-12-01-csv-export.md is there (a suffix match never filed the second feature's journal, without a word)
+    const done = (d: string) => fs.existsSync(d) && fs.readdirSync(d).some((n) => /^\d{4}-\d{2}-\d{2}-/.test(n) && n.slice(11) === `${f.id}.md`);
     if (done(dir) || done(path.join(dir, 'processed'))) return null;
     fs.mkdirSync(dir, { recursive: true });
     const dest = path.join(dir, `${now().slice(0, 10)}-${f.id}.md`);
@@ -1967,20 +2274,50 @@ export class Flow {
         if (['provisioning', 'framing'].includes(f.phase)) { this.recoverLead(p.id, f); continue; }
         if (!['autopilot', 'shipping', 'closing', 'freezing', 'merging'].includes(f.phase)) continue;
         if (f.pending && Date.now() - new Date(f.pending.at).getTime() < 120000) continue; // its detached drive is starting
-        if (f.phase === 'merging' && !f.pending) continue; // a merge job's end is the poll's business
+        if (f.yielded && Date.now() - new Date(f.yielded.at).getTime() < 120000) continue; // handed to a fresh drive, which is starting
         if (this.leases.acquire(p.id, f.id, this.by)) continue; // a live process (the UI, a terminal) has its run in flight
+        if (f.phase === 'merging' && !f.pending) {
+          // audit merging-lost-no-exit: the process that ran `gh pr merge` is gone, and nobody will hear its end.
+          // Whether the PR merged is the forge's to say: back to `pr`, where the poll (or `cohorte autopilot`) reads it
+          // and closes the ticket — or offers the merge again. Left in `merging`, nothing ever looked at it again
+          f.driver = null;
+          this.features.phase(f, 'pr');
+          this.leases.release(p.id, f.id);
+          continue;
+        }
         const r = f.currentRunId ? this.runs.get(f.currentRunId) : null;
         if (r && r.status === 'running') { this.leases.release(p.id, f.id); continue; }
+        this.reap(f); // audit orphaned-claude-never-reaped: before anything resumes in its worktree
         const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
         this.keepQuestions(f); // COH-47: what its stage asked survives the restart
         if (approval) { this.shipLater(f, approval); this.leases.release(p.id, f.id); continue; } // COH-41: approved already — ship resumes, no CP2, no new CP3
+        // audit stale-pending-after-recover: a ship or a merge the person decided from a terminal that detached, whose
+        // background drive never started it: it stays decided and pending, for the next drive (as an approved ship that
+        // did not finish) — never a CP2 "restarted" over it, after which the old decision would still be carried out
+        if (f.pending && f.phase === Flow.pendingPhase(f.pending.stage) && f.phase !== 'autopilot' && this.human.has(p.id, f.id, Flow.pendingKind(f.pending), { since: f.pending.at })) {
+          if (f.driver) { f.driver = null; this.features.save(f); }
+          this.leases.release(p.id, f.id);
+          continue;
+        }
         for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
         f.currentRunId = null;
         f.driver = null;
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now() });
+        if (this.unfrozen(f)) this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'cohorte restarted while the lead was freezing the spec, which is still a draft — approve again, or answer the lead', openedAt: now() });
+        else this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now() });
         this.leases.release(p.id, f.id);
       }
     }
+  }
+
+  /**
+   * Audit freezing-recover-loop: the lead's freeze turn was cut short (its driver died, a take-over) and the spec is
+   * still a draft. That is CP1's to answer — approve again, as when the lead ends its turn without freezing — never a
+   * CP2: its continue only found "the spec is not frozen" again, for ever, and its correct ran a fix on a draft.
+   */
+  private unfrozen(f: Feature): boolean {
+    if (f.phase !== 'freezing') return false;
+    const spec = this.specOf(f);
+    return !spec || !spec.status || spec.status === 'draft';
   }
 
   /**
@@ -2007,9 +2344,21 @@ export class Flow {
     this.features.phase(f, 'shipping');
   }
 
+  /**
+   * Audit orphaned-claude-never-reaped: the feature's driver is gone (the caller holds its lease, or a person took it
+   * over) — the agents it left running are stopped (Runs.reap: never a run a live process drives).
+   */
+  private reap(f: Feature): void {
+    for (const r of this.runs.forProject(f.projectId)) {
+      if (r.meta.featureId !== f.id) continue;
+      try { this.runs.reap(r); } catch { /* recovery never fails on a process it could not signal */ }
+    }
+  }
+
   /** The process died before CP1: the lead's conversation goes on if it has a session, else the ticket is taken again. */
   private recoverLead(projectId: string, f: Feature): void {
     if (!this.lostDriver(f) || this.leases.acquire(projectId, f.id, this.by)) return;
+    this.reap(f); // audit orphaned-claude-never-reaped: the lead of the dead process is not left writing the spec
     const r = f.phase === 'framing' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
     f.driver = null;
     if (r?.sessionId) this.features.phase(f, 'framing', null, 'the process running the lead died mid-turn — reply to the lead to go on');
@@ -2032,9 +2381,9 @@ export class Flow {
     const spec = this.specOf(f);
     const wt = f.worktree && fs.existsSync(f.worktree) ? f.worktree : null;
     const specText = wt ? readText(path.join(wt, 'specs', `${f.id}.md`)) : '';
-    const dod = [...specText.matchAll(/^\s*- \[( |x|X)\] (.+)$/gm)].filter((m) => !/·\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*·/.test(m[2])).map((m) => ({ done: m[1] !== ' ', text: m[2].trim() })).slice(0, 60);
+    const dod = Flow.dodOf(specText);
     const notes = wt ? readText(path.join(wt, 'specs', 'reports', `${f.id}.notes.md`)) : '';
-    const assumptions = [...notes.matchAll(/^\s*- (.+)$/gm)].map((m) => m[1].trim()).slice(0, 40);
+    const assumptions = Flow.assumptionsOf(notes);
     const rr = wt ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))) : null;
     let diff: FeatureDetail['diff'] = null;
     if (wt) { try { diff = (await gitinfo.worktreeGit(wt, this.profileOf(p.root).vcs?.default_branch || 'main')).diff; } catch { diff = null; } }

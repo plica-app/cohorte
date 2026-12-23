@@ -63,7 +63,13 @@ before the top-up, so `<state>/profile.json` (the parsed machine block the agent
 describes the old profile; this second run regenerates it. Report what was reconciled; if nothing was
 missing, say so. This is why `/cohorte-setup` never needs re-running for a core upgrade.
 
-Four of the §Reconcile steps matter specifically here:
+Five of the §Reconcile steps matter specifically here:
+
+- **Design access** (§Reconcile step 4b, only if `design.enabled`): the stages read designs through one server
+  of `.mcp.json` and nothing else. `<sync>` adds the entry; you move every design surface's tools from a
+  claude.ai connector's names (`mcp__claude_ai_Figma__…`) or `DesignSync` to that server's
+  (`mcp__figma__…`), re-render the agent, and relay `cohorte doctor`'s `Design system` row — including the
+  one command only the developer can run, `claude mcp login <entry>`.
 
 - **Local-artifact hygiene** (§Reconcile step 8): gitignore + untrack the pipeline's runtime files
   (`<state>/preflight.ok`, `<state>/pipeline-metrics.jsonl`, `specs/reports/`). A tracked
@@ -95,6 +101,8 @@ Four of the §Reconcile steps matter specifically here:
 
 - **Restart / reload the coding-agent session** so it picks up updated commands, agents, and any
   newly-registered MCP server.
+- **Design server** (if reconcile wired one): commit `.mcp.json` and merge it to the default branch — a
+  feature's worktree only has what is there — and sign in once, `claude mcp login <entry>`.
 - **Other repos using the global core:** their core is already fresh, but reconcile is per-repo — run
   `/cohorte-update` inside each (it will skip the already-done core update and just reconcile).
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,

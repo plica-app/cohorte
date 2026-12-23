@@ -32,6 +32,7 @@ import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
 import type { RunStore } from './history';
 import { hameauEnv } from './hameau';
+import { alive } from './proc';
 import type { DecisionAdvice, PendingItem, PendingQuestion, RunEvent, RunMeta, RunResult, RunStatus, RunView } from '../shared/api';
 
 const MAX_EVENTS = 3000;
@@ -78,6 +79,9 @@ export interface Run {
   allowedTools: string[];
   /** Company-flow runs load only the project's own MCP servers (its .mcp.json, or none) — not every server of the user's. */
   strictMcp: boolean; mcpConfig: string | null;
+  /** The MCP servers this run asked for that its `claude` process did not connect to (its init says so) — their
+   *  tools are missing from the whole run: a design server that is not signed in, say. Empty when all connected. */
+  mcpDown?: McpDown[];
   /** Appended to Claude Code's system prompt (`--append-system-prompt`), on every turn of the run. */
   systemNote: string | null;
   /** COH-51: folders added to the run (`--add-dir`) and the parts of each it may write (the gate holds it to them). */
@@ -92,6 +96,10 @@ export interface Run {
   /** A lead-level task finished after the last `result`: the CLI wakes the lead for another turn — keep input open for it. */
   awaitingTurn: boolean;
 }
+export interface McpDown { name: string; status: string }
+/** What the run's log says of a server it started without. `needs-auth` is the one a person fixes with one command. */
+export const mcpDownText = (s: McpDown, cwd: string): string => `MCP server "${s.name}" is not connected (${s.status}) — its tools are missing from this run`
+  + (s.status === 'needs-auth' ? `. Sign in once: claude mcp login ${s.name}   (in ${cwd})` : '');
 export interface RunStartOpts {
   projectId: string; cwd: string; command: string; permissionMode?: unknown;
   /** The text sent as the first turn. Defaults to `command` (a slash command); the flow sends the expanded command body instead, so its model applies. */
@@ -316,6 +324,15 @@ export class Runs {
         else this.#settled(run, null, b.tool_use_id, true); // a task that ran in the foreground ended with its tool call
         this.#push(run, { kind: 'tool_result', id: b.tool_use_id, error: b.is_error === true, text: clip(text, 1500), ...sub });
       }
+    } else if (v.type === 'system' && v.subtype === 'init' && Array.isArray(v.mcp_servers)) {
+      // A strict run asked for the project's servers only: one that is not connected is one a stage counts on (the
+      // design server, the retrieval one). Said in the run's log at its first line, and kept for the flow (CP1).
+      if (run.strictMcp) {
+        const down: McpDown[] = v.mcp_servers.filter((m: any) => m && typeof m.name === 'string' && typeof m.status === 'string' && m.status !== 'connected')
+          .map((m: any) => ({ name: m.name, status: m.status }));
+        for (const m of down) if (!(run.mcpDown || []).some((x) => x.name === m.name && x.status === m.status)) this.#push(run, { kind: 'system', text: mcpDownText(m, run.cwd) });
+        run.mcpDown = down;
+      }
     } else if (v.type === 'system' && v.subtype === 'task_started' && typeof v.task_id === 'string') {
       const tool = typeof v.tool_use_id === 'string' ? v.tool_use_id : null;
       let bg = v.is_backgrounded === true;
@@ -458,8 +475,35 @@ export class Runs {
     return true;
   }
 
+  /**
+   * Audit orphaned-claude-never-reaped: the `claude` of a run whose driving process died (a terminal closed, a kill)
+   * without stopping it. It is its own process group and got no signal: it goes on working in the worktree, where the
+   * stage that resumes the feature would work beside it. Stopped here — only a run this process does not drive and no
+   * live process does, and only while the pid on file still names that very process (its start time), or is gone and
+   * left its group behind (a pid is not given again while a group bears it).
+   */
+  reap(run: Run): boolean {
+    const pid = run.childPid;
+    if (run.child || run.status === 'running' || !pid || typeof run.childStart !== 'number') return false;
+    let leader = true;
+    try { process.kill(pid, 0); } catch (e) { leader = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    if (leader && !alive(pid, run.childStart)) return false; // the pid names another process now
+    if (process.platform === 'win32') { if (!leader) return false; try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { return false; } return true; }
+    try { process.kill(-pid, 'SIGTERM'); } catch { return false; /* no such group: it ended with its driver */ }
+    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 4000);
+    t.unref();
+    return true;
+  }
+
   flush(): void { this.store?.flush([...this.runs.values()].filter((r) => this.#owned.has(r.id))); }
-  stopAll(): void { for (const r of this.runs.values()) this.stop(r); }
+  /** `now`: the process is about to exit and cannot wait out the grace period — each run's process group is killed outright. */
+  stopAll(now = false): void {
+    for (const r of this.runs.values()) {
+      const pid = r.status === 'running' && r.child ? r.child.pid : null;
+      this.stop(r);
+      if (now && pid && process.platform !== 'win32') { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
+    }
+  }
   /**
    * A run by id. Another process (the UI, or a flow verb in a terminal) may have started it, resumed it or ended it
    * since this one loaded the store: what is not running HERE is re-read when its file changed.

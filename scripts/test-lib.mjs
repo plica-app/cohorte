@@ -8,7 +8,7 @@
 //   node scripts/test-lib.mjs
 
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,10 +66,36 @@ console.log("yaml.js — the profile parser");
   eq("extra spaces after the dash keep every key of the item",
     parse("s:\n  -   key: a\n      path: x").s, [{ key: "a", path: "x" }]);
   eq("`|` block scalar keeps newlines (and a # inside it)", parse("n: |\n  one\n  two # x\nk: 1"), { n: "one\ntwo # x", k: 1 });
+  // Audit yaml-block-scalar-hash-lines: the template's `guidance: |` holds markdown — its `# Rules` line became empty.
+  eq("a line starting with # inside a `|` block scalar is text",
+    parse("g: |\n  line1\n  # Rules\n\n  #123 must be linked\nk: 1"), { g: "line1\n# Rules\n\n#123 must be linked", k: 1 });
+  eq("…a # line at the key's indent is still a comment, and ends nothing",
+    parse("s:\n  g: |\n    # Rules\n    x\n  # between two keys\n  k: 2").s, { g: "# Rules\nx", k: 2 });
   eq("`>` block scalar folds", parse("n: >\n  one\n  two\n").n, "one two");
   eq("double-quoted escapes are decoded", parse('q: "a \\"b\\" \\\\ c"').q, 'a "b" \\ c');
   eq("floats are numbers", parse("f: 1.5").f, 1.5);
   eq("blank lines inside a map are fine", parse("a:\n  b: 1\n\n  c: 2").a, { b: 1, c: 2 });
+  // Audit yaml-multiline-flow: a flow collection wrapped over several lines lost every item after the first line —
+  // `cohorte sync` wrote the shorter list to .claude/profile.json and doctor called it fresh.
+  eq("a flow list wrapped after its first items keeps them all",
+    parse("tools: [Read, Write,\n  Edit, Bash]\nk: 1"), { tools: ["Read", "Write", "Edit", "Bash"], k: 1 });
+  eq("a flow list opened alone on the key's line", parse("paths: [\n  a,\n  b\n]\nk: 1"), { paths: ["a", "b"], k: 1 });
+  eq("a flow list opened on the line after its key (a trailing comma is not an item)",
+    parse("s:\n  tools:\n    [\n      Read,   # the reader\n      Edit,\n    ]\n  k: 1").s, { tools: ["Read", "Edit"], k: 1 });
+  eq("a flow map wrapped over two lines (the form docs/reference/profile.md shows)",
+    parse("vcs: { host: github, feature_branch_prefix: feature/,\n       patch_branch_prefix: hotfix/ }").vcs,
+    { host: "github", feature_branch_prefix: "feature/", patch_branch_prefix: "hotfix/" });
+  eq("a wrapped flow list as a sequence item", parse("m:\n  - [a,\n     b]\n  - c").m, [["a", "b"], "c"]);
+  eq("an apostrophe or a bracket inside quotes does not keep a one-line list open",
+    parse("a: [don't]\nb: [\"x [\", y]\nc: 2"), { a: ["don't"], b: ["x [", "y"], c: 2 });
+  eq("…nor does a bracket after an escaped quote (`''` in single quotes, `\\\"` in double ones)",
+    parse("a: ['x', 'y''s [z']\nb: [\"say \\\"hi\\\" [\"]\nc: 2"), { a: ["x", "y's [z"], b: ['say "hi" ['], c: 2 });
+  let threw = false;
+  try { parse("a: [x,\n  y\nb: 2"); } catch { threw = true; }
+  check("a flow list that is never closed is an error, not a shorter list", threw);
+  check("…and the profile block that holds one is unparseable (doctor and sync say so)",
+    parseProfileBlock("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null
+      && profileJsonText("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null);
 
   // The real thing: the shipped template must round-trip.
   const tpl = readFileSync(join(root, "profile/PIPELINE.template.md"), "utf8");
@@ -256,6 +282,25 @@ console.log("doctor.js — the /cohorte-check port");
   check("hand-edited profile.json (newer, different) ⇒ warn", c.status === "warn" && /differs/.test(c.detail), c.detail);
   writeFileSync(pjPath, profileJsonText(mdText));
 
+  // Audit DOCTOR-CRASH-ON-SURFACES-SHAPE: a hand-edited block must be reported, never crash the whole doctor.
+  const shaped = async (surfaces, gateLines = ["  deny: [\"x\"]"]) => {
+    writeFileSync(mdPath, ["```yaml pipeline-profile", "name: Proj", ...surfaces, "gate:", ...gateLines, "```"].join("\n"));
+    try { return await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true }); } catch (e) { return { threw: String(e && e.message) }; }
+  };
+  s = await shaped(["surfaces:", "  backend:", "    path: apps/api"]);
+  check("`surfaces` as a map keyed by name ⇒ profile bad, saying what it must be — not a TypeError",
+    !s.threw && by(s.checks, "profile").status === "bad" && /list of maps/.test(by(s.checks, "profile").detail), s.threw || by(s.checks, "profile").detail);
+  eq("…and the --json profile carries no surface", s.threw ? null : s.profile.surfaces, []);
+  s = await shaped(["surfaces:", "  -", "  - key: backend", "    agent: backend"]);
+  check("an empty `-` item among the surfaces ⇒ profile bad, the real ones still read",
+    !s.threw && by(s.checks, "profile").status === "bad" && s.profile.surfaces.length === 1 && by(s.checks, "agents").status !== "skip", s.threw || JSON.stringify(s.profile));
+  s = await shaped(["surfaces: backend"]);
+  check("`surfaces` as a word ⇒ profile bad", !s.threw && by(s.checks, "profile").status === "bad", s.threw);
+  s = await shaped(["surfaces:", "  - key: backend", "    agent: backend"], ["  deny:", "    first: x"]);
+  check("a gate list written as a map ⇒ reported as drift, not a TypeError",
+    !s.threw && by(s.checks, "gate").status === "warn" && /deny/.test(by(s.checks, "gate").detail), s.threw || by(s.checks, "gate").detail);
+  writeFileSync(mdPath, mdText);
+
   const bare = scratch();
   s = await state({ projectRoot: bare, globalDir: g, cliVersion: "9.9.9", offline: true });
   eq("no PIPELINE.md ⇒ profile bad", by(s.checks, "profile").status, "bad");
@@ -305,6 +350,234 @@ console.log("doctor.js — the /cohorte-check port");
   } finally {
     for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   }
+}
+
+if (process.platform !== "win32") {
+  // Audit PKG-DOCTOR-CI-SCRIPT: the fix shown for a Claude Code newer than the checked one named a script the npm
+  // package does not ship.
+  const { chmodSync, existsSync } = require("node:fs");
+  const { checkClaude } = require(join(root, "lib/doctor.js"));
+  const bin = scratch();
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho '99.0.0 (Claude Code)'\n");
+  chmodSync(join(bin, "claude"), 0o755);
+  const saved = process.env.COHORTE_CLAUDE_BIN;
+  process.env.COHORTE_CLAUDE_BIN = join(bin, "claude");
+  try {
+    const installed = checkClaude(scratch());          // an npm install: no scripts/ci next to lib/
+    check("a newer Claude Code, from the npm package ⇒ warn whose fix names no script the package lacks",
+      installed.status === "warn" && !/claude-contract/.test(installed.fix) && /cohorte update/.test(installed.fix), JSON.stringify(installed));
+    const checkout = checkClaude(root);
+    const named = (checkout.fix.match(/node (\S+claude-contract\.mjs)/) || [])[1];
+    check("…from a checkout ⇒ the contract script, by a path that exists", !!named && existsSync(named), checkout.fix);
+  } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
+}
+
+if (process.platform !== "win32") {
+  // Audit trust-worktree-store-rewrite: trusting a worktree rewrites Claude Code's user store (~/.claude.json).
+  const { chmodSync, statSync, lstatSync, symlinkSync, readdirSync } = require("node:fs");
+  const { trustWorktree } = require(join(root, "lib/doctor.js"));
+  const main = scratch(); const wt = scratch(); const wt2 = scratch();
+  const store = join(isolatedHome, ".claude.json");
+  writeFileSync(store, JSON.stringify({ oauthAccount: { id: "kept" }, projects: { [main]: { hasTrustDialogAccepted: true, allowedTools: ["x"] } } }));
+  chmodSync(store, 0o600);
+  const umask = process.umask(0o022);
+  try {
+    eq("a worktree of a trusted checkout is trusted", trustWorktree(wt, main, join(isolatedHome, ".claude")), true);
+    let after = JSON.parse(readFileSync(store, "utf8"));
+    check("…every other key of the store kept", after.oauthAccount.id === "kept" && after.projects[main].allowedTools[0] === "x"
+      && Object.values(after.projects).filter(n => n.hasTrustDialogAccepted).length === 2, JSON.stringify(after));
+    eq("…the store keeps its permissions (0600), whatever the umask", (statSync(store).mode & 0o777).toString(8), "600");
+    eq("…and no temporary file is left next to it", readdirSync(isolatedHome).filter(f => f.endsWith(".tmp")), []);
+    // a dotfiles manager: ~/.claude.json is a link to the real file
+    const real = join(scratch(), "claude.json");
+    writeFileSync(real, readFileSync(store)); chmodSync(real, 0o600);
+    rmSync(store); symlinkSync(real, store);
+    eq("a store that is a symlink: the worktree is trusted", trustWorktree(wt2, main, join(isolatedHome, ".claude")), true);
+    check("…through the link, which stays a link", lstatSync(store).isSymbolicLink()
+      && Object.keys(JSON.parse(readFileSync(real, "utf8")).projects).length === 3 && (statSync(real).mode & 0o777) === 0o600);
+    rmSync(store);
+  } finally { process.umask(umask); }
+}
+
+// ── versions.js ──────────────────────────────────────────────────────────────
+console.log("versions.js — the npm lookup");
+if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
+else {
+  // Audit NPM-VIEW-WRONG-PACKAGE: where the direct fetch fails but npm works (a proxy), the fallback asked npm for
+  // `cohorte` — the package's name up to 4.3.0 — and doctor reported 4.3.0 as the latest, for ever.
+  const { chmodSync } = require("node:fs");
+  const bin = scratch();
+  const log = join(bin, "npm.args");
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n[ "$2" = "@plica/cohorte" ] && echo 9.9.9 || echo 4.3.0\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  const saved = { path: process.env.PATH, fetch: globalThis.fetch, off: process.env.COHORTE_NO_VERSION_CHECK };
+  const asked = [];
+  process.env.PATH = `${bin}:${saved.path}`;
+  delete process.env.COHORTE_NO_VERSION_CHECK;
+  globalThis.fetch = async (url) => { asked.push(String(url)); throw new Error("blocked by the proxy"); };
+  try {
+    const file = require.resolve(join(root, "lib/versions.js"));
+    delete require.cache[file];                       // its cache of the last answer is module state
+    const latest = await require(file).latestNpm();
+    delete require.cache[file];
+    eq("the fetch asks the registry for @plica/cohorte", asked, ["https://registry.npmjs.org/@plica/cohorte/latest"]);
+    eq("the `npm view` fallback asks for the same package", readFileSync(log, "utf8").trim(), "view @plica/cohorte version");
+    eq("…and its answer is the latest version", latest, "9.9.9");
+  } finally {
+    process.env.PATH = saved.path; globalThis.fetch = saved.fetch;
+    if (saved.off !== undefined) process.env.COHORTE_NO_VERSION_CHECK = saved.off;
+  }
+}
+
+// ── the design server (lib/project.js sync + the doctor's Design row) ───────────────────────────
+// A real project had `design.provider: figma`, a .mcp.json holding only serena, and a frontend agent rendered with
+// the claude.ai connector's tool names (`mcp__claude_ai_Figma__…`). Every run of the engine is --strict-mcp-config
+// on that .mcp.json: the build ran 13 minutes without the frames and said so at the end. Nothing had warned.
+console.log("design — the server the stages read designs through");
+{
+  const { sync, designServer, isToolOf } = require(join(root, "lib/project.js"));
+  const by = (checks, id) => checks.find(c => c.id === id);
+  const g = scratch();
+  const mkProject = ({ provider = "figma", tools = "[Read, mcp__serena, mcp__claude_ai_Figma__get_design_context, mcp__claude_ai_Figma__get_screenshot]", extra = [] } = {}) => {
+    const d = scratch();
+    writeFileSync(join(d, "PIPELINE.md"), [
+      "```yaml pipeline-profile", "name: Proj", "surfaces:",
+      "  - key: frontend", "    path: src", "    agent: frontend", `    tools: ${tools}`, "    uses_design: true",
+      "  - key: core", "    path: core", "    agent: core", "    tools: [Read]", "    uses_design: false",
+      "design:", "  enabled: true", `  provider: ${provider}`, ...extra, "```",
+    ].join("\n"));
+    write(join(d, ".claude", "agents", "frontend.md"), `---\nname: frontend\ntools: ${tools.replace(/^\[|\]$/g, "")}\nmodel: sonnet\n---\nbody\n`);
+    write(join(d, ".claude", "agents", "core.md"), "---\nname: core\ntools: Read\n---\nbody\n");
+    writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { serena: { type: "stdio", command: "serena" } } }, null, 2) + "\n");
+    return d;
+  };
+  const design = async (d, offline = true) => by((await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline })).checks, "design");
+  const mcpOf = (d) => JSON.parse(readFileSync(join(d, ".mcp.json"), "utf8")).mcpServers;
+  const allowOf = (d) => JSON.parse(readFileSync(join(d, ".claude", "settings.json"), "utf8")).permissions.allow;
+
+  eq("design off ⇒ no server", designServer({ design: { enabled: false, provider: "figma" } }), null);
+  eq("figma ⇒ the `figma` entry by default", designServer({ design: { enabled: true, provider: "figma" } }).name, "figma");
+  eq("…or the one the profile names", designServer({ design: { enabled: true, provider: "figma", mcp_server: "figma-remote" } }).tools[0], "mcp__figma-remote__whoami");
+  eq("claude-design has no server cohorte knows", designServer({ design: { enabled: true, provider: "claude-design" } }).name, null);
+  check("a tool is its server's by the whole name, the wildcard or one tool — never by a prefix of the name",
+    isToolOf("mcp__figma", "figma") && isToolOf("mcp__figma__*", "figma") && isToolOf("mcp__figma__get_metadata", "figma")
+      && !isToolOf("mcp__figma2__x", "figma") && !isToolOf("mcp__claude_ai_Figma__get_metadata", "figma"));
+
+  // 1. the state that shipped: the doctor now says it, with the command
+  let d = mkProject();
+  let c = await design(d);
+  check("figma enabled, no `figma` server in .mcp.json ⇒ bad, before any build", c.status === "bad" && /no "figma" server in \.mcp\.json/.test(c.detail), `${c.status} — ${c.detail}`);
+  check("…its fix is the command that writes the entry, then the sign-in", /cohorte sync/.test(c.fix) && /claude mcp login figma/.test(c.fix), c.fix);
+
+  // 2. sync migrates the project: the entry, the read tools allowed, what is left to do said
+  let r = sync(d);
+  eq("sync adds the figma server to .mcp.json, the project's other servers kept", Object.keys(mcpOf(d)), ["serena", "figma"]);
+  eq("…as the remote server, over http", mcpOf(d).figma, { type: "http", url: "https://mcp.figma.com/mcp" });
+  check("…and allows its read tools — no stage stops on a prompt to open a frame", allowOf(d).includes("mcp__figma__get_design_context") && allowOf(d).includes("mcp__figma__get_screenshot"));
+  check("…and no write tool of the design file (design-to-code only)", !allowOf(d).some(a => /^mcp__figma(__use_figma|__\*)?$/.test(a)), allowOf(d).filter(a => /figma/.test(a)).join(" "));
+  check("sync says to sign in once", r.notes.some(n => /claude mcp login figma/.test(n)), r.notes.join(" | "));
+  check("sync says which surface still lists the connector's tools", r.notes.some(n => /surface frontend/.test(n) && /mcp__claude_ai_Figma__/.test(n)), r.notes.join(" | "));
+  const before = readFileSync(join(d, ".mcp.json"), "utf8");
+  r = sync(d);
+  check("a second sync changes nothing in .mcp.json and does not repeat the sign-in note", readFileSync(join(d, ".mcp.json"), "utf8") === before && !r.changes.some(x => /mcp\.json/.test(x)) && !r.notes.some(n => /login/.test(n)), JSON.stringify(r));
+
+  // 3. the agents still carry the connector's names: the doctor names the surface and the exact tools
+  c = await design(d);
+  check("entry present, the design agent still on mcp__claude_ai_Figma__… ⇒ bad", c.status === "bad" && /surface frontend/.test(c.detail) && /mcp__claude_ai_Figma__/.test(c.detail), `${c.status} — ${c.detail}`);
+  check("…its fix gives the tool names to write", /mcp__figma__get_design_context/.test(c.fix) && /\/cohorte-update/.test(c.fix), c.fix);
+  // PIPELINE.md fixed, the rendered agent not re-rendered: still bad, on the agent file
+  const fixTools = (f) => writeFileSync(f, readFileSync(f, "utf8").replaceAll("mcp__claude_ai_Figma__", "mcp__figma__"));
+  fixTools(join(d, "PIPELINE.md"));
+  c = await design(d);
+  check("PIPELINE.md fixed but the agent file not re-rendered ⇒ still bad, naming the file", c.status === "bad" && /\.claude\/agents\/frontend\.md/.test(c.detail), c.detail);
+  fixTools(join(d, ".claude", "agents", "frontend.md"));
+  c = await design(d);
+  check("entry + agents on the server's tools ⇒ ok, the sign-in said not checked offline", c.status === "ok" && /server "figma"/.test(c.detail) && /sign-in not checked/.test(c.detail), `${c.status} — ${c.detail}`);
+  eq("a whole-server tool (`mcp__figma`) counts as the server's tools", (await design(mkSynced("[Read, mcp__figma]"))).status, "ok");
+  function mkSynced(tools) { const p = mkProject({ tools }); sync(p); return p; }
+
+  // 4. the sign-in, asked to Claude Code itself (`claude mcp get`) when the doctor is online
+  if (process.platform !== "win32") {
+    const bin = scratch();
+    const fake = (status) => { const f = join(bin, `claude-${status.length}`); writeFileSync(f, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "2.1.357 (Claude Code)"; exit 0; }\n[ "$1 $2 $3" = "mcp get figma" ] || exit 3\nprintf 'figma:\\n  Scope: Project config\\n  Status: ${status}\\n'\n`); chmodSync(f, 0o755); return f; };
+    const saved = process.env.COHORTE_CLAUDE_BIN;
+    try {
+      process.env.COHORTE_CLAUDE_BIN = fake("! Needs authentication");
+      c = await design(d, false);
+      check("the server is not signed in ⇒ bad, with the login command", c.status === "bad" && /not signed in/.test(c.detail) && /claude mcp login figma/.test(c.fix), `${c.status} — ${c.detail}`);
+      process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
+      c = await design(d, false);
+      check("signed in ⇒ ok, and it says so", c.status === "ok" && /signed in/.test(c.detail) && !/not checked/.test(c.detail), c.detail);
+      process.env.COHORTE_CLAUDE_BIN = fake("⏸ Pending approval (run `claude` here and approve when asked)");
+      c = await design(d, false);
+      check("pending approval ⇒ ok, the sign-in said not checked — never a false green", c.status === "ok" && /sign-in not checked/.test(c.detail), c.detail);
+    } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
+  }
+
+  // 5. the server under another name
+  d = mkProject({ tools: "[Read, mcp__figma__get_metadata]" });
+  writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { "figma-remote": { type: "http", url: "https://mcp.figma.com/mcp" } } }));
+  r = sync(d);
+  check("the figma server already in .mcp.json under another name: sync adds no second entry and says what to set", Object.keys(mcpOf(d)).join() === "figma-remote" && r.notes.some(n => /design\.mcp_server: figma-remote/.test(n)), r.notes.join(" | "));
+  c = await design(d);
+  check("…and the doctor is bad with the same line", c.status === "bad" && /design\.mcp_server: figma-remote/.test(c.fix), c.fix);
+  d = mkProject({ tools: "[Read, mcp__figma-remote__get_metadata]", extra: ["  mcp_server: figma-remote"] });
+  writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { "figma-remote": { type: "http", url: "https://mcp.figma.com/mcp" } } }));
+  sync(d);
+  check("design.mcp_server names it ⇒ its tools are allowed and the row is ok", allowOf(d).includes("mcp__figma-remote__get_metadata") && (await design(d)).status === "ok");
+
+  // 6. claude-design: `DesignSync` is no tool a headless run has — said, not assumed fine
+  d = mkProject({ provider: "claude-design", tools: "[Read, DesignSync]" });
+  r = sync(d);
+  eq("claude-design: sync writes no server it does not know", Object.keys(mcpOf(d)), ["serena"]);
+  c = await design(d);
+  check("claude-design with no design.mcp_server ⇒ warn: no stage can open a design file", c.status === "warn" && /DesignSync/.test(c.detail) && /design\.mcp_server/.test(c.fix), `${c.status} — ${c.detail}`);
+
+  // 7. what must not change
+  d = mkProject(); writeFileSync(join(d, ".mcp.json"), "{ not json");
+  let threw = ""; try { sync(d); } catch (e) { threw = e.message; }
+  check("a .mcp.json that does not parse is never rewritten: sync stops and says so", /not valid JSON/.test(threw) && readFileSync(join(d, ".mcp.json"), "utf8") === "{ not json" && !existsSync(join(d, ".claude", "settings.json")), threw);
+  d = scratch(); writeFileSync(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: P\ndesign:\n  enabled: false\n  provider: figma\n```\n"); writeFileSync(join(d, ".mcp.json"), "{ not json");
+  r = sync(d);
+  check("design off ⇒ .mcp.json is not even read", readFileSync(join(d, ".mcp.json"), "utf8") === "{ not json" && (await design(d)).status === "skip");
+}
+
+// ── self.js ──────────────────────────────────────────────────────────────────
+console.log("self.js — the installed package changed under a process that stays");
+{
+  const { watch, version } = require(join(root, "lib/self.js"));
+  const d = scratch();
+  const pkg = (v) => write(join(d, "package.json"), JSON.stringify({ name: "x", version: v }));
+  pkg("1.0.0"); write(join(d, "bin", "cli.js"), "// cli\n"); write(join(d, "lib", "a.js"), "// a\n"); write(join(d, "engine", "dist", "src", "engine.js"), "// engine\n");
+  let ahead = 0; // the clock, moved by hand: what was just written is "at rest" once it is ahead of the settle time
+  const w = watch({ root: d, pollMs: 0, settleMs: 60000, now: () => Date.now() + ahead });
+  check("nothing changed ⇒ null", w.changed() === null);
+  check("the version on disk is read from disk", version(d) === "1.0.0");
+  pkg("1.0.0"); write(join(d, "lib", "a.js"), "// a\n"); ahead = 120000;
+  check("reinstalled with the same code (other inodes, other times) ⇒ null: nothing to hand over to", w.changed() === null);
+  ahead = 0; pkg("1.1.0");
+  check("a change still being written (not at rest yet) is not acted on", w.changed() === null);
+  ahead = 120000;
+  const up = w.changed();
+  check("at rest: the change is reported, with the version on disk", up && up.version === "1.1.0", JSON.stringify(up));
+  pkg("1.0.0"); ahead = 120000;
+  check("back to the code that was loaded ⇒ null", w.changed() === null);
+  write(join(d, "bin", "cli.js"), "// cli, rebuilt\n"); ahead = 120000;
+  const same = w.changed();
+  check("the same version with other code (a local tarball, a rebuilt checkout) is a change too", same && same.version === "1.0.0", JSON.stringify(same));
+  w.skip(same);
+  check("a change that could not be handed to is not reported again…", w.changed() === null);
+  write(join(d, "bin", "cli.js"), "// cli, rebuilt again\n"); ahead = 120000;
+  check("…until the files change again", w.changed()?.version === "1.0.0");
+  writeFileSync(join(d, "package.json"), "{ half"); ahead = 120000;
+  check("a package.json that does not parse (an install in progress) ⇒ null", w.changed() === null);
+  pkg("2.0.0"); rmSync(join(d, "engine", "dist", "src", "engine.js")); ahead = 120000;
+  check("an entry point missing ⇒ null", w.changed() === null);
+  write(join(d, "engine", "dist", "src", "engine.js"), "// engine 2\n"); ahead = 120000;
+  check("whole again ⇒ reported", w.changed()?.version === "2.0.0");
+  const slow = watch({ root: d, pollMs: 60000, settleMs: 0 });
+  slow.changed(); pkg("3.0.0");
+  check("it looks at most every pollMs: a tick in between costs nothing and says nothing new", slow.changed() === null);
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }

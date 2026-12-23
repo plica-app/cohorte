@@ -125,7 +125,11 @@ commands:
   test_quiet: pnpm test --reporter=dot   # what the /cohorte-review preflight runs
   migrate: "cd apps/api && node ace migration:run"
   make_migration: "cd apps/api && node ace make:migration"
+  generate: "pnpm openapi:generate"      # optional: regenerates generated files (OpenAPI document, client, snapshots)
 ```
+
+`generate` is named to the fix stage when a merge of the default branch into a feature conflicts: generated
+files are regenerated with it, never hand-merged (see [Parallel features](/guide/parallel-features)).
 
 ### Runtime verification, security scans, ownership
 
@@ -193,7 +197,8 @@ whether the design step runs. The per-kind tables live in `profile/schema/projec
 rbac: { enabled: true, hierarchy: [super-admin, admin, editor, member] }
 design:
   enabled: true
-  provider: claude-design        # figma | none
+  provider: figma                # claude-design | none
+  mcp_server: figma              # the .mcp.json entry the stages read designs through
   design_system_project: <id>    # the UI-kit source of truth
   design_project: none           # legacy fallback only — feature links carry their own project
   snapshot_dir: apps/web/design-reference
@@ -204,6 +209,14 @@ design:
 
 `rbac.enabled` turns on the role personas in `/cohorte-ticket`, and the authz audit in `/cohorte-review`. See [Design system](/guide/design-system) for the design
 block.
+
+`design.mcp_server` names the entry of the repo's `.mcp.json` the stages read designs through — their only
+design access: every run of the flow loads that file's servers and nothing else (no claude.ai connector, no
+server of your own configuration). Default `figma` for `provider: figma`: `cohorte sync` writes the entry
+(Figma's remote server, `https://mcp.figma.com/mcp`) and allows its read tools; you sign in once with
+`claude mcp login figma`. `claude-design` has no default — name the entry of the server that serves your
+pages. A design surface lists that server's read tools in `surfaces[].tools`, as `mcp__<entry>__<tool>`.
+`cohorte doctor`'s **Design system** row is red while any of this is missing, with the command that fixes it.
 
 ### Isolation
 
@@ -225,7 +238,7 @@ Drives the rendered `scripts/new-feature.sh` / `remove-feature.sh` — see
 
 ```yaml
 gate:
-  default_branch: main
+  default_branch: main          # always the same value as vcs.default_branch — cohorte doctor warns otherwise
   deny:  ["node ace migration:fresh", "node ace db:wipe", …]   # hard-blocked, any branch
   ask:   ["node ace migration:run", "psql", …]                 # confirm, any branch
   ask_on_default_branch: ["git commit", "git push", "git merge", "git rebase", "git reset", "docker compose"]
@@ -257,6 +270,7 @@ tickets:
   jira:
     project: COH                  # the Jira project key
     site: acme                    # acme.atlassian.net
+    model: sonnet                 # optional: the model of the session that talks to Jira (default sonnet)
 ```
 
 Where the team's epics and tickets live; Jira is reached through your own Atlassian MCP server. See

@@ -81,7 +81,9 @@ surfaces:
     path: apps/web
     label: frontend (React/TanStack)
     agent: frontend
-    tools: [Read, Write, Edit, Bash, Grep, Glob, DesignSync, mcp__serena]
+    # a design surface lists the READ tools of the design server (`design.mcp_server`, an entry of .mcp.json), by name —
+    # never a claude.ai connector's (`mcp__claude_ai_…`): no run of the pipeline loads one. See pipeline/schema/design.md
+    tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__figma__create_session, mcp__figma__get_metadata, mcp__figma__get_design_context, mcp__figma__get_screenshot, mcp__figma__get_variable_defs, mcp__serena]
     model: sonnet                             # default even for design surfaces — designs + contract are
                                               #   frozen inputs the agent applies; `inherit` (bills at the
                                               #   lead's tier, often Opus) ONLY if this surface must make
@@ -125,6 +127,7 @@ tickets:
   jira:                                       # only with provider: jira — reached through the Atlassian MCP server
     project: <KEY>                            #   the Jira project key, e.g. COH
     site: <site>                              #   the Atlassian site, e.g. acme (acme.atlassian.net)
+    # model: sonnet                           #   optional: the model of the session that talks to Jira
 
 # ── release notes (optional) ────────────────────────────────────────────────
 # A per-feature release note the project's versioning tool consumes. When
@@ -157,6 +160,8 @@ commands:
   test: pnpm test
   test_quiet: pnpm test --reporter=dot       # bridled variant — what the /cohorte-review preflight runs
   security: []                               # dependency audit / feature-diff secret scan commands, run after tests (schema/preflight.md)
+  generate: ""                               # regenerates generated files (OpenAPI document, generated client, snapshots) — named to the
+                                             #   fix stage when a merge of the default branch conflicts, instead of hand-merging them; "" if none
   # migration commands — omit / leave "" if the project has no DB migrations
   migrate: "cd apps/api && node ace migration:run"
   make_migration: "cd apps/api && node ace make:migration"
@@ -179,7 +184,9 @@ verify:
                                               #   shared = others use it ⇒ migrations refused unless
                                               #   isolation.db_per_worktree and run in a feature worktree
   ready_timeout_seconds: 90
-  check_timeout_seconds: 600
+  check_timeout_seconds: 600                  # per check — and never more than what is left of the whole run's
+                                              #   540 s (migrate + server start + every check): raising it past
+                                              #   that changes nothing, a longer suite does not fit /cohorte-verify
   screenshots: auto                           # auto = with a local Playwright CLI (node_modules/.bin/playwright) · off
   surfaces: {}                                # per-surface hints, keyed by surfaces[].key, e.g.
                                               #   frontend: { base_url: "http://localhost:{port}", paths: [/, /settings], smoke: "",
@@ -199,6 +206,13 @@ verify:
 #   - path: apps/api/.dev.vars
 #     vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }
 
+# ── migrations numbering (optional — docs/reference/profile.md §Migrations numbering) ──
+# When a sibling ticket merges, a feature's own new migrations are renumbered past the default branch's.
+# migrations:
+#   dir: apps/api/migrations                  # default: migrations/ when it exists
+#   pattern: "NNNN_*.sql"                     # which files are migrations (the run of N is the number)
+#   naming: sequential                        # sequential | timestamp (never renumbered)
+
 # ── rbac (optional) ─────────────────────────────────────────────────────────
 rbac:
   enabled: <true | false>
@@ -208,7 +222,10 @@ rbac:
 # ── design system (optional) ────────────────────────────────────────────────
 design:
   enabled: <true | false>                     # false ⇒ design gates are no-ops
-  provider: <claude-design | figma | none>
+  provider: <figma | claude-design | none>
+  mcp_server: figma                           # the .mcp.json entry the stages read designs through (their only design access);
+                                              #   figma ⇒ `figma`, written by `cohorte sync` — sign in once: `claude mcp login figma`.
+                                              #   claude-design ⇒ the entry of the server that serves your pages (no default)
   design_system_project: <uuid-or-id>         # the UI-kit source of truth
   design_project: none                        # legacy fallback for bare-filename design_files only; keep `none` — new specs use full links that carry their own project, so nothing here goes stale on a DS rebuild
   direction: design-to-code                   # NEVER push code→design for a curated DS
@@ -234,7 +251,7 @@ gate:
   # feature branches these run freely. gate.py resolves the branch at run time (git rev-parse);
   # unknown branch (no repo / detached) ⇒ gated, to stay safe. Keep git + docker here so agents
   # move fast on feature branches but main stays protected.
-  default_branch: main                        # the protected branch (mirror vcs.default_branch)
+  default_branch: <main>                      # the protected branch — ALWAYS the same value as vcs.default_branch
   deny:                                       # never allowed, on any branch
     - "node ace migration:fresh"
     - "node ace migration:reset"
@@ -295,14 +312,15 @@ gate:
 
 ---
 
-## Design brief note (feeds `/cohorte-spec` §8 and Claude Design)
+## Design brief note (feeds `/cohorte-spec` §8 and the design tool)
 
 - <design system name + primitives to use · mobile-first · copy language · brand/theming constraints>
-- A feature lists its design pages in the spec front-matter `design_files` as **full links** of the form
-  `https://claude.ai/design/p/<projectId>?file=<file>` — each carries its own project (`/p/<projectId>`)
-  and page (`?file=`), so an agent extracts both and reads it via `DesignSync get_file(<projectId>,
-  <file>)`. Paste the link at `/cohorte-build`'s design gate. No stored project id ⇒ a design-system rebuild
-  (new project) just means pasting the new links. (Bare file names are legacy, resolved in `design_project`.)
+- A feature lists its design frames in the spec front-matter `design_files` as **full links** — Figma:
+  `https://www.figma.com/design/<fileKey>/<name>?node-id=<id>` (one per frame); Claude Design:
+  `https://claude.ai/design/p/<projectId>?file=<file>`. Each carries its own file and frame, so an agent
+  opens it with the read tools of the design server (`design.mcp_server`). Paste the links at
+  `/cohorte-build`'s design gate. No stored project id ⇒ a design-system rebuild just means pasting the new
+  links. (Bare file names are legacy, resolved in `design_project`.)
 
 ---
 

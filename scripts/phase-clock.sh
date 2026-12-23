@@ -4,6 +4,7 @@
 #
 #   phase-clock.sh start   <feature-id> <phase>
 #   phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
+#   phase-clock.sh fingerprint ['<blocking item>' ...]
 #
 # `start` writes the current epoch to specs/reports/<feature-id>.<phase>.start (creating
 # specs/reports/) and prints it. `metrics` appends ONE line to the MAIN checkout's
@@ -17,15 +18,31 @@
 # in shared paths (/tmp/cohorte-start) that two worktrees overwrote for each other. The start
 # file lives under the feature's own specs/reports/, which is per checkout and gitignored.
 #
+# `fingerprint` prints verdict.json's `fingerprint`: the first 16 hex chars of sha256 over the items, sorted
+# bytewise, one per line — and an empty line for an empty list. /cohorte-review used to spell it as
+# `printf … | LC_ALL=C sort | sha256sum | cut -c1-16`: a compound call an unattended stage may not run
+# (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS).
+#
 # Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug, phase not a word,
 # surfaces not a JSON object).
 
 set -u
 
 usage='usage: phase-clock.sh start <feature-id> <phase>
-       phase-clock.sh metrics <feature-id> <phase> '"'"'<surfaces-json>'"'"''
+       phase-clock.sh metrics <feature-id> <phase> '"'"'<surfaces-json>'"'"'
+       phase-clock.sh fingerprint ['"'"'<blocking item>'"'"' ...]'
 
 mode="${1:-}"; feature="${2:-}"; phase="${3:-}"
+if [ "$mode" = fingerprint ]; then
+  shift
+  [ $# -gt 0 ] || { printf '\n'; exit 0; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s\n' "$@" | LC_ALL=C sort | sha256sum | cut -c1-16
+  else
+    printf '%s\n' "$@" | LC_ALL=C sort | shasum -a 256 | cut -c1-16
+  fi
+  exit 0
+fi
 case "$mode" in start|metrics) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case "$feature" in ''|*[!A-Za-z0-9._-]*) echo "phase-clock: feature id must be a slug: '$feature'" >&2; exit 2 ;; esac
 case "$phase" in ''|*[!a-z0-9-]*) echo "phase-clock: phase must be a lowercase word: '$phase'" >&2; exit 2 ;; esac

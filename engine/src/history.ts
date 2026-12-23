@@ -54,7 +54,7 @@ export class RunStore {
       const cut = Math.max(0, run.events.length - KEEP_EVENTS);
       const body = { v: 1, id: run.id, projectId: run.projectId, cwd: run.cwd, command: run.command, permissionMode: run.permissionMode, status: run.status,
         startedAt: run.startedAt, endedAt: run.endedAt, result: run.result, sessionId: run.sessionId, dropped: run.dropped + cut, events: run.events.slice(cut),
-        pid: self.pid, pidStart: self.start, meta: run.meta, model: run.model, disallowedTools: run.disallowedTools, allowedTools: run.allowedTools, seen: run.seen, tickets: run.tickets, strictMcp: run.strictMcp, mcpConfig: run.mcpConfig, systemNote: run.systemNote, addDirs: run.addDirs || [], childPid: run.childPid ?? null, childStart: run.childStart ?? null,
+        pid: self.pid, pidStart: self.start, meta: run.meta, model: run.model, disallowedTools: run.disallowedTools, allowedTools: run.allowedTools, seen: run.seen, tickets: run.tickets, strictMcp: run.strictMcp, mcpConfig: run.mcpConfig, mcpDown: run.mcpDown || [], systemNote: run.systemNote, addDirs: run.addDirs || [], childPid: run.childPid ?? null, childStart: run.childStart ?? null,
         pending: [...run.pending.values()].map(({ input: _i, ...x }) => x) };
       const tmp = `${f}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(body));
@@ -178,6 +178,7 @@ export class RunStore {
         allowedTools: Array.isArray(v.allowedTools) ? v.allowedTools.filter((t: unknown) => typeof t === 'string') : [],
         seen: typeof v.seen === 'number' ? v.seen : 0, tickets: v.tickets && typeof v.tickets === 'object' ? v.tickets : {}, tasks: new Map(), awaitingTurn: false,
         strictMcp: v.strictMcp === true, mcpConfig: typeof v.mcpConfig === 'string' ? v.mcpConfig : null,
+        mcpDown: Array.isArray(v.mcpDown) ? v.mcpDown.filter((m: any) => m && typeof m.name === 'string' && typeof m.status === 'string').map((m: any) => ({ name: m.name, status: m.status })) : [],
         systemNote: typeof v.systemNote === 'string' ? v.systemNote : null,
         addDirs: Array.isArray(v.addDirs) ? v.addDirs.filter((a: any) => a && typeof a.dir === 'string' && Array.isArray(a.write))
           .map((a: any) => ({ dir: a.dir, write: a.write.filter((w: unknown) => typeof w === 'string') })) : [],

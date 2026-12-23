@@ -21,7 +21,7 @@ You run the **spec** step in the main thread — interactive, with the human. Pa
 > running it**.
 
 > **A ticket id as the input** (one kebab-case word, e.g. `export-csv`): run `cohorte ticket show <id> --json`
-> (one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
+> (one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
 > derive another slug — it is the join key of the ticket, its card and every report), and its need,
 > value, acceptance criteria and out-of-scope are the input of Mode A (its criteria become §9 DoD lines,
 > worded as checks). After the freeze (Mode A step 6), link it to the company flow with
@@ -103,9 +103,11 @@ Detect the mode from the input:
    - Print ONLY the path + a one-line summary — never echo the brief into chat (it would sit in this
      session's history; echo it only if the human asks). Tell the human: copy it from
      `specs/design/<id>.md` into the design tool (if any — typically a fresh design project for this
-     feature), then run `/cohorte-build <id>` and hand its design gate the resulting page link(s) — a full
-     `https://claude.ai/design/p/<projectId>?file=<file>` link carries its own project + page, no
-     profile change needed. (They can also paste the links into the spec's `design_files` themselves.)
+     feature), then run `/cohorte-build <id>` and hand its design gate the resulting frame link(s) — a full link (Figma:
+     `https://www.figma.com/design/<fileKey>/…?node-id=<id>`; Claude Design:
+     `https://claude.ai/design/p/<projectId>?file=<file>`) carries its own file + frame, no
+     profile change needed. The stages open it through the design server of `.mcp.json`
+     (`<core>/pipeline/schema/design.md`): `cohorte doctor` says beforehand if they cannot. (They can also paste the links into the spec's `design_files` themselves.)
      **Recommend a `/clear` before `/cohorte-build`** — the frozen spec + `specs/design/<id>.md` are the whole
      handoff.
 7. **Tell the human the next step** (with or without a design brief):

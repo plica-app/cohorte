@@ -1,6 +1,6 @@
 {
   "name": "@plica/cohorte",
-  "version": "1.7.2",
+  "version": "1.8.2",
   "description": "Ticket-to-merge pipeline for Claude Code — a PO writes tickets in plain language, an orchestrator or a developer takes them to a merged PR, and the agents improve as the project ships.",
   "bin": {
     "cohorte": "bin/cli.js"
@@ -11,15 +11,12 @@
     "core",
     "profile",
     "schemas",
-    "scripts",
+    "scripts/*.sh",
+    "scripts/*.sh.template",
+    "scripts/metrics",
     "engine/dist",
     "!scripts/new-feature.sh",
     "!scripts/remove-feature.sh",
-    "!scripts/demo",
-    "!scripts/ci",
-    "!scripts/test-*.mjs",
-    "!scripts/test-guard.cjs",
-    "!scripts/validate-core.mjs",
     "!scripts/build-gate.mjs",
     "!core/hooks/__pycache__",
     "!core/hooks/gate",

@@ -55,12 +55,16 @@ tracker), the same state the Claude Code commands drive. Every verb takes `--pro
 current folder; a feature worktree counts as its repo), `--json` (the result on stdout, progress on
 stderr) and `--no-interactive` (never ask, even at a terminal). A person's decisions — `ticket move`, `ticket
 create` to the backlog, CP3 `approve`/`correct`, CP2 `reframe`/`defer`, `abandon`, `merge`, `take-over` — need a
-terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`correct`, CP2 `continue`/`correct` and
+terminal (stdin a TTY; exit 5 from a pipe). How the person confirms depends on where they are: the one-shot verbs
+(`cohorte checkpoint`, `merge`, `take-over`, `ticket move`, `ticket create`) ask for a typed `yes`; at the
+checkpoint prompt of `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word typed is the
+decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, an abandon and a merge; in
+[the screen](/guide/tui) it is the key, then `y` (an abandon is typed `yes` in the terminal). CP1 `approve`/`correct`, CP2 `continue`/`correct` and
 `lead` may come from a pipe with `--note "<the developer's words>"`. An agent of a cohorte run (`COHORTE_RUN_ID` set) may only read.
 
 | Verb | Does |
 | --- | --- |
-| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI or for an agent: the usage |
+| `cohorte` (or `cohorte tui`) | at a terminal: [the screen](/guide/tui) over the flow — every ticket, what waits on you, the live log, and the verbs below as keys. In a pipe, in CI, for an agent or outside a cohorte project: `cohorte` alone prints the usage (exit 0); `cohorte tui` says why the screen cannot open and exits 1 |
 | `cohorte ticket list [--status S]` | the tickets with their feature's phase, and the specs a plain session wrote that the flow does not follow yet |
 | `cohorte ticket show <id>` | a ticket and its feature (phase, checkpoint, stages, driver) |
 | `cohorte ticket create --title T [--body-file F \| --need …] [--type epic\|feature\|bug\|tech] [--criteria C]… [--value] [--out-of-scope X]… [--priority] [--size] [--parent ID] [--depends-on ID]… [--requester] [--key KEY] [--status validate]` | to the backlog (a tech ticket), or `--status validate` for the requester's CP0; `--key` links an issue that already exists in the tracker |
@@ -72,7 +76,7 @@ terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`co
 | `cohorte ticket ask --drop RUN` | drop the conversation (no ticket is filed) |
 | `cohorte take <id> [--no-lead]` | worktree + feature record (id = ticket id), then the lead frames it → CP1. `--no-lead`: the calling session is the lead |
 | `cohorte lead <id> --note TEXT` | reply to the lead, print its next turn |
-| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
+| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3) or when CP2 names an item no stage can do (it stays open until CP3, the rest goes on), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
 | `cohorte autopilot <id>` | build → review → fix → verify in the terminal: a line per stage, the decider's decisions, CP2/CP3 and handed-over questions asked here |
 | `cohorte autopilot <id> --follow` / `--status` | attach to a detached drive (its log, its questions asked here) / where it stands |
 | `cohorte autopilot <id> --pause` / `--cancel` / `--resume` | stop at CP2 when the stage in flight ends / stop it now / go on from that CP2 (CP2 `continue`; from a pipe, with `--note`), or withdraw a pause not applied yet — see [JSON](json.md) |
@@ -81,18 +85,39 @@ terminal (stdin a TTY) and a typed `yes` (exit 5 from a pipe); CP1 `approve`/`co
 | `cohorte take-over <id>` | clear a stuck lease (a driver that hung, or a pid the OS reused); a feature left mid-run opens CP2 |
 | `cohorte run <epic\|id…> [--parallel N] [--detach]` | the orchestrator: an epic's tickets (those whose `parent` is it), or the ids given, in dependency order (a loop is refused, named); each taken in a detached drive (the lead frames it → CP1), at most N in flight (default 2); a dependent starts once what it depends on is **merged**: its branch starts from the default branch. What waits on you (CP1–CP3, a handed-over question, a reply to the lead, a merge) is asked here, grouped; with no terminal nothing is asked and it exits 2 once its drives rest. Re-running it resumes |
 | `cohorte watch [--all] [--interval MS] [--once] --json` | one NDJSON line per change — features, stages, checkpoints, tickets, what waits on a person — until stopped; writes nothing — see [JSON](json.md) |
-| `cohorte run [<epic\|id…>] --status` / `--pause` \| `--cancel` \| `--resume` | the run's plan and where each ticket stands (the latest run with no ids), with each ticket's autonomy — decisions by type, permission asks, rounds, cost, time waiting on you — and a run line against the target of 4 decisions, 0 permissions / applied to every ticket of the run; after `--pause` or `--cancel` no other ticket starts until `--resume` (`--resume` leaves a security CP2 alone) |
+| `cohorte run [<epic\|id…>] --status` / `--pause` \| `--cancel` \| `--resume` | the run's plan and where each ticket stands (the latest run with no ids), with each ticket's autonomy — decisions by type, permission asks, rounds, cost, time waiting on you — and a run line against the target of 4 decisions, 0 permissions; when nobody drives the run, a `! no orchestrator` line says why and the command that starts it again / applied to every ticket of the run; after `--pause` or `--cancel` no other ticket starts until `--resume` (`--resume` leaves a security CP2 alone) |
 
 `cohorte run … --detach` runs the orchestrator itself in the background. It stays until every ticket has ended: it
 starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host app), and
 closes a ticket whose PR you merged on the forge. It answers nothing for you. `--pause` holds it, `--cancel` ends it.
 
+**Updating cohorte while a run is going.** `npm i -g @plica/cohorte` replaces the code under an orchestrator that
+stays for hours. It notices (the content of the installed package changed, and has been at rest for a few seconds —
+a reinstall of the same code changes nothing) and, between two ticks of its loop, hands the run to a fresh process of
+the new version: the same tickets, `--parallel`, log and terminal, the pause left as it is. No ticket is cancelled, no
+checkpoint is answered; one event line says it (`cohorte was updated to X — the run goes on with it`). A version that
+does not start leaves the run with the one it has, and says so. A detached drive (`--detach`, or a ticket of the run)
+does the same between two stages: the stage in flight ends as it is, the next one is started by a fresh drive.
+
+**A run nobody drives is never silent.** `cohorte run --status` says `! no orchestrator`, why, and how to start it
+again (`orchestrator` in `--json`). When the orchestrator is gone and you did not ask for that — killed, a crash, a
+reboot, its terminal closed — the next decision on one of its tickets (`checkpoint`, `lead`, `autopilot`, `merge`,
+`take`, `run --resume`, or the same from the screen) starts it again in the background and says so. What you
+stopped yourself stays stopped, and the decision says it in one line instead: `--cancel`, `--pause`, Ctrl-C at its
+terminal. A run started without a terminal (a pipe, a script) ends by design once its drives rest: it is said too,
+and moves when it is run again — `cohorte run <epic> --detach` leaves an orchestrator in the background.
+
 `--detach` (on `take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt`) runs the verb in a background
 process that holds the feature until its next checkpoint and logs to `~/.claude/cohorte-ui/drives/`;
-its questions wait for `--follow` (a permission ask parks it at CP2: it is
-granted only where its run runs). Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
+its questions wait for `--follow`. A permission a background stage would ask for is refused with its
+reason and the run goes on without it — `cohorte autopilot <id> --status` lists them under "Denied in the
+background"; only an ask the gate itself raises (a gate `ask` pattern, a settings `ask` rule) still parks the
+feature at CP2, answered with `cohorte autopilot <id>` in a terminal. Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
 on you, `3` a question was parked (the feature is at CP2), `4` another process drives the feature, `5` a
-person's decision refused here (no terminal, or an agent), `1` an error.
+person's decision refused here (no terminal, or an agent), `1` an error, `130` stopped with Ctrl-C or SIGTERM
+(a foreground driving verb first stops what it runs: a stage of the autopilot in flight rests the feature at
+CP2 — `continue` resumes — while a lead's turn leaves it in framing and an approved ship stays approved;
+`cohorte run` leaves its drives running).
 
 A person-only decision typed at a terminal with `--detach` (CP3 `approve`/`correct`, CP2
 `continue`/`correct`/`defer`, `merge`) is recorded there, and the stage it starts (the ship, the fix, the
@@ -176,7 +201,10 @@ a SHIP take the same route.
 §3 also writes **`specs/reports/<id>.verdict.json`** on every run — counts by severity, per-surface
 breakdown, normalized `blocking_items` and a stable `fingerprint` over them. That file is the only
 machine contract with any automated driver; no prose is ever parsed. A red preflight writes the degraded
-`{"aborted":"preflight"}` form instead of nothing, so an abort reads as a diagnosis.
+`{"aborted":"preflight"}` form instead of nothing, so an abort reads as a diagnosis. What is open but **no fix
+round can close** (it needs a tool, an access or a credential no stage has, or something only a person can do)
+is not a finding: it goes to `out_of_reach` (`item`, `why`, `needs`) and the report's Notes, in no severity
+count and with no "fix" — the autopilot stops on it at CP2 and asks you.
 
 **PR mode** — `/cohorte-review --pr <num>` (or a PR URL) reviews an **incoming** pull request:
 same reviewers, same report format, none of the pipeline's certifications (no spec ⇒ audit mode
@@ -196,7 +224,11 @@ a complete outcome. Worktree torn down either way.
 `## Remediation`, re-authors the contract itself if a finding demands it (full `/cohorte-build` only
 when the change ripples into clean surfaces). §2 maps open items to surfaces by path and
 re-dispatches **only those**, items verbatim in the dispatch. §3 ticks `- [x]` per handoff,
-collapses fully-fixed rounds to one line, metrics, routes to `/cohorte-review`.
+collapses fully-fixed rounds to one line, metrics, routes to `/cohorte-review`. An item **no stage can do**
+(it needs a tool, an access, a credential the runs do not have, or a person) is never dispatched and never
+asked about: it stays `- [ ]`, marked `— out of reach: <why> · needs: <what>`, and is listed in
+`specs/reports/<id>.fix.json` (`out_of_reach`), written on every run — the autopilot reads it and opens CP2 at
+once.
 
 ## `/cohorte-fleet plan|status|sync`
 
@@ -312,7 +344,7 @@ session can see. Nine check groups, each failure with its exact fix: **1** core 
 scripts present & executable), **2** profile ↔ agents (orphans, tool lists,
 **model pins** on agents and commands), **3** hooks & gate (config drift, the committed
 `cohorte-gate.py` registered once for `Bash|Task|Agent` and `Write|Edit|MultiEdit|NotebookEdit`, `python3`
-present), **4** retrieval health, **5** design paths, **6** isolation (rendered scripts, slot table,
+present), **4** retrieval health, **5** design paths and design access (the `.mcp.json` server the stages read designs through, the agents' tools, the sign-in), **6** isolation (rendered scripts, slot table,
 stale slots / zombie worktrees), **7** the kanban board link, **8** workflows (CLI ≥ 2.1.154, the two
 `cohorte-*.js` scripts, `cohorte-profile-reader`, runtime in-session, preflight wiring — with the
 one-line path summary), **9** specs & metrics hygiene (including `shipped` specs whose PR has merged
@@ -327,5 +359,5 @@ or closed).
 | `cohorte uninstall [--purge]` / `--project [project]` | remove what install wrote / what sync wrote in one repo |
 | `cohorte doctor [project] [--porcelain\|--json]` | the `/cohorte-check` file-level checks, no agent; exits 1 on a bad check |
 | `cohorte specs [project] [--porcelain\|--json]` | the spec board: id · status · branch · title |
-| `cohorte metrics [project] [--days=N] [--since=ISO] [--runs] [--json]` | cost and runtime per command, from Claude Code's transcripts |
+| `cohorte metrics [project] [--days=N] [--since=ISO] [--json [--runs]]` | cost and runtime per command, from Claude Code's transcripts; `--runs` adds every run to the JSON (the table is unchanged by it); exits 2 on a malformed `--days` / `--since` |
 | `cohorte version` | the installed version |

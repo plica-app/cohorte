@@ -53,7 +53,7 @@ const conforms = (args, json) => {
   if (errs.length) check(`cohorte ${args.slice(0, 3).join(" ")} --json conforms to ${json.schema}`, false, errs.slice(0, 5).join("; "));
 };
 
-const { home, globalDir, storePath, proj, ghState } = standIns("cohorte-cliflow-");
+const { home, globalDir, storePath, proj, gh } = standIns("cohorte-cliflow-");
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
 /** One verb, to its end. stdin is a pipe (not a TTY) — what an agent's Bash call is: nothing is asked. */
@@ -231,6 +231,8 @@ try {
     check("merge → journal → done: exit 0", m.code === 0 && m.json?.feature.phase === "done", `${m.code} ${JSON.stringify(m.json?.rest)} ${m.err.slice(-400)}`);
     check("the ticket is done", m.json?.ticket.status === "done", JSON.stringify(m.json?.ticket?.status));
     check("the learn stage ran", m.json?.feature.stages.some((st) => st.stage === "learn" && st.status === "done"));
+    // audit T02-merge-failure-path: what `gh pr merge` was called with — this feature's PR, the project's merge method
+    check("gh merged this feature's PR, with the project's merge method (squash)", JSON.stringify(gh.read().merges) === JSON.stringify([{ number: 7, branch: `feature/${T}`, args: ["--squash"] }]), JSON.stringify(gh.read().merges));
     check("accept is not a verb any more", cli(["accept", T, "ok"]).code !== 0);
     const ui4 = (await call(`${P}/features/${T}`)).json;
     check("the host shows the feature done", ui4.phase === "done", ui4.phase);
@@ -288,7 +290,6 @@ try {
     check("at its terminal: the security question and the permission are answered there, then CP3", at.code === 2 && /Should the export require the admin role\?/.test(at.out) && /verify asks to run Bash: docker compose up -d/.test(at.out) && /■ CP3/.test(at.out), at.out.slice(-900));
     check("CP3 lists the remote answer among what was decided on the developer's behalf", /decided on your behalf[\s\S]*validation library\? → zod \(Recommended\) \(answered from elsewhere\)/.test(at.out), at.out.slice(-600));
     await post(`${P}/settings`, { autonomy: "balanced" });
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" })); // the first feature's merge left the fake PR merged
     check("CP3 approve --detach from a pipe → refused", cli(["checkpoint", S, "approve", "--detach"]).code === 5);
     // the old confirm token is gone: a `--driven` call has no authority at all, whatever file or env it brings
     mkdirSync(join(globalDir, "cohorte-ui", "drives", "confirm"), { recursive: true });
@@ -305,8 +306,44 @@ try {
     const seenS = (await call(`${P}/features/${S}`)).json;
     check("a CP3 the host did not see, approved at a terminal, is not flagged", !seenS.integrity && ["shipping", "pr"].includes(seenS.phase), JSON.stringify({ i: seenS.integrity, p: seenS.phase }));
     const fs2 = fo.json?.feature;
+    // audit T09-fake-gh-ignores-head: the PR is the one of this feature's branch — not the first feature's, merged above
+    check("its PR is its own branch's: another number than the first feature's, and open — that one's merge is not its own", fs2?.pr?.number === 8 && fs2.pr.state === "OPEN" && fs2.pr.url.endsWith("/8")
+      && gh.pr(`feature/${S}`)?.number === 8 && gh.pr(`feature/${T}`)?.state === "MERGED", JSON.stringify([fs2?.pr, gh.read().prs]));
     const humanLog = readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8");
     check("the ship approval is the developer's, on the record and in the decision log", fs2?.decisions.some((x) => x.by === "human" && /CP3/.test(x.question)) && /"feature":"second-export","kind":"cp3-approve","by":"cli"/.test(humanLog), humanLog.slice(-400));
+  }
+
+  console.log("merge: red checks, a merge the forge refuses, then merge --detach");
+  {
+    const S = "second-export"; const branch = `feature/${S}`;
+    const show = () => cli(["ticket", "show", S, "--json"]).json?.feature;
+    // audit T01-gh-checks-mapping: a check of the PR fails on the forge — the next read says so, and the merge is refused
+    gh.set(branch, { checks: [{ status: "COMPLETED", conclusion: "SUCCESS" }, { context: "ci/deploy", state: "ERROR" }] });
+    const rd = cli(["autopilot", S, "--json"]);
+    check("a red check on the PR is read as red", rd.code === 0 && rd.json?.feature?.pr?.checks === "failure" && rd.json.feature.phase === "pr", `${rd.code} ${JSON.stringify(rd.json?.feature?.pr)}`);
+    const red = term(["merge", S, "--json"], "yes\n");
+    check("merge with red checks → refused, nothing merged, the PR still open", red.code === 1 && /the PR checks are red/.test(red.out) && show()?.phase === "pr" && gh.pr(branch).state === "OPEN" && gh.read().merges.length === 1, `${red.code} ${red.out.slice(-300)}`);
+    gh.set(branch, { checks: null });
+    check("green again once the forge says so", cli(["autopilot", S, "--json"]).json?.feature?.pr?.checks === "success");
+    // audit T02-merge-failure-path: `gh pr merge` exits 1 — the feature goes back to its PR with what gh said, free to be merged again
+    gh.set(branch, { refuse: "GraphQL: Pull Request is not mergeable (mergePullRequest)" });
+    const nm = term(["merge", S, "--json"], "yes\n");
+    const after = show();
+    check("a merge the forge refuses: back at the PR, with what gh said", after?.phase === "pr" && /the merge failed:[\s\S]*Pull Request is not mergeable/.test(after.error || ""), `${nm.code} ${JSON.stringify([after?.phase, after?.error])}`);
+    check("…and the verb says so: exit 1, the reason in its result — not '→ pr', exit 0, as if there were nothing left to do", nm.code === 1 && nm.json?.rest?.waiting === "pr" && /the merge failed:[\s\S]*not mergeable/.test(nm.json.rest.reason || ""), `${nm.code} ${JSON.stringify(nm.json?.rest)}`);
+    check("…no driver left, no lease, and the PR was not merged", after && !after.driver && !existsSync(join(globalDir, "cohorte-ui", "leases", id, `${S}.lock`)) && gh.pr(branch).state === "OPEN" && gh.read().merges.length === 1, JSON.stringify([after?.driver, gh.pr(branch)]));
+    check("…the host reads the same", (await call(`${P}/features/${S}`)).json.phase === "pr");
+    gh.set(branch, { refuse: null });
+    // audit T06-pending-resume-branches: the CLI's own deferred merge — decided here, carried out by the background drive
+    check("merge --detach from a pipe → refused", cli(["merge", S, "--detach"]).code === 5 && show()?.phase === "pr");
+    const md = term(["merge", S, "--detach", "--json"], "yes\n");
+    check("merge --detach at a terminal: confirmed here, returns at once with the background drive", md.code === 0 && md.json?.detached?.pid > 0, `${md.code} ${md.out.slice(-400)}`);
+    const fin = await until("the background drive merges, writes the journal and closes the ticket", async () => { const f = show(); return f?.phase === "done" ? f : null; }, 60000);
+    check("…merged by the drive (the merge decision on file, nothing left pending, not flagged)", fin && !fin.pending && !fin.integrity && fin.pr?.state === "MERGED" && fin.stages.some((x) => x.stage === "learn" && x.status === "done")
+      && /"feature":"second-export","kind":"merge","by":"cli"/.test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), JSON.stringify(fin && { p: fin.pending, i: fin.integrity, pr: fin.pr }));
+    const merges = gh.read().merges;
+    check("…its own PR, and no other: two PRs, two merges", merges.length === 2 && merges[1].number === 8 && merges[1].branch === branch && merges[1].args.join() === "--squash" && merges[0].number === 7, JSON.stringify(merges));
+    check("the ticket is done", cli(["ticket", "show", S, "--json"]).json?.ticket?.status === "done");
   }
 
   console.log("adopt: work from a plain Claude Code session joins the flow");
@@ -406,7 +443,16 @@ try {
     check("take-over from a pipe → refused", cli(["take-over", "plain-spec"]).code === 5);
     const to = term(["take-over", "plain-spec", "--json"], "yes\n");
     check("take-over at a terminal clears it", to.code === 0 && to.json?.was?.pid === sleeper.pid && !existsSync(join(leaseDir, "plain-spec.lock")), to.out.slice(-300));
-    check("take-over also clears an integrity flag (a person looked)", !term(["take-over", "page-spec", "--json"], "yes\n").json?.feature?.integrity);
+    // audit T04-takeover-assert-cannot-fail: the flag is there before, the command succeeded, and its result says what it left
+    const flagged = cli(["ticket", "show", "page-spec", "--json"]).json?.feature;
+    check("page-spec still carries its integrity flag and the forged pending ship", /changed outside cohorte/.test(flagged?.integrity?.reason || "") && flagged.pending?.stage === "ship" && flagged.phase === "shipping", JSON.stringify(flagged && { i: flagged.integrity, p: flagged.pending, ph: flagged.phase }));
+    const to2 = term(["take-over", "page-spec", "--json"], "yes\n");
+    const tf = to2.json?.feature;
+    check("take-over also clears an integrity flag (a person looked): exit 0, the flag and the forged pending gone, CP2", to2.code === 0 && tf?.id === "page-spec" && tf.integrity === null && tf.pending === null
+      && tf.phase === "cp2" && /taken over/.test(tf.checkpoint?.reason || "") && to2.json.was === null, `${to2.code} ${JSON.stringify(tf && { i: tf.integrity, p: tf.pending, ph: tf.phase, c: tf.checkpoint })} ${to2.out.slice(-300)}`);
+    check("…on disk too, and no ship stage ever ran on the forged record", (() => { const g = cli(["ticket", "show", "page-spec", "--json"]).json?.feature; return g && !g.integrity && !g.pending && g.phase === "cp2" && !g.stages.some((x) => x.stage === "ship"); })());
+    const ab = term(["checkpoint", "page-spec", "abandon", "--json"], "yes\n");
+    check("…and the feature answers a person again (no 'changed outside cohorte' refusal)", ab.code === 0 && ab.json?.feature?.phase === "abandoned" && !/changed outside cohorte/.test(ab.out), `${ab.code} ${ab.out.slice(-300)}`);
     sleeper.kill();
   }
 
@@ -465,14 +511,30 @@ try {
     const evs = lines.filter((x) => x.project?.root === proj || x.type === "hello");
     const mine = (x) => x.feature === W || x.feature?.id === W || x.ticket?.id === W || x.item?.feature === W;
     check("watch: every line is a cohorte.watch-event/1", lines.length > 3 && lines.every((x) => x.schema === "cohorte.watch-event/1"), JSON.stringify(lines.slice(0, 2)));
-    for (const x of lines) { const errs = validate(loadSchema("watch-event"), x); if (errs.length) { check(`watch ${x.type} conforms`, false, errs.join("; ")); break; } }
-    seenSchemas.add("watch-event"); seenSchemas.add("autopilot-control");
+    // audit T12-watch-order-assertion: a schema counts as seen where a line was validated against it (the
+    // autopilot-control results above went through cli(), which records theirs)
+    let conformed = 0;
+    for (const x of lines) { const errs = validate(loadSchema("watch-event"), x); if (errs.length) { check(`watch ${x.type} conforms`, false, errs.join("; ")); break; } conformed += 1; }
+    if (lines.length && conformed === lines.length) seenSchemas.add("watch-event");
     check("watch: the ticket appeared", evs.some((x) => x.type === "ticket" && x.ticket.id === W && x.previous === null));
     check("watch: CP1 opened, then closed", evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp1" && x.state === "opened") && evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp1" && x.state === "closed"));
     check("watch: the build stage ran, then was stopped", evs.some((x) => x.type === "stage" && x.feature === W && x.stage === "build" && x.status === "running") && evs.some((x) => x.type === "stage" && x.feature === W && x.stage === "build" && x.status === "stopped"));
     check("watch: the question waited, then no longer", evs.some((x) => x.type === "waiting" && x.state === "added" && x.item.kind === "question" && x.item.feature === W) && evs.some((x) => x.type === "waiting" && x.state === "resolved" && x.item.feature === W));
     check("watch: the cancel's CP2 opened", evs.some((x) => x.type === "checkpoint" && x.feature === W && x.checkpoint.kind === "cp2" && /cancelled/.test(x.checkpoint.reason)));
-    check("watch: feature phases in order", evs.filter((x) => x.type === "feature" && mine(x)).map((x) => x.feature.phase).join(",").includes("cp1"), evs.filter((x) => x.type === "feature" && mine(x)).map((x) => x.feature.phase).join(","));
+    // audit T12-watch-order-assertion: the order is what a driver acts on. watch samples the state every --interval, so
+    // a phase shorter than that may be skipped — never reordered, repeated out of turn or made up: what it reports is
+    // the scenario above with gaps, each event names the phase reported before it, and it ends where the feature rests
+    const fev = evs.filter((x) => x.type === "feature" && mine(x));
+    const phases = fev.map((x) => x.feature.phase).filter((ph, i, all) => ph !== all[i - 1]);
+    const scenario = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "autopilot", "cp2", "autopilot", "cp2"]; // take · approve · cancel · resume · pause · resume · the fix's question
+    let at = 0;
+    const inOrder = phases.every((ph) => { const i = scenario.indexOf(ph, at); at = i + 1; return i >= 0; });
+    check("watch: feature phases in order — the scenario's, none out of turn", inOrder && phases.length >= 3, phases.join(","));
+    // (the pause's CP2 is answered within a tick or two: it may be one of the gaps — the cancel's, resumed four verbs later, is not)
+    const seenPh = phases.filter((ph) => ["cp1", "autopilot", "cp2"].includes(ph)).join();
+    check("…what lasts is there: CP1, the autopilot, the cancel's CP2, the autopilot again, and a CP2 at the end", seenPh.startsWith("cp1,autopilot,cp2,autopilot,cp2"), phases.join(","));
+    check("…each event names the phase reported before it (the first: none)", fev.length > 0 && fev[0].previous === null && fev.every((x, i) => i === 0 || x.previous?.phase === fev[i - 1].feature.phase), JSON.stringify(fev.map((x) => [x.previous?.phase ?? null, x.feature.phase])));
+    check("…and the last one is where the feature rests", phases.at(-1) === "cp2" && (await call(`${P}/features/${W}`)).json.phase === "cp2", phases.join(","));
   }
 
   console.log("a driver killed mid-run (SIGKILL) is seen at once");
@@ -512,6 +574,63 @@ try {
     await post(`${P}/settings`, { autonomy: "balanced" });
   }
 
+  console.log("a terminal that closes, or quits at once, leaves no agent at work (audit orphaned-claude-never-reaped)");
+  {
+    const hang = join(home, "hang-plan");
+    const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    /** `cohorte take <id>` in a process of its own, its lead at work; resolves with the driver and the lead's `claude`. */
+    const taking = async (title, tid, how) => {
+      writeFileSync(hang, how);
+      term(["ticket", "create", "--title", title, "--type", "tech"], "yes\n");
+      const driver = spawn(process.execPath, [cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
+      const ended = new Promise((r) => driver.on("exit", (code, signal) => r(signal || code)));
+      const agent = await until(`the lead of ${tid} is at work`, async () => { const f = host.flow.features.get(id, tid); const r = f?.leadRunId ? host.runs.get(f.leadRunId) : null; return r?.childPid && !gone(r.childPid) ? r.childPid : null; });
+      return { driver, ended, agent };
+    };
+    const a = await taking("Closed terminal", "closed-terminal", "outlive");
+    a.driver.kill("SIGHUP");
+    const how = await Promise.race([a.ended, sleep(15000).then(() => "still running")]);
+    check("SIGHUP (the terminal closed): the drive parks and exits by itself, as on Ctrl-C — not killed by the signal", typeof how === "number", String(how));
+    check("…its agent is stopped with it — not left working in the worktree", await until("the lead's claude is gone", async () => gone(a.agent), 6000) === true);
+    const fa = host.flow.features.get(id, "closed-terminal");
+    check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
+    try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+
+    // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
+    const b = await taking("Quit at once", "quit-at-once", "deaf");
+    b.driver.kill("SIGINT");
+    await sleep(700);
+    check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
+    b.driver.kill("SIGINT");
+    check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    check("…and leaves no agent behind", await until("the deaf lead's claude is gone", async () => gone(b.agent), 3000) === true);
+    try { process.kill(b.agent, "SIGKILL"); } catch { /* killed, as it should */ }
+    rmSync(hang);
+  }
+
+  console.log("a lease held by a process that is not the record's driver (audit elsewhere-null-driver-crash)");
+  {
+    // the host holds the lease as it does around a PR poll or a sibling's sync: no run, so no `driver` on the record
+    const E = "closed-terminal";
+    check("the feature has no driver on record", !host.flow.features.get(id, E).driver);
+    host.flow.leases.acquire(id, E, "ui");
+    const r = cli(["autopilot", E, "--json"]);
+    host.flow.leases.release(id, E);
+    check("cohorte autopilot: exit 4, driven elsewhere — named by the lease's holder, not a crash on the missing driver", r.code === 4 && r.json?.rest?.waiting === "elsewhere" && r.json.rest.reason === `driven by another process (pid ${process.pid})`, `${r.code} ${JSON.stringify(r.json?.rest || r.json?.error)} ${r.err.slice(-200)}`);
+  }
+
+  console.log("--detach=true is --detach: one background drive, which does not detach again (audit detach-eq-true-spawn-chain)");
+  {
+    const E = "closed-terminal"; // rests on a reply to the lead: its drive has nothing to run and ends at once
+    const t0 = Date.now();
+    const r = cli(["autopilot", E, "--detach=true", "--json"]);
+    const log = join(globalDir, "cohorte-ui", "drives", id, `${E}.log`);
+    await sleep(1500); // a chain would have rewritten the log by now
+    const head = readFileSync(log, "utf8").split("\n")[0];
+    check("the background drive ran the verb itself: it ended where the feature rests (exit 2), at once", r.code === 2 && r.json?.detached === null && r.json.exitCode === 2 && Date.now() - t0 < 15000, `${r.code} ${Date.now() - t0}ms ${JSON.stringify(r.json?.detached)} ${r.err.slice(-200)}`);
+    check("…started without --detach, and nothing detached after it", /^# cohorte autopilot closed-terminal /.test(head) && !/--detach/.test(head) && !/--driven/.test(head), head.slice(0, 300));
+  }
+
   console.log("ticket providers (markdown)");
   {
     const pl = cli(["ticket", "pull", "--json"]);
@@ -526,6 +645,109 @@ try {
     check("ticket push on markdown: nothing leaves, the key is the id", pu.code === 0 && pu.json?.ticket.id === "billing", pu.err);
     const bad = cli(["ticket", "create", "--title", "Incomplete", "--type", "feature", "--status", "validate", "--json"]);
     check("an incomplete proposal for CP0 is refused, saying what is missing", bad.code === 1 && /criterion/.test(bad.json?.error?.message || bad.err), bad.err);
+  }
+
+  console.log("a ticket merges: an open sibling's re-review runs in a drive of its own (audit sibling-stage-orphaned)");
+  {
+    const A = "sib-merged"; const B = "sib-waiting";
+    const fl = host.flow;
+    const rec = (fid, title) => {
+      fl.createTicket(id, { title });
+      const wt = join(home, `app-${fid}`);
+      spawnSync("git", ["-C", proj, "worktree", "add", "-q", "-b", `feature/${fid}`, wt]);
+      const f = fl.features.create(id, fid, title);
+      f.worktree = wt; f.branch = `feature/${fid}`; f.reservationsAck = true;
+      return f;
+    };
+    const stg = (stage) => ({ stage, runId: `${stage}-by-hand`, model: "sonnet", status: "done", costUsd: 0, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    // A: its PR is open; B: resting at CP3 on clean reports, its next review slow enough to outlast A's close-out
+    const fa = rec(A, "Sib merged");
+    writeFileSync(join(fa.worktree, "specs", `${A}.md`), `---\nfeature_id: ${A}\ntitle: Sib merged\nstatus: shipped\n---\n`);
+    const prA = gh.set(`feature/${A}`); // its PR on the forge, open
+    fa.pr = { number: prA.number, url: `https://example.test/pr/${prA.number}`, state: "OPEN", checks: "success" }; fa.stages.push(stg("ship"));
+    fl.features.phase(fa, "pr");
+    const fb = rec(B, "Sib waiting");
+    writeFileSync(join(fb.worktree, "specs", `${B}.md`), `---\nfeature_id: ${B}\ntitle: Sib waiting\nstatus: frozen\n---\n## 9. DoD\n- [x] C1 works\n`);
+    mkdirSync(join(fb.worktree, "specs", "reports"), { recursive: true });
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: B, surfaces: { api: "ok" }, dead: [] }, verdict: { verdict: "SHIP", blocking: 0, severity: {} }, verify: { verdict: "PASS" } }))
+      writeFileSync(join(fb.worktree, "specs", "reports", `${B}.${k}.json`), JSON.stringify(v));
+    writeFileSync(join(fb.worktree, "specs", "reports", ".slow-review"), "");
+    fb.stages.push(stg("build"));
+    fl.features.phase(fb, "cp3", { kind: "cp3", reason: "review and verification are clean — ready to ship", openedAt: new Date().toISOString() });
+    // A's PR merges on the forge: the default branch moves, and only A's PR reads MERGED
+    writeFileSync(join(proj, "merged-by-a.txt"), "a\n");
+    spawnSync("git", ["-C", proj, "add", "merged-by-a.txt"]);
+    spawnSync("git", ["-C", proj, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a merged"]);
+    gh.set(`feature/${A}`, { state: "MERGED" });
+    const t0 = Date.now();
+    const done = cli(["autopilot", A, "--json"]);
+    check("cohorte autopilot on the merged ticket closes it, and says its sibling follows in the background", done.code === 0 && done.json?.feature?.phase === "done" && new RegExp(`${B}: follows the merge in the background`).test(done.err), `${done.code} ${done.err.slice(-500)}`);
+    const mid = fl.features.get(id, B);
+    check("…it left before the sibling's review ended, and the sibling is not lost", Date.now() - t0 < 60000 && !fl.lostDriver(mid), JSON.stringify({ phase: mid.phase, driver: mid.driver, stages: mid.stages.map((x) => `${x.stage}:${x.status}`) }));
+    const end = await until("the sibling is reviewed and verified again on the new default branch, back at CP3", async () => {
+      const f = fl.features.get(id, B);
+      return f.phase === "cp3" && f.stages.some((x) => x.stage === "review" && x.status === "done") ? f : null;
+    }, 60000);
+    check("…its stages ran to their end (sync → review → verify), none stopped, no 'cohorte restarted' CP2", end && end.stages.map((x) => `${x.stage}:${x.status}`).join() === "build:done,sync:done,review:done,verify:done" && !end.baseStale, JSON.stringify(end && { s: end.stages.map((x) => `${x.stage}:${x.status}`), c: end.checkpoint }));
+    check("…in a detached drive of its own (its log)", existsSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`)) && /▶ review/.test(readFileSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`), "utf8")));
+
+    // An item no stage can do (the fix run said so in fix.json): the autopilot rests at CP2 at once and says what to do
+    const C = "sib-figma";
+    const fc = rec(C, "Sib figma");
+    writeFileSync(join(fc.worktree, "specs", `${C}.md`), `---\nfeature_id: ${C}\ntitle: Sib figma\nstatus: frozen\n---\n`);
+    mkdirSync(join(fc.worktree, "specs", "reports"), { recursive: true });
+    fc.stages.push(stg("build"), stg("fix"));
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: C, surfaces: { api: "ok" }, dead: [] },
+      fix: { id: C, phase: "fix", out_of_reach: [{ item: "compare the screen with the Figma frames", why: "no run can open Figma", needs: "a Figma server the runs can open" }] } }))
+      writeFileSync(join(fc.worktree, "specs", "reports", `${C}.${k}.json`), JSON.stringify(v));
+    fl.features.phase(fc, "cp2", { kind: "cp2", reason: "paused", openedAt: new Date().toISOString() });
+    const oor = cli(["checkpoint", C, "continue", "--note", "go on", "--json"]);
+    check("an item no stage can do: the autopilot rests at CP2 at once — the item, why, what it needs; no review, no second fix",
+      oor.json?.feature?.phase === "cp2" && oor.json.feature.checkpoint.cause === "out-of-reach"
+        && /^no stage can do this: compare the screen with the Figma frames \(no run can open Figma\) — it needs a Figma server the runs can open — give what is missing, then correct; or defer it to CP3$/.test(oor.json.feature.checkpoint.reason)
+        && oor.json.feature.stages.map((x) => x.stage).join() === "build,fix", `${oor.code} ${JSON.stringify(oor.json?.feature?.checkpoint)} ${oor.err.slice(-300)}`);
+    check("…and the next step it prints is correct (once what is missing is given) or defer", new RegExp(`cohorte checkpoint ${C} correct --note "…"   \\(once you gave what is missing — or defer: it stays open until CP3\\)`).test(oor.json?.next || ""), oor.json?.next);
+  }
+
+  console.log("take: the project's own worktree script, and its gate (audit T08-worktree-failure-and-gate-ask)");
+  {
+    // as a real cohorte project: scripts/new-feature.sh makes the worktree, .claude/hooks/cohorte-gate.py is asked first
+    const script = join(proj, "scripts", "new-feature.sh");
+    const gate = join(proj, ".claude", "hooks", "cohorte-gate.py");
+    const leaseOf = (t) => join(globalDir, "cohorte-ui", "leases", id, `${t}.lock`);
+    mkdirSync(join(proj, "scripts"), { recursive: true });
+    const B = "broken-script";
+    term(["ticket", "create", "--title", "Broken script", "--type", "tech"], "yes\n");
+    writeFileSync(script, 'echo "installing dependencies"\necho "boom: the database container did not start" >&2\nexit 3\n');
+    const bad = cli(["take", B, "--json"]);
+    const fb = bad.json?.feature;
+    check("the worktree script fails: take exits 1, the feature failed — never left provisioning", bad.code === 1 && fb?.phase === "failed" && bad.json.rest?.waiting === "failed", `${bad.code} ${JSON.stringify(bad.json?.rest)} ${bad.err.slice(-300)}`);
+    const logFile = (fb?.error || "").split("full output: ")[1];
+    check("…its error is one line: the script's last word and where its whole output is", /^the worktree could not be created: boom: the database container did not start — full output: /.test(fb?.error || "") && !!logFile && /installing dependencies\nboom/.test(readFileSync(logFile, "utf8")), fb?.error);
+    check("…no worktree, no lead, no driver, no lease", fb && !fb.worktree && !fb.leadRunId && !fb.driver && !existsSync(leaseOf(B)) && !existsSync(join(home, `app-${B}`)), JSON.stringify(fb && { w: fb.worktree, d: fb.driver }));
+    check("…and the host shows it failed", (await call(`${P}/features/${B}`)).json.phase === "failed");
+    // the script is repaired: the same take starts again, on the script's worktree
+    writeFileSync(script, 'git worktree add -q --no-track -b "feature/$1" "../app-$1" HEAD\n');
+    const again = cli(["take", B, "--json"]);
+    check("the script repaired: take starts again → the script's worktree, the lead, CP1", again.code === 2 && again.json?.feature?.phase === "cp1" && again.json.feature.worktree === join(home, `app-${B}`) && again.json.feature.branch === `feature/${B}` && again.json.feature.error === null, `${again.code} ${JSON.stringify(again.json?.rest)} ${again.err.slice(-300)}`);
+
+    // the gate asks before the script runs: a person's yes, never a pipe's
+    const G = "gate-asks";
+    term(["ticket", "create", "--title", "Gate asks", "--type", "tech"], "yes\n");
+    mkdirSync(join(proj, ".claude", "hooks"), { recursive: true });
+    writeFileSync(gate, 'import sys\nprint("the isolation script starts containers")\nsys.exit(1 if "new-feature.sh" in sys.argv[-1] else 3)\n');
+    const asked = cli(["take", G, "--json"]);
+    check("the gate asks: take from a pipe is refused (exit 5), with what the gate said", asked.code === 5 && /gate asks before `scripts\/new-feature\.sh gate-asks` \(the isolation script starts containers\)/.test(asked.err), `${asked.code} ${asked.err.slice(-300)}`);
+    check("…nothing was created: no feature, no worktree, no lease, the ticket still in the backlog", !cli(["ticket", "show", G, "--json"]).json?.feature && !existsSync(join(home, `app-${G}`)) && !existsSync(leaseOf(G)) && cli(["ticket", "show", G, "--json"]).json?.ticket?.status === "backlog");
+    const no = term(["take", G, "--json"], "no\n");
+    check("…a person who says no: refused the same, nothing created", no.code === 5 && !existsSync(join(home, `app-${G}`)) && !cli(["ticket", "show", G, "--json"]).json?.feature, `${no.code} ${no.out.slice(-300)}`);
+    const yes = term(["take", G, "--json"], "yes\n");
+    check("…a person who says yes: asked once, the script runs, the lead frames it → CP1", yes.code === 2 && (yes.out.match(/gate asks before/g) || []).length === 1 && yes.json?.feature?.phase === "cp1" && yes.json.feature.worktree === join(home, `app-${G}`) && existsSync(join(home, `app-${G}`)), `${yes.code} ${yes.out.slice(-400)}`);
+    writeFileSync(gate, 'import sys\nprint("worktrees are frozen this week")\nsys.exit(2)\n');
+    term(["ticket", "create", "--title", "Gate denies", "--type", "tech"], "yes\n");
+    const deny = term(["take", "gate-denies", "--json"], "yes\n");
+    check("the gate denies: refused whoever asks, nothing to confirm, nothing created", deny.code !== 0 && /the project's gate refuses this command: worktrees are frozen this week/.test(deny.out) && !/gate asks before/.test(deny.out) && !cli(["ticket", "show", "gate-denies", "--json"]).json?.feature, `${deny.code} ${deny.out.slice(-300)}`);
+    rmSync(gate); rmSync(script);
   }
 
   console.log("json contract");

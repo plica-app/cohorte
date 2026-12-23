@@ -69,8 +69,8 @@ them current (COH-48):
   them — without running git; cohorte commits the merge once no marker is left. Uncommitted work is put aside by
   cohorte around the merge (never `--autostash`, whose failed pop exited 0 and left `UU` files behind a "clean"
   merge); if it conflicts with the new main, its markers stay in the tree and no stash is left behind. Before any
-  step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker in a changed file
-  is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
+  step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker left in a file that
+  merge conflicted on (a file that only quotes a conflict is not one) is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
   `git commit` with markers, and `ship-check.sh` a ship with any.
 - **A ticket that waited on its dependency** (1.5.6, COH-53) takes the default branch before its lead and again
   before its first build — a fast-forward when it has nothing of its own, its untracked spec kept over main's copy.

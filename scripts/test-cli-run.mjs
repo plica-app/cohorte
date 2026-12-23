@@ -5,11 +5,14 @@
 //   independent ones started together (each taken, framed by the lead, at CP1), the dependent one waiting; no
 //   terminal ⇒ nothing asked, exit 2 · `run --status --json` and `watch --once --json` show the run · --pause on
 //   tickets not in the autopilot applies nothing · a dependency loop is refused, named · --detach stays until the end · the tracker mirror.
+//   · a run nobody drives is said by --status, and a decision on one of its tickets starts it again — unless the person
+//   cancelled, paused or stopped it · cohorte updated under a run or a detached drive: handed to a fresh process (a copy
+//   of the package, changed on disk while it runs).
 //
 //   node scripts/test-cli-run.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +34,7 @@ const check = (name, cond, detail = "") => {
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
-const { globalDir, proj, home, ghState } = standIns("cohorte-clirun-");
+const { globalDir, proj, home, gh } = standIns("cohorte-clirun-");
 process.env.CLAUDE_CONFIG_DIR = globalDir; // the host drives a ticket in this process
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
@@ -222,12 +225,263 @@ try {
     check("…and to its PR", await wait(() => phase().phase === "pr"), phase().phase);
     await free();
     check("PR open: what depends on it has not started", !eng.flow.features.get(pid, z.id));
-    writeFileSync(ghState, JSON.stringify({ state: "MERGED" }));
+    // audit T09-fake-gh-ignores-head: the PR the run reads is the one of this ticket's branch
+    const branch = phase().branch;
+    check("its PR is its own branch's, open on the forge", !!branch && phase().pr?.number === gh.pr(branch)?.number && phase().pr.state === "OPEN" && Object.keys(gh.read().prs).join() === branch, JSON.stringify([phase().pr, gh.read().prs]));
+    gh.set("feature/some-other-branch", { state: "MERGED" }); // another PR merges: not this ticket's
+    await new Promise((r) => setTimeout(r, 3000)); // three polls of the run (COHORTE_MERGE_POLL_MS)
+    check("another branch's PR merged: this ticket is not closed, what depends on it has not started", tr.get(second.id).status !== "done" && phase().phase === "pr" && !eng.flow.features.get(pid, z.id), JSON.stringify([tr.get(second.id)?.status, phase().phase]));
+    gh.set(branch, { state: "MERGED" });
     check("its PR merged on the forge: the ticket is closed, done", await wait(() => tr.get(second.id).status === "done"), JSON.stringify([tr.get(second.id)?.status, eng.flow.features.get(pid, second.id)?.phase]));
     check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));
     cli(["run", ep.id, "--cancel", "--json"]);
     check("--cancel ends the detached run", await wait(() => status()?.running === false));
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
+    // audit reopened-ticket-untakeable: a delivered ticket moved back to the backlog is open again for the run
+    tr.update(second.id, { status: "backlog" });
+    const again = status()?.tickets.find((t) => t.id === second.id);
+    check("a done ticket moved back to the backlog is ready to be taken again, not counted done", again?.state === "ready" && again.phase === "done" && status().state !== "done", JSON.stringify(again));
+    tr.update(second.id, { status: "done" });
+  }
+
+  console.log("a run nobody drives is said, and a decision on one of its tickets starts it again — unless the person stopped it");
+  {
+    const wait = async (f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ep = make({ title: "Orphan epic", type: "epic", need: "Its orchestrator dies" });
+    const x = make({ title: "Orphan one", type: "tech", parent: ep.id });
+    const y = make({ title: "Orphan two", type: "tech", parent: ep.id, dependsOn: [x.id] });
+    make({ title: "Orphan three", type: "tech", parent: ep.id, dependsOn: [y.id] });
+    const status = () => cli(["run", ep.id, "--status", "--json"]).json?.run;
+    const dead = (p) => wait(() => !history.alive(p));
+    const rested = () => wait(() => { const f = eng.flow.features.get(pid, x.id); return f?.phase === "cp1" && !f.driver && !eng.flow.drivenElsewhere(f); });
+    // a decision that moves a ticket of the run: CP1 correct (a reply to the lead), relayed with the developer's words
+    const decide = async () => { await rested(); const r = cli(["checkpoint", x.id, "correct", "--note", "one more thing"]); await rested(); return r; };
+    const restart = `cohorte run ${ep.id} --parallel 1 --detach`;
+
+    const d = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    const pid1 = d.json?.detached?.pid;
+    await rested();
+    const live = status();
+    check("a live run: its orchestrator is running, nothing to start again", live?.orchestrator?.state === "running" && live.orchestrator.restart === null && live.orchestrator.auto === false && live.orchestrator.left === 2, JSON.stringify(live?.orchestrator));
+    check("…and a decision on one of its tickets says nothing about the run", !/the run of/.test((await decide()).out));
+
+    process.kill(pid1, "SIGKILL"); await dead(pid1);
+    const s1 = status();
+    check("its process killed: run --status --json says no orchestrator (gone), what is left, and how to start it again",
+      s1?.running === false && s1.orchestrator?.state === "gone" && s1.orchestrator.left === 2 && s1.orchestrator.auto === true && s1.orchestrator.restart === restart, JSON.stringify(s1?.orchestrator));
+    const t1 = cli(["run", ep.id, "--status"]).out;
+    check("…and as text, under the run's first line", new RegExp(`^run ${ep.id}.*\\n! no orchestrator: its process is gone, and nobody asked for that — 2 tickets not started yet will not start\\. Start it again: ${restart} \\(a decision on one of its tickets starts it too\\)$`, "m").test(t1), t1.slice(0, 500));
+    const hello = JSON.parse(cli(["watch", "--once", "--json"]).out.split("\n")[0] || "null");
+    check("cohorte watch says it too", hello?.runs?.find((r) => r.key === ep.id)?.orchestrator === "gone", JSON.stringify(hello?.runs?.find((r) => r.key === ep.id)));
+    const r1 = await decide();
+    const s2 = await wait(() => { const s = status(); return s?.running ? s : null; });
+    check("a decision on one of its tickets starts the orchestrator again, in the background, and says so", /the run of \S+ had no orchestrator \(its process was gone\): started again in the background \(pid \d+\)/.test(r1.out) && !!s2 && s2.pid !== pid1 && s2.orchestrator.state === "running", r1.out + r1.err);
+    check("…the same run: its log goes on, its ticket still at CP1, nothing else started", /started again: it had no orchestrator/.test(readFileSync(d.json.detached.log, "utf8")) && readFileSync(d.json.detached.log, "utf8").startsWith("# cohorte run") && eng.flow.features.get(pid, x.id)?.phase === "cp1" && !eng.flow.features.get(pid, y.id));
+    const r1b = await decide();
+    check("…once: the next decision finds it driven", !/the run of/.test(r1b.out) && status()?.pid === s2?.pid, r1b.out);
+
+    // stopped by something that is not the person (kill, a logout): it ends cleanly, and is started again all the same
+    process.kill(s2.pid, "SIGTERM"); await dead(s2.pid);
+    check("ended by SIGTERM: gone too — nobody asked for that", status()?.orchestrator?.state === "gone" && status().orchestrator.auto === true, JSON.stringify(status()?.orchestrator));
+    // …from the screen: the host of the TUI does as the verbs do
+    await rested();
+    const host = require(join(root, "bin/tui.js")).createHost({ globalDir, version: "0", scope: { name: null, projects: [eng.flow.project(pid)] } });
+    const said = await host.act(pid, x.id, { name: "reply", text: "from the screen" });
+    const s3 = await wait(() => { const s = status(); return s?.running ? s : null; });
+    check("the screen's host: a reply to the lead starts it again, and the outcome says so", said.ok && new RegExp(`Sent to the lead — the run of ${ep.id} was started again`).test(said.message) && !!s3, JSON.stringify(said));
+
+    // --cancel is the person's: nothing starts it again, and it is said
+    cli(["run", ep.id, "--cancel", "--json"]); await dead(s3.pid);
+    const s4 = status();
+    check("cancelled: no orchestrator, said as cancelled — a decision does not start it", s4?.orchestrator?.state === "cancelled" && s4.orchestrator.auto === false && s4.orchestrator.restart === restart, JSON.stringify(s4?.orchestrator));
+    check("…as text", /! no orchestrator: it was cancelled \(cohorte run --cancel\) — 2 tickets not started yet will not start\. Start it again: /.test(cli(["run", ep.id, "--status"]).out));
+    const r4 = await decide(); await nap(1500);
+    check("a decision on a cancelled run says it in one line, and starts nothing", new RegExp(`the run of ${ep.id} is cancelled: its 2 tickets not started yet will not start — start it again with: ${restart}`).test(r4.out) && status()?.running === false, r4.out);
+    const said4 = await host.act(pid, x.id, { name: "reply", text: "from the screen again" });
+    check("…the screen's host too", said4.ok && /the run of \S+ is cancelled: no other ticket starts/.test(said4.message) && status()?.running === false, JSON.stringify(said4));
+    // --resume lifts the cancel: the person wants it to go on
+    await rested();
+    const rs = cli(["run", ep.id, "--resume", "--json"]);
+    check("--resume after a cancel: the orchestrator is started again", rs.json?.run.running === true && rs.json.run.orchestrator.state === "running" && rs.json.run.paused === false, JSON.stringify(rs.json?.run.orchestrator) + rs.err);
+    const pid5 = status()?.pid;
+
+    // --pause is the person's too
+    cli(["run", ep.id, "--pause", "--json"]);
+    const r5 = await decide();
+    check("paused, its orchestrator alive: a decision says it is paused", new RegExp(`the run of ${ep.id} is paused: its 2 tickets not started yet wait — cohorte run ${ep.id} --resume`).test(r5.out) && status()?.pid === pid5, r5.out);
+    process.kill(pid5, "SIGKILL"); await dead(pid5);
+    const r6 = await decide(); await nap(1500);
+    const s6 = status();
+    check("paused and its process gone: said, not started (the pause is the person's)", /is paused and has no orchestrator: its 2 tickets not started yet will not start — cohorte run \S+ --parallel 1 --detach lifts the pause and starts it again/.test(r6.out) && s6?.running === false && s6.orchestrator.state === "gone" && s6.orchestrator.auto === false, r6.out + JSON.stringify(s6?.orchestrator));
+    check("…run --status says the pause too", /\(it is paused: starting it again lifts the pause\)/.test(cli(["run", ep.id, "--status"]).out));
+    const again = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    check("started again by hand: running, the pause lifted", again.json?.run.running === true && again.json.run.paused === false, again.err);
+    cli(["run", ep.id, "--cancel", "--json"]); await dead(again.json?.detached?.pid);
+
+    // run without a terminal: it ends by design — said, never started behind the caller's back
+    const o = make({ title: "One-shot epic", type: "epic", need: "Run from a pipe" });
+    const o1 = make({ title: "One-shot one", type: "tech", parent: o.id });
+    make({ title: "One-shot two", type: "tech", parent: o.id, dependsOn: [o1.id] });
+    const once = cli(["run", o.id, "--json"]);
+    check("a run without a terminal ends by design: rested, with how to leave one in the background", once.code === 2 && once.json?.run.orchestrator?.state === "rested" && once.json.run.orchestrator.auto === false && once.json.run.orchestrator.restart === `cohorte run ${o.id} --detach`, JSON.stringify(once.json?.run.orchestrator));
+    const ro = cli(["checkpoint", o1.id, "correct", "--note", "one more thing"]); await nap(1000);
+    check("…a decision says it, and starts nothing", new RegExp(`the run of ${o.id} has no orchestrator \\(it was run without a terminal\\): its 1 ticket not started yet start when it is run again — cohorte run ${o.id} --detach`).test(ro.out) && cli(["run", o.id, "--status", "--json"]).json?.run.running === false, ro.out);
+
+    // Ctrl-C at its terminal is the person's
+    const hang = join(home, "hang-plan"); writeFileSync(hang, "");
+    const i1 = make({ title: "Interrupted one", type: "tech" });
+    const i2 = make({ title: "Interrupted two", type: "tech", dependsOn: [i1.id] });
+    const fg = spawn(process.execPath, [cliPath, "run", i1.id, i2.id, "--parallel", "1", "--project", proj], { env, stdio: "ignore" });
+    const ended = new Promise((r) => fg.on("exit", r));
+    await wait(() => eng.flow.features.get(pid, i1.id)?.driver?.pid);
+    fg.kill("SIGINT");
+    const code = await ended;
+    const si = cli(["run", i1.id, i2.id, "--status", "--json"]).json?.run;
+    check("Ctrl-C: the run is said stopped from its terminal, and no decision starts it", code === 130 && si?.orchestrator?.state === "interrupted" && si.orchestrator.auto === false && /it was stopped from its terminal \(Ctrl-C\)/.test(cli(["run", i1.id, i2.id, "--status"]).out), `${code} ${JSON.stringify(si?.orchestrator)}`);
+    const dp = eng.flow.features.get(pid, i1.id)?.driver?.pid; if (dp) { try { process.kill(dp, "SIGKILL"); } catch { /* gone */ } await dead(dp); }
+    rmSync(hang);
+    const ri = cli(["autopilot", i1.id]);
+    check("…a decision on its ticket says it in one line", /was stopped from its terminal \(Ctrl-C\): its 1 ticket not started yet will not start — start it again with: cohorte run /.test(ri.out), ri.out + ri.err);
+  }
+
+  console.log("cohorte updated under a run: its orchestrator hands the run to a fresh process, of the new version");
+  {
+    const wait = async (f, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    const dead = (p) => wait(() => !history.alive(p));
+    // "installed": a copy of the package, which the test changes on disk while a process of it runs
+    const install = (name) => { const dir = join(home, name); for (const part of ["package.json", "bin", "lib", "schemas", join("engine", "dist")]) cpSync(join(root, part), join(dir, part), { recursive: true }); return dir; };
+    const fast = { ...env, COHORTE_UPDATE_POLL_MS: "300" };
+    const via = (dir, args) => { const r = spawnSync(process.execPath, [join(dir, "bin", "cli.js"), ...args, "--project", proj], { env: fast, input: "", encoding: "utf8", timeout: 120000 }); let json = null; try { json = JSON.parse(r.stdout); } catch { /* text */ } return { code: r.status, out: r.stdout, err: r.stderr, json }; };
+    const bump = (dir, v) => { const f = join(dir, "package.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), version: v }, null, 2)); };
+    const edit = (f, from, to) => { const t = readFileSync(f, "utf8"); if (!t.includes(from)) throw new Error(`the test expected ${from} in ${f}`); writeFileSync(f, t.replace(from, to)); };
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const A = install("installed-a");
+
+    const ep = make({ title: "Updated epic", type: "epic", need: "Cohorte is updated while it runs" });
+    const h1 = make({ title: "Updated one", type: "tech", parent: ep.id });
+    const h2 = make({ title: "Updated two", type: "tech", parent: ep.id, dependsOn: [h1.id] });
+    const status = () => cli(["run", ep.id, "--status", "--json"]).json?.run;
+    const updates = (s, v) => (s?.events || []).filter((e) => e.what.includes(`cohorte was updated to ${v}`));
+    const d = via(A, ["run", ep.id, "--parallel", "1", "--detach", "--json"]);
+    const pid1 = d.json?.detached?.pid;
+    await wait(() => eng.flow.features.get(pid, h1.id)?.phase === "cp1");
+    const opened = eng.flow.features.get(pid, h1.id)?.checkpoint?.openedAt;
+    cli(["run", ep.id, "--pause", "--json"]);
+    await wait(() => status()?.events.some((e) => /^paused/.test(e.what)));
+
+    writeFileSync(join(A, "package.json"), readFileSync(join(A, "package.json"), "utf8")); // reinstalled, the same code
+    await nap(2500);
+    check("reinstalled with the same code: the orchestrator stays as it is", status()?.pid === pid1 && status().running === true, JSON.stringify([pid1, status()?.pid]));
+
+    edit(join(A, "bin", "flow-run.js"), "the run goes on with it`", "the run goes on with it (new code)`");
+    bump(A, "9.9.9");
+    const s1 = await wait(() => { const s = status(); return s?.running && s.pid !== pid1 && updates(s, "9.9.9").length ? s : null; });
+    check("the package changed under it: a fresh process has the run", !!s1 && s1.pid !== pid1, JSON.stringify(status()?.events.slice(-4)));
+    check("…the one of before is gone", await dead(pid1));
+    check("…running the new code, and it says so in one event line", updates(s1, "9.9.9").length === 1 && updates(s1, "9.9.9")[0].what === "cohorte was updated to 9.9.9 — the run goes on with it (new code)", JSON.stringify(updates(s1, "9.9.9")));
+    const log = readFileSync(d.json.detached.log, "utf8");
+    check("…in the same log, which goes on", log.startsWith("# cohorte run") && /started —/.test(log) && log.includes("cohorte was updated to 9.9.9 — the run goes on with it (new code)"), log.slice(-600));
+    check("the pause keeps its meaning: still paused, said once", s1?.paused === true && s1.events.filter((e) => /^paused/.test(e.what)).length === 1 && !s1.events.some((e) => /^resumed/.test(e.what)), JSON.stringify(s1?.events.map((e) => e.what)));
+    const f1 = eng.flow.features.get(pid, h1.id);
+    check("no checkpoint answered, no ticket cancelled or started: the ticket rests at the same CP1", f1?.phase === "cp1" && f1.checkpoint?.openedAt === opened && !eng.flow.controlRequest(pid, h1.id) && !eng.flow.features.get(pid, h2.id) && s1?.parallel === 1 && s1.orchestrator.state === "running", JSON.stringify([f1?.phase, f1?.checkpoint]));
+    cli(["run", ep.id, "--resume", "--json"]);
+    tr.update(h1.id, { status: "done" });
+    check("the new process drives the run: resumed, the next ticket starts once what it depends on is merged", await wait(() => eng.flow.features.get(pid, h2.id)?.phase === "cp1"));
+
+    // a run at a terminal (here: a pipe) is handed over too — its process waits for its successor and ends as it ends
+    const hang = join(home, "hang-plan"); writeFileSync(hang, "");
+    const g1 = make({ title: "Foreground updated", type: "tech" });
+    const fg = spawn(process.execPath, [join(A, "bin", "cli.js"), "run", g1.id, "--json", "--project", proj], { env: fast, stdio: ["ignore", "pipe", "ignore"] });
+    let outFg = ""; fg.stdout.on("data", (b) => { outFg += b; });
+    const fgEnd = new Promise((r) => fg.on("exit", r));
+    const fgStatus = () => cli(["run", g1.id, "--status", "--json"]).json?.run;
+    await wait(() => fgStatus()?.running && eng.flow.features.get(pid, g1.id)?.driver?.pid);
+    bump(A, "9.9.10");
+    const s2 = await wait(() => { const s = fgStatus(); return s?.running && s.pid !== fg.pid ? s : null; });
+    check("a foreground run: handed to a fresh process, the first one still there for its terminal", !!s2 && fg.exitCode === null && updates(s2, "9.9.10").length === 1, JSON.stringify(fgStatus()?.events.slice(-3)));
+    const drv = eng.flow.features.get(pid, g1.id)?.driver?.pid; // the lead hangs: its drive is ended, so that the run rests
+    if (drv) { try { process.kill(drv, "SIGKILL"); } catch { /* gone */ } }
+    rmSync(hang);
+    const fgCode = await Promise.race([fgEnd, nap(30000).then(() => "still running")]);
+    let fgJson = null; try { fgJson = JSON.parse(outFg); } catch { /* not one document */ }
+    check("…it ends as its successor ends, whose result is the only one printed", fgCode === 2 && fgJson?.run?.key === g1.id && fgJson.run.pid === null && updates(fgJson.run, "9.9.10").length === 1, `${fgCode} ${outFg.slice(0, 300)}`);
+
+    // a version that does not start: the run goes on with the one it has
+    const s3 = await wait(() => { const s = status(); return s?.running && updates(s, "9.9.10").length ? s : null; }); // the detached run followed 9.9.10 too
+    writeFileSync(join(A, "bin", "cli.js"), "process.exit(7);\n");
+    bump(A, "9.9.11");
+    const s4 = await wait(() => { const s = status(); return updates(s, "9.9.11").length ? s : null; });
+    await nap(2000);
+    const s5 = status();
+    check("a new version that does not start: said once, and the run goes on with the one it has", !!s3 && !!s4 && s5?.running === true && s5.pid === s3.pid && updates(s5, "9.9.11").length === 1
+      && updates(s5, "9.9.11")[0].what === "cohorte was updated to 9.9.11, but that version did not take the run (exit 7) — it goes on with the one it has", JSON.stringify([s3?.pid, s5?.pid, updates(s5, "9.9.11")]));
+    cli(["run", ep.id, "--cancel", "--json"]);
+    check("--cancel still ends it", await dead(s5?.pid));
+
+    // a detached drive chains the stages of one ticket in one process: the stage in flight ends as it is, the next is a fresh drive's
+    const B = install("installed-b");
+    const t = make({ title: "Drive updated", type: "tech" });
+    via(B, ["take", t.id]);
+    const wt = eng.flow.features.get(pid, t.id)?.worktree;
+    mkdirSync(join(wt, "specs", "reports"), { recursive: true }); writeFileSync(join(wt, "specs", "reports", ".slow-review"), ""); // a review that lasts 4 s
+    const ap = via(B, ["checkpoint", t.id, "approve", "--note", "ok", "--detach", "--json"]);
+    const drive1 = ap.json?.detached?.pid;
+    let changed = false;
+    const end = await wait(() => {
+      const f = eng.flow.features.get(pid, t.id);
+      for (const r of eng.runs.forProject(pid)) if (r.meta.featureId === t.id && r.status === "running") for (const q of [...r.pending.values()]) {
+        if (q.kind === "question" && !q.deciding) eng.runs.respond(r, q.requestId, "allow", Object.fromEntries(q.questions.map((v) => [v.question, v.options[0].label])));
+      }
+      if (!changed && f.stages.some((x) => x.stage === "review" && x.status === "running")) { // the review is in flight: cohorte is updated now
+        changed = true;
+        edit(join(B, "bin", "flow.js"), "out.line(`▶ ${s.stage}", "out.line(`▶ [new] ${s.stage}");
+        bump(B, "9.9.9");
+      }
+      return f.checkpoint && !eng.flow.drivenElsewhere(f) ? f : null;
+    }, 90000);
+    const dlog = readFileSync(ap.json.detached.log, "utf8");
+    check("the drive saw the update while its review ran", changed && !!end, JSON.stringify([changed, end?.phase, end?.checkpoint]));
+    check("the stage in flight was not cut: one review, done", end?.stages.filter((x) => x.stage === "review").length === 1 && end.stages.find((x) => x.stage === "review").status === "done", JSON.stringify(end?.stages.map((x) => [x.stage, x.status])));
+    check("the drive says it, once, in its log — which goes on", dlog.split("cohorte was updated to 9.9.9 — the next stage starts with it").length === 2 && dlog.startsWith("# cohorte checkpoint") && /\n# cohorte autopilot /.test(dlog), dlog.slice(-800));
+    check("the stages before were started by the code it had, the next one by the new code", /▶ review/.test(dlog) && !/▶ \[new\] (build|review)/.test(dlog) && /▶ \[new\] verify/.test(dlog), dlog.slice(-800));
+    check("…by a fresh process, and the first drive is gone", await dead(drive1) && end?.phase === "cp3" && !end.yielded, JSON.stringify([end?.phase, end?.yielded]));
+  }
+
+  console.log("a ticket `take` refuses is said once, never taken again at every tick (audit run-respawn-loop-untakeable-ticket)");
+  {
+    const tr = eng.flow.tracker(eng.flow.project(pid));
+    const v = make({ title: "Not validated yet", type: "feature", need: "The office wants a monthly export", criteria: ["a file is produced"], status: "validate" });
+    const ok = make({ title: "Beside it", type: "tech" });
+    // 20 s: before the fix the run never ended (a `take` child a second, each refused)
+    const r = spawnSync(process.execPath, [cliPath, "run", v.id, ok.id, "--parallel", "1", "--json", "--project", proj], { env, input: "", encoding: "utf8", timeout: 20000 });
+    let run = null; try { run = JSON.parse(r.stdout).run; } catch { /* killed by the timeout */ }
+    const row = (id) => run?.tickets.find((t) => t.id === id);
+    check("a ticket still at CP0 (validate): the run ends by itself, exit 2 — it waits on a person", r.status === 2, `${r.status} ${r.signal} ${String(r.stderr).slice(-300)}`);
+    check("…it was never taken: no feature, no `take` event, and its line says what to do", !eng.flow.features.get(pid, v.id) && row(v.id)?.state === "you" && /CP0/.test(row(v.id).error || "") && !run.events.some((e) => e.ticket === v.id && /take/.test(e.what)), JSON.stringify([row(v.id), run?.events.slice(-6)]));
+    check("…and it holds no place: with --parallel 1 the ticket beside it was started", row(ok.id)?.phase === "cp1", JSON.stringify(row(ok.id)));
+    tr.update(v.id, { status: "pr" }); // as pulled from the team's tracker: under way there, no feature here
+    const s = cli(["run", v.id, "--json"]);
+    check("a ticket the tracker shows under way with no feature here: failed, said, exit 1", s.code === 1 && s.json?.run.tickets[0].state === "failed" && /no feature here/.test(s.json.run.tickets[0].error || "") && !eng.flow.features.get(pid, v.id), `${s.code} ${JSON.stringify(s.json?.run.tickets[0])}`);
+    tr.update(v.id, { status: "backlog" });
+    const st = cli(["run", v.id, "--status", "--json"]).json?.run.tickets[0];
+    check("validated since: ready, the old reason is not carried over it", st?.state === "ready" && st.error === null, JSON.stringify(st));
+
+    // a take that is refused and leaves the ticket as it was (exit 1 or 5, no feature): once, then failed in this run
+    const t = make({ title: "Refused take", type: "tech" });
+    const takes = []; const lines = [];
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const go = (exit) => Promise.race([
+      runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask: { interactive: false }, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-refused"), history, confirm: async () => {}, UsageError: Error,
+        detach: async ({ args }) => { takes.push(args.join(" ")); return exit; }, drive: async () => ({}), restOf, parked, whatOf }),
+      new Promise((res) => setTimeout(() => res("still looping"), 8000))]);
+    const c1 = await go(1);
+    check("a take that failed and left no feature: tried once, the run exits 1", c1 === 1 && takes.length === 1, JSON.stringify({ c1, takes: takes.length }));
+    takes.length = 0;
+    const c5 = await go(5);
+    check("a take the gate asks a person for (exit 5): tried once, said, the run exits 1", c5 === 1 && takes.length === 1 && lines.some((l) => /take needs you at a terminal/.test(l)), JSON.stringify({ c5, takes: takes.length, last: lines.slice(-3) }));
   }
 
   console.log("COH-33: an answer that leaves a ticket at the same checkpoint is not asked again");
@@ -255,6 +509,88 @@ try {
     check("…saying the answer did not move it", lines.some((l) => /answering continue did not move .*preflight is still red — try correct\/reframe\/abandon/.test(l)), lines.slice(-5).join(" | "));
   }
 
+  console.log("CP2 defer, asked by the run, is applied here and its review runs in the background (audit run-defer-refused)");
+  {
+    const t = make({ title: "Not converging", type: "tech" });
+    const f = eng.flow.features.create(pid, t.id, t.title);
+    f.rounds = 3; f.stages = [{ stage: "review", runId: "r", model: "sonnet", status: "done", costUsd: 0, startedAt: "", endedAt: "" }];
+    eng.flow.features.phase(f, "cp2", { kind: "cp2", reason: "the review is not converging", openedAt: new Date().toISOString(), cause: "not-converging" });
+    const sent = []; const confirmed = []; const lines = []; let asked = 0;
+    const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
+    // the second ask (the same CP2 again: what the refused background `checkpoint defer` left) ends the run
+    const ask = { interactive: true, checkpoint: async () => { asked++; if (asked > 1) { eng.flow.features.phase(eng.flow.features.get(pid, t.id), "abandoned"); return null; } return { action: "defer", text: "" }; } };
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    // the background drive: `checkpoint <id> defer` is refused there (exit 5), `autopilot <id>` starts what is pending
+    const detach = async ({ args }) => { sent.push(args.join(" ")); if (args[0] === "checkpoint") return 5; const g = eng.flow.features.get(pid, t.id); eng.flow.features.phase(g, "abandoned"); return 0; };
+    await require(join(root, "bin/flow-run.js")).runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-defer"), history,
+      confirm: async (what) => { confirmed.push(what); }, UsageError: Error, detach, drive: async () => ({}), restOf, parked, whatOf });
+    const g = eng.flow.features.get(pid, t.id);
+    check("defer is confirmed at the terminal, as `cohorte checkpoint <id> defer` is", confirmed.join() === `CP2 defer on ${t.id}`, JSON.stringify(confirmed));
+    check("…recorded here as the person's: the DEFER-REST review is pending, CP2 is closed", g.pending?.stage === "review" && g.pending.decision === "cp2-defer" && /DEFER-REST/.test(g.pending.input) && !g.checkpoint, JSON.stringify([g.pending, g.checkpoint]));
+    check("…and handed to the background as an autopilot drive, never as a `checkpoint defer` it would refuse", sent.join() === `autopilot ${t.id}` && asked === 1 && !lines.some((l) => /did not move/.test(l)), JSON.stringify({ sent, asked }));
+  }
+
+  console.log("what the run asks and a person decides: ship, merge, abandon — confirmed here, never without (audit T05-run-answer-untested)");
+  {
+    const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
+    const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
+    const fl = eng.flow;
+    const stg = (stage) => ({ stage, runId: `${stage}-t05`, model: "sonnet", status: "done", costUsd: 0, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    /** One ticket, resting where `seed` puts its feature, run with a person at the board: what was confirmed, sent to the background, driven here. */
+    const board = async (title, seed, { answers = [], typed = [], refuse = () => false }) => {
+      const t = make({ title, type: "tech" });
+      const f = fl.features.create(pid, t.id, t.title);
+      f.stages = [stg("build")];
+      seed(f);
+      const confirmed = []; const sent = []; const driven = []; const lines = []; const at = []; let asked = 0; let read = 0;
+      const end = () => { const g = fl.features.get(pid, t.id); if (!["abandoned", "done"].includes(g.phase)) fl.features.phase(g, "abandoned"); };
+      const out = { line: (x) => lines.push(String(x)), prompt: (x) => lines.push(String(x)), result: () => {} };
+      // past what the test answers, the ticket is ended behind the run's back so that the run ends either way
+      const ask = { interactive: true, checkpoint: async () => { asked++; if (asked > answers.length) { end(); return null; } return answers[asked - 1]; } };
+      const reader = { next: async () => { read++; if (read > typed.length) { end(); return ""; } return typed[read - 1]; } };
+      // what the record says when the person is asked to confirm, and when the background drive is started
+      const snap = () => { const g = fl.features.get(pid, t.id); return { phase: g.phase, pending: g.pending || null, checkpoint: g.checkpoint ? g.checkpoint.kind : null }; };
+      const confirm = async (what) => { confirmed.push(what); at.push({ confirm: snap(), onFile: fl.human.entries(pid, t.id).map((e) => e.kind) }); if (refuse(confirmed.length)) throw new Error("refused: type yes to confirm"); };
+      const detach = async ({ args }) => { sent.push(args.join(" ")); at.push({ detach: snap() }); end(); return 0; };
+      const drive = async (_ctx, id, o) => { driven.push(`${id} ${o.mode}`); return {}; };
+      const code = await Promise.race([
+        runVerb({ pos: [t.id], o: {}, eng, p: fl.project(pid), out, ask, reader, ctx: {}, drives: join(home, `drives-t05-${t.id}`), history, confirm, UsageError: Error, detach, drive, restOf, parked, whatOf }),
+        new Promise((res) => setTimeout(() => res("still running"), 20000))]);
+      return { id: t.id, code, confirmed, sent, driven, lines, at, asked, kinds: () => fl.human.entries(pid, t.id).map((e) => e.kind), f: () => fl.features.get(pid, t.id) };
+    };
+    const cp3 = (f) => fl.features.phase(f, "cp3", { kind: "cp3", reason: "review and verification are clean — ready to ship", openedAt: new Date().toISOString() });
+    const cp2 = (f) => fl.features.phase(f, "cp2", { kind: "cp2", reason: "3 fix rounds and the preflight is still red", openedAt: new Date().toISOString() });
+    const pr = (f) => { f.pr = { number: 41, url: "https://example.test/pr/41", state: "OPEN", checks: "success" }; fl.features.phase(f, "pr"); };
+
+    // CP3 approve: confirmed first, then recorded as the person's and left pending for the background drive
+    const a = await board("Ship from the board", cp3, { answers: [{ action: "approve", text: "" }] });
+    check("CP3 approve at the board is confirmed, once, as `cohorte checkpoint <id> approve` is", a.confirmed.join("|") === `CP3 — ship ${a.id} (opens the PR)`, JSON.stringify(a.confirmed));
+    check("…asked before anything is recorded: still CP3, no approval on file", a.at[0]?.confirm?.phase === "cp3" && !a.at[0].confirm.pending && !a.at[0].onFile.includes("cp3-approve"), JSON.stringify(a.at[0]));
+    check("…then the ship is the person's, on file, and pending for the background drive — never run here", a.at[1]?.detach?.phase === "shipping" && a.at[1].detach.pending?.stage === "ship" && a.kinds().includes("cp3-approve")
+      && a.sent.join() === `autopilot ${a.id}` && !a.driven.length && !a.f().stages.some((x) => x.stage === "ship"), JSON.stringify([a.at[1], a.sent, a.kinds()]));
+    check("…a decision of the person on the record", a.f().decisions.some((d) => d.by === "human" && /CP3 — ship it/.test(d.question) && d.chosen === "approve"));
+
+    // …not confirmed: nothing ships, nothing is on file, and the run says why
+    const b = await board("Ship refused", cp3, { answers: [{ action: "approve", text: "" }], refuse: () => true });
+    check("CP3 approve not confirmed: still CP3, nothing pending, no approval on file, nothing sent to the background", b.confirmed.length === 1 && b.at.length === 1 && b.at[0].confirm.phase === "cp3" && !b.kinds().includes("cp3-approve") && !b.kinds().includes("answer")
+      && !b.sent.length && !b.driven.length && !b.f().decisions.length && !b.f().pending && b.lines.some((l) => /refused: type yes to confirm/.test(l)), JSON.stringify([b.confirmed, b.at, b.kinds(), b.sent, b.f().phase]));
+    check("…asked once, and the run ends waiting on the person (exit 2)", b.asked === 1 && b.code === 2 && b.f().phase === "cp3", JSON.stringify([b.asked, b.code, b.f().phase]));
+
+    // the merge: only "merge" typed and then confirmed merges — "later" and a refused confirmation do not
+    const m = await board("Merge from the board", pr, { typed: ["later", "merge", "m"], refuse: (n) => n === 1 });
+    check("merge at the board: 'later' asks for no confirmation; 'merge' asks, each time", m.confirmed.join("|") === `Merge the PR of ${m.id}|Merge the PR of ${m.id}`, JSON.stringify(m.confirmed));
+    check("…not confirmed: the PR stays open, no merge decision on file, nothing pending", m.at[0]?.confirm?.phase === "pr" && m.at[1]?.confirm?.phase === "pr" && !m.at[1].confirm.pending && !m.at[1].onFile.includes("merge"), JSON.stringify(m.at.slice(0, 2)));
+    check("…confirmed: the merge is the person's, on file, and pending for the background drive", m.at[2]?.detach?.phase === "merging" && m.at[2].detach.pending?.stage === "merge" && m.kinds().filter((k) => k === "merge").length === 1 && m.sent.join() === `autopilot ${m.id}`, JSON.stringify([m.at[2], m.kinds(), m.sent]));
+    check("…and no `gh pr merge` ran in this process", !eng.jobs.find(pid, "merge", m.id) && !(gh.read().merges || []).some((x) => x.number === 41));
+
+    // abandon: confirmed, then applied and driven here (a person's decision, short)
+    const x = await board("Abandon from the board", cp2, { answers: [{ action: "abandon", text: "" }] });
+    check("abandon at the board is confirmed, then applied here", x.confirmed.join() === `Abandon ${x.id}` && x.at[0].confirm.phase === "cp2" && x.f().phase === "abandoned" && x.kinds().includes("abandon") && x.driven.join() === `${x.id} once` && !x.sent.length
+      && x.f().decisions.some((d) => d.by === "human" && d.question === "Abandon the feature"), JSON.stringify([x.confirmed, x.at, x.kinds(), x.driven, x.sent]));
+    const y = await board("Abandon refused", cp2, { answers: [{ action: "abandon", text: "" }], refuse: () => true });
+    check("abandon not confirmed: the ticket stays at its CP2, nothing on file, exit 2", y.confirmed.length === 1 && y.f().phase === "cp2" && !y.kinds().includes("abandon") && !y.driven.length && !y.f().decisions.length && y.code === 2, JSON.stringify([y.confirmed, y.f().phase, y.kinds(), y.code]));
+  }
+
   console.log("--follow: two questions in one batch — numbered, each acknowledged, a re-run asks only the open one (1.5.4)");
   {
     const { asker } = require(join(root, "bin/flow.js"));
@@ -277,6 +613,36 @@ try {
     const t2 = said2.join("");
     check("a re-run says 1 already answered and asks only 2/2", /1 already answered/.test(t2) && !/Which export format/.test(t2) && /\? 2\/2 \[fix\]/.test(t2) && /recorded 2\/2 — sent/.test(t2), t2);
     check("…and returns both answers", a2?.behavior === "allow" && a2.answers["Which export format?"] === "XLSX" && a2.answers["Include archived rows?"] === "yes", JSON.stringify(a2));
+  }
+
+  console.log("an empty line is not an answer to a question: it is asked again (audit cli-typeahead-answers)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const x = { kind: "question", requestId: "rq", questions: [{ question: "Which export format?", header: "format", options: [{ label: "CSV" }, { label: "XLSX" }] }] };
+    // Enter pressed twice while the stage ran (read the instant the question is printed), then the answer
+    const typed = ["", "   ", "2"]; const said = [];
+    const a = await asker({ next: async () => typed.shift() }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("the lines typed before the question was shown do not answer it with \"\"", a?.behavior === "allow" && a.answers["Which export format?"] === "XLSX", JSON.stringify(a));
+    check("…each is answered by asking again", said.filter((t) => /an answer is needed \[1-2, or your own words\]/.test(t)).length === 2 && typed.length === 0, said.join(""));
+    const multi = { kind: "question", requestId: "rm", questions: [{ question: "Which columns?", header: "cols", multiSelect: true, options: [{ label: "date" }, { label: "client" }] }] };
+    const typed2 = [" , ", "1,2"];
+    const m = await asker({ next: async () => typed2.shift() }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, multi, new Promise(() => {}));
+    check("a multi-select too: nothing picked is asked again, never sent as no choice", JSON.stringify(m?.answers["Which columns?"]) === "[\"date\",\"client\"]", JSON.stringify(m));
+    const closed = await asker({ next: async () => null }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("a terminal that closes still ends the question (null), it does not loop", closed === null);
+  }
+
+  console.log("CP1 in a terminal: the plan's assumptions, risks and open questions are shown before approve (audit PLAN-QUESTIONS-NOT-HONOURED)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const f = { id: "f", checkpoint: { kind: "cp1", reason: "the lead still asks a question — …", openedAt: "t" }, decisions: [],
+      plan: { summary: "A CSV button.", criteria: [{ id: "C1", text: "export works" }], coherence: [], assumptions: ["the file is UTF-8"], risks: ["large exports time out"], questions: ["One file or one per month?"] } };
+    const said = [];
+    const a = await asker({ next: async () => "approve" }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true, { features: { get: () => f } }, { id: "p" }).checkpoint(f);
+    const t = said.join("");
+    check("the assumptions made on the developer's behalf are listed", /assumed on your behalf[^\n]*:\n    · the file is UTF-8/.test(t), t);
+    check("…the risks too", /risks:\n    · large exports time out/.test(t), t);
+    check("…and what the lead still asks, before the actions", /still asked by the lead[^\n]*:\n    · One file or one per month\?\n  approve \| correct \| abandon/.test(t) && a?.action === "approve", t);
   }
 
   console.log("the tracker mirror");

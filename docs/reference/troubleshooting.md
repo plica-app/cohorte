@@ -66,6 +66,41 @@ launcher entry in `.mcp.json`, or `uv tool update-shell`), the tool uninstalled,
 entry. After repair, a **session restart** is needed before the tools appear — `/cohorte-check` says so
 explicitly rather than reporting success on registration alone.
 
+## Design
+
+**A build says "the Figma frames could not be opened, so the layout comes from the written brief".**
+The stages had no design access. Every run of the flow loads only the servers of the repo's `.mcp.json` —
+never your claude.ai connectors, never the servers of your own Claude Code configuration — so a Figma
+connector that answers in your interactive session does not exist in a build. Run `cohorte doctor`: its
+**Design system** row names what is missing and the command for it. In order: `cohorte sync` (adds the
+`figma` server to `.mcp.json` and allows its read tools), `/cohorte-update` (moves the design agent's tools
+from `mcp__claude_ai_Figma__…` to `mcp__figma__…`), commit and merge `.mcp.json`, `PIPELINE.md` and
+`.claude/`, then `claude mcp login figma` once on your machine. Since this fix the same state is said
+before the build: at CP1 (*To look at before approving*) and at the build's design gate.
+
+**`cohorte doctor` says the design server "is not signed in".**
+`claude mcp login <entry>` in the project folder (or `claude` there, then `/mcp` → the server →
+Authenticate). A headless run cannot open a browser to sign in: it starts without the server's tools, and
+the run's first line says `MCP server "<entry>" is not connected (needs-auth)`.
+
+**The doctor's design row is green but says "sign-in not checked".**
+Claude Code has not connected to the project's server in an interactive session yet ("pending approval"),
+so the doctor cannot ask it. Sign in with the command above; the first run of a ticket checks for real, and
+CP1 says so if the server did not connect.
+
+**`design.provider: claude-design` — the row warns that no stage can open a design file.**
+The agents of that provider call a `DesignSync` tool that no headless run has. Add the MCP server that
+serves your designs to `.mcp.json` and name it in `PIPELINE.md` (`design.mcp_server: <entry>`), or move the
+designs to Figma; until then the stages build from the written brief and say so.
+
+**CP2 says "no stage can do this: …".**
+A finding or your own correction needs something the runs do not have — the reason names it and what it needs
+(a design server signed in, a credential in the local env, a check only you can make). Give it, then
+`cohorte checkpoint <id> correct --note "<what you gave>"`: one fix run tries the item again. Or `defer`: the
+item stays open, the rest of the ticket goes on, and CP3 lists it. Before this fix such an item went round the fix
+loop (a fix, a review, a fix one model up) and ended on "the review is not converging (0 blocking findings, not
+going down)".
+
 ## Gate & permissions
 
 **Every Bash call in the project is refused (and edits and agent dispatches with it).**
@@ -150,6 +185,19 @@ terminal) clears the lease.
 
 **The screen says "The process driving it has stopped".** Its drive died (a reboot, a kill). `o` on the screen, or
 `cohorte autopilot <id>`, resumes it where it stood.
+
+**An epic stopped moving: its next tickets never start.** `cohorte run <epic> --status` says who drives it. `! no
+orchestrator` names why — its process is gone, you cancelled it, you stopped it with Ctrl-C, or it was run without a
+terminal — and the command that starts it again (`cohorte run <epic> --detach`). When its process is gone without you
+asking, your next decision on one of its tickets starts it again and says so; after `--cancel`, `--pause` or Ctrl-C it
+stays stopped until you start it. `cohorte run --resume` is not that command: it answers `continue` on the open CP2s.
+
+**I updated cohorte while an epic was running.** Nothing to do: within about fifteen seconds (at once after your answer, when it is asking you something) the orchestrator hands the run to
+a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
+paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a
+version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again (`cohorte run
+<epic> --detach`) once — no ticket is lost, each goes on from where it rests. The screen (`cohorte`) keeps the code it
+opened with: quit and open it again.
 
 **A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
 take-over…): type it at a terminal. What a session may relay (CP1 approve, CP2 continue/correct, a reply to the

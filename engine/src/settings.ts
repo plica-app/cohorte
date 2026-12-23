@@ -77,16 +77,25 @@ export class SettingsStore {
  */
 export interface AutopilotPolicy { web: boolean; blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number }
 export const POLICY: AutopilotPolicy = { web: true, blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1 };
+/**
+ * A profile switch written as off. The profile's YAML reader only turns the exact lowercase `true` / `false` into
+ * booleans, so `False`, `no`, `off`, `0` or a quoted "false" reach here as text: they turn the switch off like
+ * `false` does — the same words the gate accepts for `ownership.enforce` (core/hooks/gate/ownership.py).
+ */
+export const isOff = (v: unknown): boolean => v === false || v === 0 || (typeof v === 'string' && ['false', 'no', 'off', '0'].includes(v.trim().toLowerCase()));
 export function policyOf(profile: unknown): AutopilotPolicy {
   const a = (profile && typeof profile === 'object' ? (profile as Record<string, any>).autopilot : null) || {};
   const t = typeof a.block_after_first_round === 'string' ? a.block_after_first_round.trim().toLowerCase() : '';
-  const budget = Number(a.review_budget_usd);
-  const esc = Number(a.max_escalation);
+  // only a number that was written counts: an empty value (null), "", `~` or a boolean is "not set" — Number() would
+  // read each as 0, which here means "no cap" and "never escalate" (audit POLICY-NULL-BECOMES-ZERO)
+  const num = (x: unknown): number => (typeof x === 'number' ? x : typeof x === 'string' && x.trim() !== '' ? Number(x) : NaN);
+  const budget = num(a.review_budget_usd);
+  const esc = num(a.max_escalation);
   return {
-    web: a.web !== false,
+    web: !isOff(a.web),
     blockAfterFirstRound: ['critical', 'high', 'medium'].includes(t) ? t as AutopilotPolicy['blockAfterFirstRound'] : POLICY.blockAfterFirstRound,
-    reviewBudgetUsd: a.review_budget_usd !== undefined && Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
-    maxEscalation: a.max_escalation !== undefined && Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,
+    reviewBudgetUsd: Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
+    maxEscalation: Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,
   };
 }
 

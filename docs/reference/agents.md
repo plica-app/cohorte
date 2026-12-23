@@ -76,7 +76,7 @@ each other. Commit them with the code. It substitutes:
 | Placeholder | Filled with |
 | --- | --- |
 | `<SURFACE_AGENT>` / `<SURFACE_LABEL>` / `<SURFACE_PATH>` | key, human label, owned tree |
-| `<SURFACE_TOOLS>` / `<SURFACE_MODEL>` | frontmatter tools (+ `DesignSync` iff `uses_design`, retrieval MCP tools iff wired) and model tier |
+| `<SURFACE_TOOLS>` / `<SURFACE_MODEL>` | frontmatter tools (+ the design server's read tools, `mcp__<design.mcp_server>__…`, iff `uses_design`; retrieval MCP tools iff wired) and model tier |
 | `<SURFACE_CONVENTIONS>` | the surface's convention slice **baked at render time**: §Conventions `### Shared` + its own `### Surface:` stanza + its §Testing lines |
 | `<SURFACE_EXTRA_NEVER>` / `<SURFACE_DESIGN_INPUT>` / `<SURFACE_TDD_STEP1>` | surface-specific never-rules and (for design surfaces) the link-based design-input and design-first TDD step |
 
