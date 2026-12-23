@@ -51,7 +51,7 @@
 // `pnpm dev` is a tree (pnpm → node → watchers). Killing one pid orphans the server on its port, so every command
 // is run by a LEADER: this file again, started as the root of its own tree (`node verify-run.cjs __leader
 // verify-run:<token> <timeout> line "<cmd>"`). The leader reads the command without a shell and starts its programs
-// inside its own process group; stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its
+// inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses too); stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its
 // tree (Windows). Every live leader is listed in <evidence>/pgids, one `<pid> <token>` per line: the end of the run
 // stops them all, and a run that was killed outright (SIGKILL, TerminateProcess: no handler runs) is reaped by
 // `stop` or by the next run from that list.
@@ -99,10 +99,9 @@ const net = require('net');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
 const {
-  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, spawnPlan, parseCommandLine, pidAlive, sleep,
-  readText, readLines, writeText, canonical, pathKey, git, repoTop, mainCheckout, runMain,
+  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, parseCommandLine, pidAlive, sleep,
+  readText, readLines, writeText, isFile, cohorteInstallOf, git, repoTop, mainCheckout, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -113,8 +112,6 @@ const PHASE = 'verify';
 class Exit { constructor(code) { this.code = code; } }
 const ABORT = Symbol('interrupted');
 
-const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const nowS = () => Math.floor(Date.now() / 1000);
 const isUrl = (s) => /^https?:\/\//.test(s);
 const cut = (s) => { const i = s.indexOf('='); return i === -1 ? [s, s] : [s.slice(0, i), s.slice(i + 1)]; }; // ${s%%=*} ${s#*=}
@@ -131,21 +128,8 @@ function jsonStr(s) { return JSON.stringify(String(s).replace(/\r/g, '').replace
 function safeOut(out, id, base, env, die) {
   if (id === '' || id.startsWith('.') || /[^A-Za-z0-9._-]/.test(id)) die(`the id must be letters, digits, '.', '_' or '-' (got: ${id})`);
   if (out.split(WIN ? /[\\/]/ : '/').includes('..')) die(`--out must not contain '..' (got: ${out})`);
-  const real = canonical(path.resolve(base, out));
-  // Every folder that can be "the" home: HOME and USERPROFILE differ under Git Bash, and Claude Code reads the OS's.
-  const homes = [env.HOME, env.USERPROFILE, os.homedir()].filter(Boolean).map((h) => path.join(h, '.claude'));
-  for (const c of [...new Set([env.CLAUDE_CONFIG_DIR || '', ...homes])]) {
-    if (!c || !isDir(c)) continue;
-    const rel = path.relative(pathKey(c), pathKey(real));
-    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    const [first, second = ''] = rel.split(path.sep);
-    const folded = pathKey(c) !== canonical(c); // the keys are lower-cased where the disk ignores case
-    const eq = (a, b) => (folded ? a.toLowerCase() === b : a === b);
-    const inside = eq('cohorte', first) || eq('cohorte-ui', first)
-      || (['commands', 'agents', 'workflows'].some((n) => eq(n, first)) && second.startsWith('cohorte-'));
-    // the .sh named the spelling that matched: the variable as written, else its physical path
-    if (inside) die(`--out ${out} is inside the cohorte install (${real.startsWith(c + path.sep) ? c : canonical(c)}) — refusing to write there`);
-  }
+  const install = cohorteInstallOf(path.resolve(base, out), env);
+  if (install) die(`--out ${out} is inside the cohorte install (${install.dir}) — refusing to write there`);
 }
 
 // ── rollback-check ────────────────────────────────────────────────────────────────────────────────────────────
@@ -233,63 +217,7 @@ async function reapAll(file, err) {
 const recordedPids = (file) => readLines(file).map((l) => `${l.trim().split(/[ \t]+/)[0]} `).join('');
 
 // ── the leader: one command, read without a shell, its programs in the leader's own group ─────────────────────
-// `| tail -20` / `| head -5` where the machine has neither program (Windows without Git): the same filter, in Node.
-const FILTER_JS = 'const[m,n]=process.argv.slice(1);let d="";process.stdin.setEncoding("utf8").on("data",c=>d+=c).on("end",()=>{const l=d.split("\\n");const t=l[l.length-1]===""?(l.pop(),"\\n"):"";const k=m==="tail"?l.slice(-n):l.slice(0,+n);process.stdout.write(k.length?k.join("\\n")+t:"")})';
-function builtinFilter(argv) {
-  if (argv[0] !== 'tail' && argv[0] !== 'head') return null;
-  const rest = argv.slice(1);
-  let n = 10;
-  if (rest.length === 1 && /^-\d+$/.test(rest[0])) n = Number(rest[0].slice(1));
-  else if (rest.length === 2 && rest[0] === '-n' && /^\d+$/.test(rest[1])) n = Number(rest[1]);
-  else if (rest.length) return null;
-  return [process.execPath, '-e', FILTER_JS, argv[0], String(n)];
-}
 const say2 = (text) => { try { fs.writeSync(2, text); } catch { /* the log is gone */ } };
-
-/**
- * One pipeline, pipefail: the rightmost non-zero status. Nothing is detached: every program stays in OUR group.
- * The programs are started from the right, each one handed the stdin of its right-hand neighbour as its stdout
- * (and as its stderr for `2>&1`): a real pipe between the two, so `a 2>&1 | tail -1` keeps the order `a` wrote in.
- */
-async function runPipeline(segs) {
-  const n = segs.length;
-  const done = new Array(n);
-  let downstream = null; // the stdin of the program to the right, null when it did not start
-  for (let k = n - 1; k >= 0; k--) {
-    const seg = segs[k];
-    const env = { ...process.env, ...seg.env };
-    let argv = seg.argv;
-    if (k > 0 && !resolveCommand(argv[0], { env })) argv = builtinFilter(argv) || argv;
-    const last = k === n - 1;
-    const sink = last ? 1 : downstream || 'ignore';
-    const plan = spawnPlan(argv[0], argv.slice(1).map(String), { env });
-    let child = null;
-    if (plan.error) say2(`${argv[0]}: ${plan.error.message}\n`);
-    else {
-      try {
-        child = spawn(plan.file, plan.args, { env, stdio: [k === 0 ? 'ignore' : 'pipe', sink, seg.mergeStderr && !last ? sink : 2], ...plan.options });
-      } catch (e) { say2(`${argv[0]}: ${e.message}\n`); }
-    }
-    if (downstream) downstream.destroy(); // the writers are the programs now: the reader sees the end when they finish
-    downstream = null;
-    if (!child) { done[k] = Promise.resolve(126); continue; }
-    done[k] = new Promise((resolve) => {
-      child.once('error', (e) => {
-        say2(e.code === 'ENOENT' ? `${argv[0]}: command not found\n` : `${argv[0]}: ${e.message}\n`);
-        resolve(e.code === 'ENOENT' ? 127 : 126);
-      });
-      child.once('exit', (code, sig) => resolve(code === null ? 128 + (os.constants.signals[sig] || 0) : code));
-    });
-    if (child.stdin) {
-      child.stdin.on('error', () => { /* the reader left first (EPIPE): its status tells */ });
-      if (child.pid) downstream = child.stdin; else child.stdin.destroy();
-    }
-  }
-  if (downstream) downstream.destroy();
-  let status = 0;
-  for (const s of await Promise.all(done)) if (s !== 0) status = s;
-  return status;
-}
 
 /** __leader <marker> <timeout s> line "<cmd>" | argv '<json: [[program, arg…], …]>' (run in order, `&&`). */
 async function leaderMain(args) {
@@ -312,11 +240,9 @@ async function leaderMain(args) {
       setTimeout(() => { try { process.kill(-process.pid, 'SIGKILL'); } catch { /* same */ } process.exit(124); }, 5000);
     }, (t + 15) * 1000).unref();
   }
-  for (const step of steps) {
-    const status = await runPipeline(step.pipeline);
-    if (status !== 0) return status;
-  }
-  return 0;
+  // The shared runner (lib/proc.cjs runSteps), with nothing detached: every program stays in OUR group, which is
+  // what the run that started us stops. Our stdout and stderr are the check's log.
+  return (await runSteps(steps, { fullEnv: process.env, detached: false, out: 1, err: 2 })).status;
 }
 
 // ── probes ────────────────────────────────────────────────────────────────────────────────────────────────────

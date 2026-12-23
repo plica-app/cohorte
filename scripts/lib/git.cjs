@@ -1,10 +1,11 @@
 'use strict';
 // git, asked the same way by every script.
 //
-//   git(args, opts)          → { status, stdout, stderr } trimmed · opts: cwd, env
+//   git(args, opts)          → { status, stdout, stderr } trimmed · opts: cwd, env, timeout, raw (as git wrote it:
+//                            a `-z` listing, a patch), stdout (a file descriptor git writes to instead)
 //   repoTop(cwd)             the checkout's top folder · null outside a work tree
 //   gitCommonDir(cwd)        the shared .git (the MAIN checkout's, from any worktree), absolute · null
-//   mainCheckout(cwd)        the main checkout: where .claude state that must outlive a worktree goes
+//   mainCheckout(cwd, opts)  the main checkout: where .claude state that must outlive a worktree goes
 //   treeDigest(cwd, opts)    the content digest preflight stamps and the gate and ship-check compare
 
 const fs = require('fs');
@@ -12,9 +13,13 @@ const path = require('path');
 const { run } = require('./proc.cjs');
 const { tempDir } = require('./files.cjs');
 
-/** Run git. Its messages are kept in English (LC_ALL=C) and it takes no optional lock (a status never blocks a commit). */
+/**
+ * Run git. Its messages are kept in English (LC_ALL=C) and it takes no optional lock (a status never blocks a commit).
+ * opts: cwd · env (added) · timeout · raw (stdout and stderr as written, not trimmed: a `-z` listing) · stdout (a
+ * file descriptor: git writes there itself — a patch is bytes, never decoded here).
+ */
 function git(args, opts = {}) {
-  return run('git', args, { cwd: opts.cwd, env: { ...(opts.env || {}), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }, trim: true, timeout: opts.timeout });
+  return run('git', args, { cwd: opts.cwd, env: { ...(opts.env || {}), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }, trim: !opts.raw, timeout: opts.timeout, stdout: opts.stdout });
 }
 const native = (p) => (p ? path.resolve(p) : p); // git prints forward slashes on Windows
 
@@ -26,9 +31,14 @@ function gitCommonDir(cwd = process.cwd()) {
   const r = git(['rev-parse', '--git-common-dir'], { cwd });
   return r.status === 0 && r.stdout ? path.resolve(cwd, r.stdout) : null; // relative to cwd on older gits
 }
-/** `dirname(git-common-dir)`, as every .sh computed it; `cwd` itself outside a repository. */
-function mainCheckout(cwd = process.cwd()) {
+/**
+ * `dirname(git-common-dir)`, as every .sh computed it; `cwd` itself outside a repository.
+ * opts.strict: only when the shared git folder is named `.git` — else this checkout's top (a submodule, a worktree
+ * of a bare repository: the folder above their git dir is not a checkout). What ship-check.sh did.
+ */
+function mainCheckout(cwd = process.cwd(), opts = {}) {
   const common = gitCommonDir(cwd);
+  if (opts.strict) return common && path.basename(common) === '.git' ? path.dirname(common) : repoTop(cwd) || path.resolve(cwd);
   return common ? path.dirname(common) : path.resolve(cwd);
 }
 

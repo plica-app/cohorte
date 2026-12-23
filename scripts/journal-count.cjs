@@ -41,11 +41,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readText, runMain } = require('./lib/index.cjs');
+const { readText, byteOrder: bytes, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: journal-count.cjs <file-or-dir>...\n';
 
-const bytes = (a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const stat = (p) => { try { return fs.statSync(p); } catch { return null; } }; // follows symlinks, as `[ -f ]` / `[ -d ]`
 const rtrim = (s) => s.replace(/[ \t]+$/, '');
 

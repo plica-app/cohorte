@@ -5,7 +5,7 @@
 //   spawnTree(cmd, args, opts)      start in the background as the root of its own tree → handle
 //   killTree(pid, opts)             stop a whole tree (async) · killTreeSync for exit handlers
 //   resolveCommand(cmd, opts)       `command -v`: the file a command name runs, PATHEXT and .cmd shims included
-//   parseCommandLine / runCommandLine   a command the profile spells as ONE string, without a shell
+//   parseCommandLine / runCommandLine / runSteps   a command the profile spells as ONE string, without a shell
 //   procStart / sameProcess / pidAlive  who a pid is (a pid alone is not an identity)
 //   sleepSync / sleep
 //
@@ -34,6 +34,7 @@ const envGet = (env, name) => {
   return k === undefined ? undefined : env[k];
 };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const isExecutable = (p) => { try { fs.accessSync(p, fs.constants.X_OK); return isFile(p); } catch { return false; } };
 
 /**
@@ -422,77 +423,153 @@ function builtinFilter(argv) {
   return [process.execPath, '-e', FILTER_JS, argv[0], String(n)];
 }
 
+// Words that are no program anywhere (`:`, `cd`) or only on POSIX (`true`, `false`, `echo`): run here when they
+// stand alone in a step (not inside a pipeline), the same on every OS. `: cohorte-security-scans` is the marker
+// every review with security scans passes; `cd pkg && pnpm test` is how a profile enters a package.
+const COMMAND_BUILTINS = new Set([':', 'true', 'false', 'cd', 'echo']);
+
 /**
- * Run a one-string command without a shell (see parseCommandLine). Every program is the root of its own tree.
- *   opts: cwd · env / fullEnv · out: a file descriptor both streams are appended to (default: captured) ·
- *         timeoutMs (the whole line; then every tree is killed, status 124) · graceMs
- * → Promise<{ status, timedOut, unsupported, output }>
- *   unsupported: the reason the line needs a shell — NOTHING was run, status is null.
- *   status: the first failing step's (`&&` stops there); in a pipeline the rightmost non-zero one (pipefail).
+ * Start ONE pipeline (`a | b | c`), without a shell. The programs are started from the right, each one handed the
+ * stdin of its right-hand neighbour as its stdout (and as its stderr for `2>&1`): a real pipe between the two, so
+ * `a 2>&1 | tail -1` keeps the order `a` wrote in — nothing is relayed through this process.
+ *   o: cwd · env (complete) · detached (every program the root of its own tree; false: they stay in OUR group) ·
+ *      stdout / stderr: a file descriptor, or 'pipe' (then o.onData(text) receives it) · say(text): where a
+ *      message of ours goes (`x: command not found`)
+ * → { pids, done: Promise<status> (pipefail: the rightmost non-zero), kill(graceMs), flushed: Promise }
  */
-async function runCommandLine(text, opts = {}) {
+function startPipeline(segs, o) {
+  const n = segs.length;
+  const done = new Array(n);
+  const children = [];
+  const flushed = []; // one promise per captured stream: everything it carried was handed to o.onData
+  let downstream = null; // the stdin of the program to the right, null when it did not start
+  for (let k = n - 1; k >= 0; k--) {
+    const seg = segs[k];
+    const env = { ...o.env, ...seg.env };
+    let argv = seg.argv;
+    if (k > 0 && !resolveCommand(argv[0], { env, cwd: o.cwd })) argv = builtinFilter(argv) || argv;
+    const last = k === n - 1;
+    const sink = last ? o.stdout : downstream || 'ignore';
+    const errSink = seg.mergeStderr ? (last && o.stdout === 'pipe' ? 'pipe' : sink) : o.stderr;
+    const plan = spawnPlan(argv[0], argv.slice(1).map(String), { env, cwd: o.cwd });
+    let child = null;
+    if (plan.error) o.say(`${argv[0]}: ${plan.error.message}\n`);
+    else {
+      try {
+        child = spawn(plan.file, plan.args, { cwd: o.cwd, env, detached: !!o.detached && !WIN, stdio: [k === 0 ? 'ignore' : 'pipe', sink, errSink], ...plan.options });
+      } catch (e) { o.say(`${argv[0]}: ${e.message}\n`); }
+    }
+    if (downstream) downstream.destroy(); // the writers are the programs now: the reader sees the end when they finish
+    downstream = null;
+    if (!child) { done[k] = Promise.resolve(126); continue; }
+    done[k] = new Promise((resolve) => {
+      child.once('error', (e) => {
+        o.say(e.code === 'ENOENT' ? `${argv[0]}: command not found\n` : `${argv[0]}: ${e.message}\n`);
+        resolve(e.code === 'ENOENT' ? 127 : 126);
+      });
+      child.once('exit', (code, sig) => resolve(code === null ? 128 + signalNumber(sig) : code));
+    });
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream || !o.onData) continue;
+      stream.setEncoding('utf8').on('data', o.onData);
+      flushed.push(new Promise((resolve) => { stream.once('end', resolve); stream.once('close', resolve); stream.once('error', resolve); }));
+    }
+    if (child.stdin) {
+      child.stdin.on('error', () => { /* the reader left first (EPIPE): its status tells */ });
+      if (child.pid) downstream = child.stdin; else child.stdin.destroy();
+    }
+    if (child.pid) children.push(child);
+  }
+  if (downstream) downstream.destroy();
+  const kill = async (graceMs = 5000) => {
+    if (o.detached) { await Promise.all(children.map((c) => killTree(c.pid, { graceMs }))); return; }
+    for (const c of children) { try { c.kill('SIGTERM'); } catch { /* gone */ } }
+    const end = Date.now() + graceMs;
+    while (Date.now() < end && children.some((c) => c.exitCode === null && c.signalCode === null)) await sleep(50);
+    for (const c of children) { if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL'); } catch { /* gone */ } } }
+  };
+  const status = Promise.all(done).then((all) => all.reduce((st, x) => (x !== 0 ? x : st), 0));
+  return { pids: children.map((c) => c.pid), done: status, kill, flushed: Promise.all(flushed) };
+}
+
+/**
+ * Run parsed steps (parseCommandLine's `steps`) in order — `a && b`: the first failing step ends the line.
+ *   opts: cwd · env (added to process.env) / fullEnv (replaces it) ·
+ *         out: a file descriptor for stdout AND stderr (default: both captured into `output`) · err: another one
+ *              for stderr alone ·
+ *         timeoutMs (the whole line; then everything started is killed, status 124) · graceMs (5000) ·
+ *         signal: an AbortSignal — on abort everything started is stopped (taskkill /T /F of each tree on Windows)
+ *              and the result says `aborted` ·
+ *         detached (default true): every program is the root of its own tree, and what a finished program left
+ *              running in its group is reaped after each step. false: the programs stay in THIS process's group (a
+ *              caller that is itself the root of a tree — verify-run's leader).
+ * → Promise<{ status, timedOut, aborted, unsupported: null, output }>
+ *   status: the first failing step's; in a pipeline the rightmost non-zero one (pipefail). null when aborted.
+ * `:`, `true`, `false`, `cd <dir>` (for the steps after it) and `echo` standing alone in a step are run here.
+ */
+async function runSteps(steps, opts = {}) {
   const base = mergedEnv(opts);
-  const parsed = parseCommandLine(text, base);
-  if (!parsed.ok) return { status: null, timedOut: false, unsupported: parsed.reason, output: '' };
+  const detached = opts.detached !== false;
+  const capture = opts.out === undefined;
+  const sinkOut = capture ? 'pipe' : opts.out;
+  const sinkErr = capture ? 'pipe' : opts.err === undefined ? opts.out : opts.err;
+  const grace = opts.graceMs === undefined ? 5000 : opts.graceMs;
   const deadline = opts.timeoutMs > 0 ? Date.now() + opts.timeoutMs : null;
   let output = '';
-  const capture = opts.out === undefined;
-  for (const step of parsed.steps) {
+  const write = (fd, text) => { if (capture) output += text; else { try { fs.writeSync(fd, text); } catch { /* the log is gone */ } } };
+  const result = (status, extra = {}) => ({ status, timedOut: false, aborted: false, unsupported: null, output, ...extra });
+  let dir = opts.cwd;
+  for (const step of steps) {
+    if (opts.signal && opts.signal.aborted) return result(null, { aborted: true });
     const left = deadline === null ? 0 : deadline - Date.now();
-    if (deadline !== null && left <= 0) return { status: 124, timedOut: true, unsupported: null, output };
-    const n = step.pipeline.length;
-    const handles = step.pipeline.map((seg, k) => {
-      const env = { ...base, ...seg.env };
-      let argv = seg.argv;
-      if (k > 0 && !resolveCommand(argv[0], { env, cwd: opts.cwd })) argv = builtinFilter(argv) || argv;
-      const last = k === n - 1;
-      const sink = capture ? 'pipe' : opts.out;
-      return spawnTree(argv[0], argv.slice(1), {
-        cwd: opts.cwd, fullEnv: env, graceMs: opts.graceMs,
-        stdin: k === 0 ? 'ignore' : 'pipe',
-        stdout: last ? sink : 'pipe',
-        stderr: seg.mergeStderr && !last ? 'pipe' : sink,
-      });
-    });
-    handles.forEach((h, k) => {
-      if (!h.child) return;
-      const next = handles[k + 1] && handles[k + 1].child;
-      const seg = step.pipeline[k];
-      const collect = (stream) => { if (stream) stream.setEncoding('utf8').on('data', (c) => { output += c; }); };
-      if (next && next.stdin) {
-        next.stdin.on('error', () => { /* the reader left first (EPIPE): its status tells */ });
-        const feeds = [h.child.stdout, seg.mergeStderr ? h.child.stderr : null].filter(Boolean);
-        let open = feeds.length;
-        for (const f of feeds) { f.pipe(next.stdin, { end: false }); f.once('end', () => { if (--open === 0) next.stdin.end(); }); }
-        if (!feeds.length) next.stdin.end();
-        if (!seg.mergeStderr && capture) collect(h.child.stderr);
-      } else {
-        if (next === null && handles[k + 1]) { /* the next program never started: nobody reads us */ if (h.child.stdout) h.child.stdout.resume(); }
-        if (capture) { if (k === n - 1) collect(h.child.stdout); collect(h.child.stderr); }
+    if (deadline !== null && left <= 0) return result(124, { timedOut: true });
+    const first = step.pipeline[0].argv;
+    if (step.pipeline.length === 1 && COMMAND_BUILTINS.has(first[0])) {
+      const [name, ...args] = first;
+      if (name === 'false') return result(1);
+      if (name === 'echo') { const bare = args[0] === '-n'; write(sinkOut, (bare ? args.slice(1) : args).join(' ') + (bare ? '' : '\n')); }
+      if (name === 'cd') {
+        const to = path.resolve(dir || process.cwd(), args.length ? args[0] : os.homedir());
+        if (!isDir(to)) { write(sinkErr, `cd: ${args[0]}: No such file or directory\n`); return result(1); }
+        dir = to;
       }
-    });
-    let timedOut = false;
-    const timer = deadline === null ? null : setTimeout(() => { timedOut = true; for (const h of handles) h.kill(); }, left);
-    const results = await Promise.all(handles.map((h) => h.done));
-    if (timer) clearTimeout(timer);
-    // What a finished program left running in its group. Not on Windows: a tree is found through its (gone) root.
-    if (!WIN) for (const h of handles) if (h.pid) await killTree(h.pid, { graceMs: 2000 });
-    if (timedOut) return { status: 124, timedOut: true, unsupported: null, output };
-    let status = 0;
-    results.forEach((r, k) => {
-      if (r.status !== 0) status = r.status;
-      if (r.error && r.status === 127) output += `${step.pipeline[k].argv[0]}: command not found\n`;
-    });
-    if (status !== 0) {
-      const missing = results.findIndex((r) => r.status === 127 && r.error);
-      if (missing !== -1 && !capture) { try { fs.writeSync(opts.out, `${step.pipeline[missing].argv[0]}: command not found\n`); } catch { /* the log is gone */ } }
-      return { status, timedOut: false, unsupported: null, output };
+      continue;
     }
+    const p = startPipeline(step.pipeline, {
+      cwd: dir, env: base, detached, stdout: sinkOut, stderr: sinkErr,
+      onData: capture ? (c) => { output += c; } : null, say: (text) => write(sinkErr, text),
+    });
+    let timedOut = false; let aborted = false;
+    const timer = deadline === null ? null : setTimeout(() => { timedOut = true; p.kill(grace); }, left);
+    const onAbort = () => { aborted = true; p.kill(Math.min(grace, 2000)); };
+    if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
+    const status = await p.done;
+    if (timer) clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    // What a finished program left running in its group. Not on Windows: a tree is found through its (gone) root.
+    if (detached && !WIN) for (const pid of p.pids) await killTree(pid, { graceMs: 2000 });
+    // A program can exit before the last of what it wrote was read here. (Bounded: on Windows something it left
+    // running may hold the pipe open.)
+    if (capture) await Promise.race([p.flushed, sleep(1000)]);
+    if (aborted) return result(null, { aborted: true });
+    if (timedOut) return result(124, { timedOut: true });
+    if (status !== 0) return result(status);
   }
-  return { status: 0, timedOut: false, unsupported: null, output };
+  return result(0);
+}
+
+/**
+ * Run a one-string command without a shell: parseCommandLine, then runSteps (its options and its result).
+ * → Promise<{ status, timedOut, aborted, unsupported, output }>
+ *   unsupported: the reason the line is outside what parseCommandLine reads — NOTHING was run, status is null.
+ */
+async function runCommandLine(text, opts = {}) {
+  const parsed = parseCommandLine(text, mergedEnv(opts));
+  if (!parsed.ok) return { status: null, timedOut: false, aborted: false, unsupported: parsed.reason, output: '' };
+  return runSteps(parsed.steps, opts);
 }
 
 module.exports = {
   WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg,
-  parseCommandLine, runCommandLine, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
+  parseCommandLine, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
 };

@@ -61,7 +61,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { run, git, repoTop, tempDir, caseInsensitive, canonical, runMain } = require('./lib/index.cjs');
+const { git, repoTop, tempDir, caseInsensitive, canonical, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
@@ -287,13 +287,12 @@ function compute(a, top, scratch, st, { out, err, piped, done }) {
 
   const pathspecs = [...(a.paths.length ? a.paths : ['.']), ...EXCLUDES];
   const args = ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', ...DIFF_FLAGS[a.mode], base, '--', ...pathspecs];
-  const env = { GIT_INDEX_FILE: idx, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
   // Where git writes: the --out file, this process's own stdout, or a scratch file (to hash, or to hand to io.out).
   const direct = a.mode !== '--digest' && (st.outFd !== null || !piped);
   const patchFile = path.join(scratch, 'patch');
   let target = st.outFd !== null ? st.outFd : 1;
   if (!direct) target = fs.openSync(patchFile, 'w');
-  const r = run('git', args, { cwd: top, env, stdout: target });
+  const r = git(args, { cwd: top, env: { GIT_INDEX_FILE: idx }, stdout: target, raw: true });
   if (!direct) fs.closeSync(target);
   if (r.stderr) err(r.stderr);
 

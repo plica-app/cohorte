@@ -65,7 +65,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { run, git, repoTop, gitCommonDir, treeDigest, readText, readJson, writeText, toLF, tempDir, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
+const { run, git, repoTop, mainCheckout, treeDigest, readText, readJson, writeText, toLF, tempDir, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
@@ -100,7 +100,7 @@ function parse(argv) {
 const lastLine = (s) => String(s || '').trim().split('\n').pop();
 const sibling = (name) => { const p = path.join(HERE, name); return fs.existsSync(p) ? p : null; };
 /** Names from a `-z` listing: exactly as they are on disk, whatever characters they hold. */
-const zNames = (cwd, args) => run('git', args, { cwd, env: { GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } }).stdout.split('\0').filter(Boolean);
+const zNames = (cwd, args) => git(args, { cwd, raw: true }).stdout.split('\0').filter(Boolean);
 
 /**
  * What `feature-diff.sh --base <base> --digest -- <pathspec…>` prints: 16 hex chars of sha256 over the binary patch
@@ -193,8 +193,7 @@ function main(argv, io = {}) {
   if (!top) { err('ship-check: not inside a git work tree\n'); return 2; }
   const g = (a, opts = {}) => git(a, { cwd: top, ...opts });
   // The main checkout, as the .sh found it: the folder holding the shared `.git` — else this checkout.
-  const common = gitCommonDir(top);
-  const mainCo = common && path.basename(common) === '.git' ? path.dirname(common) : top;
+  const mainCo = mainCheckout(top, { strict: true });
 
   const checks = [];
   const add = (name, status, detail) => checks.push({ name, status, detail });

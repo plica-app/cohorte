@@ -44,7 +44,9 @@
 //     A .sh move and a .cjs move on one board do not exclude each other: do not mix them.
 //   - a board that is a symlink is written THROUGH the link (the .sh's `mv` replaced the link by a plain file), and
 //     the rewritten board keeps its mode.
-//   - the install-folder refusal compares paths the way the disk does (case-insensitive on macOS and Windows).
+//   - the install-folder refusal compares paths the way the disk does (case-insensitive on macOS and Windows), and
+//     looks at `.claude` under HOME, USERPROFILE and the OS's home folder, not the home folder alone (the shared
+//     lib/files.cjs cohorteInstallOf, the rule verify-run applies to --out).
 //   - headings are compared with Unicode case folding (`## PRÊT` is the column `Prêt`); awk folded ASCII only
 //     in most locales.
 //   - a board with the target heading twice gets the card once (under the first); the .sh wrote it under each.
@@ -53,10 +55,9 @@
 //     ASCII case folding only).
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const {
-  parseArgs, readYamlFile, configPath, yaml, toLF, writeAtomic, canonical, pathKey, isInside,
+  parseArgs, readYamlFile, configPath, yaml, profileBlockText, writeAtomic, isFile, cohorteInstallOf,
   acquireLock, lockPathFor, runMain,
 } = require('./lib/index.cjs');
 
@@ -105,30 +106,22 @@ const text = (v) => (typeof v === 'string' || typeof v === 'number' || typeof v 
  */
 function readProjectName(file) {
   let md;
-  try { md = toLF(fs.readFileSync(file, 'utf8')); } catch { return ''; }
-  const block = [];
-  let inside = false;
-  for (const line of md.split('\n')) {
-    if (!inside) { if (/^```[ \t]*yaml[ \t]+pipeline-profile/.test(line)) inside = true; continue; }
-    if (line.startsWith('```')) break;
-    block.push(line);
-  }
-  if (!inside) return '';
+  try { md = fs.readFileSync(file, 'utf8'); } catch { return ''; }
+  const text = profileBlockText(md);
+  if (text === null) return '';
   try {
     // A string only: `name: 1.0` or `name: 007` is the text on the line (the board key `1.0:` is one too), not
     // the number the parser makes of it.
-    const name = own(yaml().parse(block.join('\n')), 'name');
+    const name = own(yaml().parse(text), 'name');
     if (typeof name === 'string' && name.trim()) return name.trim();
   } catch { /* a block the parser cannot read: the line itself, below */ }
-  for (const line of block) {
+  for (const line of text.split('\n')) {
     const m = /^name:[ \t]+(.*)$/.exec(line);
     if (m) return m[1].replace(/[ \t]+#.*$/, '').trim().replace(/^["']|["']$/g, '');
   }
   return '';
 }
 
-const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const foldUnicode = (s) => s.toLowerCase();
 /** ASCII only — for a board read byte for byte (see `bytes` in main), where a "character" is a byte. */
 const foldAscii = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
@@ -241,8 +234,7 @@ function main(argv, io = {}) {
   let cfg; // undefined: no file · null: not readable YAML · an object
   if (auto || stage) {
     if (!project && profile) project = readProjectName(at(profile));
-    cfg = isFile(at(CONFIG)) ? readYamlFile(at(CONFIG)) || null : undefined;
-    if (Array.isArray(cfg)) cfg = null; // a list is not a config
+    cfg = isFile(at(CONFIG)) ? readYamlFile(at(CONFIG)) || null : undefined; // null: not a YAML mapping (a list is not a config)
   }
   const kanban = own(cfg, 'kanban');
   const mine = project ? own(own(kanban, 'boards'), project) : undefined;
@@ -279,22 +271,12 @@ function main(argv, io = {}) {
   // cohorte-* commands/agents/workflows — whatever path or config named it, through a symlink too. A board is a
   // Markdown note.
   if (!/\.(md|MD|markdown)$/.test(board)) { err(`error: the board must be a Markdown file (.md): ${board}\n`); return 2; }
-  const real = canonical(file);
-  const realKey = pathKey(file);
-  for (const cfgdir of [env.CLAUDE_CONFIG_DIR || '', path.join(os.homedir(), '.claude')]) {
-    if (!cfgdir || !isDir(cfgdir)) continue;
-    const shown = real.startsWith(cfgdir.endsWith(path.sep) ? cfgdir : cfgdir + path.sep) ? cfgdir : canonical(cfgdir);
-    if (isInside(file, path.join(cfgdir, 'cohorte')) || isInside(file, path.join(cfgdir, 'cohorte-ui'))) {
-      err(`error: refusing to move a card in ${board} — it is inside the cohorte install (${shown})\n`);
-      return 2;
-    }
-    for (const kind of ['commands', 'agents', 'workflows']) {
-      const prefix = pathKey(path.join(cfgdir, kind)) + path.sep;
-      if (realKey.startsWith(prefix) && realKey.slice(prefix.length).startsWith('cohorte-')) {
-        err(`error: refusing to move a card in ${board} — it is a cohorte install file\n`);
-        return 2;
-      }
-    }
+  const install = cohorteInstallOf(file, env);
+  if (install) {
+    err(install.core
+      ? `error: refusing to move a card in ${board} — it is inside the cohorte install (${install.dir})\n`
+      : `error: refusing to move a card in ${board} — it is a cohorte install file\n`);
+    return 2;
   }
 
   // Serialize the read-modify-write: parallel worktrees (/cohorte-fleet, the loop workflow) move cards on ONE

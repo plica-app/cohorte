@@ -4,6 +4,7 @@
 //   readText / readLines / readJson     text in: a BOM dropped, CRLF read as LF
 //   toLF / writeAtomic / writeText / appendLine   text out: LF, a whole file or nothing
 //   canonical / pathKey / sameFile / isInside / toPosix / caseInsensitive   comparing paths
+//   isFile / isDir / byteOrder / cohorteInstallOf   what several ports asked the disk, each its own way
 //   tempDir / withTempDir / nullDevice  scratch space from os.tmpdir(), never a /tmp literal
 //   acquireLock / withLock / lockPathFor   a lock that survives its holder dying
 
@@ -131,6 +132,39 @@ function isInside(child, parent) {
   const c = pathKey(child); const p = pathKey(parent);
   if (c === p) return true;
   return c.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+}
+
+/** A regular file / a folder is there (through symlinks, as `[ -f ]` / `[ -d ]`). */
+const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+/** A comparator: the order of the UTF-8 bytes, what `LC_ALL=C sort` and a C-locale glob give — the same on every machine. */
+const byteOrder = (a, b) => Buffer.compare(Buffer.from(String(a), 'utf8'), Buffer.from(String(b), 'utf8'));
+
+/**
+ * `p` lies inside the machine-wide cohorte install: the core every project runs and the flow's state
+ * (`<config>/cohorte`, `<config>/cohorte-ui`), or a global cohorte-* command, agent or workflow
+ * (`<config>/{commands,agents,workflows}/cohorte-*`). The pipeline scripts run unprompted and write where they are
+ * told (a board, a report folder): never there — through a symlink or `..` either, whatever the case of the letters
+ * where the disk ignores it. `<config>` is CLAUDE_CONFIG_DIR and `.claude` under every folder that can be "the"
+ * home (HOME and USERPROFILE differ under Git Bash, and Claude Code reads the OS's).
+ * → null · { dir: the config folder (as the variable spells it, else its physical path), core: true for the two
+ *   install folders, false for a cohorte-* file }
+ */
+function cohorteInstallOf(p, env = process.env) {
+  const real = canonical(p);
+  const key = pathKey(real);
+  const homes = [env.HOME, env.USERPROFILE, os.homedir()].filter(Boolean).map((h) => path.join(h, '.claude'));
+  for (const c of [...new Set([env.CLAUDE_CONFIG_DIR || '', ...homes])]) {
+    if (!c || !isDir(c)) continue;
+    const rel = path.relative(pathKey(c), key);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    // pathKey lower-cases where the disk ignores case: there `Cohorte` arrives as `cohorte`, elsewhere it is another name
+    const [first, second = ''] = rel.split(path.sep);
+    const core = first === 'cohorte' || first === 'cohorte-ui';
+    if (!core && !(['commands', 'agents', 'workflows'].includes(first) && second.startsWith('cohorte-'))) continue;
+    return { dir: real.startsWith(c.endsWith(path.sep) ? c : c + path.sep) ? c : canonical(c), core };
+  }
+  return null;
 }
 
 // ── scratch space ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -266,6 +300,6 @@ function withLock(lock, opts, fn) {
 
 module.exports = {
   toLF, readText, readLines, readJson, writeAtomic, writeText, appendLine,
-  toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside,
+  toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside, isFile, isDir, byteOrder, cohorteInstallOf,
   nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
 };

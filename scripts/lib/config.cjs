@@ -2,10 +2,13 @@
 // What the scripts read from the project and the machine — through the parser the CLI and the engine already use.
 //
 //   yaml()                       lib/yaml.js itself ({ parse, parseProfileBlock, profileJsonText }) — never a second parser
-//   readYamlFile(p)              a YAML file parsed (the machine's cohorte.config.yaml) · undefined absent · null invalid
+//   readYamlFile(p)              a YAML file parsed (the machine's cohorte.config.yaml) · undefined absent · null when
+//                                it is not a YAML mapping (invalid, a list, a scalar)
 //   configPath(env)              where cohorte.config.yaml is (COHORTE_CONFIG, CLAUDE_CONFIG_DIR, ~/.claude)
 //   readProfile(dirs, opts)      the pipeline profile: .claude/profile.json of the first folder that has one, else the
 //                                `yaml pipeline-profile` block of its PIPELINE.md · null
+//   profileBlock(file)           that block of one PIPELINE.md, parsed · profileBlockText(md) its text, the fence found
+//                                the tolerant way (spaces around `yaml`)
 //   pick(obj, 'a.b.c', dflt)     a nested value by path · usable(v) a filled-in string (not empty, not a <placeholder>)
 //   frontMatter(text)            the `key: value` lines between the first two `---` of a spec
 //
@@ -34,7 +37,8 @@ function yaml() {
 function readYamlFile(p) {
   const text = readText(p);
   if (text === null) return undefined;
-  try { const v = yaml().parse(text); return v && typeof v === 'object' ? v : null; } catch { return null; }
+  const parser = yaml(); // outside the try: a missing lib/yaml.js is a broken install, not "this file is not valid YAML"
+  try { const v = parser.parse(text); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
 }
 
 /** One config per human; COHORTE_CONFIG overrides it (tests, a second board set). */
@@ -59,11 +63,31 @@ function readProfile(dirs, opts = {}) {
   }
   return null;
 }
-/** The `yaml pipeline-profile` block of one PIPELINE.md file, parsed · null. */
+/**
+ * The text inside the ```yaml pipeline-profile fence of a PIPELINE.md · null when there is none. The fence is found
+ * the way the .sh files found it with awk: spaces around `yaml` are tolerated, which lib/yaml.js's exact match is not.
+ */
+function profileBlockText(md) {
+  if (typeof md !== 'string') return null;
+  const block = [];
+  let inside = false;
+  for (const line of md.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n')) {
+    if (!inside) { if (/^```[ \t]*yaml[ \t]+pipeline-profile/.test(line)) inside = true; continue; }
+    if (line.startsWith('```')) break;
+    block.push(line);
+  }
+  return inside ? block.join('\n') : null;
+}
+/** The `yaml pipeline-profile` block of one PIPELINE.md file, parsed · null. lib/yaml.js first (what the engine reads), then the tolerant fence. */
 function profileBlock(file) {
   const md = readText(file);
   if (md === null) return null;
-  try { const p = yaml().parseProfileBlock(md); return p && typeof p === 'object' && !Array.isArray(p) ? p : null; } catch { return null; }
+  const object = (p) => (p && typeof p === 'object' && !Array.isArray(p) ? p : null);
+  const parser = yaml();
+  try { const p = object(parser.parseProfileBlock(md)); if (p) return p; } catch { /* the tolerant way, below */ }
+  const text = profileBlockText(md);
+  if (text === null) return null;
+  try { return object(parser.parse(text)); } catch { return null; }
 }
 
 function pick(obj, dotted, dflt) {
@@ -85,4 +109,4 @@ function frontMatter(text) {
   return fm;
 }
 
-module.exports = { yaml, readYamlFile, configPath, readProfile, profileBlock, pick, usable, frontMatter };
+module.exports = { yaml, readYamlFile, configPath, readProfile, profileBlock, profileBlockText, pick, usable, frontMatter };

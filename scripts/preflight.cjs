@@ -38,7 +38,8 @@
 //   - No shell. A command that needs one (`;`, `||`, `>`, `<`, `$( )`, a glob, …) is refused BEFORE anything runs:
 //     exit 2 with the reason, nothing verified, no stamp. The .sh handed it to bash. Wrap such a check in a script
 //     (`node scripts/x.mjs`, `npm run x`). `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and
-//     the `: cohorte-security-scans` marker rely on — are run here, the same on every OS.
+//     the `: cohorte-security-scans` marker rely on — are run by the shared runner (lib/proc.cjs runSteps), the same
+//     on every OS and the same as in verify-run.
 //   - A command of several lines (a line break outside quotes) is refused the same way: the .sh ran each line.
 //   - No report file argument ⇒ exit 2 with the usage (bash-as-sh exited 1, dash 2).
 //   - A report that cannot be written ⇒ exit 2 with the reason, nothing run (the .sh died on the redirection, 1).
@@ -47,58 +48,18 @@
 //   - The stamp is written once when the main checkout IS the current folder (the .sh compared "." with $PWD and
 //     wrote the same file twice).
 //   - The checks read nothing from stdin (it is closed, as for an unattended run).
-//   - Ctrl-C / SIGTERM stops the running check with its whole process tree, then exits 130 / 143.
+//   - Ctrl-C / SIGTERM stops the running check with its whole process tree (on Windows too: each tree is
+//     taskkill'ed), then exits 130 / 143. No stamp is written.
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const {
-  parseCommandLine, runCommandLine, descendants, killTreeSync, WIN,
+  parseCommandLine, runSteps, WIN,
   git, mainCheckout, treeDigest, writeText, sameFile, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
 const TAIL_LINES = 40;
-
-// ── one-string commands ─────────────────────────────────────────────────────────────────────────────────────────
-// runCommandLine spawns every word as a program. A few words are no program anywhere (`:`, `cd`) or only on POSIX
-// (`true`, `false`, `echo`): those are run here, when they stand alone in a step (not inside a pipeline).
-const BUILTINS = new Set([':', 'true', 'false', 'cd', 'echo']);
-const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-/** One parsed step back to text runCommandLine reads to the very same step (everything quoted: nothing re-expands). */
-function stepText(step) {
-  return step.pipeline.map((seg) => [
-    ...Object.entries(seg.env).map(([k, v]) => `${k}=${quote(v)}`),
-    ...seg.argv.map(quote),
-    ...(seg.mergeStderr ? ['2>&1'] : []),
-  ].join(' ')).join(' | ');
-}
-const isBuiltin = (step) => step.pipeline.length === 1 && BUILTINS.has(step.pipeline[0].argv[0]);
-
-/** Runs one parsed command, its output appended to `fd`. → the exit status (0 green). */
-async function runCheck(steps, { cwd, env, fd }) {
-  let dir = cwd;
-  const say = (text) => { try { fs.writeSync(fd, text); } catch { /* the report is gone */ } };
-  for (const step of steps) {
-    if (isBuiltin(step)) {
-      const [name, ...args] = step.pipeline[0].argv;
-      if (name === 'false') return 1;
-      if (name === 'echo') { const bare = args[0] === '-n'; say((bare ? args.slice(1) : args).join(' ') + (bare ? '' : '\n')); }
-      if (name === 'cd') {
-        const to = path.resolve(dir, args.length ? args[0] : os.homedir());
-        let ok = false;
-        try { ok = fs.statSync(to).isDirectory(); } catch { /* absent */ }
-        if (!ok) { say(`cd: ${args[0]}: No such file or directory\n`); return 1; }
-        dir = to;
-      }
-      continue;
-    }
-    const r = await runCommandLine(stepText(step), { cwd: dir, fullEnv: env, out: fd });
-    if (r.unsupported) { say(`preflight: ${r.unsupported}\n`); return 2; } // cannot happen: the line was parsed before
-    if (r.status !== 0) return r.status === null ? 1 : r.status;
-  }
-  return 0;
-}
 
 /**
  * The last `n` lines of a file, as bytes (what `tail -n` printed: nothing is decoded, nothing re-encoded).
@@ -128,14 +89,12 @@ function tailBytes(file, n, chunk = 64 * 1024) {
 }
 
 // The checks are roots of their own process groups (so that a hung one can be killed with everything it started):
-// a Ctrl-C in the terminal no longer reaches them by itself. On Windows they share our console and get it directly.
-function stopChildrenOn(signals) {
+// a Ctrl-C in the terminal no longer reaches them by itself. The signal aborts the running check — runSteps stops
+// every tree it started, on Windows too — and the preflight ends with 128 + the signal's number.
+function abortOn(signals, controller, state) {
   const handlers = [];
   for (const [sig, code] of signals) {
-    const h = () => {
-      if (!WIN) for (const pid of descendants(process.pid)) killTreeSync(pid, { graceMs: 2000 });
-      process.exit(code); // nothing was written to stdout: there is no output to cut
-    };
+    const h = () => { if (!state.code) state.code = code; controller.abort(); };
     try { process.on(sig, h); handlers.push([sig, h]); } catch { /* a signal this OS does not have */ }
   }
   return () => { for (const [sig, h] of handlers) process.removeListener(sig, h); };
@@ -187,12 +146,15 @@ async function main(argv, io = {}) {
       parsed.push(p.steps);
     }
 
-    const restore = stopChildrenOn([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]);
+    const controller = new AbortController();
+    const interrupted = { code: 0 };
+    const restore = abortOn([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(WIN ? [['SIGBREAK', 130]] : [])], controller, interrupted);
     try {
       for (let k = 0; k < cmds.length; k++) {
         fs.writeSync(fd, `\n$ ${cmds[k]}\n`);
-        const status = await runCheck(parsed[k], { cwd, env, fd });
-        if (status !== 0) {
+        const r = await runSteps(parsed[k], { cwd, fullEnv: env, out: fd, signal: controller.signal });
+        if (r.aborted) return interrupted.code || 130; // no stamp: the checks did not all run
+        if (r.status !== 0) {
           err(`PREFLIGHT FAIL — ${cmds[k]}\n`);
           err(`--- last ${TAIL_LINES} lines of ${report} ---\n`);
           const tail = tailBytes(reportPath, TAIL_LINES);
@@ -200,6 +162,7 @@ async function main(argv, io = {}) {
           return 1;
         }
       }
+      if (interrupted.code) return interrupted.code;
     } finally { restore(); }
   } finally {
     try { fs.closeSync(fd); } catch { /* already closed */ }

@@ -722,6 +722,15 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   check("a line break at the end of a command is nothing", status(v, "trailing") === "PASS", log("trailing"));
   check("exit 1 for the run", r.status === 1);
 
+  // the words that are no program (anywhere, or on Windows) are run by the shared runner, as in preflight
+  mkdirSync(join(d, "pkg"), { recursive: true });
+  writeFileSync(join(d, "pkg", "here.js"), "require('fs').writeFileSync('here.txt', process.cwd());\n");
+  r = run(d, ["run", "x", "--check", "marker=: cohorte-security-scans", "--check", "cd=cd pkg && node here.js", "--check", "echo=echo hello && true", "--check", "false=false", "--check", "nodir=cd no-such-dir && node ok.js"]);
+  v = verdict(d);
+  check("`:` and `true` alone are a PASS, `false` a FAIL exit 1 — the same on every OS", status(v, "marker") === "PASS" && status(v, "false") === "FAIL" && v.checks.find((c) => c.name === "false").exit === 1, JSON.stringify(v.checks));
+  check("`cd pkg && …` runs the next step in that folder", status(v, "cd") === "PASS" && existsSync(join(d, "pkg", "here.txt")), JSON.stringify(v.checks));
+  check("`echo` goes to the check's log; `cd` to a missing folder fails the check and says so", log("echo") === "hello\n" && status(v, "nodir") === "FAIL" && /cd: no-such-dir/.test(log("nodir")), log("echo") + log("nodir"));
+
   rmSync(join(d, "and.txt"));
   for (const [what, cmd] of [["a `;`", "node ok.js; node ok.js"], ["a redirection", "node ok.js > out.txt"], ["`||`", "node fail3.js || node ok.js"],
     ["a command substitution", "node eq.js $(node ok.js) x"], ["a glob", "node ok.js *.js"], ["a background `&`", "node ok.js &"], ["an unclosed quote", "node ok.js 'x"],

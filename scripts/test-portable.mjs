@@ -207,6 +207,55 @@ setInterval(()=>{},1000);\n`);
     const t0 = Date.now();
     r = await L.runCommandLine(`${js("setInterval(()=>{},1000)")}`, { timeoutMs: 800, graceMs: 500 });
     check("timeoutMs: 124, and the line does not outlive it", r.status === 124 && r.timedOut === true && Date.now() - t0 < 8000, r);
+
+    // `2>&1 |`: one real pipe carries both streams, so the reader sees them in the order they were written
+    const mixed = js("const fs=require('fs');for(let i=0;i<200;i++){fs.writeSync(1,'o'+i+'\\n');fs.writeSync(2,'e'+i+'\\n')}");
+    r = await L.runCommandLine(`${mixed} 2>&1 | ${js("process.stdin.pipe(process.stdout)")}`);
+    const want = Array.from({ length: 200 }, (_, i) => `o${i}\ne${i}\n`).join("");
+    check("`a 2>&1 | b`: stdout and stderr reach b in the order a wrote them", r.status === 0 && r.output === want, r.output.slice(0, 80));
+    r = await L.runCommandLine(`${js("console.log('first');console.error('oops');console.log('last')")} 2>&1 | tail -1`);
+    check("…so `2>&1 | tail -1` is the last line written, whichever stream it went to", r.status === 0 && r.output === "last\n", r);
+
+    // the words that are no program (everywhere, or on Windows): run in process, the same on every OS
+    const sub = join(d, "pkg dir"); mkdirSync(sub);
+    r = await L.runCommandLine(`: cohorte-security-scans && true && cd ${JSON.stringify(sub)} && ${js("process.stdout.write(process.cwd())")}`, { cwd: d });
+    check("`:`, `true` and `cd <dir> &&` are run here: the next step runs in that folder", r.status === 0 && L.sameFile(r.output, sub), r);
+    r = await L.runCommandLine(`echo one two && echo -n three && false && echo never`);
+    check("`echo` writes its words, `false` stops the line with status 1", r.status === 1 && r.output === "one two\nthree", r);
+    r = await L.runCommandLine(`cd no-such-folder-xyz && ${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)}`, { cwd: d });
+    check("`cd` to a folder that is not there fails the line, the next step is not run", r.status === 1 && /cd: no-such-folder-xyz/.test(r.output) && !existsSync(marker), r);
+    check("the builtins are the documented five", [...L.COMMAND_BUILTINS].sort().join(" ") === ": cd echo false true");
+
+    // runSteps: the steps already parsed (a caller that read every command before running any)
+    const parsed = L.parseCommandLine(`${js("console.log('parsed once')")} && ${js("process.exit(6)")}`, process.env);
+    r = await L.runSteps(parsed.steps, {});
+    check("runSteps runs what parseCommandLine returned, with the same result shape", parsed.ok && r.status === 6 && r.output === "parsed once\n" && r.unsupported === null && r.aborted === false, r);
+    const elog = join(d, "err.log"); const olog = join(d, "out.log"); const efd = openSync(elog, "w"); const ofd = openSync(olog, "w");
+    r = await L.runCommandLine(`${js("console.log('O');console.error('E')")} && cohorte-no-such-command-xyz`, { out: ofd, err: efd }); closeSync(efd); closeSync(ofd);
+    check("out + err: stdout and stderr to two descriptors, our own messages with stderr", r.status === 127 && readFileSync(olog, "utf8") === "O\n" && readFileSync(elog, "utf8") === "E\ncohorte-no-such-command-xyz: command not found\n", readFileSync(elog, "utf8"));
+
+    // signal: the caller stops the line (Ctrl-C in preflight) — every tree started is stopped, on Windows too
+    const pidFile = join(d, "abort.pid");
+    const ac = new AbortController();
+    const started = Date.now();
+    const pending = L.runCommandLine(`${js(`require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000)`)} && ${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)}`, { signal: ac.signal });
+    await until(() => existsSync(pidFile));
+    ac.abort();
+    r = await pending;
+    const abortedPid = Number(readFileSync(pidFile, "utf8"));
+    check("signal: an abort stops the running program and the line — aborted, status null, the next step not run",
+      r.aborted === true && r.status === null && !existsSync(marker) && Date.now() - started < 15000 && await until(() => !L.pidAlive(abortedPid), 5000), r);
+    r = await L.runCommandLine(js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`), { signal: ac.signal });
+    check("…and an already aborted signal runs nothing", r.aborted === true && !existsSync(marker), r);
+
+    if (!WIN) {
+      // detached: false — the programs stay in OUR process group (verify-run's leader is the root; its group is the tree)
+      const pg = (pid) => spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+      const probe = js("process.stdout.write(require('child_process').spawnSync('ps',['-o','pgid=','-p',String(process.pid)],{encoding:'utf8'}).stdout.trim())");
+      const own = await L.runCommandLine(probe, { detached: false });
+      const apart = await L.runCommandLine(probe, {});
+      check("detached: false keeps a program in the caller's process group; by default it leads its own", own.output === pg(process.pid) && apart.output !== pg(process.pid) && /^\d+$/.test(apart.output), `${own.output} ${apart.output} ${pg(process.pid)}`);
+    }
   }
 
   // ── text ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -270,6 +319,25 @@ setInterval(()=>{},1000);\n`);
     await L.withTempDir("cohorte-test-", async (x) => { seenAsync = x; await wait(10); });
     check("…after an async function too", seenAsync && !existsSync(seenAsync));
     check("nullDevice is the platform's", L.nullDevice === devNull);
+    check("isFile / isDir: what is there, through a symlink, never a throw", L.isFile(file) && !L.isFile(dir) && L.isDir(dir) && !L.isDir(file) && !L.isFile(join(d, "nope")) && !L.isDir(join(d, "nope")) && (WIN || L.isDir(join(d, "vault-link"))));
+    check("byteOrder: the order of the UTF-8 bytes, whatever the locale (Z before a, é after z)", ["é", "a", "Z", "z", "B"].sort(L.byteOrder).join("") === "BZazé");
+
+    // the machine-wide install: where a script that runs unprompted must never write
+    const cfgDir = join(d, "claude-cfg"); const home = join(d, "home");
+    for (const sub of ["cohorte/pipeline", "cohorte-ui", "commands", "agents", "workflows", "projects"]) mkdirSync(join(cfgDir, sub), { recursive: true });
+    mkdirSync(join(home, ".claude", "cohorte"), { recursive: true });
+    const envOf = (extra = {}) => ({ CLAUDE_CONFIG_DIR: cfgDir, HOME: join(d, "no-home"), USERPROFILE: join(d, "no-home"), ...extra });
+    const inst = (p, e = envOf()) => L.cohorteInstallOf(p, e);
+    check("cohorteInstallOf: the core and the flow state are the install", inst(join(cfgDir, "cohorte", "pipeline", "x.md"))?.core === true && inst(join(cfgDir, "cohorte-ui", "state.json"))?.core === true && inst(join(cfgDir, "cohorte"))?.dir === cfgDir, inst(join(cfgDir, "cohorte", "pipeline", "x.md")));
+    check("…a global cohorte-* command, agent or workflow is an install file", inst(join(cfgDir, "commands", "cohorte-ship.md"))?.core === false && inst(join(cfgDir, "agents", "cohorte-review.md")) !== null && inst(join(cfgDir, "workflows", "cohorte-x", "y.js")) !== null);
+    check("…the rest of the config folder, and anything outside it, is not", inst(join(cfgDir, "commands", "mine.md")) === null && inst(join(cfgDir, "projects", "cohorte-notes.md")) === null && inst(join(cfgDir, "cohorte.config.yaml")) === null && inst(file) === null && inst(join(d, "cohorte", "x")) === null);
+    check("…through `..`, and in another case exactly where the disk ignores case", inst(join(cfgDir, "projects", "..", "cohorte", "x")) !== null && (inst(join(cfgDir, "COHORTE", "x")) !== null) === ci, inst(join(cfgDir, "COHORTE", "x")));
+    check("…`.claude` under HOME and under USERPROFILE count as well (they differ under Git Bash)", inst(join(home, ".claude", "cohorte", "x"), { HOME: home }) !== null && inst(join(home, ".claude", "cohorte", "x"), { HOME: join(d, "no-home"), USERPROFILE: home }) !== null);
+    if (!WIN) {
+      symlinkSync(join(cfgDir, "cohorte"), join(d, "innocent"), "dir");
+      const via = inst(join(d, "innocent", "board.md"));
+      check("…and through a symlink that leads there", via !== null && via.core === true && via.dir === cfgDir, via);
+    }
     check("lockPathFor: one resource, one lock folder under the OS temp folder — whatever the spelling", L.lockPathFor("kanban", file) === L.lockPathFor("kanban", join(dir, ".", "Board.md")) && L.isInside(L.lockPathFor("kanban", file), tmpdir()) && L.lockPathFor("kanban", file) !== L.lockPathFor("kanban", join(dir, "Other.md")));
   }
 
@@ -406,6 +474,8 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
     check("the machine config: a board key with a space resolves, as the engine resolves it (kanban-move.sh skipped it)", c && c.kanban.boards["My App"].board === "Boards/My App.md" && c.obsidian.vault_path === "/Users/x/My Vault", c);
     check("…flow maps, a BOM and CRLF included", c.kanban.columns.ideas === "Idées" && c.enabled === true && c.kanban.boards["it's-quoted"].board === "Boards/q.md", c);
     check("readYamlFile: absent is undefined", L.readYamlFile(join(d, "none.yaml")) === undefined);
+    writeFileSync(join(d, "list.yaml"), "- a\n- b\n");
+    check("readYamlFile: a YAML list is not a config (null)", L.readYamlFile(join(d, "list.yaml")) === null, L.readYamlFile(join(d, "list.yaml")));
     check("configPath: COHORTE_CONFIG, then CLAUDE_CONFIG_DIR", L.configPath({ COHORTE_CONFIG: "/x/c.yaml" }) === "/x/c.yaml" && L.configPath({ CLAUDE_CONFIG_DIR: join(d, "cfg") }) === join(d, "cfg", "cohorte.config.yaml"));
 
     const proj = join(d, "proj"); const wt = join(d, "proj-wt");
@@ -415,6 +485,10 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
     let p = L.readProfile([proj, wt]);
     check("readProfile falls back to the PIPELINE.md block (CRLF) when no profile.json exists", p && p.name === "My App" && p.vcs.default_branch === "develop" && p.commands.test === "pnpm test 2>&1 | tail -20", p);
     check("profileBlock reads the project name the engine reads", L.profileBlock(join(wt, "PIPELINE.md")).name === "My App" && L.profileBlock(join(d, "nope.md")) === null);
+    const loose = join(d, "loose.md");
+    writeFileSync(join(d, "loose.md"), "# P\n\n```  yaml   pipeline-profile\nname: Loose\ncommands:\n  test: t\n```\n\n```yaml\nname: not-this\n```\n");
+    check("profileBlock / profileBlockText: a fence with spaces around `yaml` is found (the .sh's awk found it, lib/yaml.js alone does not)",
+      L.profileBlock(loose)?.name === "Loose" && L.profileBlockText(readFileSync(loose, "utf8")) === "name: Loose\ncommands:\n  test: t" && L.profileBlockText("# no fence\n") === null, L.profileBlock(loose));
     writeFileSync(join(proj, ".claude", "profile.json"), L.yaml().profileJsonText(md.replace("develop", "main")));
     p = L.readProfile([proj, wt]);
     check("…and prefers .claude/profile.json, first folder first", p.vcs.default_branch === "main");
@@ -454,6 +528,18 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
         check("git() returns trimmed output and a status", L.git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wt }).stdout === "feat/x" && L.git(["rev-parse", "nope"], { cwd: wt }).status !== 0);
         check("repoTop: the checkout's top from a subfolder, null outside a repository", L.sameFile(L.repoTop(join(main, "src")), main) && L.repoTop(tmpdir()) === null, L.repoTop(join(main, "src")));
         check("mainCheckout: the main checkout from a worktree, the folder itself outside git", L.sameFile(L.mainCheckout(wt), main) && L.sameFile(L.mainCheckout(join(main, "src")), main) && L.sameFile(L.mainCheckout(d), d), L.mainCheckout(wt));
+        // strict: only a shared git folder named `.git` has a checkout above it (ship-check.sh's rule)
+        const bare = join(d, "bare.git"); const bareWt = join(d, "bare-wt");
+        g(d, "clone", "-q", "--bare", main, bare); g(bare, "worktree", "add", "-q", "-b", "feat/y", bareWt);
+        check("mainCheckout strict: a worktree of a bare repository is its own main checkout (not the folder above the bare repo)",
+          L.sameFile(L.mainCheckout(bareWt, { strict: true }), bareWt) && L.sameFile(L.mainCheckout(bareWt), d) && L.sameFile(L.mainCheckout(wt, { strict: true }), main) && L.sameFile(L.mainCheckout(d, { strict: true }), d), L.mainCheckout(bareWt, { strict: true }));
+        writeFileSync(join(wt, " lead space.txt"), "x\n"); g(wt, "add", "-A");
+        const z = L.git(["diff", "--cached", "--name-only", "-z"], { cwd: wt, raw: true }).stdout;
+        check("git raw: the output as git wrote it (a `-z` listing keeps a name's leading space and its NUL)", z === " lead space.txt\0" && L.git(["diff", "--cached", "--name-only"], { cwd: wt }).stdout === "lead space.txt", JSON.stringify(z));
+        const pf = join(d, "patch.out"); const pfd = openSync(pf, "w");
+        const pr = L.git(["diff", "--cached", "--binary"], { cwd: wt, stdout: pfd, raw: true }); closeSync(pfd);
+        check("git stdout: git writes to the given descriptor itself, nothing is captured", pr.status === 0 && pr.stdout === "" && /^diff --git/.test(readFileSync(pf, "utf8")), pr);
+        g(wt, "rm", "-q", "--cached", " lead space.txt"); rmSync(join(wt, " lead space.txt"));
         const d0 = L.treeDigest(wt);
         check("treeDigest is a git tree id, and the real index is untouched", /^[0-9a-f]{40}$/.test(d0) && g(wt, "status", "--porcelain").stdout === "", d0);
         check("…equal to HEAD's tree while nothing changed", d0 === L.treeDigest(wt, { rev: "HEAD" }) && d0 === g(wt, "rev-parse", "HEAD^{tree}").stdout.trim());
