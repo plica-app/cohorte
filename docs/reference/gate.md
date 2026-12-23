@@ -606,6 +606,10 @@ What the gate finds has three levels, and each permission situation maps them it
 | ask (a policy: a person decides) | ask | deny, with what a human can change | ask, held at CP2 |
 | unsure (the gate cannot read the command) | ask | deny | deny, logged in `COHORTE_DENY_LOG` |
 
+A call is covered by the run's grants when each of its simple commands either matches a grant or is one the gate
+allows by itself, judged where the chain stands: `git commit -m x 2>&1 | tail -3`, `git add -A && git status` and
+`cd src && git add -A` pass with the ship's grants; `git add -A && node x.js` is still refused.
+
 An unattended **unsure** is refused with how to write the command so that the gate can read it ("one command per
 call, literal command names and paths, no code computed, downloaded or piped into a shell or an interpreter"); a
 question held for a person would only say that the gate does not know. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants

@@ -1289,6 +1289,35 @@ console.log("gate.py — in a detached drive, an unclassified command is denied,
   check("detached + a command the Claude Code settings allow ⇒ not denied", got(run(bash(live, d), { projectDir: d, env: bg })) !== "deny");
 }
 
+// ── audit (fuzz h074): in a detached drive, a call mixing a granted command and commands the gate allows by itself ──
+console.log("gate.py — detached: each part of a call is covered by a grant of the run or by the gate's own allow (audit)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  writeProfile(d, { name: "p", commands: { test: "npm test" } });
+  mkdirSync(join(d, "src"));
+  const env = { ...ISOLATED_USER.env, TMPDIR: tmpdir(), COHORTE_DETACHED: "1",
+    COHORTE_ALLOWED: JSON.stringify(["Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)"]) };
+  const rows = [
+    // a granted part and a part safe on its own
+    ["git commit -m x 2>&1 | tail -3", "pass"], ["git add -A && git status", "pass"],
+    ['git push origin feat; echo "exit=$?"', "pass"], ["git add -A && npm test", "pass"],
+    ["cd src && git add -A", "pass"], ["git add -A && rm -f /tmp/gate-x.txt", "pass"],
+    // as before: all granted, all safe
+    ["git add -A && git commit -m x", "pass"], ["git status && tail -3 f.txt", "allow!"],
+    // a part neither granted nor safe keeps the whole call refused
+    ["git add -A && node x.js", "deny"], ["git commit -m x | tee log.txt", "deny"],
+    ["git add -A && echo x > out.txt", "deny"], ["git add -A; (git status)", "deny"],
+    ["cd /etc && git add -A && npm test", "deny"], ["npm test > x.txt", "deny"],
+  ];
+  for (const [cmd, want] of rows) {
+    const r = run(bash(cmd, d), { projectDir: d, env });
+    const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
+    check(`detached, ship grants: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+  }
+  const none = run(bash("git add -A && git status", d), { projectDir: d, env: { ...env, COHORTE_ALLOWED: "[]" } });
+  check("detached, no grant: `git add -A && git status` ⇒ deny, unchanged", none.decision === "deny", none.reason);
+}
+
 // ── COH-58: what checks the running app locally is allowed; its dangerous twins are not ─────────────────────────
 console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)");
 {

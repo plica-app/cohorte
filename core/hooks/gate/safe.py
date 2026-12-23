@@ -411,6 +411,30 @@ class SafeCommands(object):
             return None
         return self._settings_ok(cmd) and "read-only, a profile command, a pipeline script or a write under the temporary directory"
 
+    def covered(self, cmd, granted):
+        """Whether every simple command of `cmd` is either one `granted(text)` accepts (a grant
+        of the run, COHORTE_ALLOWED) or one that is safe on its own, judged where the chain
+        stands (`cd src && git add -A`). A granted command is taken as the grant takes it, its
+        words only; any other part is judged whole, redirections included. Never an allow by
+        itself: the caller only stops refusing the call."""
+        try:
+            segs = parse_command(cmd)
+        except ParseError:
+            return False
+        self.scripts = []
+        self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+        n = 0
+        for seg in segs:
+            if seg.words:
+                n += 1
+                if granted(" ".join(w.raw for w in seg.words)):
+                    continue
+            try:
+                self.seg(seg)
+            except (ParseError, NotSafe):
+                return False
+        return n > 0
+
     def _settings_ok(self, cmd):
         rules = self.ctx.approvals().rules
         parts = self.ctx.approvals().simple_commands(cmd) or []

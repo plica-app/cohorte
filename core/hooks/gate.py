@@ -7432,6 +7432,30 @@ class SafeCommands(object):
             return None
         return self._settings_ok(cmd) and "read-only, a profile command, a pipeline script or a write under the temporary directory"
 
+    def covered(self, cmd, granted):
+        """Whether every simple command of `cmd` is either one `granted(text)` accepts (a grant
+        of the run, COHORTE_ALLOWED) or one that is safe on its own, judged where the chain
+        stands (`cd src && git add -A`). A granted command is taken as the grant takes it, its
+        words only; any other part is judged whole, redirections included. Never an allow by
+        itself: the caller only stops refusing the call."""
+        try:
+            segs = parse_command(cmd)
+        except ParseError:
+            return False
+        self.scripts = []
+        self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+        n = 0
+        for seg in segs:
+            if seg.words:
+                n += 1
+                if granted(" ".join(w.raw for w in seg.words)):
+                    continue
+            try:
+                self.seg(seg)
+            except (ParseError, NotSafe):
+                return False
+        return n > 0
+
     def _settings_ok(self, cmd):
         rules = self.ctx.approvals().rules
         parts = self.ctx.approvals().simple_commands(cmd) or []
@@ -8371,6 +8395,13 @@ def detached_deny(ctx, cmd):
             contents.append(m.group(1))
     if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
         return None
+    # a call that mixes a granted command with ones the gate allows by itself (`git commit -m x
+    # 2>&1 | tail -3`, `git add -A && git status`): each part is covered by one or the other
+    try:
+        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+            return None
+    except Exception:
+        pass
     log_denied(cmd)
     return ("deny", DETACHED_REASON)
 

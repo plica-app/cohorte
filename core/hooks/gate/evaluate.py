@@ -139,6 +139,13 @@ def detached_deny(ctx, cmd):
             contents.append(m.group(1))
     if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
         return None
+    # a call that mixes a granted command with ones the gate allows by itself (`git commit -m x
+    # 2>&1 | tail -3`, `git add -A && git status`): each part is covered by one or the other
+    try:
+        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+            return None
+    except Exception:
+        pass
     log_denied(cmd)
     return ("deny", DETACHED_REASON)
 
