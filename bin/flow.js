@@ -427,6 +427,12 @@ function asker(reader, out, interactive, flow, p) {
         const co = f.plan.coherence;
         if (co && co.length) lines.push('  to look at before approving:', ...co.map((x) => `    · ${x}`));
         else if (co) lines.push('  consistency checked');
+        // audit PLAN-QUESTIONS-NOT-HONOURED: what approving accepts — the assumptions made on the developer's behalf
+        // (theirs to veto), the risks, and the questions the lead still asks. The screen shows them; this prompt did not
+        const more = (title, list) => { if (Array.isArray(list) && list.length) lines.push(`  ${title}:`, ...list.map((x) => `    · ${x}`)); };
+        more('assumed on your behalf (correct to veto one)', f.plan.assumptions);
+        more('risks', f.plan.risks);
+        more('still asked by the lead (approving leaves them open)', f.plan.questions);
       }
       if (cp.kind === 'cp3') {
         const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);

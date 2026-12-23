@@ -284,6 +284,19 @@ try {
     check("…and returns both answers", a2?.behavior === "allow" && a2.answers["Which export format?"] === "XLSX" && a2.answers["Include archived rows?"] === "yes", JSON.stringify(a2));
   }
 
+  console.log("CP1 in a terminal: the plan's assumptions, risks and open questions are shown before approve (audit PLAN-QUESTIONS-NOT-HONOURED)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const f = { id: "f", checkpoint: { kind: "cp1", reason: "the lead still asks a question — …", openedAt: "t" }, decisions: [],
+      plan: { summary: "A CSV button.", criteria: [{ id: "C1", text: "export works" }], coherence: [], assumptions: ["the file is UTF-8"], risks: ["large exports time out"], questions: ["One file or one per month?"] } };
+    const said = [];
+    const a = await asker({ next: async () => "approve" }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true, { features: { get: () => f } }, { id: "p" }).checkpoint(f);
+    const t = said.join("");
+    check("the assumptions made on the developer's behalf are listed", /assumed on your behalf[^\n]*:\n    · the file is UTF-8/.test(t), t);
+    check("…the risks too", /risks:\n    · large exports time out/.test(t), t);
+    check("…and what the lead still asks, before the actions", /still asked by the lead[^\n]*:\n    · One file or one per month\?\n  approve \| correct \| abandon/.test(t) && a?.action === "approve", t);
+  }
+
   console.log("the tracker mirror");
   {
     const pushes = []; let fail = false; let t = { id: "t1", status: "framing", key: null };

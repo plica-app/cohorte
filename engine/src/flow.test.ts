@@ -433,3 +433,24 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     } finally { s.done(); }
   });
 });
+
+describe('audit PLAN-QUESTIONS-NOT-HONOURED — a plan that still asks is not announced as ready', () => {
+  const planEnds = async (s: ReturnType<typeof setup>, f: Feature, questions: string[]): Promise<Feature> => {
+    const plan = { summary: 'A CSV button.', criteria: [{ id: 'C1', text: 'export works' }], contract: 'none', surfaces: [], risks: [], assumptions: [], questions, size: 'S' };
+    s.flow.features.phase(f, 'framing');
+    await (s.flow as unknown as { onLeadEnd: (r: unknown, f: Feature) => Promise<void> }).onLeadEnd(
+      { id: 'lead-1', projectId: s.project.id, status: 'done', meta: { role: 'lead', featureId: f.id }, pending: new Map(), events: [{ kind: 'text', text: 'The plan.\n```cohorte-plan\n' + JSON.stringify(plan) + '\n```' }] }, f);
+    return s.flow.features.get(s.project.id, f.id)!;
+  };
+
+  it('CP1 names the open questions; with none, the plan is ready', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('pq', { spec: 'draft' });
+      const asking = await planEnds(s, f, ['One file or one per month?', 'Who may export?']);
+      expect(asking).toMatchObject({ phase: 'cp1', plan: { questions: ['One file or one per month?', 'Who may export?'] } });
+      expect(asking.checkpoint!.reason).toMatch(/^the lead still asks 2 questions — answer .*or approve the plan as it stands: One file or one per month\? · Who may export\?$/);
+      expect((await planEnds(s, f, [])).checkpoint!.reason).toBe('the plan is ready');
+    } finally { s.done(); }
+  });
+});

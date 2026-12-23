@@ -904,7 +904,12 @@ export class Flow {
     const plan = lastOf(textsOf(r.events), 'cohorte-plan', toPlan);
     if (plan && r.status === 'done') {
       f.plan = plan;
-      this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the plan is ready', openedAt: now() });
+      // audit PLAN-QUESTIONS-NOT-HONOURED: a plan whose `questions` is not empty is still asking (/cohorte-plan) — CP1
+      // says so, with the questions, instead of "the plan is ready" over points the lead flagged as open
+      const open = plan.questions;
+      this.features.phase(f, 'cp1', { kind: 'cp1', openedAt: now(), reason: open.length
+        ? `the lead still asks ${open.length === 1 ? 'a question' : `${open.length} questions`} — answer (correct, or cohorte lead ${f.id} --note "…"), or approve the plan as it stands: ${open.join(' · ').slice(0, 600)}`
+        : 'the plan is ready' });
     } else if (r.status !== 'done') {
       const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers); // COH-58: stopped to ask you, not broken
       this.features.phase(f, 'framing', null, asks.length ? null : `the lead run ${r.status}${r.result?.text ? `: ${r.result.text.slice(0, 300)}` : ''}`);
