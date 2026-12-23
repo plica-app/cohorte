@@ -713,6 +713,7 @@ export class Flow {
     const wt = this.worktreeFor(p, ticketId);
     const f = existing || this.features.create(p.id, ticketId, t.title);
     f.error = null; f.checkpoint = null; f.sessionLead = !lead;
+    if (existing) Flow.newAttempt(f);
     if (wt) {
       f.worktree = wt.path; f.branch = wt.branch;
       this.features.save(f);
@@ -902,6 +903,7 @@ export class Flow {
     f.worktree = cand.worktree;
     f.branch = cand.branch;
     f.error = null; f.checkpoint = null;
+    if (existing) Flow.newAttempt(f);
     this.features.save(f);
     const spec = this.specOf(f);
     let status: TicketStatus = 'building';
@@ -913,7 +915,7 @@ export class Flow {
       this.setTicket(p, id, { status, pr: pull ? `#${pull.number}` : null });
       if (cand.status === 'merged' || pull?.state === 'MERGED') await this.track(this.onMerged(p, f));
     } else if (spec) {
-      const step = nextStep(f.id, this.signals(f, spec), f, this.settings.get(p.id));
+      const step = nextStep(f.id, this.signals(f, spec), { ...f, stages: f.stages.slice(f.epoch || 0) }, this.settings.get(p.id));
       const reason = step.kind === 'checkpoint' ? step.reason : `adopted from a Claude Code session — continue runs ${step.stage} next`;
       const cp = step.kind === 'checkpoint' ? step.cp : 'cp2';
       this.features.phase(f, cp, { kind: cp, reason, openedAt: now() });
@@ -1027,7 +1029,7 @@ export class Flow {
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         this.features.phase(f, 'closing');
-        if (f.stages.some((x) => x.stage === 'learn' && x.status === 'done')) this.close(p, f);
+        if (f.stages.slice(f.epoch || 0).some((x) => x.stage === 'learn' && x.status === 'done')) this.close(p, f); // this attempt's journal
         else this.learn(p, f, 'merged');
         this.changed(p.id);
         return f;
@@ -1650,6 +1652,15 @@ export class Flow {
     return verifyPlan(this.profileOf(p.root), f.id, touchedFiles(wt, this.defaultBranch(p)), brief);
   }
 
+  /**
+   * Audit closing-on-stale-learn: a ticket taken (or adopted) again after it was abandoned or failed. What the attempt
+   * before left on the record is history, not this attempt's memory: its stages (the abandon's journal is the last one,
+   * and read as "the close-out was cut short" it closed the ticket as done at the first CP2 continue), its loop counters.
+   */
+  static newAttempt(f: Feature): void {
+    f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
+  }
+
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
   static newPlan(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false;
@@ -1766,7 +1777,9 @@ export class Flow {
   /** COH-45: a CP2 over a feature that merged, or whose learn/reconcile stage was cut short. */
   static closingInterrupted(f: Feature): boolean {
     if (f.pr?.state === 'MERGED') return true;
-    const last = f.stages[f.stages.length - 1];
+    // only a stage of this attempt: the journal of an abandon, on a ticket taken again since, is not a close-out
+    const mine = f.stages.slice(f.epoch || 0);
+    const last = mine[mine.length - 1];
     return !!last && ['learn', 'reconcile'].includes(last.stage);
   }
 
