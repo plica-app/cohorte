@@ -20,7 +20,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -30,6 +30,7 @@ class Word(object):
         self.quoted = False
         self.substs = []      # inner command lists ($(…), `…`, <(…))
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
+        self.alts = None      # the words an unquoted brace expansion makes of this one
 
     @property
     def head(self):
@@ -108,6 +109,99 @@ def rebound_vars(text, names):
 
 BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?(:?[-=?+])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
+
+
+# ── brace expansion ───────────────────────────────────────────────────────────
+# `a{b,c}` and `{1..3}` are rewritten by the shell into separate words before anything else is
+# expanded, so the lexer does the same: each word is then judged as written. Above BRACE_MAX
+# words the result is one run-time word that may be any words.
+B_OPEN, B_CLOSE, B_COMMA = 0, 1, 2      # an unquoted `{`, `}`, `,` in a word's characters
+BRACE_CHARS = "{},"
+BRACE_MAX = 64
+SEQ_RE = re.compile(r"^(?:(-?[0-9]{1,15})\.\.(-?[0-9]{1,15})|([A-Za-z])\.\.([A-Za-z]))"
+                    r"(?:\.\.(-?[0-9]{1,15}))?$")
+
+
+def brace_sequence(body):
+    """The items of `{1..5}`, `{a..e}`, `{01..10..2}`: a list of strings; None when `body` is
+    not a sequence; False when it has more than BRACE_MAX items."""
+    m = SEQ_RE.match(body)
+    if not m:
+        return None
+    step = abs(int(m.group(5))) if m.group(5) else 1
+    step = step or 1
+    if m.group(1) is not None:
+        a, b = int(m.group(1)), int(m.group(2))
+    else:
+        a, b = ord(m.group(3)), ord(m.group(4))
+    if abs(b - a) // step + 1 > BRACE_MAX:
+        return False
+    nums = list(range(a, b + 1, step)) if a <= b else list(range(a, b - 1, -step))
+    if m.group(1) is None:
+        return [chr(x) for x in nums]
+    width = 0
+    for t in (m.group(1), m.group(2)):
+        if len(t.lstrip("-")) > 1 and t.lstrip("-").startswith("0"):
+            width = max(len(m.group(1)), len(m.group(2)))
+    if not width:
+        return [str(x) for x in nums]
+    return ["-" + str(-x).zfill(width - 1) if x < 0 else str(x).zfill(width) for x in nums]
+
+
+def brace_expand(items):
+    """`items`: a word's raw characters, its unquoted `{`, `}`, `,` given as B_OPEN, B_CLOSE,
+    B_COMMA. Returns the list of expansions (lists of the same kind), in the shell's order —
+    [items] when nothing expands — or None above BRACE_MAX words."""
+    n = len(items)
+    i = 0
+    while i < n:
+        if items[i] != B_OPEN or isinstance(items[i], str):
+            i += 1
+            continue
+        d = 0
+        commas = []
+        j = i
+        while j < n:
+            c = items[j]
+            if not isinstance(c, str):
+                if c == B_OPEN:
+                    d += 1
+                elif c == B_CLOSE:
+                    d -= 1
+                    if d == 0:
+                        break
+                elif d == 1:
+                    commas.append(j)
+            j += 1
+        alts = None
+        if j < n:
+            if commas:
+                cuts = [i] + commas + [j]
+                alts = [items[cuts[k] + 1:cuts[k + 1]] for k in range(len(cuts) - 1)]
+            elif all(isinstance(c, str) for c in items[i + 1:j]):
+                seq = brace_sequence("".join(items[i + 1:j]))
+                if seq is False:
+                    return None
+                if seq is not None:
+                    alts = [list(x) for x in seq]
+        if alts is None:
+            i += 1              # `{a}`, `{`: ordinary characters
+            continue
+        post = brace_expand(items[j + 1:])
+        if post is None:
+            return None
+        out = []
+        for a in alts:
+            mid = brace_expand(a)
+            if mid is None:
+                return None
+            for x in mid:
+                for y in post:
+                    out.append(items[:i] + x + y)
+                    if len(out) > BRACE_MAX:
+                        return None
+        return out
+    return [items]
 
 
 class Redir(object):
@@ -211,6 +305,7 @@ class Lexer(object):
         self.pending = []      # heredocs waiting for the end of the line
         self.depth = 0         # $( … ) nesting, for `EOF)` heredoc ends
         self.env = env or {}   # variables expanded statically (static_env)
+        self.no_brace = False  # lexing one result of a brace expansion: it expands no further
 
     def peek(self, k=0):
         j = self.i + k
@@ -382,16 +477,17 @@ class Lexer(object):
             if self.peek() in ("<", ">") and w.raw.isdigit():
                 self._redir(seg, w.raw)
                 continue
-            seg.words.append(w)
-            head = self._command_words(seg.words)
-            if cases and not cases[-1] and len(head) == 1 and not w.quoted and w.value == "esac":
-                cases.pop()
-            elif (len(head) == 3 and not head[0].quoted and head[0].value == "case"
-                  and not head[2].quoted and head[2].value == "in"):
-                # `case WORD in`: the header is its own (ignored) segment; clauses follow
-                self._push(segs, seg, ";")
-                cases.append(True)
-                seg = Seg(self.s, self.i, subshell)
+            for w in (w.alts if w.alts is not None else (w,)):
+                seg.words.append(w)
+                head = self._command_words(seg.words)
+                if cases and not cases[-1] and len(head) == 1 and not w.quoted and w.value == "esac":
+                    cases.pop()
+                elif (len(head) == 3 and not head[0].quoted and head[0].value == "case"
+                      and not head[2].quoted and head[2].value == "in"):
+                    # `case WORD in`: the header is its own (ignored) segment; clauses follow
+                    self._push(segs, seg, ";")
+                    cases.append(True)
+                    seg = Seg(self.s, self.i, subshell)
 
     @staticmethod
     def _command_words(words):
@@ -478,15 +574,20 @@ class Lexer(object):
         if op in ("<<", "<<-"):
             # The delimiter is the word as written, quotes removed: the shell expands nothing in
             # it. One that holds `$` or a backtick is not followed (`<<$X` ends at a line `$X`).
-            if target.dynamic or "$" in target.raw or "`" in target.raw:
+            if DYN in target.value or "$" in target.raw or "`" in target.raw:
                 raise ParseError("a heredoc delimiter with `$` or a backtick")
             quoted = target.quoted or any(ch in target.raw for ch in "'\"\\")
             self.pending.append((target.value, op == "<<-", quoted, seg))
-        seg.redirs.append(Redir(REDIR_SAME.get(op, op), fd, target))
+            seg.redirs.append(Redir(op, fd, target))
+            return
+        # a brace list in a target: bash refuses it, zsh writes every file it names
+        targets = target.alts if target.alts is not None else (target,)
+        for t in targets:
+            seg.redirs.append(Redir(REDIR_SAME.get(op, op), fd, t))
         if op.endswith("!") and blank:
             # zsh reads `>! f` as a forced write to f; bash writes a file named `!` and hands
             # f to the command as an argument: both readings are kept
-            seg.words.append(target)
+            seg.words.extend(targets)
 
     def _read_heredocs(self):
         while self.pending:
@@ -659,6 +760,7 @@ class Lexer(object):
         buf = []
         s = self.s
         plain_end = -1      # index just after the last unquoted ordinary character
+        marks = []          # (offset in the raw word, B_OPEN|B_CLOSE|B_COMMA): unquoted `{` `}` `,`
         while self.i < self.n:
             c = s[self.i]
             if c in " \t\n":
@@ -714,14 +816,56 @@ class Lexer(object):
                 continue
             if c in "*?[":
                 w.glob = True
+            elif c in BRACE_CHARS:
+                marks.append((self.i - start, BRACE_CHARS.index(c)))
             buf.append(c)
             self.i += 1
             plain_end = self.i
         w.value = "".join(buf)
         w.raw = s[start:self.i]
-        if not w.quoted and "{" in w.raw and "," in w.raw and "}" in w.raw:
-            w.dynamic = True            # brace expansion: {a,b}
+        if w.glob and w.raw in ("[", "[["):
+            w.glob = False              # the `test` command and the reserved word, not a pattern
+        if marks and not self.no_brace:
+            w.alts = self._brace_words(w, marks)
+            if w.alts is not None:
+                w.dynamic = True        # for a reader that takes the word unexpanded
         return w
+
+    def _brace_words(self, w, marks):
+        """The words the shell makes of `w` by brace expansion (`a{b,c}`, `{1..3}`), each lexed
+        on its own — None when `w` holds none. Too many of them, or pieces that are not words
+        on their own, give one run-time word that may be any words."""
+        kinds = [k for _, k in marks]
+        if B_OPEN not in kinds or B_CLOSE not in kinds:
+            return None
+        items = list(w.raw)
+        for off, kind in marks:
+            items[off] = kind
+        found = brace_expand(items)
+        if found is not None and len(found) == 1 and found[0] == items:
+            return None
+        out = []
+        for a in found or ():
+            text = "".join(c if isinstance(c, str) else BRACE_CHARS[c] for c in a)
+            if not text:
+                continue                # an empty unquoted word vanishes
+            lx = Lexer(text, self.env)
+            lx.no_brace = True
+            try:
+                aw = lx.read_word()
+            except ParseError:
+                aw = None
+            if aw is None or lx.i != lx.n:
+                found = None
+                break
+            out.append(aw)
+        if found is None:
+            any_words = Word(DYN, w.raw)
+            any_words.dynamic = True
+            any_words.split = True
+            any_words.substs = w.substs
+            return [any_words]
+        return out
 
     def _read_dq(self, w, buf, term):
         s = self.s

@@ -163,6 +163,17 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
                 self.opaque("the command name is computed at run time", seg.text)
             return None
+        if cmd.glob and not cmd.dynamic:
+            # `/usr/bin/gi? push …`: the shell runs whatever file the pattern matches
+            self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
+                self.opaque("the command name is a glob pattern, expanded at run time", seg.text)
+            return None
+        if cmd.value.startswith("=") and len(cmd.value) > 1 and not cmd.dynamic and not cmd.quoted:
+            # zsh: `=git` is the path of `git`. Judged as that command, and unsure: bash runs
+            # nothing of the kind.
+            self.unsure("`%s` is zsh's spelling of the path of `%s`: write the command name "
+                        "itself — confirm" % (short(cmd.raw, 40), short(cmd.value[1:], 40)))
+            cmd = static_word(cmd.value[1:])
         # a path as the command name (`./x.sh`, `scripts/gen`, `/tmp/x`): the file itself runs
         path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob) else None
         if cmd.dynamic:

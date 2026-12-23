@@ -2115,6 +2115,46 @@ console.log("gate.py — nothing the shell executes is skipped unscanned (audit 
   ]);
 }
 
+console.log("gate.py — a word is literal or it is not: brace expansion, glob command words (audit R3)");
+{
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  for (const f of ["settings.json", "settings.local.json"]) writeFileSync(join(d, ".claude", f), "{}");
+  table("brace expansion", d, [
+    // an unquoted brace list or sequence is several words for the shell: each is judged
+    ["git push --force origin mai{n..n}", "deny"],                 // fuzz F21
+    ["gi{t..t} push --force origin main", "deny"],                 // fuzz F48
+    ["rm -r{f..f} build", "deny"],
+    ["rm .claude/gate-confi{g..g}.json", "deny"],
+    ["unlink .claude/{gate-config,settings}.json", "deny"],        // fuzz F62
+    ["mv .claude/gate-config.json{,.bak}", "deny"],
+    ["rm -f .claude/{settings.json,gate-config.json}", "deny"],    // audit gate-brace-expansion-protect
+    ["cp f.txt .claude/{settings.json,}", "deny"],
+    ["echo x > .claude/{settings,gate-config}.json", "deny"],      // zsh writes every file of the list
+    ["git push --force origin {feat,main}", "deny"],
+    ["git push -u origin fea{t..t}", "allow"],
+    ["rm notes/{a,b}.txt", "allow"],
+    ["git push origin 'mai{n..n}'", "allow"],                      // quoted: no expansion, one literal word
+    ["echo {1..3} {a..c} x{,y} {a,b}{c,d} {}", "allow"],
+    ["find . -name '*.tmp' -exec rm {} +", "allow"],               // `{}` is not an expansion
+    ["git diff HEAD@{1}", "allow"],
+    // a command word that is a glob pattern, or zsh's `=name`, is not a literal command name
+    ["/usr/bin/gi? push --force origin main", "ask"],              // fuzz F34
+    ["/usr/bin/[g]it push --force origin main", "ask"],
+    ["=git push --force origin main", "deny"],                     // fuzz F74: judged as `git`
+    ["=unlink .claude/settings.json", "deny"],
+    ["=ls", "ask"],
+    ["[ -f README.md ] && echo yes", "allow"],                     // fuzz F100: `[` alone is the test command
+    ["ls src/*.ts", "allow"],
+  ]);
+  const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
+  for (const cmd of ["[ -f README.md ]", "ls src/{a,b}.ts", "cat docs/{intro,usage}.md | head -5"]) {
+    const r = run(bash(cmd, d), { projectDir: d });
+    check(`${JSON.stringify(cmd)} ⇒ allowed without asking`, got(r) === "allow!", `got ${got(r)}: ${r.reason}`);
+  }
+  const many = run(bash("rm -f tmp/f{1..500}.txt .claude/settings.json", d), { projectDir: d });
+  check("a sequence above the cap is one run-time word; the rest is still judged", many.decision === "deny", many.reason);
+}
+
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
 console.log("gate.py — self-protection: git checkout / restore / reset --hard");
 {
