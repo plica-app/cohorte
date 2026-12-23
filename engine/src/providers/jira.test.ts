@@ -66,4 +66,19 @@ describe('a pull into the local store', () => {
     upsert(tr, [remote({ key: 'COH-10', title: 'A', parent: null, dependsOn: [] })]);
     expect(tr.get(a.id)).toMatchObject({ parent: null, dependsOn: [b.id] });
   });
+  // audit JIRA-EPIC-NEEDS-NEED
+  it('an epic with no description is pulled, and its tickets are under it; a ticket the format refuses is still skipped', () => {
+    const tr = store();
+    const { out, said } = saying(() => upsert(tr, [
+      remote({ key: 'COH-4', title: 'Send invoices', parent: 'COH-3' }),
+      remote({ key: 'COH-3', title: 'Billing', type: 'epic', need: '' }),
+      { ...remote({ key: 'COH-5', title: 'x' }), title: 'y'.repeat(201) },
+    ]));
+    expect(said).toMatch(/COH-5 skipped — the title is longer/);
+    expect(said).not.toMatch(/COH-3/);
+    expect(out.map((t) => t.key)).toEqual(['COH-3', 'COH-4']);
+    expect(tr.get('billing')).toMatchObject({ type: 'epic', key: 'COH-3', need: '' });
+    expect(tr.get('send-invoices')?.parent).toBe('billing');
+    expect(tr.list()).toHaveLength(2);
+  });
 });

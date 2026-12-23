@@ -14,7 +14,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import type { Ticket } from '../../shared/api';
 import { remoteTicketsOf, ticketKeyOf, trackerFailureOf, type RemoteTicket } from '../../shared/blocks';
-import { ticketProblems } from '../../shared/ticket-format';
+import { ticketProblems, type TicketDraft } from '../../shared/ticket-format';
 import { FlowError } from '../agents';
 import type { Tracker } from '../tracker';
 import type { ProviderCapabilities, TicketProvider } from '../providers';
@@ -146,6 +146,13 @@ export class JiraProvider implements TicketProvider {
 }
 
 /**
+ * What the canonical format refuses in a ticket read on the tracker. One rule is not for it: an epic must say its
+ * context (`need`) when Cohorte writes it, but an epic that already exists in Jira with only a summary is the team's —
+ * refused, it was skipped and its tickets arrived with no parent (audit JIRA-EPIC-NEEDS-NEED). Its need stays empty here.
+ */
+const remoteProblems = (t: TicketDraft): string[] => ticketProblems(t.type === 'epic' && !t.need?.trim() ? { ...t, need: t.title } : t);
+
+/**
  * The tracker's tickets into the local store, matched by key (or, for a ticket with no key yet, by the label its push
  * gave the issue): a known key updates its note (the local status is kept
  * while the flow is working on it, it waits for its CP0, or the flow merged it), a new one gets a note whose id comes from its title. Parents and dependencies
@@ -166,7 +173,7 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
     const fields = { title: r.title, type: r.type, need: r.need, value: r.value, criteria: r.criteria, outOfScope: r.outOfScope, priority: r.priority, ...(r.notes ? { notes: r.notes } : {}) };
     const cur = byKey.get(r.key) || r.labels.map((l) => byMarker.get(l)).find((t) => !!t);
     if (cur) byMarker.delete(markerOf(cur.id)); // one issue per ticket
-    const problems = ticketProblems({ ...fields, parent: null, dependsOn: [] });
+    const problems = remoteProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
     const open = !['done', 'rejected'].includes(r.status);
     // A ticket the flow merged (done, with its PR) and that Jira still shows open: the push of `done` failed, and Jira
@@ -188,7 +195,7 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
     const unsent = (id: string | null): id is string => { const o = id ? tr.get(id) : null; return !!o && !o.key; };
     const parent = (r.parent ? byKey.get(r.parent)?.id : null) || (unsent(t.parent) ? t.parent : null);
     const dependsOn = [...new Set([...r.dependsOn.map((k) => byKey.get(k)?.id), ...t.dependsOn.filter(unsent)])].filter((id): id is string => !!id && id !== t.id);
-    const ok = !ticketProblems({ id: t.id, title: t.title, type: t.type, need: t.need, parent: t.type === 'epic' ? null : parent, dependsOn }).length;
+    const ok = !remoteProblems({ id: t.id, title: t.title, type: t.type, need: t.need, parent: t.type === 'epic' ? null : parent, dependsOn }).length;
     return (ok ? tr.update(t.id, { parent: t.type === 'epic' ? null : parent, dependsOn }) : null) || t;
   });
 }
