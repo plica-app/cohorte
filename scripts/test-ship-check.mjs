@@ -275,6 +275,50 @@ else {
   is("a stamp for another feature", wrongId.d, `git push -u origin ${BRANCH}`, "ask");
 }
 
+// ── the scanner-recipes check runs the table of preflight.md, not a copy (audit CI-SCANNER-RECIPES-COPY) ──
+// The check itself needs the real scanners and the network (.github/workflows/scanners.yml). What is
+// pinned here, with neither: the commands it runs are the ones the table holds — an edit to the table
+// reaches it, a row it cannot read is a failure — and under CI a scanner that is missing is red.
+console.log("check-scanner-recipes.sh — its commands come from profile/schema/preflight.md");
+{
+  const RECIPES = join(root, "scripts", "ci", "check-scanner-recipes.sh");
+  const table = readFileSync(join(root, "profile", "schema", "preflight.md"), "utf8");
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-recipes-"))); tmps.push(d);
+  const recipes = (text, env = {}) => {
+    W(d, "preflight.md", text);
+    return spawnSync("bash", [RECIPES, "--recipes"], { cwd: d, env: { ...ENV, COHORTE_PREFLIGHT_MD: join(d, "preflight.md"), ...env }, encoding: "utf8", timeout: 30000 });
+  };
+  const real = recipes(table);
+  const line = (r, name) => (r.stdout.split("\n").find((l) => l.startsWith(`${name}: `)) || "").slice(name.length + 2);
+  check("--recipes ⇒ exit 0, one command per row of the table, nothing run", real.status === 0 && real.stdout.trim().split("\n").length === 9, real.stdout + real.stderr);
+  for (const [name, cell] of [["npm", "`npm audit "], ["pnpm", "`pnpm audit "], ["yarn (Yarn ≥ 2)", "`yarn npm audit "], ["yarn (Yarn 1)", "`yarn audit "],
+    ["pip-audit", "`pip-audit -r "], ["govulncheck", "`govulncheck "], ["cargo audit", "`cargo audit`"]]) {
+    const cmd = line(real, name);
+    check(`${name}: the command is the table's, verbatim`, cmd.length > 0 && table.includes("`" + cmd + "`") && ("`" + cmd + "`").startsWith(cell), cmd);
+  }
+  const gl = line(real, "gitleaks"), th = line(real, "trufflehog");
+  check("gitleaks: the whole secret-scan line, on this checkout's feature-diff.sh and `main`",
+    gl.startsWith(`P=specs/reports/security-scan.patch; "${FDIFF}" --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin `) && gl.endsWith(` < "$P.added" && rm -f "$P" "$P.added"`), gl);
+  check("trufflehog: the same line with the trufflehog command in place of gitleaks",
+    th.includes(`|| exit 2; grep '^+' "$P" > "$P.added"; trufflehog stdin --fail `) && !th.includes("gitleaks") && th.endsWith(` < "$P.added" && rm -f "$P" "$P.added"`), th);
+  const edited = recipes(table.replace("npm audit --omit=dev --audit-level=high", "npm audit --omit=dev --audit-level=EDITED").replace("gitleaks stdin --redact", "gitleaks stdin --EDITED"));
+  check("an edit to the table reaches the commands the check runs", line(edited, "npm").endsWith("--audit-level=EDITED") && line(edited, "gitleaks").includes("gitleaks stdin --EDITED "), edited.stdout);
+  const gone = recipes(table.split("\n").filter((l) => !l.startsWith("| `pnpm-lock.yaml`")).join("\n"));
+  check("a row that is gone from the table ⇒ exit 1, named", gone.status === 1 && /pnpm: no recipe read from the table/.test(gone.stdout), gone.stdout + gone.stderr);
+  // No scanner on PATH (only what the script itself needs): a SKIP on a developer's machine, red under CI.
+  const bin = join(d, "bin"); mkdirSync(bin);
+  for (const tool of ["bash", "sh", "dirname", "mktemp", "awk", "rm"]) {
+    const at = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(bin, tool), `#!/bin/sh\nexec "${at}" "$@"\n`, { mode: 0o755 });
+  }
+  W(d, "preflight.md", table);
+  const bare = (ci) => { const env = { ...ENV, PATH: bin, COHORTE_PREFLIGHT_MD: join(d, "preflight.md") }; delete env.CI; if (ci) env.CI = "true";
+    return spawnSync(join(bin, "bash"), [RECIPES], { cwd: d, env, encoding: "utf8", timeout: 30000 }); };
+  const dev = bare(false), ci = bare(true);
+  check("no scanner installed, not in CI ⇒ SKIP lines, exit 0", dev.status === 0 && /SKIP gitleaks/.test(dev.stdout) && /SKIP npm/.test(dev.stdout), dev.stdout + dev.stderr);
+  check("no scanner installed, CI=true ⇒ exit 1: nothing checked the recipes", ci.status === 1 && /gitleaks is not installed — its recipe was not checked/.test(ci.stdout) && !/SKIP/.test(ci.stdout), ci.stdout + ci.stderr);
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-ship-check: ${failures} failure(s)`); process.exit(1); }
