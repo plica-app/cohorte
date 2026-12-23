@@ -274,3 +274,23 @@ describe('audit reopened-ticket-untakeable — a delivered ticket moved back to 
     } finally { s.done(); }
   });
 });
+
+describe('audit merging-lost-no-exit — a merge whose process died is read again from its PR', () => {
+  it.skipIf(process.platform === 'win32')('merging with a dead driver goes back to pr at the next restart, where its PR is read again', () => {
+    const s = setup();
+    try {
+      const f = s.feature('m'); f.stages.push(stage('ship'));
+      f.pr = { number: 7, url: 'u', state: 'OPEN', checks: 'success' };
+      f.driver = { pid: 999999, start: 1, by: 'cli', at: iso() }; // gone
+      s.flow.features.phase(f, 'merging');
+      s.flow.stop();
+      const next = s.make(); // recover() runs here
+      try {
+        const g = next.features.get(s.project.id, 'm')!;
+        expect(g).toMatchObject({ phase: 'pr', driver: null, checkpoint: null, pr: { state: 'OPEN' } });
+        expect(next.lostDriver(g)).toBeNull();
+        expect(next.leases.holder(s.project.id, 'm')).toBeNull();
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+});

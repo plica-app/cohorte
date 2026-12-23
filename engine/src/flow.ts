@@ -2047,8 +2047,16 @@ export class Flow {
         if (['provisioning', 'framing'].includes(f.phase)) { this.recoverLead(p.id, f); continue; }
         if (!['autopilot', 'shipping', 'closing', 'freezing', 'merging'].includes(f.phase)) continue;
         if (f.pending && Date.now() - new Date(f.pending.at).getTime() < 120000) continue; // its detached drive is starting
-        if (f.phase === 'merging' && !f.pending) continue; // a merge job's end is the poll's business
         if (this.leases.acquire(p.id, f.id, this.by)) continue; // a live process (the UI, a terminal) has its run in flight
+        if (f.phase === 'merging' && !f.pending) {
+          // audit merging-lost-no-exit: the process that ran `gh pr merge` is gone, and nobody will hear its end.
+          // Whether the PR merged is the forge's to say: back to `pr`, where the poll (or `cohorte autopilot`) reads it
+          // and closes the ticket — or offers the merge again. Left in `merging`, nothing ever looked at it again
+          f.driver = null;
+          this.features.phase(f, 'pr');
+          this.leases.release(p.id, f.id);
+          continue;
+        }
         const r = f.currentRunId ? this.runs.get(f.currentRunId) : null;
         if (r && r.status === 'running') { this.leases.release(p.id, f.id); continue; }
         const approval = f.phase === 'shipping' ? this.shipApproval(f) : null;
