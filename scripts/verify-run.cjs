@@ -84,7 +84,13 @@
 //     graceful stop of a console tree: `taskkill /T /F` at once.
 //   - A log file name replaces each character outside [A-Za-z0-9._-] by one `_` (the .sh: one per byte under
 //     LC_ALL=C, so `é` gave `__` there and `_` here).
-//   - A --check / --skip / --env value holding a line break stays ONE entry (the .sh split it in several).
+//   - A --check / --skip / --env value holding a line break stays ONE entry (the .sh split it in several). In a
+//     command, a line break outside quotes is refused like `;` (never read as a space, which would run another
+//     command than the one written); so is an empty command (`--check "smoke="`), which the .sh reported PASS.
+//   - An empty --out is a usage error (exit 2): it named a folder at the root of the disk.
+//   - {log} is substituted with forward slashes in a command on Windows (a `\` is an escape character there); in
+//     an --env value it is the native path.
+//   - The --out refusal looks at `.claude` under HOME, USERPROFILE and the OS's home folder, not HOME alone.
 
 const fs = require('fs');
 const os = require('os');
@@ -115,6 +121,28 @@ const cut = (s) => { const i = s.indexOf('='); return i === -1 ? [s, s] : [s.sli
 const fileSafe = (s) => Array.from(s, (c) => (/[A-Za-z0-9._-]/.test(c) ? c : '_')).join('');
 const needsShell = (reason) => `this command needs a shell (${reason}) and verify-run runs commands without one, the same on every OS — wrap it in a script (node scripts/x.mjs, npm run x)`;
 
+/**
+ * parseCommandLine, plus one rule it does not have: a line break outside quotes. A shell reads it as the end of a
+ * command (`a⏎b` runs a, then b); parseCommandLine reads it as a space, which would run `a` with `b` as its
+ * arguments and report that as the check. Refused like `;`. A line break inside quotes is part of the argument.
+ */
+function readCommand(text, env) {
+  const s = String(text).trim();
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") { if (c === "'") quote = ''; continue; }
+    if (c === '\\') {
+      if (!quote && (s[i + 1] === '\n' || s[i + 1] === '\r')) return { ok: false, reason: 'a `\\` line continuation' };
+      i++; continue;
+    }
+    if (quote === '"') { if (c === '"') quote = ''; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === '\n' || c === '\r') return { ok: false, reason: 'a line break between two commands' };
+  }
+  return parseCommandLine(s, env);
+}
+
 // What goes between the quotes of a JSON string. As the .sh: no carriage return, and a final line break dropped.
 function jsonStr(s) { return JSON.stringify(String(s).replace(/\r/g, '').replace(/\n$/, '')).slice(1, -1); }
 
@@ -126,8 +154,9 @@ function safeOut(out, id, base, env, die) {
   if (id === '' || id.startsWith('.') || /[^A-Za-z0-9._-]/.test(id)) die(`the id must be letters, digits, '.', '_' or '-' (got: ${id})`);
   if (out.split(WIN ? /[\\/]/ : '/').includes('..')) die(`--out must not contain '..' (got: ${out})`);
   const real = canonical(path.resolve(base, out));
-  const home = env.HOME || env.USERPROFILE || os.homedir();
-  for (const c of [env.CLAUDE_CONFIG_DIR || '', home ? path.join(home, '.claude') : '']) {
+  // Every folder that can be "the" home: HOME and USERPROFILE differ under Git Bash, and Claude Code reads the OS's.
+  const homes = [env.HOME, env.USERPROFILE, os.homedir()].filter(Boolean).map((h) => path.join(h, '.claude'));
+  for (const c of [...new Set([env.CLAUDE_CONFIG_DIR || '', ...homes])]) {
     if (!c || !isDir(c)) continue;
     const rel = path.relative(pathKey(c), pathKey(real));
     if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
@@ -291,7 +320,7 @@ async function leaderMain(args) {
   if (mode === 'argv') {
     try { steps = JSON.parse(payload).map((argv) => ({ pipeline: [{ argv, env: {}, mergeStderr: false }] })); } catch { say2('verify-run: bad leader arguments\n'); return 2; }
   } else if (mode === 'line') {
-    const p = parseCommandLine(payload, process.env);
+    const p = readCommand(payload, process.env);
     if (!p.ok) { say2(`verify-run: not run — ${needsShell(p.reason)}\n`); return 126; }
     steps = p.steps;
   } else { say2('verify-run: bad leader arguments\n'); return 2; }
@@ -381,6 +410,7 @@ async function runCmd(args, io) {
 
   const top = repoTop(cwd) || path.resolve(cwd);
   const abs = (p) => path.resolve(top, p);
+  if (!o.out) die('--out must not be empty'); // `${out}/<id>.verify` would be a folder at the root of the disk
   safeOut(o.out, id, top, env, die);
   try { fs.mkdirSync(abs(o.out), { recursive: true }); } catch { die(`cannot create ${o.out}`); }
   // The names the report and the output show: as the .sh spelled them, relative to the checkout, with `/`.
@@ -399,10 +429,14 @@ async function runCmd(args, io) {
     out(`verify-run: port ${port} for ${id}\n`);
   }
   const devLogAbs = path.join(abs(evdir), 'dev.log');
-  const subst = (s) => (port ? s.split('{port}').join(port) : s).split('{log}').join(devLogAbs); // {port} and {log} in one value
-  const dev = subst(o.dev); const ready = subst(o.ready);
+  const substWith = (log) => (s) => (port ? s.split('{port}').join(port) : s).split('{log}').join(log); // {port} and {log} in one value
+  const subst = substWith(devLogAbs);
+  // In a COMMAND a `\` is an escape character (the POSIX rules a profile is written in): on Windows {log} is put
+  // there with forward slashes, which every program takes, or `C:\repo\dev.log` would arrive as `C:repodev.log`.
+  const substCmd = WIN ? substWith(devLogAbs.split(path.sep).join('/')) : subst;
+  const dev = substCmd(o.dev); const ready = isUrl(o.ready) ? subst(o.ready) : substCmd(o.ready);
   const migrate = o.migrate; const down = o.down;
-  const checks = o.checks.filter(Boolean).map(subst).map(cut);
+  const checks = o.checks.filter(Boolean).map(substCmd).map(cut);
   const shots = o.shots.filter(Boolean).map(subst).map(cut);
   for (const ev of o.envs.map(subst)) { const [k, v] = cut(ev); env[k] = v; }
 
@@ -495,7 +529,7 @@ async function runCmd(args, io) {
     const fd = fs.openSync(abs(log), 'w');
     try {
       if (mode === 'line') {
-        const p = parseCommandLine(payload, env);
+        const p = readCommand(payload, env);
         if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${needsShell(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
       }
       const h = startLeader(t, fd, mode, payload);
@@ -604,7 +638,7 @@ async function runCmd(args, io) {
           if (s1 === 0) {
             const s2 = (await timed(remaining(), reup, 'line', migrate)).status;
             try { fs.appendFileSync(abs(rlog), fs.readFileSync(abs(reup))); } catch { /* no second log */ }
-            fs.rmSync(abs(reup), { force: true });
+            try { fs.rmSync(abs(reup), { force: true }); } catch { /* still held open (Windows): it stays beside the log */ }
             if (s2 === 0) addCheck('rollback', 'PASS', 0, nowS() - t0, `${down} && ${migrate}`, rlog, 'down then up again');
             else {
               addCheck('rollback', 'FAIL', s2, nowS() - t0, `${down} && ${migrate}`, rlog, `down worked, re-applying failed (exit ${s2}) — the dev DB is now behind`);
@@ -635,12 +669,12 @@ async function runCmd(args, io) {
         addCheck('ready', 'SKIPPED', '', 0, ready, '', 'the ready probe is denied by the project gate (gate.deny) — app not started');
         verdictAndExit('the ready probe is denied by the gate');
       }
-      const devParsed = parseCommandLine(dev, env);
+      const devParsed = readCommand(dev, env);
       if (!devParsed.ok) {
         addCheck('dev', 'FAIL', '', 0, dev, '', `not run — ${needsShell(devParsed.reason)}`);
         verdictAndExit('the dev command needs a shell — the app was not started');
       }
-      const readyParsed = isUrl(ready) ? { ok: true } : parseCommandLine(ready, env);
+      const readyParsed = isUrl(ready) ? { ok: true } : readCommand(ready, env);
       if (!readyParsed.ok) {
         addCheck('ready', 'FAIL', '', 0, ready, '', `not run — ${needsShell(readyParsed.reason)}`);
         verdictAndExit('the ready probe needs a shell — the app was not started');
@@ -711,6 +745,7 @@ async function runCmd(args, io) {
     }
 
     await stopServer(10000);
+    guard(); // interrupted while the server was stopping: the report says so, never PASS with exit 143
 
     if (digest) {
       digestAfter = featureDigest();
@@ -747,6 +782,7 @@ async function stopCmd(args, io) {
     dir = args[++i];
   }
   const top = repoTop(cwd) || path.resolve(cwd);
+  if (!dir) die('--out must not be empty');
   safeOut(dir, id, top, io.env, die);
   const reg = path.join(path.resolve(top, dir), `${id}.${PHASE}`, 'pgids');
   if (!isFile(reg)) { out(`verify-run: nothing recorded as running for ${id}\n`); return 0; }
