@@ -225,9 +225,11 @@ parked · `4` another process drives the feature · `5` a person's decision, ref
 `130` you stopped it.
 
 **Ctrl-C** (or SIGTERM) on a verb that is driving in the foreground — `autopilot`, `take`, `lead`,
-`checkpoint`, `merge` — stops the stage in flight and rests the feature at CP2 with the reason "stopped from
-the terminal — continue to resume" (`cohorte checkpoint <id> continue`, or `cohorte autopilot <id>`, goes on);
-the command exits `130`. A second Ctrl-C quits at once.
+`checkpoint`, `merge`, `adopt` — stops what is running and exits `130`. A build, review, fix or verify stage in
+flight rests the feature at CP2 with the reason "stopped from the terminal — continue to resume"
+(`cohorte checkpoint <id> continue`, or `cohorte autopilot <id>`, goes on). A lead's turn is only stopped (the
+feature stays in framing: reply to the lead again), and a ship you approved stays approved — the next
+`cohorte autopilot <id>` takes it up. A second Ctrl-C quits at once.
 
 ## A whole epic: `cohorte run`
 

@@ -118,7 +118,7 @@ the flow. These are not a person's decisions: stopping is always safe, and going
 | 3 | a question was parked: the run stopped and the feature is at CP2 (no terminal to ask it on) |
 | 4 | another process (another terminal, a detached drive, a host) is driving this feature |
 | 5 | a person's decision — CP0, shipping at CP3, merging, abandoning, a ticket straight to the backlog, take-over — was asked of something that is not a person (no terminal, or an agent of a cohorte run): refused, nothing done |
-| 130 | stopped with Ctrl-C or SIGTERM. A foreground driving verb (`autopilot`, `take`, `lead`, `checkpoint`, `merge`) first rests the feature at CP2 ("stopped from the terminal — continue to resume"); `cohorte run` leaves its drives running |
+| 130 | stopped with Ctrl-C or SIGTERM. A foreground driving verb (`autopilot`, `take`, `lead`, `checkpoint`, `merge`, `adopt`) first stops what it runs: a stage of the autopilot in flight rests the feature at CP2 ("stopped from the terminal — continue to resume"), a lead's turn leaves it in framing, an approved ship stays approved for the next drive; `cohorte run` leaves its drives running |
 
 `specs` exits 0; `metrics` exits 0, or 2 on a malformed `--days` / `--since`; `doctor` exits 1 when any check is `bad`.
 

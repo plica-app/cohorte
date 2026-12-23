@@ -99,8 +99,9 @@ background"; only an ask the gate itself raises (a gate `ask` pattern, a setting
 feature at CP2, answered with `cohorte autopilot <id>` in a terminal. Exit codes: `0` nothing waits on you, `2` a checkpoint or the lead waits
 on you, `3` a question was parked (the feature is at CP2), `4` another process drives the feature, `5` a
 person's decision refused here (no terminal, or an agent), `1` an error, `130` stopped with Ctrl-C or SIGTERM
-(a foreground driving verb rests the feature at CP2 first — `continue` resumes; `cohorte run` leaves its
-drives running).
+(a foreground driving verb first stops what it runs: a stage of the autopilot in flight rests the feature at
+CP2 — `continue` resumes — while a lead's turn leaves it in framing and an approved ship stays approved;
+`cohorte run` leaves its drives running).
 
 A person-only decision typed at a terminal with `--detach` (CP3 `approve`/`correct`, CP2
 `continue`/`correct`/`defer`, `merge`) is recorded there, and the stage it starts (the ship, the fix, the
