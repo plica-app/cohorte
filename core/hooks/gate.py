@@ -3670,7 +3670,76 @@ class RuleChecks(object):
 # The commands `protect` reads a write, move, delete or chmod from (keep in step with it).
 WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync scp ditto touch
 mkdir mkfifo mknod tar bsdtar gtar unzip 7z cpio tee truncate sed gsed perl ruby dd curl wget chmod
-chown chgrp chflags chattr setfacl find""".split())
+chown chgrp chflags chattr setfacl find sort""".split())
+
+# What each of them takes, read by the one option parser (options.py): clusters (`-sSLo f`),
+# attached values (`-of`, `--output=f`) and shortened long options (`--outp f`) are options, not
+# file names. Only what decides a role or takes a value is listed — an option a table does not
+# know never takes the next word, so that word is checked as a file.
+WRITER_SPECS = {wname: OptSpec(wopts) for wname, wopts in {
+    "cp": "t|target-directory= S|suffix= r R a|archive recursive l|link s|symbolic-link "
+          "T|no-target-directory backup? sparse= reflink? preserve? no-preserve= Z context? "
+          "v f i n p u x d H L P b c X",
+    "mv": "t|target-directory= S|suffix= T|no-target-directory backup? Z context? f i n u v b h",
+    "install": "t|target-directory= m|mode= o|owner= g|group= S|suffix= B= f= d|directory "
+               "T|no-target-directory backup? Z context? strip-program= v p c b C D s U M",
+    "ln": "t|target-directory= S|suffix= T|no-target-directory s|symbolic backup? f i n v r L P b h F",
+    "rsync": "e|rsh= r|recursive a|archive f|filter= B|block-size= T|temp-dir= M|remote-option= "
+             "exclude= include= link-dest= compare-dest= copy-dest= exclude-from= include-from= "
+             "files-from= log-file= backup-dir= suffix= chmod= chown= max-size= min-size= bwlimit= "
+             "port= timeout= rsync-path= out-format= password-file= partial-dir= info= debug= "
+             "address= sockopts= iconv= compress-level= skip-compress= max-delete= modify-window= "
+             "usermap= groupmap= write-batch= only-write-batch= read-batch= protocol= "
+             "checksum-choice= checksum-seed= contimeout= stop-after= stop-at= max-alloc=",
+    "scp": "c= D= F= i= J= l= o= P= S= X= r",
+    "ditto": "arch= bom= rsrc",
+    "touch": "r|reference= t= d|date= A= time= c|no-create a m h|no-dereference",
+    "mkdir": "m|mode= Z context? p|parents v|verbose",
+    "mkfifo": "m|mode= Z context?",
+    "mknod": "m|mode= Z context?",
+    "truncate": "s|size= r|reference= c|no-create o|io-blocks",
+    "tee": "a|append i|ignore-interrupts p output-error?",
+    "sed": "n|quiet silent E|regexp-extended r s|separate u|unbuffered z|null-data posix "
+           "sandbox debug a l|line-length= e|expression= f|file= i?|in-place? I?",
+    "sort": "o|output= k|key= t|field-separator= S|buffer-size= T|temporary-directory= "
+            "compress-program= files0-from= batch-size= parallel= sort= random-source= "
+            "b d f g i M h n R r V c C m s u z",
+    # (the options that write a file, then the other short ones that take a value)
+    "curl": "o|output= D|dump-header= c|cookie-jar= trace= trace-ascii= stderr= etag-save= hsts= "
+            "alt-svc= libcurl= output-dir= O|remote-name remote-name-all J|remote-header-name "
+            "A= b= C= d= e= E= F= H= K= m= P= Q= r= t= T= u= U= w= x= X= y= Y= z= "
+            "s|silent S|show-error L|location f|fail i|include I|head k|insecure v|verbose "
+            "g|globoff a|append B G|get j l M n N p q R Z|parallel 0 1 2 3 4 6",
+    "wget": "O|output-document= o|output-file= a|append-output= P|directory-prefix= "
+            "save-cookies= warc-file= e= t= T= w= Q= U= l= A= R= D= I= X= B= i= "
+            "q|quiet v|verbose d|debug c|continue N|timestamping S|server-response r|recursive "
+            "k|convert-links p|page-requisites m|mirror b|background F x E H L K n 4 6",
+    "tar": "c|create x|extract|get r|append u|update t|list A|catenate|concatenate d|diff|compare "
+           "delete f|file= C|directory|cd= b|blocking-factor= T|files-from= X|exclude-from= "
+           "I|use-compress-program= H|format= K|starting-file= L|tape-length= N|newer= V|label= "
+           "g|listed-incremental= F|info-script= exclude= strip-components= transform= s= "
+           "to-command= owner= group= mode= mtime= one-top-level? wildcards anchored "
+           "z j J v p k m o O P S W U a n h w M l B G R Z y",
+}.items()}
+NO_OPTIONS = OptSpec("")
+WRITER_SPECS["gsed"] = WRITER_SPECS["sed"]
+WRITER_SPECS["bsdtar"] = WRITER_SPECS["gtar"] = WRITER_SPECS["tar"]
+# Options of curl and wget whose value is a file they write.
+OUTPUT_LETTERS = {"curl": "oDc", "wget": "Ooa", "sort": "o"}
+OUTPUT_OPTS = {"curl": ("--output", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii",
+                        "--stderr", "--etag-save", "--hsts", "--alt-svc", "--libcurl"),
+               "wget": ("--output-document", "--output-file", "--append-output", "--save-cookies",
+                        "--warc-file")}
+# A symbolic mode that starts with a dash (`chmod -r f`, `chmod -rwx f`) is the mode, not options.
+DASH_MODE_RE = re.compile(r"^-[rwxXst]+(,[ugoa]*[-+=][rwxXstugo]*)*$")
+# find: the options in front of its start paths, the tests on a name, what ends a plain AND chain.
+FIND_GLOBAL = {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"}
+FIND_NAME_TESTS = {"-name": (False, False), "-iname": (False, True), "-path": (True, False),
+                   "-wholename": (True, False), "-ipath": (True, True), "-iwholename": (True, True)}
+FIND_NOT_AND = {"(", ")", "!", "-not", "-o", "-or", ",", "-prune", "-quit"}
+FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
+GIT_RM_SPEC = OptSpec("r f|force n|dry-run q|quiet k cached ignore-unmatch sparse v|verbose "
+                      "pathspec-from-file= pathspec-file-nul")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
@@ -3868,8 +3937,10 @@ class SelfProtection(object):
         if any(INTERP_WRITE_RE.search(c or "") for c in code):
             self.deny("`%s` runs an inline script that writes files — %s" % (inv.name, BASH_WRITE_MSG))
 
-    def check_path(self, w, state, mode, via, relocated=False, existing=False):
-        if self.ctx.owner is not None and not state.scan:
+    def check_path(self, w, state, mode, via, relocated=False, existing=False, owner=True):
+        """`owner=False`: `w` is only a guess at a file name (the text after an option letter,
+        a download's name) — judged against the protected files, not against ownership."""
+        if self.ctx.owner is not None and not state.scan and owner:
             # (not for words follow_words picked after an unknown program — `pip install a b`
             # is no `install`: ownership is best effort and must not refuse on a guess)
             self.check_owner(w, state, mode, via, relocated, existing)
@@ -3896,29 +3967,12 @@ class SelfProtection(object):
 
     def protect(self, inv, state, relocated):
         name, args = inv.name, inv.args
+        spec = WRITER_SPECS.get(name, NO_OPTIONS)
 
-        def positionals(tokens, with_arg=()):
-            out = []
-            end = False
-            k = 0
-            while k < len(tokens):
-                w = tokens[k]
-                v = w.value
-                if not end and v == "--":
-                    end = True
-                elif not end and is_flag_word(w):
-                    if v in with_arg:
-                        k += 1
-                else:
-                    out.append(w)
-                k += 1
-            return out
+        def positionals(tokens):
+            return read_options(tokens, spec).positionals
 
-        def recursive(tokens):
-            fl = flag_names(tokens)
-            return bool(fl & {"-r", "-R", "-a", "--recursive", "--archive"})
-
-        def copy_like(srcs, dst, label, mv=False):
+        def copy_like(srcs, dst, label, o, mv=False):
             for s in srcs:
                 if mv:
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
@@ -3929,40 +3983,30 @@ class SelfProtection(object):
                     if not s.dynamic:
                         self.check_path(static_word(os.path.join(dk, os.path.basename(
                             s.value.rstrip("/")))), state, "write", "`%s`" % label, relocated)
-                if recursive(args) or mv:
+                if o.has("-r", "-R", "--archive", "--recursive") or mv:
                     self.check_path(dst, state, "recursive", "`%s`" % label, relocated)
 
         if name in ("rm", "unlink", "shred", "rmdir", "srm", "trash", "trash-put"):
             for p in positionals(args):
                 self.check_path(p, state, "delete", "`%s`" % name, relocated)
         elif name in ("mv", "cp", "install", "ln", "rsync", "scp", "ditto"):
-            pos = positionals(args, ("-t", "--target-directory", "-S", "--suffix", "-m",
-                                     "--mode", "-o", "-g", "-e", "--exclude", "--include"))
-            target = None
-            for k, w in enumerate(args):
-                if w.value in ("-t", "--target-directory") and k + 1 < len(args):
-                    target = args[k + 1]
-                elif w.value.startswith("--target-directory="):
-                    target = static_word(w.value.split("=", 1)[1])
+            o = read_options(args, spec)
+            pos = o.positionals
+            target = o.value("--target-directory")
             if target is not None:
                 copy_like(pos, static_word(target.value.rstrip("/") + "/")
-                          if not target.dynamic else target, name, mv=(name == "mv"))
+                          if not target.dynamic else target, name, o, mv=(name == "mv"))
             elif len(pos) >= 2:
-                copy_like(pos[:-1], pos[-1], name, mv=(name == "mv"))
-            fl = flag_names(args)
-            if name == "ln" or (name == "cp" and fl & {"-l", "-s", "--link", "--symbolic-link"}) \
-                    or (name == "rsync" and any(not w.dynamic and w.value.startswith("--link-dest")
-                                                for w in args)):
+                copy_like(pos[:-1], pos[-1], name, o, mv=(name == "mv"))
+            if name == "ln" or (name == "cp" and o.has("--link", "--symbolic-link")) \
+                    or (name == "rsync" and o.has("--link-dest")):
                 # A link to a file of the install is a way to write it later (a hard link
                 # even hides where it points): its source counts as a write.
                 srcs = pos if target is not None or len(pos) < 2 else pos[:-1]
                 for p in srcs:
                     self.check_core(p, state, "`%s`" % name, relocated, link=True)
-        elif name == "touch":
-            for p in positionals(args, ("-r", "--reference", "-t", "-d", "--date")):
-                self.check_path(p, state, "write", "`touch`", relocated)
-        elif name in ("mkdir", "mkfifo", "mknod"):
-            for p in positionals(args, ("-m", "--mode", "-Z", "--context")):
+        elif name in ("touch", "mkdir", "mkfifo", "mknod", "truncate"):
+            for p in positionals(args):
                 self.check_path(p, state, "write", "`%s`" % name, relocated)
         elif name in ("tar", "bsdtar", "gtar", "unzip", "7z", "cpio"):
             self.extract_targets(name, args, state, relocated)
@@ -3970,58 +4014,239 @@ class SelfProtection(object):
             for p in positionals(args):
                 self.check_path(p, state, "write", "`tee`", relocated)
                 self.remember_written(p, state)
-        elif name == "truncate":
-            for p in positionals(args, ("-s", "-r", "--size", "--reference")):
-                self.check_path(p, state, "write", "`truncate`", relocated)
         elif name in ("sed", "gsed", "perl", "ruby"):
-            inplace = any(
-                not w.dynamic and (w.value.startswith("--in-place") or (
-                    w.value.startswith("-") and not w.value.startswith("--")
-                    and "i" in w.value[1:].split(".")[0]))
-                for w in args)
-            if inplace:
+            if self.edits_in_place(name, args):
                 # Only existing files can be edited in place, so for ownership a positional
                 # that names nothing on disk is the sed script (`sed -i 's/a/b/' f`) or a BSD
                 # backup suffix (`sed -i .bak …`), not a target.
-                for p in positionals(args, ("-e", "-f")):
+                pos = positionals(args) if name in WRITER_SPECS else \
+                    self.plain_positionals(args, ("-e", "-f"))
+                for p in pos:
                     self.check_path(p, state, "write", "`%s -i`" % name, relocated, existing=True)
+        elif name == "sort":
+            for w in read_options(args, spec).values.get("--output", ()):
+                self.check_path(w, state, "write", "`sort -o`", relocated)
+            self.cluster_outputs(name, args, state, relocated)
         elif name == "dd":
             for w in args:
                 if w.value.startswith("of="):
                     self.check_path(static_word(w.value[3:]) if not w.dynamic else w,
                                     state, "write", "`dd of=`", relocated)
         elif name in ("curl", "wget"):
-            opts = ("-o", "--output") if name == "curl" else ("-O", "--output-document")
-            for k, w in enumerate(args):
-                v = w.value
-                if v in opts and k + 1 < len(args):
-                    self.check_path(args[k + 1], state, "write", "`%s %s`" % (name, v), relocated)
-                elif any(v.startswith(o + "=") for o in opts if o.startswith("--")):
-                    self.check_path(static_word(v.split("=", 1)[1]), state, "write",
-                                    "`%s`" % name, relocated)
+            self.download_targets(name, read_options(args, spec), state, relocated)
+            self.cluster_outputs(name, args, state, relocated)
         elif name in ("chmod", "chown", "chgrp", "chflags", "chattr", "setfacl"):
-            for p in positionals(args)[1:]:
+            pos = positionals(args)
+            # the mode (owner, flags) comes first — unless it is taken from a file, or is a
+            # symbolic mode that starts with a dash and so already read as an option
+            first_is_file = any(not w.dynamic and (DASH_MODE_RE.match(w.value) and name == "chmod"
+                                                   or w.value.startswith("--ref")) for w in args)
+            for p in pos if first_is_file else pos[1:]:
                 self.check_path(p, state, "chmod", "`%s`" % name, relocated)
-        elif name == "find" and any(w.value == "-delete" for w in args):
-            for w in args:
-                if w.value.startswith("-") or w.value in ("(", "!", ")"):
-                    break
-                self.check_path(w, state, "delete", "`find -delete`", relocated)
+        elif name == "find":
+            self.find_targets(args, state, relocated)
         if name == "git" and inv.git:
             self.git_core(inv.git, state, relocated)
         if name == "git" and inv.git and inv.git.sub in ("checkout", "restore", "reset"):
             self.git_restore(inv.git, state, relocated or inv.git.relocated)
         elif name == "git" and inv.git and inv.git.sub in ("rm", "mv"):
             g = inv.git
-            pos = positionals(g.args)
             reloc = relocated or g.relocated
-            if g.sub == "rm" and not any(w.value == "--cached" for w in g.args):
-                for p in pos:
-                    self.check_path(p, state, "delete", "`git rm`", reloc)
+            o = read_options(g.args, GIT_RM_SPEC)
+            pos = o.positionals
+            if o.has("--dry-run"):
+                return
+            if g.sub == "rm" and not o.has("--cached"):
+                self.git_removes(pos + ([static_word(":/")] if o.has("--pathspec-from-file") else []),
+                                 state, reloc, "`git rm`")
             elif g.sub == "mv" and len(pos) >= 2:
-                for p in pos[:-1]:
-                    self.check_path(p, state, "delete", "`git mv`", reloc)
+                self.git_removes(pos[:-1], state, reloc, "`git mv`")
                 self.check_path(pos[-1], state, "write", "`git mv`", reloc)
+
+    def git_removes(self, specs, state, relocated, via):
+        """`git rm <pathspec>…`, the sources of `git mv`: git expands a pathspec itself, quoted
+        or not (`'.claude/*.json'`, `:/`, `:(glob)…`), so each one is read like the pathspecs
+        of `git checkout` — every protected file it covers is removed."""
+        covered = []
+        for spec in specs:
+            self.restore_spec(spec, state, relocated, via, covered, mode="delete")
+        for p in covered:
+            self.check_path(static_word(p), state, "delete", via)
+
+    @staticmethod
+    def plain_positionals(tokens, with_arg=()):
+        out = []
+        end = False
+        k = 0
+        while k < len(tokens):
+            w = tokens[k]
+            v = w.value
+            if not end and v == "--":
+                end = True
+            elif not end and is_flag_word(w):
+                if v in with_arg:
+                    k += 1
+            else:
+                out.append(w)
+            k += 1
+        return out
+
+    @staticmethod
+    def edits_in_place(name, args):
+        """`sed -i`, BSD `sed -I`, `--in-place` however shortened; `perl -pi`, `ruby -i`."""
+        for w in args:
+            v = w.value
+            if w.dynamic or not v.startswith("-") or v == "--":
+                continue
+            if v.startswith("--"):
+                opt = v[2:].split("=", 1)[0]
+                if opt and "in-place".startswith(opt):
+                    return True
+                continue
+            if name in ("sed", "gsed"):
+                # letters up to the first one that takes a value (`-e`, `-f`, `-l`)
+                for c in v[1:]:
+                    if c in "iI":
+                        return True
+                    if c in "efl":
+                        break
+            else:
+                for c in v[1:]:
+                    if c == "i":
+                        return True
+                    if not c.isalpha() or c in "MmIeExF":
+                        break       # the rest is that option's value (`-Mbigint`, `-e…`)
+        return False
+
+    def cluster_outputs(self, name, args, state, relocated):
+        """Behind a letter the table does not know, the parser no longer trusts the rest of a
+        cluster (`-ZZo file`): what follows an output letter there is still checked, as a guess."""
+        for k, w in enumerate(args):
+            v = w.head if w.dynamic else w.value
+            if not re.match(r"^-[A-Za-z0-9#]", v) or (not w.dynamic and v == "--"):
+                continue
+            for j in range(1, len(v)):
+                if v[j] in OUTPUT_LETTERS[name]:
+                    guess = static_word(v[j + 1:]) if j + 1 < len(v) and not w.dynamic else \
+                        (args[k + 1] if j + 1 == len(v) and not w.dynamic and k + 1 < len(args) else None)
+                    if guess is not None:
+                        self.check_path(guess, state, "write", "`%s -%s`" % (name, v[j]), relocated,
+                                        owner=False)
+
+    def download_targets(self, name, o, state, relocated):
+        """curl and wget: the files their options name, and the file a download is saved as
+        under its remote name (`curl -O <url>`, `wget <url>`: `<folder>/<last part of the URL>`)."""
+        via = "`%s`" % name
+        for opt in OUTPUT_OPTS[name]:
+            for w in o.values.get(opt, ()):
+                self.check_path(w, state, "write", "`%s %s`" % (name, opt), relocated)
+        folder = o.value("--output-dir" if name == "curl" else "--directory-prefix")
+        if folder is not None:
+            self.check_path(folder, state, "recursive", via, relocated)
+        remote = o.has("--remote-name", "--remote-name-all") if name == "curl" \
+            else not o.values.get("--output-document")
+        if not remote or (folder is not None and folder.dynamic):
+            return
+        for w in o.positionals:
+            if w.dynamic or "/" not in w.value:
+                continue
+            base = w.value.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+            if base:
+                self.check_path(static_word(os.path.join(folder.value, base) if folder else base),
+                                state, "write", via, relocated, owner=False)
+
+    def find_targets(self, args, state, relocated):
+        """`find <start>… -delete`, and `-exec <a command that writes> … {} …`: what is found
+        below the start paths is deleted or rewritten. When every test in front of the action
+        is ANDed (no parentheses, `!`, `-o`) and one of them is on the name, only the protected
+        files with such a name count: `find . -name '*.pyc' -delete` deletes none."""
+        k = 0
+        starts = []
+        while k < len(args):
+            w = args[k]
+            v = w.value
+            if w.dynamic:
+                if w.head.startswith("-"):
+                    break
+                starts.append(w)
+            elif v in FIND_GLOBAL or re.match(r"^-O\d$", v) or v == "--":
+                pass
+            elif v in ("-f", "-D") and k + 1 < len(args):
+                k += 1
+                if v == "-f":
+                    starts.append(args[k])
+            elif v.startswith("-") or v in ("(", "!", ")"):
+                break
+            else:
+                starts.append(w)
+            k += 1
+        expr = args[k:]
+        action = None                     # (index in expr, mode, label)
+        for i, w in enumerate(expr):
+            if w.dynamic:
+                continue
+            if w.value == "-delete":
+                action = (i, "delete", "`find -delete`")
+                break
+            if w.value in FIND_RUNS and i + 1 < len(expr):
+                run = cmd_name(expr[i + 1].value) if not expr[i + 1].dynamic else ""
+                if run in WRITERS and run != "find":
+                    mode = "chmod" if run in ("chmod", "chown", "chgrp", "chflags", "chattr", "setfacl") \
+                        else "delete"
+                    action = (i, mode, "`find %s %s`" % (w.value, run))
+                    break
+        if action is None:
+            return
+        at, mode, via = action
+        tests = []
+        plain = not any(not w.dynamic and w.value in FIND_NOT_AND for w in expr)
+        for i, w in enumerate(expr[:at]):
+            if plain and not w.dynamic and w.value in FIND_NAME_TESTS and i + 1 < at:
+                pat = expr[i + 1]
+                if pat.dynamic:
+                    tests = None
+                    break
+                tests.append(FIND_NAME_TESTS[w.value] + (pat.value,))
+        for start in starts or [static_word(".")]:
+            if tests and self.find_misses(start, state, relocated, tests):
+                if self.ctx.owner is not None and not state.scan:
+                    self.check_owner(start, state, mode, via, relocated)
+                continue
+            self.check_path(start, state, mode, via, relocated)
+
+    def find_misses(self, start, state, relocated, tests):
+        """Is it sure that no protected file below `start` passes the name tests?"""
+        ctx = self.ctx
+        if start.dynamic or relocated:
+            return False
+        p = expand_home(start.value)
+        if not os.path.isabs(p):
+            if not state.cwd_known:
+                return False
+            p = os.path.join(state.cwd, p)
+        p = os.path.normpath(p)
+        if ctx.in_core(p) or ctx.core_below(p):
+            return False                  # the install holds files of any name
+        for prot in ctx.delete_protected:
+            names, cur = [], os.path.normpath(prot)
+            while not ctx.same(cur, p):
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    names = None
+                    break
+                names.insert(0, os.path.basename(cur))
+                cur = parent
+            if names is None:
+                continue                  # not below this start path
+            # the file itself, or a folder that holds it (`-name .claude -exec rm -r {} +`)
+            for n in range(len(names) + 1):
+                shown = "/".join([start.value.rstrip("/")] + names[:n])
+                base = names[n - 1] if n else os.path.basename(p)
+                if all(fnmatch.fnmatchcase(*((fold(shown if whole else base), fold(pat)) if nocase
+                                             else (shown if whole else base, pat)))
+                       for whole, nocase, pat in tests):
+                    return False
+        return True
 
     def run_guard(self, inv, assigns, seg):
         """Inside a cohorte run, its agents may read the company flow, never move it: no state-changing `cohorte`
@@ -4142,26 +4367,30 @@ class SelfProtection(object):
         short = re.compile(r"^-[A-Za-z]+$")
         if name in ("tar", "bsdtar", "gtar"):
             first = args[0].value if args and not args[0].dynamic else ""
-            old = bool(re.match(r"^[A-Za-z]+$", first))   # `tar xzf a.tgz`
-            st = [w.value for w in args if not w.dynamic]
-            extract = any(v in ("-x", "--extract", "--get") or (short.match(v) and "x" in v)
-                          for v in st) or (old and "x" in first)
-            creating = any(v in ("-c", "--create", "-r", "--append", "-u", "--update")
-                           or (short.match(v) and set("cru") & set(v)) for v in st) \
-                or (old and set("cru") & set(first))
-            for k, w in enumerate(args):
-                v = w.value
-                if w.dynamic:
-                    continue
-                if v in ("-C", "--directory", "--cd") and k + 1 < len(args):
-                    dirs.append(args[k + 1])
-                elif v.startswith("--directory="):
-                    dirs.append(static_word(v.split("=", 1)[1]))
-                elif creating and not extract and v in ("-f", "--file") and k + 1 < len(args):
-                    self.check_path(args[k + 1], state, "write", "`%s -f`" % name, relocated)
-                elif creating and not extract and v.startswith("--file="):
-                    self.check_path(static_word(v.split("=", 1)[1]), state, "write",
-                                    "`%s --file`" % name, relocated)
+            rest = args
+            files = []
+            if re.match(r"^[A-Za-z]+$", first):
+                # the old form, `tar czf a.tgz dir`: the letters, then their values in order
+                rest = list(args[1:])
+                flags = []
+                for c in first:
+                    if c in "fbCTXIHKLNVgF" and rest:
+                        val = rest.pop(0)
+                        if c == "f":
+                            files.append(val)
+                        elif c == "C":
+                            dirs.append(val)
+                    else:
+                        flags.append(c)
+                rest = [static_word("-" + "".join(flags))] + rest if flags else rest
+            o = read_options(rest, WRITER_SPECS["tar"])
+            files += o.values.get("--file", [])
+            dirs += o.values.get("--cd", [])
+            extract = o.has("--get")
+            if o.has("--create", "--append", "--update", "--compare", "--delete") and not extract or \
+                    o.has("--concatenate"):
+                for w in files:
+                    self.check_path(w, state, "write", "`%s -f`" % name, relocated)
         elif name == "unzip":
             extract = True
             for k, w in enumerate(args):
@@ -4310,7 +4539,7 @@ class SelfProtection(object):
             return True
         return state.cwd_known and os.path.exists(os.path.join(state.cwd, expand_home(v)))
 
-    def restore_spec(self, spec, state, relocated, via, broad):
+    def restore_spec(self, spec, state, relocated, via, broad, mode="write"):
         if spec.dynamic:
             t = self.known_text(spec, state)
             if t is None:
@@ -4350,13 +4579,15 @@ class SelfProtection(object):
         else:
             target = os.path.normpath(os.path.join(state.cwd, rel))
         if not glob_like and not v.endswith("/"):
-            if self.classify_path(static_word(target), state, "write") in ("protected", "core"):
-                self.check_path(static_word(target), state, "write", via)
+            if self.classify_path(static_word(target), state, mode) in ("protected", "core"):
+                self.check_path(static_word(target), state, mode, via)
                 return
             if self.ctx.owner is not None:
-                self.check_owner(static_word(target), state, "write", via)
+                self.check_owner(static_word(target), state, mode, via)
         ctx = self.ctx
-        for p in sorted(ctx.protected):
+        if mode == "delete" and ctx.in_core(target):
+            self.deny_core(via, "delete or move", v)
+        for p in sorted(ctx.delete_protected if mode == "delete" else ctx.protected):
             if ctx.under(p, target, strict=True) \
                     or (glob_like and not magic and ctx.glob_reaches(target, [p], cross=True)) \
                     or (magic and ctx.under(p, top or target, strict=True)):

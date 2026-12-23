@@ -1010,7 +1010,8 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
     ["echo x > src/x.ts", "pass"],
     ["echo $(rm -rf x)", "deny"],                 // the gate's own deny rule fires first
     ["echo $(touch x)", "pass"],
-    ["find . -name x -delete", "deny"],           // self-protection fires first
+    ["find . -name '*.json' -delete", "deny"],    // self-protection fires first
+    ["find . -name x -delete", "pass"],           // (no protected file is named x: not refused, never allowed outright)
     ["find src -name '*.tmp' -delete", "pass"],
     ["find . -exec cat {} \;", "pass"],
     ["git push origin feat", "pass"],
@@ -2746,6 +2747,63 @@ console.log("gate.py — a path is compared by the file it names, a glob name by
   check(`surface agent, the contract in another case ⇒ ${same("deny", "deny")}`, A("packages/shared/SRC/x.ts") === "deny");
   if (process.platform === "darwin" && existsSync(data + d))
     check("surface agent, another surface through the firmlink ⇒ deny", A(`${data}${d}/apps/web/x.ts`) === "deny");
+}
+
+console.log("gate.py — what a command writes is read with its options, not by exact words (audit R7, R9)");
+{
+  const d = scratch(); gitRepo(d, "feat");
+  mkdirSync(join(d, ".claude", "hooks"), { recursive: true }); mkdirSync(join(d, "src"));
+  writeFileSync(join(d, ".claude", "settings.json"), "{}");
+  writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "# gate\n");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
+  mkdirSync(join(home, ".claude", "cohorte", "lib"), { recursive: true });
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
+  table("writers", d, [
+    // a symbolic mode that starts with a dash is not an option, and --reference gives no mode word (fuzz F63)
+    ["chmod -r .claude/hooks/cohorte-gate.py", "ask"], ["chmod -w .claude/settings.json", "ask"], ["chmod -R -w .claude", "ask"],
+    ["chmod -rwx .claude", "ask"], ["chmod --reference=/etc/hosts .claude/settings.json", "ask"],
+    ["chmod 000 .claude/hooks/cohorte-gate.py", "ask"], ["chmod -x ~/.claude/cohorte/lib", "deny"],
+    ["chmod -x src/a.sh", "allow"], ["chmod -R 755 src", "allow"], ["chmod 644 settings.json", "allow"],
+    // an option in a cluster, a value attached to it, a download saved under its remote name (fuzz F66)
+    ["curl -sSLo .claude/settings.json https://e.example/x", "deny"], ["curl -o.claude/settings.json https://e.example/x", "deny"],
+    ["curl -#Zo .claude/settings.json https://e.example/x", "deny"], ["curl -s -D .claude/settings.json https://e.example/x", "deny"],
+    ["wget -qO .claude/settings.json https://e.example/x", "deny"], ["wget -O.claude/settings.json https://e.example/x", "deny"],
+    ["cd .claude && curl -sO https://e.example/settings.json", "deny"], ["cd .claude && wget https://e.example/settings.json?x=1", "deny"],
+    ["wget -P .claude https://e.example/settings.json", "deny"], ["curl --output-dir .claude -O https://e.example/settings.json", "deny"],
+    ["curl -sSLo out.json https://e.example/settings.json", "allow"], ["curl -H 'Accept: x' https://e.example/settings.json", "allow"],
+    ["wget -q https://e.example/settings.json", "allow"], ["curl -sO https://e.example/settings.json", "allow"],
+    ["tar -cf .claude/settings.json src", "deny"], ["tar czf .claude/settings.json src", "deny"], ["tar -czf.claude/settings.json src", "deny"],
+    ["tar xfC a.tgz ~/.claude/cohorte", "deny"], ["tar -xzC ~/.claude/cohorte -f a.tgz", "deny"],
+    ["tar -czf out.tgz src", "allow"], ["tar xzf a.tgz", "allow"], ["tar -tf .claude/settings.json", "allow"],
+    ["sort -o .claude/settings.json f.txt", "deny"], ["sort --outp=.claude/gate-config.json f.txt", "deny"],
+    ["sort -uo.claude/settings.json f.txt", "deny"], ["sort f.txt -uo .claude/settings.json", "deny"],
+    ["sort -o out.txt f.txt", "allow"], ["sort -k2 -t, .claude/settings.json", "allow"],
+    ["cp --target-dir=.claude settings.json", "deny"], ["cp -vt .claude settings.json", "deny"], ["cp -t src settings.json", "allow"],
+    // BSD sed's -I, a shortened --in-place (fuzz F67)
+    ["sed -I '' 's/a/b/' .claude/gate-config.json", "deny"], ["sed -I.bak s/a/b/ .claude/gate-config.json", "deny"],
+    ["sed --in-plac s/a/b/ .claude/gate-config.json", "deny"], ["sed -nI '' s/a/b/p .claude/settings.json", "deny"],
+    ["sed -n 1,3p .claude/gate-config.json", "allow"], ["sed -e s/i/I/ .claude/settings.json", "allow"],
+    ["perl -pi -e s/a/b/ .claude/settings.json", "deny"], ["perl -Mbigint -e 1 .claude/settings.json", "allow"],
+    // find: options in front of the start paths (fuzz F68), -exec of a command that writes (fuzz F69)
+    ["find -L .claude -delete", "deny"], ["find -H .claude -delete", "deny"], ["find -f .claude -delete", "deny"],
+    ["find -- .claude -delete", "deny"], ["find -L ~/.claude/cohorte -delete", "deny"],
+    ["find .claude -name gate-config.json -exec unlink {} \\;", "deny"], ["find .claude -type f -exec rm {} +", "deny"],
+    ["find . -type f -exec truncate -s 0 {} +", "deny"], ["find . -name .claude -exec rm -r {} +", "deny"],
+    ["find .claude -type f -exec chmod 000 {} +", "ask"],
+    // …and a test on the name, ANDed in front of the action, limits what it reaches
+    ["find . -name '*.json' -delete", "deny"], ["find . -iname 'SETTINGS.*' -delete", "deny"], ["find . -path './.claude/*' -delete", "deny"],
+    ["find . -name '*.pyc' -o -name x -delete", "deny"], ["find . -delete -name '*.pyc'", "deny"], ["find . ! -name '*.pyc' -delete", "deny"],
+    ["find . -name \"$N\" -delete", "deny"],
+    ["find . -name '*.pyc' -delete", "allow"], ["find . -type f -name .DS_Store -delete", "allow"], ["find . -path './src/*' -delete", "allow"],
+    ["find . -name '*.ts' -exec sed -i '' s/a/b/ {} +", "allow"], ["find src -type f -delete", "allow"],
+    ["find . -name '*.json' -exec grep -l x {} +", "allow"], ["find .claude -type f", "allow"],
+    // git expands a pathspec itself, quoted or not (fuzz F76)
+    ["git rm '.claude/*.json'", "deny"], ["git rm .claude/\\*.json", "deny"], ["git rm ':(glob).claude/*.json'", "deny"],
+    ["git rm '*.json'", "deny"], ["git rm -r ':/'", "deny"], ["git rm ':(top).claude/settings.json'", "deny"], ["git rm -r .", "deny"],
+    ["git rm --pathspec-from-file=list.txt", "deny"], ["git mv '.claude/*.json' x/", "deny"], ["git rm -rq .claude", "deny"],
+    ["git rm f.txt", "allow"], ["git rm -r src", "allow"], ["git rm 'src/*.ts'", "allow"], ["git rm --cached .claude/settings.json", "allow"],
+    ["git rm -n .claude/settings.json", "allow"], ["git mv f.txt g.txt", "allow"],
+  ], { env });
 }
 
 // gate.py is BUILT from core/hooks/gate/*.py (scripts/build-gate.mjs; validate-core checks the
