@@ -2,7 +2,7 @@
 // Everything the ported scripts share, in one require:
 //   const { run, git, readText, writeAtomic, parseArgs, readProfile } = require('./lib/index.cjs');
 // proc.cjs processes · files.cjs text, paths, temp, locks · args.cjs arguments · config.cjs profile and yaml ·
-// git.cjs git · entry.cjs the last line of an entry point. See scripts/README-node-port.md.
+// git.cjs git · entry.cjs the last line of an entry point · commands.cjs the profile's commands against the subset. See scripts/README-node-port.md.
 module.exports = {
   ...require('./proc.cjs'),
   ...require('./files.cjs'),
@@ -10,4 +10,5 @@ module.exports = {
   ...require('./config.cjs'),
   ...require('./git.cjs'),
   ...require('./entry.cjs'),
+  ...require('./commands.cjs'),
 };

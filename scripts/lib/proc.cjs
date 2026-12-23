@@ -316,18 +316,24 @@ function spawnTree(cmd, args = [], opts = {}) {
 // the POSIX rules a profile is written in, and each program is spawned directly:
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} (from the env, no
 //   word splitting) · a leading ~/ · `a && b` · `a | b` (pipefail) · `2>&1`
-// Everything else a shell would interpret (; || & > < ( ) ` $( … ) unquoted * ? [ and a # comment) is NOT run:
+// Everything else a shell would interpret (; || & > < ( ) ` $( … ) unquoted * ? [ , a # comment, and the builtins
+// that only change the shell itself: export, exit, source…) is NOT run:
 // the result says `unsupported` with the reason, and the caller reports it instead of guessing.
 // So is a line break outside quotes: a shell ends a command there (`a⏎b` runs a, then b) and `\`⏎ joins two lines;
 // read as a blank it would run `a` with `b` as its arguments — another command than the one written, and a red
 // second line reported green. Line breaks around the command (a value copied with its CRLF) are no separator, and
 // one inside quotes is part of the argument.
+// Words only a shell runs: they change the shell itself (its variables, its options, its exit), and there is none.
+// Spawned as programs they would end as `export: command not found` after the steps before them had run.
+const SHELL_ONLY = new Set(['export', 'unset', 'source', '.', 'exit', 'set', 'eval', 'exec', 'alias', 'trap']);
+const builtinReason = (name) => `\`${name}\` (a shell builtin: it changes the shell itself, and there is none — a variable is set with a \`KEY=value\` prefix on the command)`;
 const LINE_BREAK = 'a line break outside quotes (a shell runs each line as a command of its own — join them with `&&`, or give each line as its own command)';
 const CONTINUATION = 'a `\\` line continuation';
 function parseCommandLine(text, env = process.env) {
   const fail = (reason) => ({ ok: false, reason });
   const steps = [];
   let pipeline = []; let words = []; let cur = null; let i = 0;
+  let shellOnly = null; let onlyEnv = false;
   const s = String(text);
   const push = () => { if (cur !== null) { words.push(cur); cur = null; } };
   const endSegment = () => {
@@ -337,10 +343,12 @@ function parseCommandLine(text, env = process.env) {
       if (!w.quoted && w.text === '2>&1') { seg.mergeStderr = true; continue; }
       // KEY=value before the program: the name and the `=` unquoted, the value quoted or not (FOO="a b" cmd)
       const m = !seg.argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.head) ? /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w.text) : null;
-      if (m) seg.env[m[1]] = m[2]; else seg.argv.push(w.text);
+      if (m) seg.env[m[1]] = m[2]; else { if (!seg.argv.length) seg.quotedName = w.quoted; seg.argv.push(w.text); }
     }
+    onlyEnv = !seg.argv.length && Object.keys(seg.env).length > 0;
     words = [];
     if (!seg.argv.length) return false;
+    if (SHELL_ONLY.has(seg.argv[0]) && !seg.quotedName) { shellOnly = seg.argv[0]; return false; }
     pipeline.push(seg);
     return true;
   };
@@ -392,11 +400,11 @@ function parseCommandLine(text, env = process.env) {
     }
     if (c === '$') { if (!variable(false)) return fail('a `$` expansion other than $NAME / ${NAME}'); continue; }
     if (c === '&' && s[i + 1] === '&') {
-      if (!endSegment()) return fail('`&&` with no command before it');
+      if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : onlyEnv ? 'a `KEY=value` with no command after it (it would only set a variable of a shell, and there is none)' : '`&&` with no command before it');
       steps.push({ pipeline }); pipeline = []; i += 2; continue;
     }
     if (c === '|' && s[i + 1] !== '|') {
-      if (!endSegment()) return fail('`|` with no command before it');
+      if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : '`|` with no command before it');
       i++; continue;
     }
     if (c === '2' && cur === null && s.startsWith('2>&1', i) && (i + 4 === s.length || /[\s|&]/.test(s[i + 4]))) { add('2>&1', false); i += 4; continue; }
@@ -407,7 +415,7 @@ function parseCommandLine(text, env = process.env) {
     if ('*?['.includes(c)) return fail(`an unquoted \`${c}\` (a glob — quote it when it is literal)`);
     add(c, false); i++;
   }
-  if (!endSegment()) return fail(pipeline.length || steps.length ? 'an operator with no command after it' : 'an empty command');
+  if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : onlyEnv ? 'a `KEY=value` with no command after it (it would only set a variable of a shell, and there is none)' : pipeline.length || steps.length ? 'an operator with no command after it' : 'an empty command');
   steps.push({ pipeline });
   return { ok: true, steps };
 }
