@@ -12,7 +12,8 @@
 
 import fs from 'fs';
 
-export interface RollbackResult { ok: boolean; detail: string }
+/** `checked`: the spec declares migrations, so its `## Rollback` was really read — `ok` with `checked: false` is "nothing to check". */
+export interface RollbackResult { ok: boolean; detail: string; checked: boolean }
 
 /**
  * `verify-run.sh rollback-check`, in the engine (no shell, the same on Windows): a spec whose front-matter says
@@ -25,7 +26,7 @@ export function rollbackCheck(text: string): RollbackResult {
   if (L[0] === '---') {
     for (let i = 1; i < L.length && L[i] !== '---'; i++) if (/^migrations:[ \t]*true([ \t]|#|$)/.test(L[i])) { migrations = true; break; }
   }
-  if (!migrations) return { ok: true, detail: 'the spec declares no migrations — nothing to check' };
+  if (!migrations) return { ok: true, checked: false, detail: 'the spec declares no migrations — nothing to check' };
   let inside = false; let n = 0;
   for (const line of L) {
     if (/^## /.test(line)) { inside = /^## Rollback[ \t]*$/.test(line); continue; }
@@ -34,16 +35,25 @@ export function rollbackCheck(text: string): RollbackResult {
     if (l === '' || l === '…' || l === '...' || /^<[^>]*>$/.test(l) || l === '`none`' || l === 'none') continue;
     n++;
   }
-  return n > 0 ? { ok: true, detail: `## Rollback filled (${n} line${n === 1 ? '' : 's'})` }
-    : { ok: false, detail: 'the spec says `migrations: true` but its ## Rollback is empty — no way back from the migration' };
+  return n > 0 ? { ok: true, checked: true, detail: `## Rollback filled (${n} line${n === 1 ? '' : 's'})` }
+    : { ok: false, checked: true, detail: 'the spec says `migrations: true` but its ## Rollback is empty — no way back from the migration' };
 }
 
 export function rollbackCheckFile(file: string): RollbackResult | null {
   try { return rollbackCheck(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-/** The gap names a step nobody ran (a check, a command) — the engine runs it, the gap is not about the spec. */
-const MECHANICAL = /rollback[-_ ]?check|verify-run|preflight|\b(?:not|never|n't)\s+(?:been\s+)?(?:run|ran|executed|launched|checked)\b|\b(?:was|were)\s+skipped\b|pas\s+(?:été\s+)?lanc|non\s+lanc/i;
+/**
+ * The gap names a step nobody ran (a check, a command) — the engine runs it, the gap is not about the spec. Either it
+ * names one of the pipeline's own steps, or it says "not run / never checked / skipped" ABOUT a step: the same words
+ * about the product ("the paid quota was never checked with finance") are a risk the lead declared, and stay one.
+ * A step is also one of the checks the pipeline runs by itself later (the tests, the e2e, the lint, the typecheck,
+ * verify): "the tests were not run" before the freeze is not a risk — the autopilot must not stop on it.
+ */
+const OWN_STEP = /rollback[-_ ]?check|verify-run|preflight/i;
+const NOT_RUN = /\b(?:not|never|n't)\s+(?:been\s+)?(?:run|ran|executed|launched|checked)\b|\b(?:was|were)\s+skipped\b|pas\s+(?:été\s+)?lanc|non\s+lanc/i;
+const A_STEP = /rollback|\.sh\b|\b(?:script|command|commande|check|step|étape|vérification|tests|e2e|lint|typecheck|verify|suite)\b/i;
+const mechanical = (gap: string): boolean => OWN_STEP.test(gap) || (NOT_RUN.test(gap) && A_STEP.test(gap));
 /** The gap classes that are about the product or a declared risk: the developer settles them, the build cannot. */
 const SUBSTANTIVE = new Set(['ambiguity', 'risk']);
 
@@ -58,9 +68,10 @@ export function substantiveReservations(readiness: Record<string, unknown> | nul
       if (typeof g !== 'string' || !g.trim()) continue;
       const [check, where, ...what] = g.split('|').map((x) => x.trim());
       if (!SUBSTANTIVE.has((check || '').toLowerCase())) continue;
-      if (MECHANICAL.test(g)) continue;
-      // the engine checked the way back itself: a gap about the rollback the check passed is settled
-      if (rollback?.ok && /rollback/i.test(g)) continue;
+      if (mechanical(g)) continue;
+      // the engine checked the way back itself: a gap about the rollback the check passed is settled — only when it
+      // really read a ## Rollback (a spec that declares no migrations was not checked, and settles nothing)
+      if (rollback?.ok && rollback.checked && /rollback/i.test(g)) continue;
       const body = what.join('|') || where || check;
       out.push(`${check}: ${body}${what.length && where ? ` (${where})` : ''}`);
     }

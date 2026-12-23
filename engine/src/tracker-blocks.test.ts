@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { remoteTicketsOf, ticketKeyOf, toRemoteTicket, trackerFailureOf } from '../shared/blocks';
+import { lastOf, proposalsOf, remoteTicketsOf, stripBlocks, ticketKeyOf, toPlan, toRemoteTicket, trackerFailureOf } from '../shared/blocks';
 
 const fence = (kind: string, body: string): string => '```' + kind + '\n' + body + '\n```';
 
@@ -34,5 +34,32 @@ describe('the tracker agent blocks', () => {
     expect(trackerFailureOf(fence('cohorte-tracker-error', '{"error":"not-connected","message":"no tools"}'))).toEqual({ error: 'not-connected', message: 'no tools' });
     expect(trackerFailureOf(fence('cohorte-tracker-error', '{}'))).toEqual({ error: 'failed', message: '' });
     expect(trackerFailureOf(fence('cohorte-ticket-key', '{"key":"COH-1"}'))).toBeNull();
+  });
+});
+
+// audit fenced-block-cut-at-inner-backticks: the JSON of a block may quote a code fence
+describe('a block whose JSON holds a code fence', () => {
+  const snippet = 'POST /export\n```ts\nexport const x = 1;\n```\nthen done';
+  it('the revised plan is read whole — not the older one', () => {
+    const v1 = fence('cohorte-plan', JSON.stringify({ summary: 'v1' }));
+    const v2 = fence('cohorte-plan', JSON.stringify({ summary: 'v2', contract: snippet }));
+    expect(lastOf([v1, v2], 'cohorte-plan', toPlan)).toMatchObject({ summary: 'v2', contract: snippet });
+    expect(lastOf([fence('cohorte-plan', JSON.stringify({ summary: 'v2', contract: snippet }, null, 2))], 'cohorte-plan', toPlan)?.contract).toBe(snippet);
+  });
+  it('a pull is not lost to one issue that quotes a fence', () => {
+    const ts = remoteTicketsOf(fence('cohorte-tickets', JSON.stringify([{ key: 'COH-1', title: 'a', need: 'see ```code``` here' }, { key: 'COH-2', title: 'b', notes: snippet }])));
+    expect(ts?.map((t) => t.key)).toEqual(['COH-1', 'COH-2']);
+    expect(ts?.[1].notes).toBe(snippet);
+  });
+  it('a PO ticket quoting a trace is filed, and the chat text keeps none of its JSON', () => {
+    const text = 'Here it is.\n' + fence('cohorte-ticket', JSON.stringify({ title: 'Export fails', need: 'It says\n```\nerr\n```' })) + '\nOk?';
+    expect(proposalsOf([text])).toMatchObject([{ title: 'Export fails', need: 'It says\n```\nerr\n```' }]);
+    expect(stripBlocks(text)).toBe('Here it is.\n\nOk?');
+  });
+  it('a block that never parses still ends at its first fence, and the next one is read', () => {
+    const text = fence('cohorte-plan', '{oops') + '\nbetween\n' + fence('cohorte-plan', '{"summary":"ok"}');
+    expect(lastOf([text], 'cohorte-plan', toPlan)?.summary).toBe('ok');
+    expect(stripBlocks(text)).toBe('between');
+    expect(stripBlocks('before\n```cohorte-plan\n{"summary":"never closed"')).toContain('never closed');
   });
 });

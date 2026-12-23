@@ -12,19 +12,44 @@ import type { Plan, Priority, Size, TicketProposal, TicketType } from './api';
 
 export type BlockKind = 'cohorte-ticket' | 'cohorte-plan';
 
-/** Every ```<kind> block in `text`, parsed as JSON (blocks that do not parse are skipped). */
-export function blocksOf(text: string, kind: BlockKind): unknown[] {
-  const out: unknown[] = [];
-  const re = new RegExp('```' + kind + '[^\\n]*\\n([\\s\\S]*?)\\n?```', 'g');
-  for (const m of text.matchAll(re)) {
-    try { out.push(JSON.parse(m[1])); } catch { /* skipped: the chat still shows the text */ }
+interface Fenced { start: number; end: number; value: unknown; parsed: boolean }
+
+/**
+ * The ```<kinds> blocks of `text`: where each starts and ends, and its JSON. A block ends at the first ``` that leaves
+ * its body valid JSON — not at the first ``` there is: a `contract`, a need or notes may quote a code fence, and cut at
+ * that inner fence the block did not parse, so an older plan was shown at CP1, a whole pull failed, a PO ticket was
+ * dropped (audit fenced-block-cut-at-inner-backticks). A body no fence makes valid ends at its first one, unparsed.
+ */
+function fenced(text: string, kinds: string, head: string): Fenced[] {
+  const out: Fenced[] = [];
+  const open = new RegExp('```(?:' + kinds + ')' + head + '\\n', 'g');
+  for (let m = open.exec(text); m; m = open.exec(text)) {
+    const from = open.lastIndex;
+    const first = text.indexOf('```', from);
+    if (first < 0) break; // never closed: not a block
+    let hit: Fenced = { start: m.index, end: first + 3, value: undefined, parsed: false };
+    for (let at = first; at >= 0; at = text.indexOf('```', at + 3)) {
+      const body = text.slice(from, at).trimEnd();
+      if (!/[}\]"\del]$/.test(body)) continue; // no JSON value ends here: not worth a parse
+      try { hit = { start: m.index, end: at + 3, value: JSON.parse(body), parsed: true }; break; } catch { /* an inner fence: try the next */ }
+    }
+    out.push(hit);
+    open.lastIndex = hit.end;
   }
   return out;
 }
 
+/** Every ```<kind> block in `text`, parsed as JSON (blocks that do not parse are skipped). */
+export function blocksOf(text: string, kind: BlockKind): unknown[] {
+  // skipped when it does not parse: the chat still shows the text
+  return fenced(text, kind, '[^\\n]*').filter((b) => b.parsed).map((b) => b.value);
+}
+
 /** The text with its machine blocks removed — what a person reads in the chat. */
 export function stripBlocks(text: string): string {
-  return text.replace(/```cohorte-(ticket|plan)[^\n]*\n[\s\S]*?\n?```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  let out = ''; let at = 0;
+  for (const b of fenced(text, 'cohorte-(?:ticket|plan)', '[^\\n]*')) { out += text.slice(at, b.start); at = b.end; }
+  return (out + text.slice(at)).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 const str = (v: unknown, max = 4000): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -105,6 +130,8 @@ export type RemoteStatus = (typeof STATUS_NAMES)[number];
 export interface RemoteTicket {
   key: string; title: string; type: TicketType; status: RemoteStatus; need: string; value: string; criteria: string[];
   outOfScope: string[]; priority: Priority; parent: string | null; dependsOn: string[];
+  /** The issue's labels: `cohorte-<id>` is the marker a push gave it, how a pull finds the local ticket it came from. */
+  labels: string[];
   /** The description's "Notes" section (COH-66); empty when it has none. */
   notes: string;
   /** How many comments the issue has: they are not pulled, only counted. */
@@ -113,10 +140,7 @@ export interface RemoteTicket {
 export interface TrackerFailure { error: string; message: string }
 
 function rawBlocks(text: string, kind: TrackerBlockKind): unknown[] {
-  const out: unknown[] = [];
-  const re = new RegExp('```' + kind + '[ \\t]*\\n([\\s\\S]*?)\\n?```', 'g');
-  for (const m of String(text ?? '').matchAll(re)) { try { out.push(JSON.parse(m[1])); } catch { /* skipped */ } }
-  return out;
+  return fenced(String(text ?? ''), kind, '[ \\t]*').filter((b) => b.parsed).map((b) => b.value);
 }
 const keyOf = (v: unknown): string | null => { const k = str(v, 40).toUpperCase(); return TRACKER_KEY.test(k) ? k : null; };
 
@@ -133,7 +157,7 @@ export function toRemoteTicket(v: unknown): RemoteTicket | null {
     key, title, type: oneOf(o.type, TYPES, 'feature'), status: list(o.labels).includes('cohorte-rejected') ? 'rejected' : oneOf(o.status, STATUS_NAMES, 'backlog'),
     need: str(o.need), value: str(o.value), criteria: list(o.criteria), outOfScope: list(o.outOfScope ?? o.out_of_scope),
     priority: oneOf(o.priority, PRIORITIES, 'medium'), parent: parent && parent !== key ? parent : null, dependsOn: [...new Set(deps)].slice(0, 40),
-    notes: str(o.notes),
+    labels: list(o.labels), notes: str(o.notes),
     comments: Number.isInteger(o.comments) && (o.comments as number) > 0 ? (o.comments as number) : 0,
   };
 }
