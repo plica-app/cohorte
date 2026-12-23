@@ -47,7 +47,9 @@ const check = (name, cond, detail = "") => {
 
 // A hermetic environment: our own HOME, no CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR of the caller's.
 const tmps = [];
-const tmp = (prefix) => { const d = realpathSync(mkdtempSync(join(tmpdir(), prefix))); tmps.push(d); return d; };
+// The physical path, long names included: on Windows %TEMP% is often an 8.3 name (RUNNER~1) that git spells out.
+const real = (p) => realpathSync.native(p);
+const tmp = (prefix) => { const d = real(mkdtempSync(join(tmpdir(), prefix))); tmps.push(d); return d; };
 const home = tmp("shipn-home-");
 const ENV = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), PYTHONDONTWRITEBYTECODE: "1" };
 delete ENV.CLAUDE_CONFIG_DIR; delete ENV.CLAUDE_PROJECT_DIR; delete ENV.COHORTE_RUN_ID;
@@ -164,6 +166,10 @@ console.log("ship-check.cjs — every condition holds");
     const pf = spawnSync("sh", [PREFLIGHT_SH, `specs/reports/${ID}.preflight.txt`, "true"], { cwd: d, env: ENV, encoding: "utf8" });
     check("the preflight stamp of the fixture carries the digest preflight.sh stamps", pf.status === 0 && read(join(d, ".claude", "preflight.ok")).trim().split(/\s+/)[2] === mine, `${pf.status} ${pf.stderr}`);
   }
+  // Known answers, so that the port is not only compared with itself where there is no .sh (Windows): what
+  // feature-diff.sh --digest and preflight.sh print for exactly this fixture (file contents only; autocrlf is off).
+  check("the review digest of the fixture is the known one (15c120471c86b9c1)", digest === "15c120471c86b9c1", digest);
+  check("the tree digest of the fixture is the known one (6e8252c4…)", treeDigest(d) === "6e8252c49fd48a834e6691690bb4b88933068e2c", treeDigest(d));
   const indexBefore = createHash("sha256").update(readFileSync(join(d, ".git", "index"))).digest("hex");
   const r = ship(d, ID, "--json");
   check("exit 0", r.status === 0, `${r.status}: ${r.out}${r.err}`);
@@ -175,7 +181,7 @@ console.log("ship-check.cjs — every condition holds");
   const raw = stampOf(d) || "";
   const stamp = raw.trim().split(/\s+/);
   check("it wrote .claude/ship.ok: <epoch> <id> <branch> <digest>", stamp.length === 4 && stamp[1] === ID && stamp[2] === BRANCH && /^[0-9a-f]{40}/.test(stamp[3]), stamp.join(" "));
-  check("the stamp is one LF-ended line, and --json names its path and digest", /^[^\r\n]+\n$/.test(raw) && r.json && r.json.stamp && r.json.stamp.digest === stamp[3] && realpathSync(r.json.stamp.path) === realpathSync(join(d, ".claude", "ship.ok")), JSON.stringify(raw));
+  check("the stamp is one LF-ended line, and --json names its path and digest", /^[^\r\n]+\n$/.test(raw) && r.json && r.json.stamp && r.json.stamp.digest === stamp[3] && real(r.json.stamp.path) === real(join(d, ".claude", "ship.ok")), JSON.stringify(raw));
   check("the stamp digest is the preflight stamp's (same tree digest)", read(join(d, ".claude", "preflight.ok")).trim().split(/\s+/)[2] === stamp[3]);
   check("the checkout's own index is not touched", createHash("sha256").update(readFileSync(join(d, ".git", "index"))).digest("hex") === indexBefore && git(d, "diff", "--cached", "--name-only") === "");
   check("no temp file is left beside the stamp", readdirSync(join(d, ".claude")).every((n) => !n.endsWith(".tmp")), readdirSync(join(d, ".claude")).join(" "));
@@ -249,6 +255,20 @@ console.log("ship-check.cjs — a failing condition is named, exit 1");
   const many = fixture(); rmSync(join(many.d, "specs", "reports", `${ID}.verdict.json`)); rmSync(join(many.d, ".claude", "preflight.ok"));
   const m = ship(many.d, ID);
   check("text mode names every failing check", m.status === 1 && /FAIL — verdict, preflight/.test(m.out), m.out);
+  // An unmerged file that holds NO marker (main deleted it, the feature edited it): only the index says so.
+  const md = fixture();
+  git(md.d, "checkout", "-q", "main"); git(md.d, "rm", "-q", "README.md"); git(md.d, "commit", "-qm", "main drops it"); git(md.d, "checkout", "-q", BRANCH);
+  W(md.d, "README.md", "feature side\n"); git(md.d, "commit", "-qam", "feature edits it");
+  try { git(md.d, "merge", "main"); } catch { /* the conflict is the point */ }
+  check("…the fixture: README.md is unmerged and holds no marker", git(md.d, "diff", "--name-only", "--diff-filter=U") === "README.md" && read(join(md.d, "README.md")) === "feature side\n");
+  const mdr = ship(md.d, ID, "--json");
+  check("an unmerged file without a marker ⇒ conflicts fails, naming it", statusOf(mdr, "conflicts") === "fail" && /a merge is still in progress — conflict markers or unmerged files in README\.md:/.test(detailOf(mdr, "conflicts")), detailOf(mdr, "conflicts"));
+  // The stamp cannot be written (here: a folder sits where the file goes): a failed check, said in words.
+  const sw = fixture(); mkdirSync(join(sw.d, ".claude", "ship.ok"));
+  const swr = shipOnly(sw.d, ID, "--json");
+  check("a stamp that cannot be written ⇒ exit 1, `stamp-write` fails, ok: false, stamp: null — no stack trace",
+    swr.status === 1 && statusOf(swr, "stamp-write") === "fail" && /could not be written/.test(detailOf(swr, "stamp-write")) && swr.json.ok === false && swr.json.stamp === null && swr.err === "", `${swr.status} ${swr.out}${swr.err}`);
+  check("…and every other check had passed", swr.json && swr.json.missing.length === 1, JSON.stringify(swr.json && swr.json.missing));
 }
 
 // ── questions for the human: exit 3, then --confirmed ────────────────────────
@@ -338,8 +358,16 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
 
   const cr = fixture();
   W(cr.d, "src/orders.js", "export const list = () => [];\r\n>>>>>>>\r\n");
-  const crr = shipOnly(cr.d, ID, "--json");
-  check("a marker alone on a CRLF line ⇒ conflicts fails", statusOf(crr, "conflicts") === "fail", detailOf(crr, "conflicts"));
+  const crr = ship(cr.d, ID, "--json");
+  check("a marker alone on a CRLF line ⇒ conflicts fails (as with the .sh)", statusOf(crr, "conflicts") === "fail", detailOf(crr, "conflicts"));
+  const bm = fixture(); W(bm.d, "src/orders.js", "\uFEFF<<<<<<< HEAD\nx\n");
+  check("a marker on the first line of a file saved with a BOM ⇒ conflicts fails", statusOf(shipOnly(bm.d, ID, "--json"), "conflicts") === "fail");
+  if (process.platform !== "win32") {                                            // names NTFS refuses
+    const odd = fixture(); const names = ["src/ lead.js", "src/q\"uote.js", "src/new\nline.js"];
+    for (const nme of names) W(odd.d, nme, ">>>>>>> theirs\n");
+    const oddr = shipOnly(odd.d, ID, "--json");
+    check("markers in files whose names hold a leading space, a quote, a newline ⇒ each is scanned and named", names.every((nme) => detailOf(oddr, "conflicts").includes(nme)), detailOf(oddr, "conflicts"));
+  }
   const notMarker = fixture(); W(notMarker.d, "src/notes.md", "<<<<<<<<< nine of them\n  >>>>>>> indented\n=======\n");
   check("a line that only looks like a marker (longer, indented, a `=======` rule) is not one", statusOf(ship(notMarker.d, ID, "--json"), "conflicts") === "pass");
 
@@ -440,6 +468,18 @@ console.log("ship-check.cjs — from a linked worktree");
   const ok = ship(wt, "second", "--json", "--confirmed", "verify");
   check("a preflight stamp in the MAIN checkout for the worktree's tree ⇒ exit 0", ok.status === 0, JSON.stringify(ok.json && ok.json.missing));
   check("ship.ok is written in the worktree, not in the main checkout", existsSync(join(wt, ".claude", "ship.ok")) && !existsSync(join(f.d, ".claude", "ship.ok")));
+  // Both checkouts have a profile and a gate config: the main checkout's win.
+  J(wt, ".claude/profile.json", PROFILE);                                        // no smoke command: verify would be skipped
+  const mainWins = ship(wt, "second", "--json");
+  check("a profile.json in the worktree too ⇒ the main checkout's is the one read (verify is still asked)", mainWins.status === 3 && statusOf(mainWins, "verify") === "confirm", JSON.stringify(mainWins.json && mainWins.json.checks.find((c) => c.name === "verify")));
+  J(f.d, ".claude/gate-config.json", { default_branch: "main", preflight: { enabled: false } });
+  J(wt, ".claude/gate-config.json", { default_branch: "main", preflight: { enabled: true } });
+  rmSync(join(f.d, ".claude", "preflight.ok"));
+  const cfgMain = ship(wt, "second", "--json", "--confirmed", "verify");
+  check("the gate config of the main checkout wins too (preflight off there ⇒ skipped, exit 0)", cfgMain.status === 0 && statusOf(cfgMain, "preflight") === "skip", JSON.stringify(cfgMain.json && cfgMain.json.missing));
+  rmSync(join(f.d, ".claude", "gate-config.json"));
+  const cfgWt = ship(wt, "second", "--json", "--confirmed", "verify");
+  check("…and with none there, the worktree's is read (preflight on ⇒ the missing stamp fails)", cfgWt.status === 1 && statusOf(cfgWt, "preflight") === "fail", JSON.stringify(cfgWt.json && cfgWt.json.missing));
 }
 
 // ── in process, and installed ────────────────────────────────────────────────
@@ -478,9 +518,9 @@ process.stdout.write(a.stdout); process.stderr.write(a.stderr); process.exitCode
   const c1 = calls();
   const fdCall = c1.find((c) => c.name === "feature-diff"); const vrCall = c1.find((c) => c.name === "verify-run");
   check("feature-diff.cjs beside it is run: --base <reviewed_base> --digest -- . and the release note left out, from the top of the checkout",
-    fdCall && JSON.stringify(fdCall.argv) === JSON.stringify(["--base", rn.base, "--digest", "--", ".", `:(exclude)notes/out/${ID}.md`]) && realpathSync(fdCall.cwd) === realpathSync(rn.d), JSON.stringify(fdCall));
+    fdCall && JSON.stringify(fdCall.argv) === JSON.stringify(["--base", rn.base, "--digest", "--", ".", `:(exclude)notes/out/${ID}.md`]) && real(fdCall.cwd) === real(rn.d), JSON.stringify(fdCall));
   check("verify-run.cjs beside it is run: rollback-check <the spec>, and its last line is the detail",
-    vrCall && vrCall.argv[0] === "rollback-check" && realpathSync(vrCall.argv[1]) === realpathSync(join(rn.d, "specs", `${ID}.md`)) && s1.checks.find((c) => c.name === "rollback").detail === "rollback: filled (7 line(s))", JSON.stringify(vrCall));
+    vrCall && vrCall.argv[0] === "rollback-check" && real(vrCall.argv[1]) === real(join(rn.d, "specs", `${ID}.md`)) && s1.checks.find((c) => c.name === "rollback").detail === "rollback: filled (7 line(s))", JSON.stringify(vrCall));
   check("…exit 0 on their answers", s1.ok === true && s1.exit === 0, JSON.stringify(s1.missing));
   answers({ "feature-diff": { status: 3, stdout: "", stderr: "noise\nfeature-diff: base x is not a commit in this repo\n" }, "verify-run": { status: 1, stdout: "", stderr: "rollback: EMPTY — nothing\n" } });
   const s2 = JSON.parse(runPort(rn.d, [ID, "--json"], installed).stdout);

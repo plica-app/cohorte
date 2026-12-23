@@ -49,7 +49,9 @@
 //   - conflicts: the files to scan are listed with `-z`. The .sh read `git diff --name-only`, where git writes a
 //     name holding a non-ASCII character as "caf\303\251.js" in quotes: that path does not exist, so the file was
 //     never scanned and its conflict markers shipped. An unmerged file with such a name is now named as it is.
-//   - a conflict marker alone on a CRLF line (`>>>>>>>\r\n`) is seen; text is read with CRLF as LF.
+//     The same goes for a name with a quote, a tab, a newline, or a space at either end (the .sh trimmed each line).
+//   - a conflict marker on the first line of a file saved with a BOM is seen. (A marker on a CRLF line already was:
+//     `$` in a JavaScript /m regex stops before `\r` too.)
 //   - a spec saved with a BOM (Windows editors) keeps its front-matter; the .sh read it as a spec with none.
 //   - the freshness failure says `feature-diff could not recompute…`, not `feature-diff.sh …`.
 //   - a reviewed_base that is no commit is NAMED in the freshness failure; feature-diff.sh had already emptied the
@@ -371,7 +373,10 @@ function main(argv, io = {}) {
       try {
         writeText(stampPath, `${epoch} ${id} ${branch} ${digestNow}\n`);
         stampInfo = { path: stampPath, digest: digestNow };
-      } catch (e) { add('stamp-write', 'fail', `.claude/ship.ok could not be written (${e.code || e.message}) — no ship stamp written`); }
+      } catch (e) {
+        add('stamp-write', 'fail', `.claude/ship.ok could not be written (${e.code || e.message}) — no ship stamp written`);
+        try { fs.rmSync(stampPath, { force: true }); } catch { /* an older stamp must not stand in for the one that failed */ }
+      }
     }
   } else if (!ok) {
     try { fs.rmSync(stampPath, { force: true }); } catch { /* a stale stamp must not survive a failed check */ }
