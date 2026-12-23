@@ -222,3 +222,33 @@ describe('audit stale-pending-after-recover — a step decided before a checkpoi
     } finally { s.done(); }
   });
 });
+
+describe('audit freezing-recover-loop — a freeze cut short goes back to CP1, never to a CP2 that loops', () => {
+  const gone = { pid: 999999, start: 1, by: 'cli' as const, at: iso() };
+
+  it.skipIf(process.platform === 'win32')('the driver died while the lead froze the spec: a draft reopens CP1; a spec already frozen resumes at CP2', () => {
+    const s = setup();
+    try {
+      for (const [id, status] of [['draft', 'draft'], ['froze', 'frozen']]) {
+        const f = s.feature(id, { spec: status });
+        f.driver = gone; f.leadRunId = 'lead-1';
+        s.flow.features.phase(f, 'freezing');
+      }
+      s.flow.stop();
+      const next = s.make(); // recover() runs here
+      try {
+        expect(next.features.get(s.project.id, 'draft')).toMatchObject({ phase: 'cp1', driver: null, checkpoint: { kind: 'cp1', reason: expect.stringMatching(/still a draft — approve again/) } });
+        expect(next.features.get(s.project.id, 'froze')).toMatchObject({ phase: 'cp2', checkpoint: { kind: 'cp2', reason: expect.stringMatching(/continue to resume/) } });
+      } finally { next.stop(); }
+    } finally { s.done(); }
+  });
+
+  it('take-over during the freeze of a draft: CP1 too', () => {
+    const s = setup();
+    try {
+      const f = s.feature('t', { spec: 'draft' });
+      s.flow.features.phase(f, 'freezing');
+      expect(s.flow.takeOver(s.project.id, 't').feature).toMatchObject({ phase: 'cp1', checkpoint: { kind: 'cp1' } });
+    } finally { s.done(); }
+  });
+});

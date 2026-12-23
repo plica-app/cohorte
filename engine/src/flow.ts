@@ -277,7 +277,10 @@ export class Flow {
     if (!this.mine(p.id, id)) this.keepQuestions(f);
     const approval = f.phase === 'shipping' && !this.mine(p.id, id) ? this.shipApproval(f) : null;
     if (approval) this.shipLater(f, approval);
-    else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
+    else if (this.unfrozen(f) && !this.mine(p.id, id)) {
+      f.currentRunId = null;
+      this.features.phase(f, 'cp1', { kind: 'cp1', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} while the lead was freezing the spec, which is still a draft — approve again, or answer the lead`, openedAt: now() });
+    } else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
       f.currentRunId = null;
       this.features.phase(f, 'cp2', { kind: 'cp2', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} — continue to resume`, openedAt: now() });
@@ -2044,10 +2047,22 @@ export class Flow {
         for (const s of f.stages) if (s.status === 'running') s.status = 'stopped';
         f.currentRunId = null;
         f.driver = null;
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now() });
+        if (this.unfrozen(f)) this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'cohorte restarted while the lead was freezing the spec, which is still a draft — approve again, or answer the lead', openedAt: now() });
+        else this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now() });
         this.leases.release(p.id, f.id);
       }
     }
+  }
+
+  /**
+   * Audit freezing-recover-loop: the lead's freeze turn was cut short (its driver died, a take-over) and the spec is
+   * still a draft. That is CP1's to answer — approve again, as when the lead ends its turn without freezing — never a
+   * CP2: its continue only found "the spec is not frozen" again, for ever, and its correct ran a fix on a draft.
+   */
+  private unfrozen(f: Feature): boolean {
+    if (f.phase !== 'freezing') return false;
+    const spec = this.specOf(f);
+    return !spec || !spec.status || spec.status === 'draft';
   }
 
   /**
