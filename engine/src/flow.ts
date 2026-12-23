@@ -35,7 +35,7 @@ import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { nextStep, type Memory, type Signals, type Stage } from './next';
+import { fixLoad, nextStep, type Memory, type Signals, type Stage } from './next';
 import { tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
@@ -1196,7 +1196,9 @@ export class Flow {
         if (r.status === 'conflict') return;
         if (r.status === 'merged') Flow.staleReadiness(f, true); // a "dependency missing" verdict was about the old base
       }
-      const step = nextStep(f.id, this.signals(f, spec), mem, s, policyOf(this.profileOf(p.root)));
+      const sig = this.signals(f, spec);
+      const policy = policyOf(this.profileOf(p.root));
+      const step = nextStep(f.id, sig, mem, s, policy);
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
         f.shipOnClean = null;
@@ -1212,7 +1214,14 @@ export class Flow {
         this.setTicket(p, f.id, { status: step.cp === 'cp3' ? 'checkpoint' : 'building' });
         return;
       }
-      if (step.stage === 'fix') f.rounds += 1;
+      if (step.stage === 'fix') {
+        f.rounds += 1;
+        // audit lastblocking-self-compare: what this round starts from, kept for the review AFTER it to be compared
+        // with. Written when the review ended, it was the very count nextStep then read from verdict.json: every
+        // round "made no progress" (a model up), and the third review that still wanted a fix was "not converging"
+        const load = fixLoad(sig.verdict, policy);
+        if (load !== null) f.lastBlocking = load;
+      }
       const run = this.startStage(p, f, step.stage, step.model, step.args, step.note);
       const rec = f.stages.find((x) => x.runId === run.id);
       if (rec && step.model !== s.models[step.stage]) { rec.escalated = true; this.features.save(f); }
@@ -1317,7 +1326,6 @@ export class Flow {
     }
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
-      if (v && typeof v.blocking === 'number') f.lastBlocking = v.blocking;
       if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
     }
     this.features.save(f);

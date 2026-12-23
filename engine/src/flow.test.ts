@@ -96,3 +96,62 @@ describe('audit closing-on-stale-learn — a ticket taken again after an abandon
     } finally { done(); }
   });
 });
+
+describe('audit lastblocking-self-compare — a fix round is judged against the review before it, not against itself', () => {
+  const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+  /** The review in flight ends `done` on this verdict: the flow's own hook, then advance — as when its run ends. */
+  const reviewEnds = async (flow: Flow, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
+    const last = f.stages[f.stages.length - 1];
+    if (last && last.status === 'running') last.status = 'done';
+    f.stages.push(stage('review', { status: 'running', runId: `rv-${f.stages.length}`, endedAt: null }));
+    f.currentRunId = f.stages[f.stages.length - 1].runId;
+    flow.features.save(f);
+    reports(f.worktree as string, f.id)('verdict', verdict);
+    await (flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
+      { id: f.currentRunId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'review', featureId: f.id }, events: [] }, f);
+  };
+  const building = (s: ReturnType<typeof setup>, id: string): Feature => {
+    const f = s.feature(id);
+    const rep = reports(f.worktree as string, id);
+    rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+    f.stages.push(stage('build')); f.reservationsAck = true;
+    s.flow.features.phase(f, 'autopilot');
+    return f;
+  };
+
+  it('5 → 2 → 1 blocking findings: three fix rounds on the fix model, never "no progress", never "not converging"', async () => {
+    const s = setup();
+    try {
+      const f = building(s, 'conv');
+      for (const blocking of [5, 2, 1]) await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking, severity: { CRITICAL: blocking } });
+      const fixes = s.started.filter((x) => x.stage === 'fix');
+      expect(fixes.map((x) => x.model)).toEqual(['sonnet', 'sonnet', 'sonnet']);
+      expect(fixes.map((x) => x.note)).toEqual(['', '', '']);
+      expect(s.flow.features.get(s.project.id, 'conv')).toMatchObject({ phase: 'autopilot', rounds: 3, lastBlocking: 1 });
+    } finally { s.done(); }
+  });
+
+  it('5 → 5: the second fix goes one model up; 5 → 5 → 5: the review is not converging', async () => {
+    const s = setup();
+    try {
+      const f = building(s, 'stuck');
+      for (const blocking of [5, 5]) await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking, severity: { CRITICAL: blocking } });
+      expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['opus', 'no progress last round — one model up']]);
+      await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking: 5, severity: { CRITICAL: 5 } });
+      expect(s.flow.features.get(s.project.id, 'stuck')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/5 blocking findings, not going down/) } });
+    } finally { s.done(); }
+  });
+
+  it('audit BLOCKING-COUNT-VS-FIX-LOOP: a SHIP whose HIGH findings go 4 → 1 → 1 is progress, then stuck — `blocking` stays 0 all along', async () => {
+    const s = setup();
+    try {
+      const f = building(s, 'high');
+      const ship = (HIGH: number) => ({ verdict: 'SHIP', blocking: 0, severity: { CRITICAL: 0, HIGH, MEDIUM: 0, LOW: 0 }, unreviewed: [] });
+      await reviewEnds(s.flow, f, ship(4));
+      await reviewEnds(s.flow, f, ship(1));
+      expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['sonnet', '']]);
+      await reviewEnds(s.flow, f, ship(1));
+      expect(s.flow.features.get(s.project.id, 'high')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/1 blocking finding, not going down/) } });
+    } finally { s.done(); }
+  });
+});
