@@ -390,6 +390,46 @@ console.log("publish.yml — a manual run needs CI green on the commit");
   check("publish.yml checks the tarball with CI's own script", steps.some((s) => /check-package-files\.sh/.test(s.run || "")));
 }
 
+// ── publish.yml: the job that can publish builds nothing; the tarball is packed, checked and run before (audit PUB-BUILD-IN-OIDC-JOB) ──
+console.log("publish.yml — the tested tarball is the published one");
+{
+  const pub = workflow("publish");
+  const runs = (job) => pub.jobs[job].steps.map((s) => s.run || "").join("\n");
+  const uses = (job, action) => pub.jobs[job].steps.find((s) => (s.uses || "").startsWith(`actions/${action}@`));
+  check("the publish job is the one holding id-token: write and contents: write", JSON.stringify(canPublish(pub.jobs.publish.permissions).sort()) === '["contents","id-token"]');
+  const offending = runs("publish").split("\n").filter((l) => /\bnpm (ci|run|pack|test|exec)\b|\bnpx\b.*build|build[:-]engine|node scripts\//.test(l));
+  check("it runs no build, no `npm ci`, no repository script", offending.length === 0, offending.join(" | "));
+  const publishLines = runs("publish").split("\n").filter((l) => /\bnpm publish\b/.test(l));
+  check("`npm publish` is given the packed .tgz, with --ignore-scripts", publishLines.length === 1 && /npm publish "\$RUNNER_TEMP\/pkg\/plica-cohorte-\$VERSION\.tgz" --ignore-scripts /.test(publishLines[0]), publishLines.join(" | "));
+  check("every `npm install` in that job ignores scripts", runs("publish").split("\n").filter((l) => /\bnpm (install|i)\b/.test(l)).every((l) => l.includes("--ignore-scripts")));
+  const up = uses("check", "upload-artifact"), down = uses("publish", "download-artifact");
+  check("the tarball goes from the check job to the publish job as one artifact", !!up && !!down && up.with.name === down.with.name && up.with["if-no-files-found"] === "error", JSON.stringify([up, down]));
+  const pack = pub.jobs.check.steps.find((s) => /npm pack --ignore-scripts --pack-destination/.test(s.run || ""));
+  const steps = pub.jobs.check.steps;
+  check("the check job packs it after the suites ran, without a second build, then checks and runs that file",
+    !!pack && steps.indexOf(pack) > steps.findIndex((s) => /node scripts\/test-all\.mjs/.test(s.run || ""))
+    && /check-package-files\.sh --tarball "\$tgz"/.test(pack.run) && /smoke-tarball\.sh "\$tgz"/.test(pack.run) && steps.indexOf(up) > steps.indexOf(pack), pack && pack.run);
+
+  // the smoke test itself, on a tarball packed from this checkout (as the check job packs it)
+  const SMOKE = join(root, "scripts", "ci", "smoke-tarball.sh");
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-tgz-"))); tmps.push(d);
+  const packed = spawnSync("npm", ["pack", "--ignore-scripts", "--pack-destination", d], { cwd: root, env: ENV, encoding: "utf8", timeout: 120000 });
+  const tgz = join(d, (packed.stdout || "").trim().split("\n").pop() || "none.tgz");
+  const smoke = (file) => spawnSync("bash", [SMOKE, file], { cwd: d, env: ENV, encoding: "utf8", timeout: 180000 });
+  const good = smoke(tgz);
+  check("smoke-tarball.sh: this checkout's tarball installs, reports its version and loads the engine", good.status === 0 && /engine loaded/.test(good.stdout), `${packed.stderr}${good.stdout}${good.stderr}`);
+  const viaTar = spawnSync("bash", [join(root, "scripts", "ci", "check-package-files.sh"), "--tarball", tgz], { cwd: d, env: ENV, encoding: "utf8" });
+  check("check-package-files.sh --tarball reads the packed file", viaTar.status === 0 && /package contents: OK/.test(viaTar.stdout), viaTar.stdout + viaTar.stderr);
+  // a tarball whose engine does not load: `cohorte install` alone would never notice
+  mkdirSync(join(d, "x"));
+  execFileSync("tar", ["-xzf", tgz, "-C", join(d, "x")]);
+  rmSync(join(d, "x", "package", "engine", "dist", "src", "tracker.js"));
+  execFileSync("tar", ["-czf", join(d, "broken.tgz"), "-C", join(d, "x"), "package"]);
+  const broken = smoke(join(d, "broken.tgz"));
+  check("smoke-tarball.sh: a tarball whose engine does not load ⇒ exit 1, before anything is published", broken.status === 1 && /the engine in the tarball does not load/.test(broken.stdout), `${broken.status} ${broken.stdout.slice(-300)}`);
+  check("smoke-tarball.sh: no tarball ⇒ usage (exit 2)", smoke(join(d, "nope.tgz")).status === 2);
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-ship-check: ${failures} failure(s)`); process.exit(1); }
