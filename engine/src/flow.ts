@@ -474,7 +474,16 @@ export class Flow {
       this.setTicket(p, f.id, { status: 'building' });
     }
     for (const r of this.runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === f.id && r.status === 'running' && r.child) this.runs.stop(r);
+    // audit park-does-not-stop-jobs: the worktree being created is this process's too. Left running, park waited for
+    // the whole isolation script (minutes), whose end then started the lead — and waited for its whole turn. Stopped
+    // with the rest: the take failed, said as such, and `cohorte take` starts it again
+    const job = f.phase === 'provisioning' ? this.jobs.find(p.id, 'worktree-create', f.id) : null;
+    if (job) {
+      this.features.phase(f, 'failed', null, `${reason.split(' — ')[0]} while its worktree was being created — cohorte take ${f.id} starts it again`);
+      this.jobs.stop(job);
+    }
     await this.idle(p.id, f.id);
+    if (job) this.release(p.id, f.id); // onJob no longer does: the feature is not provisioning any more
     this.changed(p.id);
     return this.mustFeature(p.id, id);
   }

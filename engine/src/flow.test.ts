@@ -683,3 +683,27 @@ describe.skipIf(process.platform === 'win32')('audit ship-gh-failure-read-as-no-
     } finally { w.done(); }
   });
 });
+
+describe.skipIf(process.platform === 'win32')('audit park-does-not-stop-jobs — Ctrl-C while the worktree is being created stops it', () => {
+  it('park stops the isolation script, the take reads failed, and no lead starts when the script ends', async () => {
+    const s = setup();
+    try {
+      const mark = path.join(s.base, 'script-ran-to-its-end');
+      write(path.join(s.proj, 'scripts', 'new-feature.sh'), `sleep 6\ntouch "${mark}"\n`); // npm ci, docker compose: minutes in a real project
+      s.flow.jobs.onChange = (j) => s.flow.onJob(j); // as the engine wires it
+      let lead = false;
+      (s.flow as unknown as { startLead: unknown }).startLead = () => { lead = true; };
+      s.flow.tracker(s.project).create({ title: 'P' }, { id: 'p', status: 'backlog' });
+      expect(s.flow.take(s.project.id, 'p')).toMatchObject({ phase: 'provisioning' });
+      const job = s.flow.jobs.find(s.project.id, 'worktree-create', 'p')!;
+      await tick(300);
+      const parked = await Promise.race([s.flow.park(s.project.id, 'p', 'stopped from the terminal — continue to resume'), tick(3000).then(() => 'still waiting for the script' as const)]);
+      expect(parked).toMatchObject({ phase: 'failed', driver: null, error: 'stopped from the terminal while its worktree was being created — cohorte take p starts it again' });
+      expect(job.status).toBe('stopped');
+      expect(s.flow.leases.holder(s.project.id, 'p')).toBeNull();
+      expect(s.flow.active(s.project.id, 'p')).toBe(false);
+      await tick(200);
+      expect([lead, fs.existsSync(mark)]).toEqual([false, false]);
+    } finally { s.flow.jobs.stopAll(true); s.done(); }
+  });
+});
