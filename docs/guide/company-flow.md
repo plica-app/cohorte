@@ -277,6 +277,9 @@ where it is.
 `cohorte run <epic> --detach` runs the orchestrator itself in the background. It stays until every ticket has
 ended: it starts what becomes ready as you answer elsewhere (`cohorte checkpoint`, `cohorte autopilot <id>`, a host
 app), and closes a ticket within about a minute of its PR being merged on the forge. It answers nothing for you.
+Updating cohorte under it needs nothing from you (it hands the run to a process of the new version), and a run
+whose orchestrator is gone says so in `cohorte run --status` — your next decision on one of its tickets starts it
+again, unless you cancelled, paused or stopped it yourself ([commands](/reference/commands)).
 
 ## What stays a human's
 

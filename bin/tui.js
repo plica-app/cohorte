@@ -11,7 +11,7 @@ const { spawn, spawnSync } = require('child_process');
 const flowCli = require('./flow.js');
 const registry = require('../lib/registry.js');
 const trackerMirror = require('./tracker-mirror.js');
-const { runsOf, pausedRun } = require('./flow-run.js');
+const { runsOf, pausedRun, reviveFor } = require('./flow-run.js');
 
 const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
 const CLI = path.join(__dirname, 'cli.js');
@@ -174,8 +174,26 @@ function createHost({ globalDir, version, scope }) {
     return code === 0 || code === flowCli.EXIT.waiting ? { ok: true, message: done } : { ok: false, message: last || `cohorte ${args[0]} failed (exit ${code})` };
   };
 
+  /**
+   * A decision taken here moved a ticket of a `cohorte run`: when that run's orchestrator is gone and nobody asked for
+   * that, it is started again in the background, as the verbs do (flow-run.js revive) — and the outcome says it; a run
+   * the developer cancelled, paused or stopped is left as it is, and said.
+   */
+  const MOVES = new Set(['take', 'reply', 'reframe', 'approve', 'continue', 'correct', 'defer', 'answer', 'resume', 'merge']);
+  const RUN_SAYS = { started: 'was started again', ended: 'has nothing it can start now', failed: 'could not be started again: cohorte run --status',
+    cancelled: 'is cancelled: no other ticket starts', paused: 'is paused: no other ticket starts', interrupted: 'was stopped: no other ticket starts', rested: 'has no orchestrator: no other ticket starts' };
+  const withRun = async (p, id, outcome) => {
+    if (!outcome || !outcome.ok || outcome.terminal) return outcome;
+    try {
+      const eng = write(p);
+      const said = await reviveFor({ eng, p, drives: path.join(eng.dataDir, 'drives', p.id), history, restOf: flowCli.restOf, parked: flowCli.parked, whatOf: flowCli.whatOf }, id);
+      if (!said.length) return outcome;
+      return { ...outcome, message: [outcome.message, ...said.map((r) => `the run of ${r.key} ${RUN_SAYS[r.kind] || r.kind}`)].filter(Boolean).join(' — ') };
+    } catch { return outcome; }
+  };
+
   const notify = notifierOf();
-  return {
+  const host = {
     version,
     ...(notify ? { notify } : {}),
 
@@ -240,6 +258,12 @@ function createHost({ globalDir, version, scope }) {
     },
 
     async act(pid, id, req) {
+      const p = find(pid);
+      const done = await host.decide(pid, id, req);
+      return p && MOVES.has(req.name) && !id.startsWith('talk-') ? withRun(p, id, done) : done;
+    },
+
+    async decide(pid, id, req) {
       const p = find(pid);
       if (!p) throw new Error('this project is no longer registered');
       const text = (req.text || '').trim();
@@ -362,6 +386,7 @@ function createHost({ globalDir, version, scope }) {
       return { ok: true, message: [`${n} ticket${n === 1 ? '' : 's'} pulled`, ...warn.map((l) => l.slice(9))].join(' — ') };
     },
   };
+  return host;
 }
 
 async function main({ globalDir, version }) {

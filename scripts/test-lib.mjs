@@ -542,6 +542,44 @@ console.log("design — the server the stages read designs through");
   check("design off ⇒ .mcp.json is not even read", readFileSync(join(d, ".mcp.json"), "utf8") === "{ not json" && (await design(d)).status === "skip");
 }
 
+// ── self.js ──────────────────────────────────────────────────────────────────
+console.log("self.js — the installed package changed under a process that stays");
+{
+  const { watch, version } = require(join(root, "lib/self.js"));
+  const d = scratch();
+  const pkg = (v) => write(join(d, "package.json"), JSON.stringify({ name: "x", version: v }));
+  pkg("1.0.0"); write(join(d, "bin", "cli.js"), "// cli\n"); write(join(d, "lib", "a.js"), "// a\n"); write(join(d, "engine", "dist", "src", "engine.js"), "// engine\n");
+  let ahead = 0; // the clock, moved by hand: what was just written is "at rest" once it is ahead of the settle time
+  const w = watch({ root: d, pollMs: 0, settleMs: 60000, now: () => Date.now() + ahead });
+  check("nothing changed ⇒ null", w.changed() === null);
+  check("the version on disk is read from disk", version(d) === "1.0.0");
+  pkg("1.0.0"); write(join(d, "lib", "a.js"), "// a\n"); ahead = 120000;
+  check("reinstalled with the same code (other inodes, other times) ⇒ null: nothing to hand over to", w.changed() === null);
+  ahead = 0; pkg("1.1.0");
+  check("a change still being written (not at rest yet) is not acted on", w.changed() === null);
+  ahead = 120000;
+  const up = w.changed();
+  check("at rest: the change is reported, with the version on disk", up && up.version === "1.1.0", JSON.stringify(up));
+  pkg("1.0.0"); ahead = 120000;
+  check("back to the code that was loaded ⇒ null", w.changed() === null);
+  write(join(d, "bin", "cli.js"), "// cli, rebuilt\n"); ahead = 120000;
+  const same = w.changed();
+  check("the same version with other code (a local tarball, a rebuilt checkout) is a change too", same && same.version === "1.0.0", JSON.stringify(same));
+  w.skip(same);
+  check("a change that could not be handed to is not reported again…", w.changed() === null);
+  write(join(d, "bin", "cli.js"), "// cli, rebuilt again\n"); ahead = 120000;
+  check("…until the files change again", w.changed()?.version === "1.0.0");
+  writeFileSync(join(d, "package.json"), "{ half"); ahead = 120000;
+  check("a package.json that does not parse (an install in progress) ⇒ null", w.changed() === null);
+  pkg("2.0.0"); rmSync(join(d, "engine", "dist", "src", "engine.js")); ahead = 120000;
+  check("an entry point missing ⇒ null", w.changed() === null);
+  write(join(d, "engine", "dist", "src", "engine.js"), "// engine 2\n"); ahead = 120000;
+  check("whole again ⇒ reported", w.changed()?.version === "2.0.0");
+  const slow = watch({ root: d, pollMs: 60000, settleMs: 0 });
+  slow.changed(); pkg("3.0.0");
+  check("it looks at most every pollMs: a tick in between costs nothing and says nothing new", slow.changed() === null);
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-lib: ${failures} failure(s)`); process.exit(1); }

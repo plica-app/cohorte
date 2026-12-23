@@ -37,6 +37,8 @@ const RUN_STATUS = ["running", "done", "failed", "stopped"];
 const CP_CAUSE = ["security", "not-converging", "environment", "not-ready", "conflict", "out-of-reach"];
 const numOrNull = { type: ["number", "null"] };
 const RUN_STATE = ["running", "waiting", "done", "stopped"];
+/** Who drives a run: a live orchestrator, or why none (flow-run.js orchestratorState). */
+const RUN_ORCHESTRATOR = ["running", "done", "cancelled", "interrupted", "rested", "gone"];
 const RUN_TICKET_STATE = ["waiting", "ready", "running", "you", "shipped", "done", "abandoned", "failed"];
 
 const ticketProps = {
@@ -144,7 +146,7 @@ const SCHEMAS = {
       ticket: obj({ id: str, title: str, status: { enum: TICKET_STATUS } }, ["id", "status"]),
       item: obj({ kind: str, ref: str, title: str, detail: str, at: str }, ["kind", "ref"]),
       runs: arr({ type: "object" }),
-      run: obj({ key: str, epic: { type: ["object", "null"] }, state: { enum: RUN_STATE }, running: bool, order: arr(str),
+      run: obj({ key: str, epic: { type: ["object", "null"] }, state: { enum: RUN_STATE }, running: bool, orchestrator: { enum: RUN_ORCHESTRATOR }, order: arr(str),
         tickets: arr(obj({ id: str, state: { type: ["string", "null"] }, phase: { type: ["string", "null"] } }, ["id"])) }, ["key", "state", "tickets"]),
       message: str }, ["schema", "type", "at"]),
   },
@@ -174,7 +176,8 @@ const SCHEMAS = {
         autonomy: obj({ tickets: int, closed: int,
           totals: obj({ decisions: int, permissions: int, costUsd: num, durationMs: num, waitingOnHumanMs: num }),
           average: obj({ decisions: numOrNull, permissions: numOrNull, costUsd: numOrNull, durationMs: numOrNull }),
-          target: obj({ decisions: int, permissions: int }) }) },
+          target: obj({ decisions: int, permissions: int }) }),
+        orchestrator: obj({ state: { enum: RUN_ORCHESTRATOR }, left: { type: "integer", minimum: 0 }, restart: strOrNull, auto: bool }) },
       ["key", "project", "epic", "order", "parallel", "state", "tickets", "waiting", "events", "tracker"]),
       exit: { type: "integer", minimum: 0, maximum: 130 }, detached: nullable(obj({ pid: int, log: str })),
       action: { enum: ["pause", "cancel", "resume"] }, applied: arr(obj({ ticket: str, state: str })) },
