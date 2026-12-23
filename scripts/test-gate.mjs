@@ -1958,6 +1958,7 @@ console.log("gate.py — surface ownership");
     ["python3 - <<'EOF'\np='apps/api/src/f.ts'; s=open(p).read(); open(p,'w').write(s)\nEOF", "backend", "deny"],
     ["python3 -c \"open('apps/api/src/f.ts','w').write('x')\"", "backend", "deny"],
     ["python3 -c \"import pathlib; pathlib.Path('apps/api/src/f.ts').write_text('x')\"", "backend", "deny"],
+    ["node -e \"require('fs').cpSync('a','apps/web/x.ts')\"", "backend", "deny"],
     ["node -e \"require('fs').writeFileSync('apps/api/src/f.ts','x')\"", "backend", "deny"],
     ["perl -i -pe 's/a/b/' apps/api/src/f.ts", "backend", "deny"],
     ["touch apps/api/src/new.ts", "backend", "deny"],

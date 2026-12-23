@@ -134,7 +134,8 @@ BASH_WRITE_MSG = ("write files with Write/Edit (the gate checks ownership on the
                   "project's commands (test, lint, typecheck, build, generate, install, migrations, git read-only)")
 INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][rbt+]*[wax]|\.write_(?:text|bytes)\s*\(|"
                              r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|mkdirSync|rmSync|unlinkSync|"
-                             r"renameSync|copyFileSync|createWriteStream)\s*\(|\bshutil\.(?:copy\w*|move|rmtree)\s*\(|"
+                             r"renameSync|copyFileSync|createWriteStream|cpSync|symlinkSync|linkSync|truncateSync|rmdirSync|"
+                             r"mkdtempSync|writeSync)\s*\(|\bshutil\.(?:copy\w*|move|rmtree)\s*\(|"
                              r"\bos\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir)\s*\(|\bBun\.write\s*\(|"
                              r"\bDeno\.write\w*\s*\(|\bFile\.(?:write|open\s*\([^)]*['\"][wa])|"
                              r"\bfs(?:\.promises|/promises)?\.(?:rm|cp|rename|unlink|mkdir|truncate|symlink)\w*\s*\(|"
