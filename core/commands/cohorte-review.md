@@ -16,7 +16,7 @@ You are the **lead**. Dispatch the review for feature **$ARGUMENTS**.
 > PR is not a pipeline feature and has no card.)_
 >
 > **Workflow variant** (opt-in — `<core>/pipeline/schema/workflows.md`): on Claude Code ≥ 2.1.154 with workflows
-> enabled, the human can ask to "run the review workflow" (`<core>/workflows/review.js`) instead.
+> enabled, the human can ask to "run the review workflow" (`<workflows>/cohorte-review.js`) instead.
 > This conversational path stays the default and the fallback; `/cohorte-check` shows which is available.
 
 ## PR mode (`--pr <num>` or a PR URL) — load its step file, only then
@@ -168,7 +168,7 @@ with a REVIEW REPORT:
 
 Then merge the returned reports into **one** REVIEW REPORT (same template): findings concatenated and
 re-ordered by severity, counts summed, duplicates collapsed, and the verdict **recomputed from the
-merged findings** by the one verdict rule — `<core>/agents/cohorte-review.md` §Severity & verdict, its only
+merged findings** by the one verdict rule — `<fixed-agents>/cohorte-review.md` §Severity & verdict, its only
 statement (read it there; do not paraphrase it here) — plus the roll call's "never `SHIP` with a surface
 unreviewed"; never "the worst verdict a reviewer returned", which can disagree with the counts.
 Each surface's verdict in the JSON is the same rule over that surface's findings. The `## Deferred` sections merge the same way (dedupe by

@@ -131,6 +131,25 @@ for (const path of allDocs) {
   }
 }
 
+// `<core>` is `<globalDir>/cohorte` (lib/render.js layout): it holds pipeline/, templates/, hooks/, lib/ and
+// the installer's manifest.json — nothing else. The fixed agents and the workflow scripts are installed NEXT
+// to it (`<fixed-agents>/cohorte-*.md`, `<workflows>/cohorte-*.js`), so a `<core>/agents/…` or
+// `<core>/workflows/…` path is expanded by the flow into an absolute path that does not exist: /cohorte-review
+// sent its lead there for the one statement of the verdict rule (audit REVIEW-MD-DEAD-PATHS).
+const CORE_DIRS = ["pipeline", "templates", "hooks", "lib", "manifest.json"];
+for (const path of [...allDocs, ...mdUnder("profile")]) {
+  const text = read(path);
+  for (const m of text.matchAll(/<core>\/([A-Za-z0-9_.-]+)/g))
+    if (!CORE_DIRS.includes(m[1]) && m[1] !== "..")
+      fail(path, `references <core>/${m[1]}… — nothing is installed there (agents: <fixed-agents>/, workflows: <workflows>/cohorte-<name>.js)`);
+  for (const m of text.matchAll(/<fixed-agents>\/([a-z0-9-]+\.md)/g))
+    if (!existsSync(join(root, "core/agents", m[1])))
+      fail(path, `references <fixed-agents>/${m[1]} with no core/agents/${m[1]}`);
+  for (const m of text.matchAll(/<workflows>\/cohorte-([a-z0-9-]+\.js)/g))
+    if (!existsSync(join(root, "core/workflows", m[1])))
+      fail(path, `references <workflows>/cohorte-${m[1]} with no core/workflows/${m[1]}`);
+}
+
 // Workflow scripts dispatch by `agentType: '<literal>'` (or a surface's `.agent` from the
 // profile, which is not a literal). Every literal must be a shipped agent.
 for (const f of readdirSync(join(root, "core/workflows")).filter((f) => f.endsWith(".js"))) {
