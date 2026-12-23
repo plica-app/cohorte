@@ -47,10 +47,12 @@ export function rollbackCheckFile(file: string): RollbackResult | null {
  * The gap names a step nobody ran (a check, a command) — the engine runs it, the gap is not about the spec. Either it
  * names one of the pipeline's own steps, or it says "not run / never checked / skipped" ABOUT a step: the same words
  * about the product ("the paid quota was never checked with finance") are a risk the lead declared, and stay one.
+ * A step is also one of the checks the pipeline runs by itself later (the tests, the e2e, the lint, the typecheck,
+ * verify): "the tests were not run" before the freeze is not a risk — the autopilot must not stop on it.
  */
 const OWN_STEP = /rollback[-_ ]?check|verify-run|preflight/i;
 const NOT_RUN = /\b(?:not|never|n't)\s+(?:been\s+)?(?:run|ran|executed|launched|checked)\b|\b(?:was|were)\s+skipped\b|pas\s+(?:été\s+)?lanc|non\s+lanc/i;
-const A_STEP = /rollback|\.sh\b|\b(?:script|command|commande|check|step|étape|vérification)\b/i;
+const A_STEP = /rollback|\.sh\b|\b(?:script|command|commande|check|step|étape|vérification|tests|e2e|lint|typecheck|verify|suite)\b/i;
 const mechanical = (gap: string): boolean => OWN_STEP.test(gap) || (NOT_RUN.test(gap) && A_STEP.test(gap));
 /** The gap classes that are about the product or a declared risk: the developer settles them, the build cannot. */
 const SUBSTANTIVE = new Set(['ambiguity', 'risk']);

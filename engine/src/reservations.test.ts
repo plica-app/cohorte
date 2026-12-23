@@ -64,6 +64,8 @@ describe('COH-49 — which reservations stop the line', () => {
     expect(substantiveReservations(gaps, { ok: true, checked: true, detail: '' })).toEqual(all.slice(1));
     // "not run" about a step stays mechanical
     expect(substantiveReservations(rd('risk|ci|the e2e command was never run', 'ambiguity|freeze|the lint step was skipped', 'risk|db|scripts/seed.sh not executed'), unchecked)).toEqual([]);
+    // … also when the step is named by what it is, with no "step" or "command" beside it (review)
+    expect(substantiveReservations(rd('risk|x|the tests were not run', 'risk|x|the e2e was skipped', 'ambiguity|x|verify was not run', 'risk|web|lint and typecheck not run before the freeze'), unchecked)).toEqual([]);
   });
   it('contract and repro gaps are assumptions the implementers apply and flag — not a stop', () => {
     expect(substantiveReservations(rd('contract|POST /orders|no 409 case for a duplicate id', 'repro|§1|the cause is a hypothesis'), null)).toEqual([]);
