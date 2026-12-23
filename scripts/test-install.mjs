@@ -602,6 +602,12 @@ console.log("cli — run from inside a project");
   check("no PIPELINE.md and no pointer above ⇒ the current folder, as before",
     from(deep, "sync").status === 0 && existsSync(join(deep, ".claude/pipeline.json")) && !existsSync(join(fresh, ".claude")));
 
+  // …and the one verb that removes: from a subfolder it acts on the project above too, and says which folder.
+  const un = from(sub, "uninstall", "--project");
+  check("`cohorte uninstall --project` from a subfolder unwires the project above it, and names it",
+    un.status === 0 && !existsSync(join(d, ".claude/pipeline.json")) && existsSync(join(own, ".claude/pipeline.json"))
+    && un.out.includes(`uninstall --project — ${realpathSync(d)}`), un.out);
+
   // Audit doctor-specs-json-truncated: a report larger than the pipe's buffer (64 KB) was cut by process.exit.
   for (let i = 0; i < 900; i++) {
     write(join(d, "specs", `feature-number-${i}.md`), `---\nfeature_id: feature-number-${i}\ntitle: A feature with a title long enough to weigh something ${i}\nstatus: shipped\nbranch: feature/feature-number-${i}\n---\n`);

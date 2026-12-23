@@ -244,6 +244,8 @@ Already-wired projects: run  /cohorte-update  inside each to pick up this versio
       if (projectScope) {
         const { unsync } = require('../lib/project.js');
         const r = unsync(project);
+        // the folder is named: with no path it is the project above the current folder, not always the folder itself
+        console.log(`cohorte uninstall --project — ${r.root}`);
         if (r.changes.length) printList(r.changes); else console.log('  · nothing of cohorte\'s to remove here');
         if (r.left.length) console.log(`  Project files kept (yours to delete): ${r.left.join(', ')}`);
       } else {
