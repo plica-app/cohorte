@@ -88,6 +88,8 @@ console.log("yaml.js — the profile parser");
   eq("a wrapped flow list as a sequence item", parse("m:\n  - [a,\n     b]\n  - c").m, [["a", "b"], "c"]);
   eq("an apostrophe or a bracket inside quotes does not keep a one-line list open",
     parse("a: [don't]\nb: [\"x [\", y]\nc: 2"), { a: ["don't"], b: ["x [", "y"], c: 2 });
+  eq("…nor does a bracket after an escaped quote (`''` in single quotes, `\\\"` in double ones)",
+    parse("a: ['x', 'y''s [z']\nb: [\"say \\\"hi\\\" [\"]\nc: 2"), { a: ["x", "y's [z"], b: ['say "hi" ['], c: 2 });
   let threw = false;
   try { parse("a: [x,\n  y\nb: 2"); } catch { threw = true; }
   check("a flow list that is never closed is an error, not a shorter list", threw);
