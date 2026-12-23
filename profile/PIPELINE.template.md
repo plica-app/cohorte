@@ -81,7 +81,9 @@ surfaces:
     path: apps/web
     label: frontend (React/TanStack)
     agent: frontend
-    tools: [Read, Write, Edit, Bash, Grep, Glob, DesignSync, mcp__serena]
+    # a design surface lists the READ tools of the design server (`design.mcp_server`, an entry of .mcp.json), by name —
+    # never a claude.ai connector's (`mcp__claude_ai_…`): no run of the pipeline loads one. See pipeline/schema/design.md
+    tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__figma__create_session, mcp__figma__get_metadata, mcp__figma__get_design_context, mcp__figma__get_screenshot, mcp__figma__get_variable_defs, mcp__serena]
     model: sonnet                             # default even for design surfaces — designs + contract are
                                               #   frozen inputs the agent applies; `inherit` (bills at the
                                               #   lead's tier, often Opus) ONLY if this surface must make
@@ -220,7 +222,10 @@ rbac:
 # ── design system (optional) ────────────────────────────────────────────────
 design:
   enabled: <true | false>                     # false ⇒ design gates are no-ops
-  provider: <claude-design | figma | none>
+  provider: <figma | claude-design | none>
+  mcp_server: figma                           # the .mcp.json entry the stages read designs through (their only design access);
+                                              #   figma ⇒ `figma`, written by `cohorte sync` — sign in once: `claude mcp login figma`.
+                                              #   claude-design ⇒ the entry of the server that serves your pages (no default)
   design_system_project: <uuid-or-id>         # the UI-kit source of truth
   design_project: none                        # legacy fallback for bare-filename design_files only; keep `none` — new specs use full links that carry their own project, so nothing here goes stale on a DS rebuild
   direction: design-to-code                   # NEVER push code→design for a curated DS
@@ -307,14 +312,15 @@ gate:
 
 ---
 
-## Design brief note (feeds `/cohorte-spec` §8 and Claude Design)
+## Design brief note (feeds `/cohorte-spec` §8 and the design tool)
 
 - <design system name + primitives to use · mobile-first · copy language · brand/theming constraints>
-- A feature lists its design pages in the spec front-matter `design_files` as **full links** of the form
-  `https://claude.ai/design/p/<projectId>?file=<file>` — each carries its own project (`/p/<projectId>`)
-  and page (`?file=`), so an agent extracts both and reads it via `DesignSync get_file(<projectId>,
-  <file>)`. Paste the link at `/cohorte-build`'s design gate. No stored project id ⇒ a design-system rebuild
-  (new project) just means pasting the new links. (Bare file names are legacy, resolved in `design_project`.)
+- A feature lists its design frames in the spec front-matter `design_files` as **full links** — Figma:
+  `https://www.figma.com/design/<fileKey>/<name>?node-id=<id>` (one per frame); Claude Design:
+  `https://claude.ai/design/p/<projectId>?file=<file>`. Each carries its own file and frame, so an agent
+  opens it with the read tools of the design server (`design.mcp_server`). Paste the links at
+  `/cohorte-build`'s design gate. No stored project id ⇒ a design-system rebuild just means pasting the new
+  links. (Bare file names are legacy, resolved in `design_project`.)
 
 ---
 

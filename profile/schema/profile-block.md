@@ -78,6 +78,7 @@ generic pipeline uses it, so a stateless agent can read/regenerate the profile c
 | `rbac.hierarchy`                     | list         | review                            | Highest→lowest role list.                                     |
 | `design.enabled`                     | bool         | build, frontend                   | `false` ⇒ design steps are no-ops.                            |
 | `design.provider`                    | enum         | frontend                          | `claude-design`/`figma`/`none`.                               |
+| `design.mcp_server`                  | string       | sync, doctor, plan, build, frontend | The `.mcp.json` entry the stages read designs through — the only design access a run has (`<core>/pipeline/schema/design.md`). Default: `figma` for `provider: figma` (`<sync>` writes the entry); no default for `claude-design`. Its tools are `mcp__<entry>__<tool>`. |
 | `design.design_system_project`       | id           | frontend                          | UI-kit source of truth.                                       |
 | `design.design_project`              | id           | build, frontend                   | Legacy fallback for bare-filename `design_files` only; default `none`. New specs use full `…/design/p/<projectId>?file=<file>` links that carry their own project + page (nothing to go stale on a DS rebuild). |
 | `design.ui_kit_path` `.tokens_path`  | path         | frontend                          | Where the kit + tokens live in code.                          |

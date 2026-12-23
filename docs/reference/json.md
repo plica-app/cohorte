@@ -153,7 +153,7 @@ The schema files are the reference; in short:
   `ticket`, `reason`), `events[]`, `tracker` (`remote`: a remote provider took the statuses, `pushed`, `error`),
   `autonomy` (1.5: `tickets`, `closed`, `totals` — `decisions`, `permissions`, `costUsd`, `durationMs`, `waitingOnHumanMs` —,
   `average` per closed ticket or null, `target`: 4 decisions, 0 permissions); a `checkpoint` may carry `cause`
-  (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6);
+  (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do);
   plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.
 - **`cohorte.specs/1`** — `project`, `specs[]` (`id`, `title`, `status`, `branch`, `file`, `tone`).

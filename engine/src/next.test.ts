@@ -1,6 +1,7 @@
 // nextStep's fix loop: what it measures between two reviews (audit BLOCKING-COUNT-VS-FIX-LOOP). Pure, no I/O.
 import { describe, expect, it } from 'vitest';
-import { fixLoad, nextStep, reviewed, type Memory, type Signals } from './next';
+import { fixLoad, nextStep, reviewed, stillOpen, type Memory, type Signals } from './next';
+import { outOfReachOf } from './outofreach';
 import { DEFAULTS, POLICY } from './settings';
 import type { StageRecord } from '../shared/api';
 
@@ -30,7 +31,77 @@ describe('nextStep — a SHIP that still carries HIGH findings (blocking 0 all a
   });
   it('HIGH 2 → 2 is no progress (one model up), and stuck at the third review', () => {
     expect(nextStep('f', sig(ship(2)), mem({ rounds: 1, lastBlocking: 2 }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'fix', model: 'opus', note: 'no progress last round — one model up' });
-    expect(nextStep('f', sig(ship(2)), mem({ rounds: 2, lastBlocking: 2 }), DEFAULTS)).toMatchObject({ kind: 'checkpoint', cp: 'cp2', cause: 'not-converging', reason: expect.stringMatching(/2 blocking findings, not going down/) });
+    expect(nextStep('f', sig(ship(2)), mem({ rounds: 2, lastBlocking: 2 }), DEFAULTS)).toMatchObject({ kind: 'checkpoint', cp: 'cp2', cause: 'not-converging', reason: expect.stringMatching(/2 HIGH findings still open, after 2 fix rounds, no fewer than before the last one/) });
+  });
+});
+
+describe('"the review is not converging" says what is still open — never "0 blocking findings, not going down"', () => {
+  const reason = (s: Signals, m: Partial<Memory>, set = DEFAULTS): string => (nextStep('f', s, mem(m), set) as { reason: string }).reason;
+  it('a SHIP with one HIGH left (blocking 0): the HIGH, and the finding in its own words', () => {
+    const r = reason({ ...sig(ship(1)), open: 'src/View.tsx · the empty state has no label' }, { rounds: 2, lastBlocking: 1 });
+    expect(r).toBe('the review is not converging (1 HIGH finding still open — src/View.tsx · the empty state has no label, after 2 fix rounds, no fewer than before the last one) — defer the rest and go to CP3, or abandon');
+    expect(r).not.toMatch(/\b0 blocking|not going down/);
+  });
+  it('blocking and HIGH together; MEDIUM only where the threshold still sends it to a fix', () => {
+    const v = { verdict: 'REVISE', blocking: 2, high: 1, medium: 3, aborted: null };
+    expect(reason(sig(v, 'cohorte-fix'), { rounds: 2, lastBlocking: 3 })).toMatch(/\(2 blocking, 1 HIGH findings still open, after 2 fix rounds, no fewer/);
+    expect(stillOpen(sig(v), 'medium')).toBe('2 blocking, 1 HIGH, 3 MEDIUM findings still open');
+    expect(stillOpen(sig(v), 'critical')).toBe('2 blocking findings still open');
+  });
+  it('a failing verify over a clean review (nothing counted): the verification, not a count of 0', () => {
+    const s = { ...sig(ship(0)), verify: 'FAIL' };
+    const r = reason(s, { rounds: 2, lastBlocking: 0, stages: [st('build'), st('review'), st('fix'), st('review'), st('verify')] });
+    expect(r).toMatch(/not converging \(the runtime verification still fails, after 2 fix rounds, no fewer/);
+    expect(r).not.toMatch(/\b0 /);
+  });
+  it('out of rounds, over budget: the same words', () => {
+    expect(reason(sig(ship(2)), { rounds: DEFAULTS.maxRounds, lastBlocking: 9 })).toMatch(new RegExp(`\\(2 HIGH findings still open, after ${DEFAULTS.maxRounds} fix rounds\\)`));
+    expect(stillOpen(sig({ verdict: 'REVISE', blocking: 0, high: 0, medium: 0, aborted: null }), 'high')).toBe('the review still says REVISE');
+    expect(stillOpen(sig(null), 'high')).toBe('the review left no usable verdict');
+  });
+});
+
+describe('an item no stage can do — CP2 at the first occurrence, never a fix round', () => {
+  const figma = { item: 'compare the Cohorte screen with the Figma frames', why: 'no run of this project can open Figma', needs: 'a Figma server the runs can open (claude mcp login figma)' };
+  const oor = (fix: typeof figma[], review: typeof figma[] = []) => ({ fix, review });
+  const afterFix = [st('build'), st('fix')];
+  it('the fix run said it: CP2 at once — no review, no second fix, no model up', () => {
+    const step = nextStep('f', { ...sig(null, 'cohorte-review'), outOfReach: oor([figma]) }, mem({ rounds: 1, stages: afterFix }), DEFAULTS);
+    expect(step).toEqual({ kind: 'checkpoint', cp: 'cp2', cause: 'out-of-reach', outOfReach: 1,
+      reason: 'no stage can do this: compare the Cohorte screen with the Figma frames (no run of this project can open Figma) — it needs a Figma server the runs can open (claude mcp login figma) — give what is missing, then correct; or defer it to CP3' });
+  });
+  it('the review marked it (a SHIP, nothing counted): CP2, not verify, and not a fix for a HIGH that is not one', () => {
+    expect(nextStep('f', { ...sig(ship(0)), outOfReach: oor([], [figma]) }, mem({}), DEFAULTS)).toMatchObject({ kind: 'checkpoint', cp: 'cp2', cause: 'out-of-reach' });
+    // with other findings too (REVISE): the person first — the fix round would meet the item again
+    const revise = { verdict: 'REVISE', blocking: 2, high: 0, medium: 0, aborted: null };
+    expect(nextStep('f', { ...sig(revise, 'cohorte-fix'), outOfReach: oor([], [figma]) }, mem({ rounds: 2, lastBlocking: 2 }), DEFAULTS)).toMatchObject({ cause: 'out-of-reach' });
+  });
+  it('a security BLOCK still comes first; an aborted review, or one of another plan, says nothing', () => {
+    const block = { verdict: 'BLOCK', blocking: 1, high: 0, medium: 0, aborted: null };
+    expect(nextStep('f', { ...sig(block, 'cohorte-fix'), outOfReach: oor([], [figma]) }, mem({}), DEFAULTS)).toMatchObject({ cause: 'security' });
+    expect(nextStep('f', { ...sig(ship(0), 'cohorte-review'), outOfReach: oor([], [figma]) }, mem({ stages: [st('build')] }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'review' });
+  });
+  it('left open by the person (defer): the line goes on — the review after the fix, then verify, and CP3 names it', () => {
+    const m = { outOfReachAck: 1 };
+    expect(nextStep('f', { ...sig(null, 'cohorte-review'), outOfReach: oor([figma]) }, mem({ ...m, rounds: 1, stages: afterFix }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'review', note: 'after a fix round' });
+    expect(nextStep('f', { ...sig(ship(0)), outOfReach: oor([], [figma]) }, mem(m), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS', outOfReach: oor([], [figma]) }, mem(m), DEFAULTS))
+      .toEqual({ kind: 'checkpoint', cp: 'cp3', reason: 'review and verification are clean — ready to ship — still open, left to you at CP2: compare the Cohorte screen with the Figma frames' });
+    expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS' }, mem({}), DEFAULTS)).toMatchObject({ reason: 'review and verification are clean — ready to ship' });
+  });
+  it('a NEW item after that stops the line again, and several are numbered', () => {
+    const other = { item: 'check the payment on the bank sandbox', why: 'no sandbox credential in the runs', needs: 'STRIPE_TEST_KEY in .env.local' };
+    const step = nextStep('f', { ...sig(ship(0)), outOfReach: oor([], [figma, other]) }, mem({ outOfReachAck: 1 }), DEFAULTS);
+    expect(step).toMatchObject({ cause: 'out-of-reach', outOfReach: 2 });
+    expect((step as { reason: string }).reason).toMatch(/^no stage can do these 2 items: \(1\) compare .* \(2\) check the payment .* — give what is missing, then correct; or defer them to CP3$/);
+  });
+});
+
+describe('outOfReachOf — the `out_of_reach` of fix.json and verdict.json, total', () => {
+  it('objects, `item|why|needs` strings, and anything malformed dropped', () => {
+    expect(outOfReachOf({ out_of_reach: [{ item: ' a\n b ', why: 'w', needs: 'n' }, 'x|y|z|more', { why: 'no item' }, 3, null, ''] }))
+      .toEqual([{ item: 'a b', why: 'w', needs: 'n' }, { item: 'x', why: 'y', needs: 'z|more' }]);
+    for (const v of [null, undefined, {}, { out_of_reach: 'no' }, { out_of_reach: {} }]) expect(outOfReachOf(v as never)).toEqual([]);
   });
 });
 

@@ -100,8 +100,15 @@ describe('audit closing-on-stale-learn — a ticket taken again after an abandon
   });
 });
 
+const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+/** The stage in flight ends `done`: the flow's own hook, then advance — as when its run ends. */
+const ends = async (flow: Flow, f: Feature): Promise<void> => {
+  const last = f.stages[f.stages.length - 1];
+  await (flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
+    { id: last.runId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: last.stage, featureId: f.id }, events: [] }, f);
+};
+
 describe('audit lastblocking-self-compare — a fix round is judged against the review before it, not against itself', () => {
-  const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
   /** The review in flight ends `done` on this verdict: the flow's own hook, then advance — as when its run ends. */
   const reviewEnds = async (flow: Flow, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
     const last = f.stages[f.stages.length - 1];
@@ -141,7 +148,7 @@ describe('audit lastblocking-self-compare — a fix round is judged against the 
       for (const blocking of [5, 5]) await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking, severity: { CRITICAL: blocking } });
       expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['opus', 'no progress last round — one model up']]);
       await reviewEnds(s.flow, f, { verdict: 'REVISE', blocking: 5, severity: { CRITICAL: 5 } });
-      expect(s.flow.features.get(s.project.id, 'stuck')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/5 blocking findings, not going down/) } });
+      expect(s.flow.features.get(s.project.id, 'stuck')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/\(5 blocking findings still open, after 2 fix rounds, no fewer than before the last one\)/) } });
     } finally { s.done(); }
   });
 
@@ -154,7 +161,102 @@ describe('audit lastblocking-self-compare — a fix round is judged against the 
       await reviewEnds(s.flow, f, ship(1));
       expect(s.started.filter((x) => x.stage === 'fix').map((x) => [x.model, x.note])).toEqual([['sonnet', ''], ['sonnet', '']]);
       await reviewEnds(s.flow, f, ship(1));
-      expect(s.flow.features.get(s.project.id, 'high')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/1 blocking finding, not going down/) } });
+      expect(s.flow.features.get(s.project.id, 'high')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'not-converging', reason: expect.stringMatching(/\(1 HIGH finding still open, after 2 fix rounds, no fewer than before the last one\)/) } });
+    } finally { s.done(); }
+  });
+});
+
+describe('an item no stage can do — CP2 at its first occurrence, never round the fix loop', () => {
+  // The run this comes from: at CP2 the developer corrected "compare the screen with the Figma frames"; no stage had a
+  // Figma tool. The review kept it as a HIGH whose fix was "in a session with Figma access…", and the autopilot ran
+  // fix → review → fix (one model up) → review before stopping on "0 blocking findings, not going down".
+  const figma = { item: 'compare the Cohorte screen with the Figma frames', why: 'no run of this project can open Figma', needs: 'a Figma server the runs can open' };
+  const clean = { verdict: 'SHIP', blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] };
+  const built = (s: ReturnType<typeof setup>, id: string): Feature => {
+    const f = s.feature(id);
+    const rep = reports(f.worktree as string, id);
+    rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
+    f.stages.push(stage('build')); f.reservationsAck = true;
+    return f;
+  };
+  const reviewEnds = async (s: ReturnType<typeof setup>, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
+    reports(f.worktree as string, f.id)('verdict', verdict);
+    await ends(s.flow, f);
+  };
+
+  it('the fix run of a CP2 correction says it: CP2 at once with the item, why and what to do — no review, no second fix', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'figma');
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the spec had a reservation', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'figma', { action: 'correct', text: 'compare the screen with the Figma frames' });
+      expect(s.started.map((x) => [x.stage, x.note])).toEqual([['fix', 'correction from the developer at CP2']]);
+      reports(f.worktree as string, 'figma')('fix', { id: 'figma', phase: 'fix', out_of_reach: [figma] });
+      await ends(s.flow, f);
+      const g = s.flow.features.get(s.project.id, 'figma')!;
+      expect(g).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'out-of-reach',
+        reason: 'no stage can do this: compare the Cohorte screen with the Figma frames (no run of this project can open Figma) — it needs a Figma server the runs can open — give what is missing, then correct; or defer it to CP3' } });
+      expect(s.started).toHaveLength(1); // nothing ran after the fix: no review, no fix on a bigger model
+      expect(g.stages.some((x) => x.escalated)).toBe(false);
+
+      // defer: the item stays open, the line goes on from where it stopped — the review of that fix round
+      s.flow.checkpoint(s.project.id, 'figma', { action: 'defer' });
+      await tick();
+      expect(s.started.map((x) => [x.stage, x.note])).toEqual([['fix', 'correction from the developer at CP2'], ['review', 'after a fix round']]);
+      // the review carries it in out_of_reach, in no severity row: no fix load, no CP2 again — verify comes next
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.started.map((x) => x.stage)).toEqual(['fix', 'review', 'verify']);
+      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachAck: 1 });
+    } finally { s.done(); }
+  });
+
+  it('the review marks it: CP2 instead of a fix round; correct tries it again (said in its brief), and an empty fix.json lets the review run', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'rv');
+      s.flow.features.phase(f, 'autopilot');
+      await s.flow.advance(s.project, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.flow.features.get(s.project.id, 'rv')).toMatchObject({ phase: 'cp2', rounds: 0, checkpoint: { cause: 'out-of-reach', reason: expect.stringMatching(/^no stage can do this: compare the Cohorte screen/) } });
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+
+      s.flow.checkpoint(s.project.id, 'rv', { action: 'correct', text: 'Figma is signed in now' });
+      expect(s.started[1]).toMatchObject({ stage: 'fix', args: expect.stringMatching(/^rv Figma is signed in now — this answers the stop on an item no stage could do: .*marked "out of reach" again/) });
+      reports(f.worktree as string, 'rv')('fix', { id: 'rv', phase: 'fix', out_of_reach: [] });
+      await ends(s.flow, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review', 'fix', 'review']);
+      // still out of reach after the person's answer: said again, once — one fix run per answer, never a loop
+      await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
+      expect(s.flow.features.get(s.project.id, 'rv')).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'out-of-reach' } });
+      expect(s.started).toHaveLength(3);
+      // continue goes on without it, as defer does
+      s.flow.checkpoint(s.project.id, 'rv', { action: 'continue' });
+      await tick();
+      expect(s.started.map((x) => x.stage)).toEqual(['review', 'fix', 'review', 'verify']);
+    } finally { s.done(); }
+  });
+
+  it('a fix.json older than the fix run that just ended says nothing about this round', async () => {
+    const s = setup();
+    try {
+      const f = built(s, 'old');
+      reports(f.worktree as string, 'old')('fix', { id: 'old', phase: 'fix', out_of_reach: [figma] });
+      const past = new Date(Date.now() - 3600000);
+      fs.utimesSync(path.join(f.worktree as string, 'specs', 'reports', 'old.fix.json'), past, past);
+      f.stages.push(stage('fix', { status: 'running', runId: 'fx', endedAt: null }));
+      s.flow.features.phase(f, 'autopilot');
+      await ends(s.flow, f);
+      expect(s.started.map((x) => x.stage)).toEqual(['review']);
+    } finally { s.done(); }
+  });
+
+  it('defer stays refused at a CP2 that is neither', () => {
+    const s = setup();
+    try {
+      const f = built(s, 'no');
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'a surface failed', openedAt: iso() });
+      expect(() => s.flow.checkpoint(s.project.id, 'no', { action: 'defer' })).toThrow(/defer is offered only when the review is not converging, or on an item no stage can do/);
     } finally { s.done(); }
   });
 });
@@ -454,6 +556,98 @@ describe('audit PLAN-QUESTIONS-NOT-HONOURED — a plan that still asks is not an
       expect(asking).toMatchObject({ phase: 'cp1', plan: { questions: ['One file or one per month?', 'Who may export?'] } });
       expect(asking.checkpoint!.reason).toMatch(/^the lead still asks 2 questions — answer .*or approve the plan as it stands: One file or one per month\? · Who may export\?$/);
       expect((await planEnds(s, f, [])).checkpoint!.reason).toBe('the plan is ready');
+    } finally { s.done(); }
+  });
+});
+
+describe('design access — a spec that names design files no stage can open says so at CP1, not after the build', () => {
+  const PROFILE = (tools: string) => JSON.stringify({ name: 'P', surfaces: [{ key: 'frontend', path: 'src', agent: 'frontend', tools: tools.split(' '), uses_design: true }], design: { enabled: true, provider: 'figma' } });
+  const SPEC = (id: string, files: string) => `---\nfeature_id: ${id}\nstatus: draft\ndesign_files: ${files}\n---\n# ${id}\n`;
+  const FIGMA = '{"mcpServers":{"serena":{},"figma":{"type":"http","url":"https://mcp.figma.com/mcp"}}}';
+  const planEnds = async (s: ReturnType<typeof setup>, f: Feature, o: { coherence?: string[]; mcpDown?: { name: string; status: string }[] } = {}): Promise<string[] | undefined> => {
+    const plan = { summary: 'A screen.', criteria: [{ id: 'C1', text: 'x' }], contract: 'none', surfaces: [], risks: [], assumptions: [], coherence: o.coherence || [], questions: [], size: 'S' };
+    s.flow.features.phase(f, 'framing');
+    await (s.flow as unknown as { onLeadEnd: (r: unknown, f: Feature) => Promise<void> }).onLeadEnd(
+      { id: 'lead-1', projectId: s.project.id, status: 'done', meta: { role: 'lead', featureId: f.id }, pending: new Map(), mcpDown: o.mcpDown, events: [{ kind: 'text', text: 'The plan.\n```cohorte-plan\n' + JSON.stringify(plan) + '\n```' }] }, f);
+    return s.flow.features.get(s.project.id, f.id)!.plan?.coherence;
+  };
+  const wire = (f: Feature, o: { tools: string; mcp: string; files: string }): void => {
+    const wt = f.worktree as string;
+    write(path.join(wt, '.claude', 'profile.json'), PROFILE(o.tools));
+    write(path.join(wt, '.mcp.json'), o.mcp);
+    write(path.join(wt, 'specs', `${f.id}.md`), SPEC(f.id, o.files));
+  };
+  const LINK = '[https://www.figma.com/design/abc/App?node-id=1-2]';
+
+  it('the incident: figma enabled, .mcp.json holds only serena, the agent lists the connector\'s tools', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d1', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: '{"mcpServers":{"serena":{}}}', files: LINK });
+      const co = await planEnds(s, f, { coherence: ['C3 has no task'] });
+      expect(co).toHaveLength(2);
+      expect(co![0]).toMatch(/cannot open the design files[\s\S]*no "figma" server in[\s\S]*cohorte sync[\s\S]*claude mcp login figma/);
+      expect(co![1]).toBe('C3 has no task');
+    } finally { s.done(); }
+  });
+
+  it('the server is in the file but the agent lists tools no run loads', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d2', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: FIGMA, files: LINK });
+      expect((await planEnds(s, f))![0]).toMatch(/frontend agent lists no tool of the "figma" server[\s\S]*\/cohorte-update/);
+    } finally { s.done(); }
+  });
+
+  it('all wired, but the lead\'s own run started without the server (not signed in): CP1 gives the login command', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d3', { spec: 'draft' });
+      wire(f, { tools: 'Read mcp__figma__get_design_context', mcp: FIGMA, files: LINK });
+      expect((await planEnds(s, f, { mcpDown: [{ name: 'figma', status: 'needs-auth' }] }))![0]).toMatch(/did not connect[\s\S]*needs-auth[\s\S]*claude mcp login figma/);
+      expect(await planEnds(s, f, { mcpDown: [{ name: 'serena', status: 'failed' }] })).toEqual([]); // another server's trouble is not design's
+    } finally { s.done(); }
+  });
+
+  it('the stages whose agents open designs (build, fix) are told, in their own prompt, whether their run can open them', () => {
+    const s = setup();
+    try {
+      const f = s.feature('d8');
+      wire(f, { tools: 'Read mcp__claude_ai_Figma__get_design_context', mcp: '{"mcpServers":{"serena":{}}}', files: LINK });
+      const promptOf = (st: string): string => {
+        let prompt = '';
+        write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
+        (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
+        (s.flow as unknown as { trustOf: unknown }).trustOf = () => {};
+        (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
+        return prompt;
+      };
+      expect(promptOf('build')).toMatch(/Design files: NO ACCESS — no "figma" server in/);
+      expect(promptOf('fix')).toMatch(/Design files: NO ACCESS/);
+      write(path.join(f.worktree as string, '.mcp.json'), FIGMA);
+      write(path.join(f.worktree as string, '.claude', 'profile.json'), PROFILE('Read mcp__figma__get_design_context'));
+      expect(promptOf('build')).toMatch(/Design files: this run and its subagents open them through the MCP server `figma`/);
+      expect(promptOf('review')).not.toMatch(/Design files:/); // it reads the code, not the frames
+      expect(promptOf('ship')).not.toMatch(/Design files:/);
+    } finally { s.done(); }
+  });
+
+  it('says nothing when the stages can open the files, when the spec names none, or when the lead already said it', async () => {
+    const s = setup();
+    try {
+      const ok = s.feature('d4', { spec: 'draft' });
+      wire(ok, { tools: 'Read mcp__figma', mcp: FIGMA, files: LINK });
+      expect(await planEnds(s, ok)).toEqual([]);
+      const none = s.feature('d5', { spec: 'draft' });
+      wire(none, { tools: 'Read', mcp: '{"mcpServers":{}}', files: '[]' });
+      expect(await planEnds(s, none)).toEqual([]);
+      const said = s.feature('d6', { spec: 'draft' });
+      wire(said, { tools: 'Read', mcp: '{"mcpServers":{}}', files: LINK });
+      expect(await planEnds(s, said, { coherence: ['The design frames cannot be opened by the stages: sign in to figma first.'] })).toHaveLength(1);
+      const off = s.feature('d7', { spec: 'draft' }); // design off: a link in a spec is nobody's to open
+      write(path.join(off.worktree as string, 'specs', 'd7.md'), SPEC('d7', LINK));
+      expect(await planEnds(s, off)).toEqual([]);
     } finally { s.done(); }
   });
 });

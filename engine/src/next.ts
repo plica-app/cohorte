@@ -11,7 +11,9 @@
 //     reservation is the CP2's reason. A skipped mechanical step (rollback-check not run) never opens it;
 //   - the fix loop is out of rounds, over its budget, or treading water: "the review is not converging" (COH-37) —
 //     the developer defers the rest and goes to CP3, or abandons;
-//   - a stage failed on its environment (a missing command, a broken install): never retried on a bigger model (COH-39).
+//   - a stage failed on its environment (a missing command, a broken install): never retried on a bigger model (COH-39);
+//   - the fix stage or the review named an item NO stage can do (a tool, an access, a credential the runs do not have:
+//     outofreach.ts): at once, with the item and what the person can do — never a fix round, never a bigger model.
 // From the second review on, only CRITICAL/HIGH/security send the feature back to a fix round (the profile's
 // autopilot.block_after_first_round); MEDIUM/LOW go to the report's Deferred block.
 // CP3 opens when review and verification are clean: what ships is the human's call.
@@ -19,6 +21,7 @@
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 import { reservationsReason } from './reservations';
+import { outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
 export interface Signals {
@@ -29,12 +32,20 @@ export interface Signals {
   buildDead: boolean;
   /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
   reservations?: string[];
+  /** The items no stage can do (outofreach.ts): what the last fix run reported, what the last review's verdict carries. */
+  outOfReach?: { fix: OutOfReach[]; review: OutOfReach[] };
+  /** The first finding of the last review's report, in its own words — what "not converging" names as still open. */
+  open?: string | null;
 }
 /** `lastBlocking`: what the last fix round started from (fixLoad of the review BEFORE it) — never the review just read. */
-export interface Memory { rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[] }
+export interface Memory {
+  rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[];
+  /** How many out-of-reach items the person already left open at CP2 (defer): only MORE than that stops the line again. */
+  outOfReachAck?: number;
+}
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
-  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause };
+  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** how many out-of-reach items it names */ outOfReach?: number };
 
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
@@ -60,9 +71,30 @@ export function fixLoad(v: Signals['verdict'], policy: AutopilotPolicy = POLICY)
  */
 export const reviewed = (stages: StageRecord[]): StageRecord[] => stages.filter((x) => x.stage === 'review' && x.status === 'done' && !x.aborted);
 
+/**
+ * What a review that does not converge still has open, in plain words — never a bare count of `blocking`, which is 0
+ * through every loop a SHIP with HIGH findings (or a failing verify) starts: "0 blocking findings, not going down".
+ */
+export function stillOpen(sig: Signals, threshold: 'critical' | 'high' | 'medium'): string {
+  const v = sig.verdict;
+  const parts: string[] = [];
+  if (v?.blocking) parts.push(`${v.blocking} blocking`);
+  if (v && threshold !== 'critical' && v.high) parts.push(`${v.high} HIGH`);
+  if (v && threshold === 'medium' && v.medium) parts.push(`${v.medium} MEDIUM`);
+  if (parts.length) {
+    const n = (v?.blocking || 0) + (threshold !== 'critical' ? v?.high || 0 : 0) + (threshold === 'medium' ? v?.medium || 0 : 0);
+    return `${parts.join(', ')} finding${n === 1 ? '' : 's'} still open${sig.open ? ` — ${n === 1 ? '' : 'the first: '}${sig.open}` : ''}`;
+  }
+  if (sig.verify === 'FAIL') return 'the runtime verification still fails';
+  return v?.verdict ? `the review still says ${v.verdict}` : 'the review left no usable verdict';
+}
+
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
   const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
+  // an item no stage can do stops the line the first time it is named; once the person left it open (defer), only a new one does
+  const outOfReach = (items: OutOfReach[]): Step | null => (items.length > (mem.outOfReachAck || 0)
+    ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(items), cause: 'out-of-reach', outOfReach: items.length } : null);
   const last = mem.stages[mem.stages.length - 1];
 
   // 1. the stage that just ended did not finish
@@ -92,7 +124,12 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   // The pipeline's reports cannot tell a fixed tree from a reviewed one (verdict.json is only rewritten by a review),
   // so the autopilot's own memory routes the loop: after a fix, always a review — before the last verdict is read.
   const lastDone = [...mem.stages].reverse().find((x) => x.status === 'done');
-  if (lastDone?.stage === 'fix') return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
+  if (lastDone?.stage === 'fix') {
+    // the fix run said an item cannot be done here: a review would only find it open again, and send it to another fix
+    const stop = outOfReach(sig.outOfReach?.fix || []);
+    if (stop) return stop;
+    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
+  }
   // COH-53: a build that stopped at its readiness check built nothing — it is not a done build
   const builtDone = (x: StageRecord): boolean => x.stage === 'build' && x.status === 'done' && !x.notReady;
   // a review that aborted certifies nothing: a red preflight is a fix round, anything else a human's call
@@ -113,6 +150,10 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     return { kind: 'run', stage: 'fix', model: modelFor('fix', s), args: `${id} the review's preflight is red — read specs/reports/${id}.preflight.txt and make typecheck, lint and tests pass`, note: 'preflight red' };
   }
   if (sig.verdict?.verdict === 'BLOCK' && !sig.verdict.aborted) return cp2('the review found a security issue (BLOCK) — not fixed without you: correct it, or abandon (continue does not clear a security finding)', 'security');
+  // what the last review (of this plan) marked as out of reach of any fix round: the person, before anything else runs
+  const left = reviewed(mem.stages).length && sig.verdict && !sig.verdict.aborted ? sig.outOfReach?.review || [] : [];
+  const stop = outOfReach(left);
+  if (stop) return stop;
 
   let next = sig.pipeline.next?.command || null;
   // a verify.json FAIL from before the last fix/review is stale: verify again instead of fixing again
@@ -136,12 +177,14 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   }
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');
   if (wantsFix) {
-    if (mem.rounds >= s.maxRounds) return notConverging(`${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'} and the review still says ${sig.verdict?.verdict || 'no'}`);
+    const open = stillOpen(sig, t);
+    const after = `after ${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'}`;
+    if (mem.rounds >= s.maxRounds) return notConverging(`${open}, ${after}`);
     const cost = loopCost(mem.stages);
-    if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget`);
+    if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget; ${open}`);
     const blocking = fixLoad(sig.verdict, policy);
     const stuck = mem.rounds >= 2 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
-    if (stuck) return notConverging(`${blocking} blocking finding${blocking === 1 ? '' : 's'}, not going down`);
+    if (stuck) return notConverging(`${open}, ${after}, no fewer than before the last one`);
     const noProgress = mem.rounds >= 1 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
     const model = noProgress ? escalateWithin(modelFor('fix', s), modelFor('fix', s), policy.maxEscalation) : modelFor('fix', s);
     let args = id;
@@ -160,7 +203,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
-  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: 'review and verification are clean — ready to ship' };
+  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `review and verification are clean — ready to ship${outOfReachLeft(left)}` };
   if (next === 'cohorte-spec') return cp2('the spec is not frozen');
   return cp2(sig.pipeline.next ? `unexpected next step: ${sig.pipeline.next.command}` : 'nothing left to run, but nothing shipped either');
 }

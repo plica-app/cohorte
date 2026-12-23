@@ -8,7 +8,7 @@
 //   node scripts/test-lib.mjs
 
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -427,6 +427,119 @@ else {
     process.env.PATH = saved.path; globalThis.fetch = saved.fetch;
     if (saved.off !== undefined) process.env.COHORTE_NO_VERSION_CHECK = saved.off;
   }
+}
+
+// ── the design server (lib/project.js sync + the doctor's Design row) ───────────────────────────
+// A real project had `design.provider: figma`, a .mcp.json holding only serena, and a frontend agent rendered with
+// the claude.ai connector's tool names (`mcp__claude_ai_Figma__…`). Every run of the engine is --strict-mcp-config
+// on that .mcp.json: the build ran 13 minutes without the frames and said so at the end. Nothing had warned.
+console.log("design — the server the stages read designs through");
+{
+  const { sync, designServer, isToolOf } = require(join(root, "lib/project.js"));
+  const by = (checks, id) => checks.find(c => c.id === id);
+  const g = scratch();
+  const mkProject = ({ provider = "figma", tools = "[Read, mcp__serena, mcp__claude_ai_Figma__get_design_context, mcp__claude_ai_Figma__get_screenshot]", extra = [] } = {}) => {
+    const d = scratch();
+    writeFileSync(join(d, "PIPELINE.md"), [
+      "```yaml pipeline-profile", "name: Proj", "surfaces:",
+      "  - key: frontend", "    path: src", "    agent: frontend", `    tools: ${tools}`, "    uses_design: true",
+      "  - key: core", "    path: core", "    agent: core", "    tools: [Read]", "    uses_design: false",
+      "design:", "  enabled: true", `  provider: ${provider}`, ...extra, "```",
+    ].join("\n"));
+    write(join(d, ".claude", "agents", "frontend.md"), `---\nname: frontend\ntools: ${tools.replace(/^\[|\]$/g, "")}\nmodel: sonnet\n---\nbody\n`);
+    write(join(d, ".claude", "agents", "core.md"), "---\nname: core\ntools: Read\n---\nbody\n");
+    writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { serena: { type: "stdio", command: "serena" } } }, null, 2) + "\n");
+    return d;
+  };
+  const design = async (d, offline = true) => by((await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline })).checks, "design");
+  const mcpOf = (d) => JSON.parse(readFileSync(join(d, ".mcp.json"), "utf8")).mcpServers;
+  const allowOf = (d) => JSON.parse(readFileSync(join(d, ".claude", "settings.json"), "utf8")).permissions.allow;
+
+  eq("design off ⇒ no server", designServer({ design: { enabled: false, provider: "figma" } }), null);
+  eq("figma ⇒ the `figma` entry by default", designServer({ design: { enabled: true, provider: "figma" } }).name, "figma");
+  eq("…or the one the profile names", designServer({ design: { enabled: true, provider: "figma", mcp_server: "figma-remote" } }).tools[0], "mcp__figma-remote__whoami");
+  eq("claude-design has no server cohorte knows", designServer({ design: { enabled: true, provider: "claude-design" } }).name, null);
+  check("a tool is its server's by the whole name, the wildcard or one tool — never by a prefix of the name",
+    isToolOf("mcp__figma", "figma") && isToolOf("mcp__figma__*", "figma") && isToolOf("mcp__figma__get_metadata", "figma")
+      && !isToolOf("mcp__figma2__x", "figma") && !isToolOf("mcp__claude_ai_Figma__get_metadata", "figma"));
+
+  // 1. the state that shipped: the doctor now says it, with the command
+  let d = mkProject();
+  let c = await design(d);
+  check("figma enabled, no `figma` server in .mcp.json ⇒ bad, before any build", c.status === "bad" && /no "figma" server in \.mcp\.json/.test(c.detail), `${c.status} — ${c.detail}`);
+  check("…its fix is the command that writes the entry, then the sign-in", /cohorte sync/.test(c.fix) && /claude mcp login figma/.test(c.fix), c.fix);
+
+  // 2. sync migrates the project: the entry, the read tools allowed, what is left to do said
+  let r = sync(d);
+  eq("sync adds the figma server to .mcp.json, the project's other servers kept", Object.keys(mcpOf(d)), ["serena", "figma"]);
+  eq("…as the remote server, over http", mcpOf(d).figma, { type: "http", url: "https://mcp.figma.com/mcp" });
+  check("…and allows its read tools — no stage stops on a prompt to open a frame", allowOf(d).includes("mcp__figma__get_design_context") && allowOf(d).includes("mcp__figma__get_screenshot"));
+  check("…and no write tool of the design file (design-to-code only)", !allowOf(d).some(a => /^mcp__figma(__use_figma|__\*)?$/.test(a)), allowOf(d).filter(a => /figma/.test(a)).join(" "));
+  check("sync says to sign in once", r.notes.some(n => /claude mcp login figma/.test(n)), r.notes.join(" | "));
+  check("sync says which surface still lists the connector's tools", r.notes.some(n => /surface frontend/.test(n) && /mcp__claude_ai_Figma__/.test(n)), r.notes.join(" | "));
+  const before = readFileSync(join(d, ".mcp.json"), "utf8");
+  r = sync(d);
+  check("a second sync changes nothing in .mcp.json and does not repeat the sign-in note", readFileSync(join(d, ".mcp.json"), "utf8") === before && !r.changes.some(x => /mcp\.json/.test(x)) && !r.notes.some(n => /login/.test(n)), JSON.stringify(r));
+
+  // 3. the agents still carry the connector's names: the doctor names the surface and the exact tools
+  c = await design(d);
+  check("entry present, the design agent still on mcp__claude_ai_Figma__… ⇒ bad", c.status === "bad" && /surface frontend/.test(c.detail) && /mcp__claude_ai_Figma__/.test(c.detail), `${c.status} — ${c.detail}`);
+  check("…its fix gives the tool names to write", /mcp__figma__get_design_context/.test(c.fix) && /\/cohorte-update/.test(c.fix), c.fix);
+  // PIPELINE.md fixed, the rendered agent not re-rendered: still bad, on the agent file
+  const fixTools = (f) => writeFileSync(f, readFileSync(f, "utf8").replaceAll("mcp__claude_ai_Figma__", "mcp__figma__"));
+  fixTools(join(d, "PIPELINE.md"));
+  c = await design(d);
+  check("PIPELINE.md fixed but the agent file not re-rendered ⇒ still bad, naming the file", c.status === "bad" && /\.claude\/agents\/frontend\.md/.test(c.detail), c.detail);
+  fixTools(join(d, ".claude", "agents", "frontend.md"));
+  c = await design(d);
+  check("entry + agents on the server's tools ⇒ ok, the sign-in said not checked offline", c.status === "ok" && /server "figma"/.test(c.detail) && /sign-in not checked/.test(c.detail), `${c.status} — ${c.detail}`);
+  eq("a whole-server tool (`mcp__figma`) counts as the server's tools", (await design(mkSynced("[Read, mcp__figma]"))).status, "ok");
+  function mkSynced(tools) { const p = mkProject({ tools }); sync(p); return p; }
+
+  // 4. the sign-in, asked to Claude Code itself (`claude mcp get`) when the doctor is online
+  if (process.platform !== "win32") {
+    const bin = scratch();
+    const fake = (status) => { const f = join(bin, `claude-${status.length}`); writeFileSync(f, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "2.1.357 (Claude Code)"; exit 0; }\n[ "$1 $2 $3" = "mcp get figma" ] || exit 3\nprintf 'figma:\\n  Scope: Project config\\n  Status: ${status}\\n'\n`); chmodSync(f, 0o755); return f; };
+    const saved = process.env.COHORTE_CLAUDE_BIN;
+    try {
+      process.env.COHORTE_CLAUDE_BIN = fake("! Needs authentication");
+      c = await design(d, false);
+      check("the server is not signed in ⇒ bad, with the login command", c.status === "bad" && /not signed in/.test(c.detail) && /claude mcp login figma/.test(c.fix), `${c.status} — ${c.detail}`);
+      process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
+      c = await design(d, false);
+      check("signed in ⇒ ok, and it says so", c.status === "ok" && /signed in/.test(c.detail) && !/not checked/.test(c.detail), c.detail);
+      process.env.COHORTE_CLAUDE_BIN = fake("⏸ Pending approval (run `claude` here and approve when asked)");
+      c = await design(d, false);
+      check("pending approval ⇒ ok, the sign-in said not checked — never a false green", c.status === "ok" && /sign-in not checked/.test(c.detail), c.detail);
+    } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
+  }
+
+  // 5. the server under another name
+  d = mkProject({ tools: "[Read, mcp__figma__get_metadata]" });
+  writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { "figma-remote": { type: "http", url: "https://mcp.figma.com/mcp" } } }));
+  r = sync(d);
+  check("the figma server already in .mcp.json under another name: sync adds no second entry and says what to set", Object.keys(mcpOf(d)).join() === "figma-remote" && r.notes.some(n => /design\.mcp_server: figma-remote/.test(n)), r.notes.join(" | "));
+  c = await design(d);
+  check("…and the doctor is bad with the same line", c.status === "bad" && /design\.mcp_server: figma-remote/.test(c.fix), c.fix);
+  d = mkProject({ tools: "[Read, mcp__figma-remote__get_metadata]", extra: ["  mcp_server: figma-remote"] });
+  writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { "figma-remote": { type: "http", url: "https://mcp.figma.com/mcp" } } }));
+  sync(d);
+  check("design.mcp_server names it ⇒ its tools are allowed and the row is ok", allowOf(d).includes("mcp__figma-remote__get_metadata") && (await design(d)).status === "ok");
+
+  // 6. claude-design: `DesignSync` is no tool a headless run has — said, not assumed fine
+  d = mkProject({ provider: "claude-design", tools: "[Read, DesignSync]" });
+  r = sync(d);
+  eq("claude-design: sync writes no server it does not know", Object.keys(mcpOf(d)), ["serena"]);
+  c = await design(d);
+  check("claude-design with no design.mcp_server ⇒ warn: no stage can open a design file", c.status === "warn" && /DesignSync/.test(c.detail) && /design\.mcp_server/.test(c.fix), `${c.status} — ${c.detail}`);
+
+  // 7. what must not change
+  d = mkProject(); writeFileSync(join(d, ".mcp.json"), "{ not json");
+  let threw = ""; try { sync(d); } catch (e) { threw = e.message; }
+  check("a .mcp.json that does not parse is never rewritten: sync stops and says so", /not valid JSON/.test(threw) && readFileSync(join(d, ".mcp.json"), "utf8") === "{ not json" && !existsSync(join(d, ".claude", "settings.json")), threw);
+  d = scratch(); writeFileSync(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: P\ndesign:\n  enabled: false\n  provider: figma\n```\n"); writeFileSync(join(d, ".mcp.json"), "{ not json");
+  r = sync(d);
+  check("design off ⇒ .mcp.json is not even read", readFileSync(join(d, ".mcp.json"), "utf8") === "{ not json" && (await design(d)).status === "skip");
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }

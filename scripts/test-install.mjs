@@ -648,6 +648,42 @@ console.log("cli — run from inside a project");
   }
 }
 
+// ── design access through the real CLI: `cohorte sync` then `cohorte doctor` on the project that had the hole ──
+console.log("sync + doctor — a figma project whose .mcp.json holds only serena");
+{
+  const home = scratch(); const cfg = join(home, ".claude"); const proj = scratch("cohorte-design-");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, COHORTE_NO_VERSION_CHECK: "1", CI: "true",
+    COHORTE_CLAUDE_BIN: join(home, "no-claude-here") }; // the sign-in is asked to Claude Code: none on this stand-in machine
+  const run = (...a) => spawnSync(process.execPath, [CLI, ...a], { encoding: "utf8", env, cwd: proj });
+  write(join(proj, "PIPELINE.md"), ["```yaml pipeline-profile", "name: Fig", "surfaces:", "  - key: frontend", "    path: src", "    agent: frontend",
+    "    tools: [Read, mcp__claude_ai_Figma__get_design_context]", "    uses_design: true", "design:", "  enabled: true", "  provider: figma", "```", ""].join("\n"));
+  write(join(proj, ".claude", "agents", "frontend.md"), "---\nname: frontend\ntools: Read, mcp__claude_ai_Figma__get_design_context\n---\nbody\n");
+  write(join(proj, ".mcp.json"), JSON.stringify({ mcpServers: { serena: { type: "stdio", command: "serena" } } }, null, 2) + "\n");
+  const before = run("doctor", "--json");
+  const row = (r) => (JSON.parse(r.stdout).checks || []).find((c) => c.id === "design");
+  check("doctor, before: the Design row is bad and its fix starts with cohorte sync", row(before)?.status === "bad" && /^cohorte sync/.test(row(before).fix), before.stdout.slice(0, 300) + before.stderr.slice(0, 300));
+  check("…and doctor exits 1: a CI that runs it stops here, not after a build", before.status === 1, String(before.status));
+  const s1 = run("sync");
+  check("sync adds the figma server and says so", s1.status === 0 && /\.mcp\.json \(the figma design server, "figma"\)/.test(s1.stdout), s1.stdout + s1.stderr);
+  check("…says to sign in once, and which surface still lists the connector's tools", /claude mcp login figma/.test(s1.stdout) && /surface frontend/.test(s1.stdout), s1.stdout);
+  check("…and to commit .mcp.json", /Commit .*and \.mcp\.json/.test(s1.stdout), s1.stdout);
+  const mcp = JSON.parse(read(join(proj, ".mcp.json"))).mcpServers;
+  check("the entry is Figma's remote server, serena kept", mcp.figma?.url === "https://mcp.figma.com/mcp" && mcp.figma.type === "http" && !!mcp.serena, JSON.stringify(mcp));
+  check("the installed-core copy of project.js wires it the same way (no dependency but yaml.js)", (() => {
+    const lib = scratch(); write(join(lib, "lib", "project.js"), read(join(root, "lib", "project.js"))); write(join(lib, "lib", "yaml.js"), read(join(root, "lib", "yaml.js")));
+    write(join(lib, "pipeline", "VERSION"), "9.9.9\n"); write(join(lib, "hooks", "gate.py"), "# gate\n");
+    const p2 = scratch(); write(join(p2, "PIPELINE.md"), read(join(proj, "PIPELINE.md")));
+    const r = spawnSync(process.execPath, [join(lib, "lib", "project.js"), "sync", p2], { encoding: "utf8", env });
+    return r.status === 0 && JSON.parse(read(join(p2, ".mcp.json"))).mcpServers.figma?.type === "http" && /and \.mcp\.json/.test(r.stdout);
+  })());
+  const mid = row(run("doctor", "--json"));
+  check("doctor, after sync: still bad — the agent lists tools no run loads — with the names to write", mid?.status === "bad" && /surface frontend/.test(mid.detail) && /mcp__figma__get_design_context/.test(mid.fix), JSON.stringify(mid));
+  for (const f of [join(proj, "PIPELINE.md"), join(proj, ".claude", "agents", "frontend.md")]) writeFileSync(f, read(f).replaceAll("mcp__claude_ai_Figma__", "mcp__figma__"));
+  run("sync");
+  const after = row(run("doctor", "--json"));
+  check("doctor, once the tools are the server's: ok", after?.status === "ok" && /server "figma"/.test(after.detail), JSON.stringify(after));
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-install: ${failures} failure(s)`); process.exit(1); }

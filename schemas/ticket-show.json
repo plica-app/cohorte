@@ -208,7 +208,8 @@
                 "not-converging",
                 "environment",
                 "not-ready",
-                "conflict"
+                "conflict",
+                "out-of-reach"
               ]
             }
           },

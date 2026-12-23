@@ -49,6 +49,18 @@ that change the *contract*; `/cohorte-fix` is for everything else.
 
 ## 2. Scope the re-dispatch — only surfaces with findings
 
+- **An item no stage can do is never dispatched — it is said, in the file cohorte reads.** An open item (a
+  finding, or the developer's correction in the context block) is **out of reach** when doing it needs
+  something neither you nor the surface's agent has in this run: a tool or a server that is not in the session
+  (a design file no run can open — the context block's design lines say so), an access, a credential, a device
+  or an environment, or an action only a person can take. Hard, large or unclear is **not** out of reach. For
+  each such item:
+  - leave it `- [ ]` in `## Remediation` and append ` — out of reach: <why> · needs: <what the person has to
+    give or do>` (once). An item already marked that way is not dispatched again in a later round — unless the
+    context block says the developer gave what was missing: then try it, and remove the mark if it is done;
+  - do **not** ask the developer whether to wait for the access (no AskUserQuestion for it), and never work
+    around it and report it done (a screen "polished from the brief" is not a screen compared with its design);
+  - list it in `specs/reports/$ARGUMENTS.fix.json` (§3). The other items are dispatched as usual.
 - Map every **open** (`- [ ]`) Remediation item to a surface by matching its `file:line` path against
   `surfaces[].path`. Items already checked `- [x]` (fixed in a prior round) are done — skip them, never
   re-dispatch them. Items outside every surface path (contract file, root config) are yours or go
@@ -60,7 +72,7 @@ that change the *contract*; `/cohorte-fix` is for everything else.
   paste a diff — the agent computes its own, scoped to its tree). Fill the template's **Remediation
   slot** with that surface's open `- [ ]` item lines **verbatim**, so the agent needs no spec re-read to
   find its work; fill the design slot with `none` when a `uses_design` surface's open items are all
-  non-visual (no DesignSync re-fetch for a type fix), and the readiness-gaps slot with `none` (a fix
+  non-visual (no design re-fetch for a type fix), and the readiness-gaps slot with `none` (a fix
   loop has no fresh §1.6 verdict). Surfaces without findings are NOT re-dispatched —
   that is the point.
 
@@ -100,6 +112,20 @@ When the agents return:
   (older core) ⇒ append that same line yourself, with the Edit tool, to `<state>/pipeline-metrics.jsonl`
   in the main checkout (the folder that holds the directory `git rev-parse --git-common-dir` prints), never a bare
   relative path.
+- **Write `specs/reports/$ARGUMENTS.fix.json`** with the Write tool (overwrite) — on **every** run that started
+  (§1's clock), `"out_of_reach": []` when nothing is:
+
+  ```json
+  { "id": "$ARGUMENTS", "phase": "fix", "ts": "<ISO>",
+    "out_of_reach": [ { "item": "<what is still open, one line>", "why": "<what is missing, and where>", "needs": "<what the person has to give or do>" } ] }
+  ```
+
+  One entry per open Remediation item marked `out of reach` (§2 — those of earlier rounds too, while they are
+  open), and per item an agent's handoff says it could not do for the same kind of reason (`DESIGN NOT OPENED`,
+  a `## Design files` line, a `TODO / not done` blocked on a missing tool or access): mark that one in
+  Remediation the same way, never tick it. The autopilot reads this file, parses no prose: on an entry it stops
+  at once and asks the developer — give what is missing, or leave the item open — instead of paying a review
+  and another fix round for an item nobody can close. Your last message says the same, plainly.
 - Tell the human: re-test by hand if the failures were runtime ones, and `/cohorte-review $ARGUMENTS` for the
   re-verdict — the re-review is what *verifies* the ticked items actually hold (a regression simply
   reappears as a new finding in the next round). To let the review → fix rounds run on their own

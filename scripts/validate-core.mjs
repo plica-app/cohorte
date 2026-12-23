@@ -358,6 +358,61 @@ for (const rel of shipped) {
     fail(rel, "mentions a dropped runtime (Codex/Cursor/Gemini/OpenCode/.cohorte) — 3.x is Claude Code only");
 }
 
+// ── design access: a stage opens a design through ONE server of .mcp.json, and says at once when it cannot ──
+// A project's design agent was rendered with a claude.ai connector's tool names (`mcp__claude_ai_Figma__…`). The
+// flow's runs are --strict-mcp-config on the project's .mcp.json: the build ran 13 minutes without the frames and
+// said so at the end. No prompt may teach a tool no run loads, and each stage that meets design files says first.
+{
+  const flat = (p) => read(p).replace(/\s+/g, " ");
+  for (const [file, needles] of [
+    ["profile/schema/design.md", ["--strict-mcp-config", "no claude.ai connector", "design.mcp_server", "https://mcp.figma.com/mcp",
+      "mcp__figma__get_design_context", "claude mcp login <entry>", "never run it for them", "in your first lines"]],
+    ["profile/schema/rendering.md", ["<core>/pipeline/schema/design.md", "mcp__<design.mcp_server>__<tool>", "If a link does not open"]],
+    ["profile/schema/reconcile.md", ["Design access", "mcp__claude_ai_<Name>__<tool>", "claude mcp login <entry>"]],
+    ["profile/schema/profile-block.md", ["design.mcp_server"]],
+    ["profile/PIPELINE.template.md", ["mcp_server: figma", "mcp__figma__get_design_context"]],
+    ["core/agents/implementer.template.md", ["DESIGN NOT OPENED", "## Design files", "is said first, not last"]],
+    ["core/commands/cohorte-plan.md", ["the design files open", "<core>/pipeline/schema/design.md", "always** a `coherence` line"]],
+    ["core/commands/cohorte-build.md", ["check the links open", "<core>/pipeline/schema/design.md", "A link that does not open (§1's probe) ⇒ `NOT-READY`", "built WITHOUT its design"]],
+    ["core/commands/cohorte-check.md", ["<core>/pipeline/schema/design.md", "This session is not the test", "claude mcp login <entry>"]],
+    ["core/commands/cohorte-update.md", ["Design access", "claude mcp login <entry>"]],
+    ["core/templates/steps/setup/04-write-render.md", ["Wire design access", "never run it yourself"]],
+    ["core/templates/steps/setup/02-interview-gaps.md", ["design.mcp_server", "no stage loads them"]],
+  ]) {
+    const text = flat(file);
+    for (const n of needles) if (!text.includes(n)) fail(file, `design access: must contain "${n}"`);
+  }
+  // `DesignSync` is not a tool any `claude -p` run has, and a connector's name is not one a strict run loads: a prompt
+  // names them only to say so.
+  for (const file of ["core/commands/cohorte-build.md", "core/commands/cohorte-fix.md", "core/commands/cohorte-plan.md", "core/agents/implementer.template.md", "profile/PIPELINE.template.md"]) {
+    const text = flat(file);
+    if (/DesignSync get_file|tools: \[[^\]]*DesignSync/.test(text)) fail(file, "design access: teaches `DesignSync`, a tool no run of the pipeline has");
+    if (/tools: \[[^\]]*mcp__claude_ai_/.test(text)) fail(file, "design access: lists a claude.ai connector's tool in a surface's tools");
+  }
+}
+
+// ── an item no stage can do is said in a report cohorte reads, never sent round the fix loop ──
+// A developer's correction "compare the screen with the Figma frames" met stages with no Figma tool: the review kept
+// it as a HIGH finding whose fix was "in a session with Figma access…", and the autopilot paid fix → review → fix
+// (one model up) → review before it stopped on "0 blocking findings, not going down". The fix stage and the review
+// each name such an item in `out_of_reach` (fix.json, verdict.json — engine/src/outofreach.ts), out of every count.
+{
+  const flat = (p) => read(p).replace(/\s+/g, " ");
+  for (const [file, needles] of [
+    ["core/commands/cohorte-fix.md", ["is never dispatched", "is **not** out of reach", "— out of reach: <why> · needs:", "no AskUserQuestion for it",
+      "specs/reports/$ARGUMENTS.fix.json", '"out_of_reach": [ { "item":', '`"out_of_reach": []` when nothing is']],
+    ["core/commands/cohorte-review.md", ['"out_of_reach": [],', "**`out_of_reach`**", "in **no** `severity` row", "**never under `## Findings`**",
+      "specs/reports/$ARGUMENTS.fix.json", "A **security** finding is never out of reach", "`out_of_reach` (§3) is kept as it is"]],
+    ["core/agents/cohorte-review.md", ["## Out of reach", "it is **not a finding**", 'begins "in a session with access…"',
+      "out of reach: <what is open> · why: <what is missing> · needs: <what the person has to give or do>", "never for a **security** issue"]],
+    ["core/templates/review-feedback.md", ["- out of reach: <what is open> · why: <what is missing> · needs:"]],
+    ["core/workflows/review.js", ["out_of_reach: outOfReach", "§Out of reach", "- out of reach: ${o.item} · why: ${o.why} · needs: ${o.needs}"]],
+  ]) {
+    const text = flat(file);
+    for (const n of needles) if (!text.includes(n)) fail(file, `out of reach: must contain "${n}"`);
+  }
+}
+
 // ── the schema: an index + one file per topic (3.1.0) ───────────────────────
 // SCHEMA.md used to be ~750 lines (~15k tokens) loaded whole by any prompt that cited one of
 // its sections. It is now a short index of profile/schema/*.md, and every prompt cites the

@@ -104,7 +104,9 @@ export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
  *  (security / irreversible / cost / ship questions, permissions) — continue from a pipe or a host would ask it again. */
 /** `cause` (COH-37/39): why a CP2 opened, when it narrows what may answer it — a security BLOCK takes no `continue`,
  *  a review that does not converge offers `defer`, an environmental failure is fixed by hand before `continue`. */
-export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict';
+/** `out-of-reach`: a stage named an item no stage can do (a tool, an access the runs do not have) — the person gives
+ *  what is missing and corrects, or defers it to CP3. */
+export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach';
 export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
 export interface StageRecord {
   stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;

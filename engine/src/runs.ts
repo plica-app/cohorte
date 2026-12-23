@@ -79,6 +79,9 @@ export interface Run {
   allowedTools: string[];
   /** Company-flow runs load only the project's own MCP servers (its .mcp.json, or none) — not every server of the user's. */
   strictMcp: boolean; mcpConfig: string | null;
+  /** The MCP servers this run asked for that its `claude` process did not connect to (its init says so) — their
+   *  tools are missing from the whole run: a design server that is not signed in, say. Empty when all connected. */
+  mcpDown?: McpDown[];
   /** Appended to Claude Code's system prompt (`--append-system-prompt`), on every turn of the run. */
   systemNote: string | null;
   /** COH-51: folders added to the run (`--add-dir`) and the parts of each it may write (the gate holds it to them). */
@@ -93,6 +96,10 @@ export interface Run {
   /** A lead-level task finished after the last `result`: the CLI wakes the lead for another turn — keep input open for it. */
   awaitingTurn: boolean;
 }
+export interface McpDown { name: string; status: string }
+/** What the run's log says of a server it started without. `needs-auth` is the one a person fixes with one command. */
+export const mcpDownText = (s: McpDown, cwd: string): string => `MCP server "${s.name}" is not connected (${s.status}) — its tools are missing from this run`
+  + (s.status === 'needs-auth' ? `. Sign in once: claude mcp login ${s.name}   (in ${cwd})` : '');
 export interface RunStartOpts {
   projectId: string; cwd: string; command: string; permissionMode?: unknown;
   /** The text sent as the first turn. Defaults to `command` (a slash command); the flow sends the expanded command body instead, so its model applies. */
@@ -316,6 +323,15 @@ export class Runs {
         if (BACKGROUNDED.test(text)) this.#backgrounded(run, b.tool_use_id, ASYNC_AGENT.test(text));
         else this.#settled(run, null, b.tool_use_id, true); // a task that ran in the foreground ended with its tool call
         this.#push(run, { kind: 'tool_result', id: b.tool_use_id, error: b.is_error === true, text: clip(text, 1500), ...sub });
+      }
+    } else if (v.type === 'system' && v.subtype === 'init' && Array.isArray(v.mcp_servers)) {
+      // A strict run asked for the project's servers only: one that is not connected is one a stage counts on (the
+      // design server, the retrieval one). Said in the run's log at its first line, and kept for the flow (CP1).
+      if (run.strictMcp) {
+        const down: McpDown[] = v.mcp_servers.filter((m: any) => m && typeof m.name === 'string' && typeof m.status === 'string' && m.status !== 'connected')
+          .map((m: any) => ({ name: m.name, status: m.status }));
+        for (const m of down) if (!(run.mcpDown || []).some((x) => x.name === m.name && x.status === m.status)) this.#push(run, { kind: 'system', text: mcpDownText(m, run.cwd) });
+        run.mcpDown = down;
       }
     } else if (v.type === 'system' && v.subtype === 'task_started' && typeof v.task_id === 'string') {
       const tool = typeof v.tool_use_id === 'string' ? v.tool_use_id : null;
