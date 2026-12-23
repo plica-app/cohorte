@@ -2743,7 +2743,41 @@ def wild_flag(tokens, idx):
     return w.split or not w.raw.startswith('"')
 
 
-def pos_match(ppos, tokens, eq):
+def script_match(first):
+    """(eq, could) for an interpreter's arguments (`node ace migration:fresh`): the pattern's
+    first positional names the script, and a script is a file — `./ace`, `/abs/ace` and
+    `apps/../ace` run the one the pattern names. When the pattern word has no separator it is
+    compared with the last component of the command's word, letter case aside (a file system
+    may ignore it); a pattern word with a separator stays compared as written."""
+    name = first.value.casefold()
+    by_name = not first.dynamic and "/" not in first.value and "\\" not in first.value
+
+    def base(v):
+        return re.split(r"[/\\]", v)[-1]
+
+    def eq(p, w):
+        if p.value == w.value:
+            return True
+        return p is first and by_name and base(w.value).casefold() == name
+
+    def could(w, p):
+        if could_be(w, p):
+            return True
+        if p is not first or not by_name or w.split:
+            return False
+        last = base(w.value)                 # `"$D/ace"`: only the file's name is compared
+        if last == w.value:
+            return False
+        # one word, its folder alone unknown: it is the script, so the rest must follow it
+        if DYN not in last:
+            return last.casefold() == name and "one"
+        lw = Word(last, last)
+        return (could_be(lw, Word(name, name)) or could_be(lw, p)) and "one"
+
+    return eq, could
+
+
+def pos_match(ppos, tokens, eq, could=None):
     """Pattern positionals in order at the start of the command's positionals. A
     positional may be skipped only when it follows a flag (it may be that flag's value).
     One pass per pattern positional, from the last token back: the time is linear in the
@@ -2776,7 +2810,10 @@ def pos_match(ppos, tokens, eq):
             w = tokens[j]
             after = row[j + 1]
             if k == WILD:
-                if could_be(w, p):
+                c = (could or could_be)(w, p)
+                if c == "one" and nxt[j + 1] is None:
+                    c = False                # the script's name fits, what follows it does not
+                if c:
                     row[j] = ("possible",) * 4
                 else:
                     # it can only be a positional other than `p`
@@ -2802,11 +2839,15 @@ def pos_match(ppos, tokens, eq):
     return nxt[0]
 
 
-def match_args(pargs, cargs, git=False, aliases=None, eq=None):
-    eq = eq or (lambda p, w: p.value == w.value)
+def match_args(pargs, cargs, git=False, aliases=None, eq=None, script=False):
+    """`script`: the command is an interpreter, its first positional a script file."""
     ppos = [w for w in pargs if not is_flag_word(w)]
     pflags = [w for w in pargs if is_flag_word(w)]
-    res = pos_match(ppos, cargs, eq)
+    could = None
+    if script and ppos and eq is None:
+        eq, could = script_match(ppos[0])
+    eq = eq or (lambda p, w: p.value == w.value)
+    res = pos_match(ppos, cargs, eq, could)
     if res is None:
         return None
     cflags = flag_names(cargs, aliases)
@@ -3656,7 +3697,8 @@ class RuleChecks(object):
             for cn, ca in cands:
                 if pn != cn:
                     continue
-                r = match_args(pa, ca, aliases=FLAG_ALIASES.get(cn))
+                r = match_args(pa, ca, aliases=FLAG_ALIASES.get(cn),
+                               script=bool(INTERP_RE.match(cn)) or cn in SCRIPT_INTERPS)
                 if r == "match":
                     return r
                 best = best or r

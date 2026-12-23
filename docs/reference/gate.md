@@ -360,6 +360,10 @@ continuations, comments and heredocs respected. In each simple command:
   positional words appear in order at the start of the command's positional words, and
   each of its flags is present by meaning:
   - `rm -rf` matches `rm -fr`, `rm -r -f`, `rm -Rf` and `rm --recursive --force`
+  - after an interpreter (`node`, `python3`, `tsx`, …) the pattern's first positional names a script
+    file: `node ace migration:fresh` also matches `node ./ace migration:fresh`, an absolute path to
+    `ace`, and — as a possible match — `node "$D/ace" migration:fresh`. A pattern word written with
+    a folder (`node scripts/seed.js`) is compared as written
   - for git, global options (`-c k=v`, `-C dir`, `--git-dir=`, `--no-pager`, `-p`, …) are
     skipped to find the subcommand, aliases are expanded (configured ones, `-c alias.x=…`,
     and `git config alias.x …` earlier in the chain), and long options may be abbreviated

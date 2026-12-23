@@ -12,7 +12,7 @@ import re
 from .runtime import run_git
 from .git import analyze_push_args, BRANCH_SUBST_RE, GIT_CONFIG_ENV_RE, normalize_ref
 from .patterns import FLAG_ALIASES, match_args, match_push
-from .shell import is_appended, static_word
+from .shell import INTERP_RE, is_appended, SCRIPT_INTERPS, static_word
 from .findings import short
 
 
@@ -189,7 +189,8 @@ class RuleChecks(object):
             for cn, ca in cands:
                 if pn != cn:
                     continue
-                r = match_args(pa, ca, aliases=FLAG_ALIASES.get(cn))
+                r = match_args(pa, ca, aliases=FLAG_ALIASES.get(cn),
+                               script=bool(INTERP_RE.match(cn)) or cn in SCRIPT_INTERPS)
                 if r == "match":
                     return r
                 best = best or r

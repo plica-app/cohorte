@@ -1343,6 +1343,35 @@ console.log("gate.py — xargs: the appended names are never the value of the fl
   check("xargs -I{}: asked, without the `--` advice (the names are not appended)", ri.decision === "ask" && !/write `xargs/.test(ri.reason || ""), ri.reason);
 }
 
+// ── audit (fuzz ace-fresh-dot, p-pos-12000): an interpreter's script is a file, whatever path names it ──
+console.log("gate.py — a rule on `node ace …` holds when the script is named by a path (audit)");
+{
+  const d = scratch({ config: { default_branch: "main", deny: ["node ace migration:fresh", "prisma migrate reset"], ask: ["node ace migration:run", "node scripts/seed.js"] } });
+  gitRepo(d, "feat");
+  table("script by path", d, [
+    ["node ace migration:fresh", "deny"],
+    ["node ./ace migration:fresh", "deny"], ["node apps/../ace migration:fresh", "deny"],
+    [`node ${sh(d)}/ace migration:fresh`, "deny"], ["node --inspect ./ace migration:fresh", "deny"],
+    ["node ./ACE migration:fresh", "deny"],                 // the same file where the file system ignores case
+    ["docker compose exec api node ./ace migration:fresh", "deny"],
+    ["node ./ace migration:run", "ask"],
+    // the folder computed at run time, the file's name written: the script, so the rule may apply
+    ['node "$D/ace" migration:fresh', "ask"], ['node "$D/ace" migration:run', "ask"],
+    // another file, another command of the same script
+    ["node ./ace list", "allow"], ["node ./ace.js migration:fresh", "allow"], ["node ./race migration:fresh", "allow"],
+    ["node ace/x migration:fresh", "allow"], ['node "$D/ace" list', "allow"], ['node "$D/smoke.mjs" migration:fresh', "allow"],
+    // a pattern word written with a folder is compared as written; a program that is not an interpreter too
+    ["node scripts/seed.js", "ask"], ["node seed.js", "allow"], ["node other/scripts/seed.js", "allow"],
+    ["prisma migrate reset", "deny"], ["prisma ./migrate reset", "allow"],
+  ], ISOLATED_USER);
+  // p-pos-12000: thousands of `-a ace` pairs used to take minutes (quadratic matching)
+  for (const word of ["ace", "./ace"]) {
+    const t0 = Date.now();
+    const r = run(bash("node " + `-a ${word} `.repeat(12000) + "x", d), { projectDir: d, ...ISOLATED_USER });
+    check(`12,000 \`-a ${word}\` pairs: answered within the budget (${Date.now() - t0} ms)`, r.status === 0 && r.decision === "allow" && Date.now() - t0 < 20000, `${r.decision} ${r.reason || r.stderr}`);
+  }
+}
+
 // ── COH-58: what checks the running app locally is allowed; its dangerous twins are not ─────────────────────────
 console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)");
 {
