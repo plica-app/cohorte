@@ -72,7 +72,7 @@ The other keys depend on where the ticket stands, and are written at the bottom 
 | a pause asked, not applied yet | `o` withdraw it |
 | CP2 | `o` continue · `c` correct · `f` reframe · `d` defer (when the review does not converge, or on an item no stage can do) · `x` abandon |
 | CP3 | `a` ship · `c` correct · `x` abandon |
-| an open PR | `m` merge |
+| an open PR | `m` merge — its checks red: `o` read what failed (the fix round starts, or its question comes up as a stop) |
 | stopped | `o` resume |
 
 ## Notifications

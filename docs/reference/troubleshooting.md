@@ -192,6 +192,17 @@ terminal — and the command that starts it again (`cohorte run <epic> --detach`
 asking, your next decision on one of its tickets starts it again and says so; after `--cancel`, `--pause` or Ctrl-C it
 stays stopped until you start it. `cohorte run --resume` is not that command: it answers `continue` on the open CP2s.
 
+**The PR is open and its checks are red.** `cohorte autopilot <id>` (or `o` on the screen, or an epic's run by itself)
+reads what failed. A job that failed opens the fix: at once, or behind a CP2 that names the job and its first error
+— answer it with `cohorte checkpoint <id> continue`. The fix is reviewed, verified and pushed to the same PR; the
+failing jobs and their log excerpts are in `specs/reports/<id>.pr-checks.md` in the feature's worktree.
+`cohorte merge` refuses until the checks are green, and says which of these applies. Nothing starts when:
+a job is still running (wait for the run to end); the red jobs were only cancelled or timed out (the warning names
+them: `gh run rerun <run> --failed`, then they are read again); the red commit was pushed from elsewhere (pull it
+into the worktree); or `autopilot.pr_fix_rounds` is `0`. *Still red after 2 fix rounds… cohorte stops here*: the cap
+is reached — `continue` gives two more, or fix the branch by hand and push: once the checks are green the CP2 closes
+by itself.
+
 **I updated cohorte while an epic was running.** Nothing to do: within about fifteen seconds (at once after your answer, when it is asking you something) the orchestrator hands the run to
 a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
 paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a

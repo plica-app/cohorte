@@ -157,7 +157,8 @@ The schema files are the reference; in short:
   without a terminal: it ended by design) | `gone` (it stayed, and is no longer there though nobody asked: killed, a
   crash, a reboot, its terminal closed); `left`: the tickets it has not started yet; `restart`: the command that starts
   it again, or null; `auto`: a decision on one of its tickets starts it again — `gone`, not paused, `left` > 0); a `checkpoint` may carry `cause`
-  (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do);
+  (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do, `pr-checks`: a job of the open PR failed — `continue` or
+  `correct` starts the fix round that is pushed to the same PR);
   plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.
 - **`cohorte.specs/1`** — `project`, `specs[]` (`id`, `title`, `status`, `branch`, `file`, `tone`).

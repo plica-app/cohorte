@@ -291,6 +291,55 @@ decision, and every rule that enters `PIPELINE.md`.
 is pushed and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the
 review, the verify and your CP3. A merge the host refuses for a conflict does the same.
 
+## After the PR: its checks go red
+
+The PR is open and a job fails on the forge. The feature does not rest there silently: cohorte reads what failed,
+and the fix goes back through the same stages as any other.
+
+**What counts as red.** Only a job that **ran to its end and failed** (a check run `COMPLETED` with the conclusion
+`FAILURE`, a commit status `FAILURE`) starts anything, and only once **no job is still queued or running** — one
+round then sees every failure of the run. A job the forge **cancelled** (a newer push, the sibling of a failed job
+in a fail-fast matrix), one that **timed out**, never started, waits for an approval, or a CI service in error say
+nothing about the code: they are listed, and when they are all that is red the PR stays where it is with a warning
+that names them — run them again on the forge. Checks red on a commit this worktree does not have (pushed from
+elsewhere) start nothing either.
+
+**What is read.** The failing jobs' names from the PR's check rollup, and for each GitHub Actions job the log of its
+failed steps (`gh run view --job <id> --log-failed`) — of which cohorte keeps an excerpt from a few lines before the
+first error, 80 lines and 6000 characters at most, for the first 5 failing jobs. It goes to
+`specs/reports/<id>.pr-checks.md` in the feature's worktree, never the whole log.
+
+**CP2, or the fix at once — by the project's autonomy.**
+
+| autonomy | a PR goes red | the repaired branch |
+| --- | --- | --- |
+| `prudent` | CP2 every time | approved again at CP3 before every push |
+| `balanced` (default) | the first time: the fix round at once · red again after a fix was pushed: CP2 | pushed on your first approval while it stays a small repair (below) |
+| `autonomous` | the fix round at once, round after round | the same |
+
+The CP2 (cause `pr-checks`) names the job and its first error line: *the checks of PR #305 are red: the job "CI /
+build (windows-latest)" failed — first error: error: unused import…*. `continue` starts the fix round; `correct
+--note "…"` starts it with your note; `reframe` and `abandon` mean what they always mean. It waits on you like any
+CP2 — `cohorte run --status`, `cohorte watch`, the screen — and an epic's run left in the background
+(`cohorte run … --detach`) reads its PRs itself, so a ticket no longer waits forever behind a red PR; without one,
+`cohorte autopilot <id>` (or `o` on the screen) reads it. If the job is run again on the forge and passes, the CP2 closes by itself.
+
+**The fix round.** The fix stage is briefed with the report: it reproduces the failure here when it can be
+reproduced here; when it cannot (another OS, a secret, a service the runs do not have) it fixes from the log and
+says so, or marks the item out of reach — which stops at CP2 as any such item does. Then the review (of the fix's
+diff first), the verify, and **the commit is pushed to the same PR** — no second ship, no second PR.
+
+**No second CP3, while it stays the repair you already approved.** You approved shipping this feature; what you must
+not lose is seeing a materially different change go out. So the push happens on that approval only when all of this
+holds: the review says SHIP and the verify passes with nothing left open; the round started from exactly what the PR
+had; nobody steered it (no `correct` note, no finding deferred on the way); it touched only files the approved PR
+already changed; and it changed at most 80 lines. Anything else opens CP3 with the reason — *the fix touched a file
+the approved PR did not: …* — and `approve` there pushes to the same PR. Merging stays yours in every case.
+
+**The cap.** At most `autopilot.pr_fix_rounds` rounds (profile, default 2) are pushed to a PR; still red after
+that — or when a round pushed nothing new and the same commit is red — CP2 says it stops and why. `continue` there
+gives the same budget again. Every round's stages and cost show on the feature like any other stage's.
+
 ## Seen in Hameau (optional)
 
 [Hameau](https://github.com/TheBidouilleAgency/hameau) is a local daemon that shows every Claude Code session of a

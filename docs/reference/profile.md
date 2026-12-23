@@ -254,11 +254,19 @@ autopilot:
   block_after_first_round: high   # critical | high | medium — from the second review on, what still blocks (security always)
   review_budget_usd: 10           # the fix → review loop's cost before CP2 says "not converging" (0: no cap)
   max_escalation: 1               # models above a stage's own a retry may climb (0–3; 0: never)
+  pr_fix_rounds: 2                # fix rounds pushed to an open PR whose checks are red before CP2 says it stops (0–5; 0: never)
   web: true                       # the lead, build, review, fix and verify may read the web (WebFetch, WebSearch) without asking
 ```
 
 Optional, every key too. Below the threshold, findings go to the report's Deferred block (listed at CP3). See
-[the company flow](/guide/company-flow). The per-machine dials — the model of each role, the merge method
+[the company flow](/guide/company-flow).
+
+`pr_fix_rounds` is the cap of the loop **after the PR**: when a job of the open PR fails, a fix round repairs it and
+is pushed to the same PR ([what happens](/guide/company-flow#after-the-pr-its-checks-go-red)). Default 2: one round
+for the failure, one for what the CI shows next once the first is fixed (a compiler that stops at its first error, a
+fix made from the log of an OS the runs do not have). Still red after that, it is not a mechanical failure any more:
+CP2 says it stops, and `continue` there gives the same budget again. `0` turns the loop off — a red PR rests as it
+is, and `cohorte merge` refuses it. The per-machine dials — the model of each role, the merge method
 (`squash` | `merge` | `rebase`), the review rounds, the decider's votes — are not in the profile: they live in
 `~/.claude/cohorte-ui/settings/<project>.json`.
 
