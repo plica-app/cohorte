@@ -602,7 +602,8 @@ async function run(argv, globalDir) {
     return t;
   };
   /** Drives, then reports where the flow rests and what to type next. */
-  const settle = async (id, mode, extra = {}) => {
+  /** `adjust(rest, feature)`: a verb's own reading of where its drive ended (merge: a refused merge is not a success). */
+  const settle = async (id, mode, extra = {}, adjust = null) => {
     let stopping = false;
     const onInt = () => {
       // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
@@ -624,6 +625,7 @@ async function run(argv, globalDir) {
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
+    if (adjust) rest = adjust(rest, f);
     const next = NEXT[rest.waiting] ? NEXT[rest.waiting](id, f && f.checkpoint) : null;
     out.result('flow-step', { ...extra, rest, next, ticket: t, feature: f },
       `\n${rest.waiting === 'nothing' ? 'done' : `→ ${rest.waiting}`}${rest.reason ? ` · ${rest.reason}` : ''}${next ? `\n  next: ${next}` : ''}`);
@@ -860,7 +862,9 @@ async function run(argv, globalDir) {
     mustTicket(id);
     flow.merge(p.id, id);
     out.line(`merging ${id}`);
-    return settle(id, 'once');
+    // audit T02-merge-failure-path: the forge refused the merge (or the push before it failed again) — the feature is
+    // back at its PR with the reason. That read "→ pr", exit 0, as a merge that had nothing left to do: a script went on
+    return settle(id, 'once', {}, (rest, f) => (f && f.phase === 'pr' && f.error ? { ...rest, code: EXIT.error, reason: f.error } : rest));
   }
   throw new UsageError(`unknown verb: ${verb}`);
 }

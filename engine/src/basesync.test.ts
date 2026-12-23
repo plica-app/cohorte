@@ -380,6 +380,80 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  // Audit T02-merge-failure-path: a `gh pr merge` the forge refuses. The stand-in gh keeps its arguments, says what the
+  // test gives it and exits 1; the job's end reaches the flow as in a host (engine.ts wires jobs.onChange).
+  describe.skipIf(process.platform === 'win32')('audit T02-merge-failure-path — a merge the forge refuses', () => {
+    const refusing = (base: string, says: string): { args: () => string[]; restore: () => void } => {
+      const gh = path.join(base, 'gh-refuses'); const argsFile = path.join(base, 'gh-args');
+      fs.writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\necho '${says}' >&2\nexit 1\n`, { mode: 0o755 });
+      const GH = process.env.COHORTE_GH_BIN;
+      process.env.COHORTE_GH_BIN = gh;
+      return { args: () => fs.readFileSync(argsFile, 'utf8').trim().split('\n'), restore: () => { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; } };
+    };
+    const ended = async (flow: Flow, projectId: string, id: string): Promise<void> => {
+      for (let i = 0; i < 200 && (flow.features.get(projectId, id)!.phase === 'merging' || flow.jobs.find(projectId, 'merge', id)); i += 1) await new Promise((res) => setTimeout(res, 25));
+    };
+
+    it('refused for another reason: back to `pr` with what gh said, the lease free, nothing started — and it can be merged again', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'GraphQL: Required status check "ci" is expected. (mergePullRequest)');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        pr(r, flow, project.id, 'n', 'n.txt', 'n\n');
+        flow.settings.set(project.id, { mergeMethod: 'merge' });
+        expect(flow.merge(project.id, 'n')).toMatchObject({ kind: 'merge', tag: 'n' });
+        expect(flow.features.get(project.id, 'n')).toMatchObject({ phase: 'merging', driver: { pid: process.pid } });
+        await ended(flow, project.id, 'n');
+        expect(gh.args()).toEqual(['pr', 'merge', '13', '--merge']); // the PR of this feature, the project's merge method
+        const g = flow.features.get(project.id, 'n')!;
+        expect(g.phase).toBe('pr');
+        expect(g.error).toMatch(/^the merge failed:\n.*Required status check "ci" is expected/);
+        expect(g.driver).toBeNull();
+        expect(flow.leases.holder(project.id, 'n')).toBeNull();
+        expect(started).toEqual([]);
+        expect(flow.merge(project.id, 'n')).toMatchObject({ kind: 'merge' }); // not stuck: the person merges again
+        await ended(flow, project.id, 'n');
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+
+    it('refused as not mergeable, and the default branch does conflict: it is taken in now and a fix stage resolves it', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'GraphQL: Pull Request is not mergeable (mergePullRequest)');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        const wt = pr(r, flow, project.id, 'x', 'app.txt', 'one\nTWO from x\nthree\n');
+        expect(flow.merge(project.id, 'x')).toMatchObject({ kind: 'merge' }); // main had not moved yet: the merge is tried
+        r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' });             // …a sibling lands while gh answers
+        await ended(flow, project.id, 'x');
+        expect(gh.args()).toEqual(['pr', 'merge', '13', '--squash']);
+        const g = flow.features.get(project.id, 'x')!;
+        expect(started.map((s) => s.stage)).toEqual(['fix']);
+        expect(started[0].args).toMatch(/app\.txt/);
+        expect(g.phase).toBe('autopilot');
+        expect(g.warning).toMatch(/the merge was refused for a conflict/);
+        expect(conflictState(wt).unmerged).toEqual(['app.txt']);
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+
+    it('refused as not mergeable with nothing to take from the default branch: `pr`, the failure said, no stage', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'Pull request #13 is not mergeable: the base branch policy prohibits the merge.');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        pr(r, flow, project.id, 'y', 'y.txt', 'y\n');
+        flow.merge(project.id, 'y');
+        await ended(flow, project.id, 'y');
+        const g = flow.features.get(project.id, 'y')!;
+        expect(g).toMatchObject({ phase: 'pr', error: expect.stringMatching(/the merge failed:\n.*base branch policy/), driver: null });
+        expect(started).toEqual([]);
+        expect(flow.leases.holder(project.id, 'y')).toBeNull();
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);

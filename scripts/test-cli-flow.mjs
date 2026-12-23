@@ -231,6 +231,8 @@ try {
     check("merge → journal → done: exit 0", m.code === 0 && m.json?.feature.phase === "done", `${m.code} ${JSON.stringify(m.json?.rest)} ${m.err.slice(-400)}`);
     check("the ticket is done", m.json?.ticket.status === "done", JSON.stringify(m.json?.ticket?.status));
     check("the learn stage ran", m.json?.feature.stages.some((st) => st.stage === "learn" && st.status === "done"));
+    // audit T02-merge-failure-path: what `gh pr merge` was called with — this feature's PR, the project's merge method
+    check("gh merged this feature's PR, with the project's merge method (squash)", JSON.stringify(gh.read().merges) === JSON.stringify([{ number: 7, branch: `feature/${T}`, args: ["--squash"] }]), JSON.stringify(gh.read().merges));
     check("accept is not a verb any more", cli(["accept", T, "ok"]).code !== 0);
     const ui4 = (await call(`${P}/features/${T}`)).json;
     check("the host shows the feature done", ui4.phase === "done", ui4.phase);
@@ -309,6 +311,29 @@ try {
       && gh.pr(`feature/${S}`)?.number === 8 && gh.pr(`feature/${T}`)?.state === "MERGED", JSON.stringify([fs2?.pr, gh.read().prs]));
     const humanLog = readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8");
     check("the ship approval is the developer's, on the record and in the decision log", fs2?.decisions.some((x) => x.by === "human" && /CP3/.test(x.question)) && /"feature":"second-export","kind":"cp3-approve","by":"cli"/.test(humanLog), humanLog.slice(-400));
+  }
+
+  console.log("merge: red checks, a merge the forge refuses, then merge --detach");
+  {
+    const S = "second-export"; const branch = `feature/${S}`;
+    const show = () => cli(["ticket", "show", S, "--json"]).json?.feature;
+    // audit T01-gh-checks-mapping: a check of the PR fails on the forge — the next read says so, and the merge is refused
+    gh.set(branch, { checks: [{ status: "COMPLETED", conclusion: "SUCCESS" }, { context: "ci/deploy", state: "ERROR" }] });
+    const rd = cli(["autopilot", S, "--json"]);
+    check("a red check on the PR is read as red", rd.code === 0 && rd.json?.feature?.pr?.checks === "failure" && rd.json.feature.phase === "pr", `${rd.code} ${JSON.stringify(rd.json?.feature?.pr)}`);
+    const red = term(["merge", S, "--json"], "yes\n");
+    check("merge with red checks → refused, nothing merged, the PR still open", red.code === 1 && /the PR checks are red/.test(red.out) && show()?.phase === "pr" && gh.pr(branch).state === "OPEN" && gh.read().merges.length === 1, `${red.code} ${red.out.slice(-300)}`);
+    gh.set(branch, { checks: null });
+    check("green again once the forge says so", cli(["autopilot", S, "--json"]).json?.feature?.pr?.checks === "success");
+    // audit T02-merge-failure-path: `gh pr merge` exits 1 — the feature goes back to its PR with what gh said, free to be merged again
+    gh.set(branch, { refuse: "GraphQL: Pull Request is not mergeable (mergePullRequest)" });
+    const nm = term(["merge", S, "--json"], "yes\n");
+    const after = show();
+    check("a merge the forge refuses: back at the PR, with what gh said", after?.phase === "pr" && /the merge failed:[\s\S]*Pull Request is not mergeable/.test(after.error || ""), `${nm.code} ${JSON.stringify([after?.phase, after?.error])}`);
+    check("…and the verb says so: exit 1, the reason in its result — not '→ pr', exit 0, as if there were nothing left to do", nm.code === 1 && nm.json?.rest?.waiting === "pr" && /the merge failed:[\s\S]*not mergeable/.test(nm.json.rest.reason || ""), `${nm.code} ${JSON.stringify(nm.json?.rest)}`);
+    check("…no driver left, no lease, and the PR was not merged", after && !after.driver && !existsSync(join(globalDir, "cohorte-ui", "leases", id, `${S}.lock`)) && gh.pr(branch).state === "OPEN" && gh.read().merges.length === 1, JSON.stringify([after?.driver, gh.pr(branch)]));
+    check("…the host reads the same", (await call(`${P}/features/${S}`)).json.phase === "pr");
+    gh.set(branch, { refuse: null });
   }
 
   console.log("adopt: work from a plain Claude Code session joins the flow");
