@@ -66,10 +66,36 @@ console.log("yaml.js — the profile parser");
   eq("extra spaces after the dash keep every key of the item",
     parse("s:\n  -   key: a\n      path: x").s, [{ key: "a", path: "x" }]);
   eq("`|` block scalar keeps newlines (and a # inside it)", parse("n: |\n  one\n  two # x\nk: 1"), { n: "one\ntwo # x", k: 1 });
+  // Audit yaml-block-scalar-hash-lines: the template's `guidance: |` holds markdown — its `# Rules` line became empty.
+  eq("a line starting with # inside a `|` block scalar is text",
+    parse("g: |\n  line1\n  # Rules\n\n  #123 must be linked\nk: 1"), { g: "line1\n# Rules\n\n#123 must be linked", k: 1 });
+  eq("…a # line at the key's indent is still a comment, and ends nothing",
+    parse("s:\n  g: |\n    # Rules\n    x\n  # between two keys\n  k: 2").s, { g: "# Rules\nx", k: 2 });
   eq("`>` block scalar folds", parse("n: >\n  one\n  two\n").n, "one two");
   eq("double-quoted escapes are decoded", parse('q: "a \\"b\\" \\\\ c"').q, 'a "b" \\ c');
   eq("floats are numbers", parse("f: 1.5").f, 1.5);
   eq("blank lines inside a map are fine", parse("a:\n  b: 1\n\n  c: 2").a, { b: 1, c: 2 });
+  // Audit yaml-multiline-flow: a flow collection wrapped over several lines lost every item after the first line —
+  // `cohorte sync` wrote the shorter list to .claude/profile.json and doctor called it fresh.
+  eq("a flow list wrapped after its first items keeps them all",
+    parse("tools: [Read, Write,\n  Edit, Bash]\nk: 1"), { tools: ["Read", "Write", "Edit", "Bash"], k: 1 });
+  eq("a flow list opened alone on the key's line", parse("paths: [\n  a,\n  b\n]\nk: 1"), { paths: ["a", "b"], k: 1 });
+  eq("a flow list opened on the line after its key (a trailing comma is not an item)",
+    parse("s:\n  tools:\n    [\n      Read,   # the reader\n      Edit,\n    ]\n  k: 1").s, { tools: ["Read", "Edit"], k: 1 });
+  eq("a flow map wrapped over two lines (the form docs/reference/profile.md shows)",
+    parse("vcs: { host: github, feature_branch_prefix: feature/,\n       patch_branch_prefix: hotfix/ }").vcs,
+    { host: "github", feature_branch_prefix: "feature/", patch_branch_prefix: "hotfix/" });
+  eq("a wrapped flow list as a sequence item", parse("m:\n  - [a,\n     b]\n  - c").m, [["a", "b"], "c"]);
+  eq("an apostrophe or a bracket inside quotes does not keep a one-line list open",
+    parse("a: [don't]\nb: [\"x [\", y]\nc: 2"), { a: ["don't"], b: ["x [", "y"], c: 2 });
+  eq("…nor does a bracket after an escaped quote (`''` in single quotes, `\\\"` in double ones)",
+    parse("a: ['x', 'y''s [z']\nb: [\"say \\\"hi\\\" [\"]\nc: 2"), { a: ["x", "y's [z"], b: ['say "hi" ['], c: 2 });
+  let threw = false;
+  try { parse("a: [x,\n  y\nb: 2"); } catch { threw = true; }
+  check("a flow list that is never closed is an error, not a shorter list", threw);
+  check("…and the profile block that holds one is unparseable (doctor and sync say so)",
+    parseProfileBlock("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null
+      && profileJsonText("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null);
 
   // The real thing: the shipped template must round-trip.
   const tpl = readFileSync(join(root, "profile/PIPELINE.template.md"), "utf8");
@@ -256,6 +282,25 @@ console.log("doctor.js — the /cohorte-check port");
   check("hand-edited profile.json (newer, different) ⇒ warn", c.status === "warn" && /differs/.test(c.detail), c.detail);
   writeFileSync(pjPath, profileJsonText(mdText));
 
+  // Audit DOCTOR-CRASH-ON-SURFACES-SHAPE: a hand-edited block must be reported, never crash the whole doctor.
+  const shaped = async (surfaces, gateLines = ["  deny: [\"x\"]"]) => {
+    writeFileSync(mdPath, ["```yaml pipeline-profile", "name: Proj", ...surfaces, "gate:", ...gateLines, "```"].join("\n"));
+    try { return await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true }); } catch (e) { return { threw: String(e && e.message) }; }
+  };
+  s = await shaped(["surfaces:", "  backend:", "    path: apps/api"]);
+  check("`surfaces` as a map keyed by name ⇒ profile bad, saying what it must be — not a TypeError",
+    !s.threw && by(s.checks, "profile").status === "bad" && /list of maps/.test(by(s.checks, "profile").detail), s.threw || by(s.checks, "profile").detail);
+  eq("…and the --json profile carries no surface", s.threw ? null : s.profile.surfaces, []);
+  s = await shaped(["surfaces:", "  -", "  - key: backend", "    agent: backend"]);
+  check("an empty `-` item among the surfaces ⇒ profile bad, the real ones still read",
+    !s.threw && by(s.checks, "profile").status === "bad" && s.profile.surfaces.length === 1 && by(s.checks, "agents").status !== "skip", s.threw || JSON.stringify(s.profile));
+  s = await shaped(["surfaces: backend"]);
+  check("`surfaces` as a word ⇒ profile bad", !s.threw && by(s.checks, "profile").status === "bad", s.threw);
+  s = await shaped(["surfaces:", "  - key: backend", "    agent: backend"], ["  deny:", "    first: x"]);
+  check("a gate list written as a map ⇒ reported as drift, not a TypeError",
+    !s.threw && by(s.checks, "gate").status === "warn" && /deny/.test(by(s.checks, "gate").detail), s.threw || by(s.checks, "gate").detail);
+  writeFileSync(mdPath, mdText);
+
   const bare = scratch();
   s = await state({ projectRoot: bare, globalDir: g, cliVersion: "9.9.9", offline: true });
   eq("no PIPELINE.md ⇒ profile bad", by(s.checks, "profile").status, "bad");
@@ -304,6 +349,83 @@ console.log("doctor.js — the /cohorte-check port");
       by(s).status === "ok" && /1\+enzo@users\.noreply\.github\.com/.test(by(s).detail) && /\.git\/config/.test(by(s).detail), JSON.stringify(by(s)));
   } finally {
     for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+}
+
+if (process.platform !== "win32") {
+  // Audit PKG-DOCTOR-CI-SCRIPT: the fix shown for a Claude Code newer than the checked one named a script the npm
+  // package does not ship.
+  const { chmodSync, existsSync } = require("node:fs");
+  const { checkClaude } = require(join(root, "lib/doctor.js"));
+  const bin = scratch();
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho '99.0.0 (Claude Code)'\n");
+  chmodSync(join(bin, "claude"), 0o755);
+  const saved = process.env.COHORTE_CLAUDE_BIN;
+  process.env.COHORTE_CLAUDE_BIN = join(bin, "claude");
+  try {
+    const installed = checkClaude(scratch());          // an npm install: no scripts/ci next to lib/
+    check("a newer Claude Code, from the npm package ⇒ warn whose fix names no script the package lacks",
+      installed.status === "warn" && !/claude-contract/.test(installed.fix) && /cohorte update/.test(installed.fix), JSON.stringify(installed));
+    const checkout = checkClaude(root);
+    const named = (checkout.fix.match(/node (\S+claude-contract\.mjs)/) || [])[1];
+    check("…from a checkout ⇒ the contract script, by a path that exists", !!named && existsSync(named), checkout.fix);
+  } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
+}
+
+if (process.platform !== "win32") {
+  // Audit trust-worktree-store-rewrite: trusting a worktree rewrites Claude Code's user store (~/.claude.json).
+  const { chmodSync, statSync, lstatSync, symlinkSync, readdirSync } = require("node:fs");
+  const { trustWorktree } = require(join(root, "lib/doctor.js"));
+  const main = scratch(); const wt = scratch(); const wt2 = scratch();
+  const store = join(isolatedHome, ".claude.json");
+  writeFileSync(store, JSON.stringify({ oauthAccount: { id: "kept" }, projects: { [main]: { hasTrustDialogAccepted: true, allowedTools: ["x"] } } }));
+  chmodSync(store, 0o600);
+  const umask = process.umask(0o022);
+  try {
+    eq("a worktree of a trusted checkout is trusted", trustWorktree(wt, main, join(isolatedHome, ".claude")), true);
+    let after = JSON.parse(readFileSync(store, "utf8"));
+    check("…every other key of the store kept", after.oauthAccount.id === "kept" && after.projects[main].allowedTools[0] === "x"
+      && Object.values(after.projects).filter(n => n.hasTrustDialogAccepted).length === 2, JSON.stringify(after));
+    eq("…the store keeps its permissions (0600), whatever the umask", (statSync(store).mode & 0o777).toString(8), "600");
+    eq("…and no temporary file is left next to it", readdirSync(isolatedHome).filter(f => f.endsWith(".tmp")), []);
+    // a dotfiles manager: ~/.claude.json is a link to the real file
+    const real = join(scratch(), "claude.json");
+    writeFileSync(real, readFileSync(store)); chmodSync(real, 0o600);
+    rmSync(store); symlinkSync(real, store);
+    eq("a store that is a symlink: the worktree is trusted", trustWorktree(wt2, main, join(isolatedHome, ".claude")), true);
+    check("…through the link, which stays a link", lstatSync(store).isSymbolicLink()
+      && Object.keys(JSON.parse(readFileSync(real, "utf8")).projects).length === 3 && (statSync(real).mode & 0o777) === 0o600);
+    rmSync(store);
+  } finally { process.umask(umask); }
+}
+
+// ── versions.js ──────────────────────────────────────────────────────────────
+console.log("versions.js — the npm lookup");
+if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
+else {
+  // Audit NPM-VIEW-WRONG-PACKAGE: where the direct fetch fails but npm works (a proxy), the fallback asked npm for
+  // `cohorte` — the package's name up to 4.3.0 — and doctor reported 4.3.0 as the latest, for ever.
+  const { chmodSync } = require("node:fs");
+  const bin = scratch();
+  const log = join(bin, "npm.args");
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n[ "$2" = "@plica/cohorte" ] && echo 9.9.9 || echo 4.3.0\n`);
+  chmodSync(join(bin, "npm"), 0o755);
+  const saved = { path: process.env.PATH, fetch: globalThis.fetch, off: process.env.COHORTE_NO_VERSION_CHECK };
+  const asked = [];
+  process.env.PATH = `${bin}:${saved.path}`;
+  delete process.env.COHORTE_NO_VERSION_CHECK;
+  globalThis.fetch = async (url) => { asked.push(String(url)); throw new Error("blocked by the proxy"); };
+  try {
+    const file = require.resolve(join(root, "lib/versions.js"));
+    delete require.cache[file];                       // its cache of the last answer is module state
+    const latest = await require(file).latestNpm();
+    delete require.cache[file];
+    eq("the fetch asks the registry for @plica/cohorte", asked, ["https://registry.npmjs.org/@plica/cohorte/latest"]);
+    eq("the `npm view` fallback asks for the same package", readFileSync(log, "utf8").trim(), "view @plica/cohorte version");
+    eq("…and its answer is the latest version", latest, "9.9.9");
+  } finally {
+    process.env.PATH = saved.path; globalThis.fetch = saved.fetch;
+    if (saved.off !== undefined) process.env.COHORTE_NO_VERSION_CHECK = saved.off;
   }
 }
 

@@ -33,7 +33,10 @@ cohorte metrics   [project] [--days=N] [--since=ISO] [--runs] [--json]
 cohorte version
 ```
 
-`[project]` defaults to the current directory. `cohorte install <path>` is **refused** with a pointer to
+Without `[project]`, the project is the nearest folder, from the current one up to the repository's root, that
+holds `PIPELINE.md` or `.claude/pipeline.json` — `cohorte sync` from `packages/api` wires the project above it. With
+none of them above, it is the current folder; `cohorte sync .` names the current folder whatever is above it.
+`cohorte install <path>` is **refused** with a pointer to
 `cohorte sync <path>`: the core is installed once per machine, never into a repo.
 
 `CLAUDE_CONFIG_DIR` moves `~/.claude` for every verb. `COHORTE_NO_VERSION_CHECK=1` skips the one

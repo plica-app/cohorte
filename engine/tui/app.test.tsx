@@ -106,6 +106,33 @@ describe('the screen', () => {
     expect(t.acts).toEqual([{ id: 'dup', req: { name: 'reject', text: undefined } }]);
   });
 
+  it('a confirmation or a text left open never applies to another ticket when its own leaves the list', async () => {
+    // audit tui-confirm-wrong-row: the ticket asked about goes away (merged or rejected elsewhere), the selection
+    // falls on the next one — y, or the text typed, went to that one
+    const t = screen([row('dup', 'A duplicate', 'backlog', null), row('keep', 'To keep', 'backlog', null)]);
+    let rows = [row('dup', 'A duplicate', 'backlog', null), row('keep', 'To keep', 'backlog', null)];
+    vi.mocked(t.host.snapshot).mockImplementation(() => ({ rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null, scope: 'app' }));
+    await t.tick(); await t.press('r');
+    expect(t.frame()).toContain('Reject "A duplicate"?');
+    rows = [rows[1]];
+    await t.tick(); await t.tick();
+    expect(t.frame()).not.toContain('Reject "A duplicate"?');
+    expect(t.frame()).toContain('The ticket changed meanwhile: nothing was done.');
+    await t.press('y');
+    expect(t.acts).toHaveLength(0);
+
+    rows = [row('ship', 'Ready one', 'checkpoint', CP3)];
+    await t.tick(); await t.tick();
+    rows = [rows[0], row('other', 'Other one', 'checkpoint', CP3)]; // the selection stays on the first one
+    await t.tick(); await t.press('c', 'for the first');
+    expect(t.frame()).toContain('What must change?');
+    rows = [rows[1]];
+    await t.tick(); await t.tick();
+    expect(t.frame()).not.toContain('What must change?');
+    await t.press('\r'); // Enter no longer sends the text: on the ticket now selected, it asks before shipping
+    expect(t.acts).toHaveLength(0);
+  });
+
   it('hands over to the plain terminal what only it can settle', async () => {
     const t = screen([row('n', 'New one', 'backlog', null)], () => ({ ok: false, message: '', terminal: ['take', 'n'] }));
     await t.tick(); await t.press('t', 'y');
