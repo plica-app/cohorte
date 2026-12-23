@@ -21,8 +21,10 @@ const HUMAN_ONLY: readonly Category[] = ['behavior', 'contract', 'cost', 'securi
 const SOURCE_KINDS: readonly DecisionSource['kind'][] = ['spec', 'plan', 'decision', 'convention', 'preference', 'code', 'none']; // a vote never claims `recommendation`
 const SETTLED: readonly DecisionSource['kind'][] = ['spec', 'plan', 'decision', 'convention', 'preference'];
 
-export interface Vote { choice: string | null; category: Category; source: DecisionSource; rationale: string }
-export interface Tally { choice: string | null; agreement: number; votes: number; category: Category; source: DecisionSource; rationale: string }
+/** `failed`: the vote never happened (no reply, an error, nothing parseable) — it says nothing about the question. */
+export interface Vote { choice: string | null; category: Category; source: DecisionSource; rationale: string; failed?: true }
+/** `failed`: how many of `votes` never happened. */
+export interface Tally { choice: string | null; agreement: number; votes: number; failed: number; category: Category; source: DecisionSource; rationale: string }
 export type Outcome =
   | { decided: true; choice: string; tally: Tally; model: string }
   | { decided: false; advice: DecisionAdvice };
@@ -35,9 +37,13 @@ export function headerCategory(header: string): Category | null {
   return (CATEGORIES as readonly string[]).includes(h) ? (h as Category) : null;
 }
 
-/** One vote from a model's reply text. Tolerant: the first JSON object in the text; anything malformed is a null vote. */
+/**
+ * One vote from a model's reply text. Tolerant: the first JSON object in the text; anything malformed is a null vote,
+ * marked `failed` — "the model did not answer" is not "the model found nothing that settles it" (audit
+ * decider-failed-votes-take-recommendation).
+ */
 export function parseVote(text: string, options: string[]): Vote {
-  const none: Vote = { choice: null, category: 'reversible', source: { kind: 'none', ref: '', quote: '' }, rationale: '' };
+  const none: Vote = { choice: null, category: 'reversible', source: { kind: 'none', ref: '', quote: '' }, rationale: '', failed: true };
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return none;
   let o: any;
@@ -59,12 +65,13 @@ export function tally(votes: Vote[]): Tally {
   const category = votes.reduce<Category>((a, v) => (severity(v.category) > severity(a) ? v.category : a), 'reversible');
   const backing = votes.filter((v) => v.choice === choice);
   const cited = backing.find((v) => v.source.kind !== 'none') || backing[0];
-  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, category, source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
+  const failed = votes.filter((v) => v.failed).length;
+  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, failed, category, source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
 }
 
 /** Whether a tally may be acted on at this autonomy. `null` = yes; otherwise why not. */
 export function refusal(t: Tally, autonomy: Autonomy): string | null {
-  if (!t.choice) return 'no option was picked';
+  if (!t.choice) return t.failed ? `no option was picked (${t.failed}/${t.votes} votes got no answer from the model)` : 'no option was picked';
   if (HUMAN_ONLY.includes(t.category)) return `a ${t.category} decision is yours`;
   if (autonomy === 'prudent' && t.category !== 'reversible') return `prudent: only reversible choices are settled alone (this one is ${t.category})`;
   if (t.source.kind === 'none') return 'nothing settled answers it (no source)';
@@ -78,10 +85,11 @@ export function refusal(t: Tally, autonomy: Autonomy): string | null {
 /**
  * A reversible choice nothing written settles (every vote said `reversible`, none could cite a source): not worth a
  * person's attention. Outside `prudent`, the asking agent's own recommended option is taken — and listed at CP3 like
- * any other decision, so it can still be contested.
+ * any other decision, so it can still be contested. A vote that never happened (model unavailable, rate limit,
+ * timeout, an unreadable reply) said nothing: one is enough for the question to stay the developer's.
  */
 export function reversibleDefault(t: Tally, q: PendingQuestion, autonomy: Autonomy): Outcome | null {
-  if (autonomy === 'prudent' || t.category !== 'reversible' || t.votes === 0) return null;
+  if (autonomy === 'prudent' || t.category !== 'reversible' || t.votes === 0 || t.failed) return null;
   const rec = q.options.find((o) => /\(recommended\)\s*$/i.test(o.label));
   if (!rec) return null;
   return { decided: true, choice: rec.label, model: 'recommendation',
@@ -173,11 +181,14 @@ export class Decider {
       const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 120000);
       child.stdout.on('data', (d: Buffer) => { out += d; });
       child.on('error', () => { clearTimeout(timer); resolve(parseVote('', options)); });
-      child.on('close', () => {
+      child.on('close', (code) => {
         clearTimeout(timer);
         let text = out;
-        try { const v = JSON.parse(out); if (typeof v.result === 'string') text = v.result; } catch { /* plain text */ }
-        resolve(parseVote(text, options));
+        // a session that ended in error (a failing exit, the timeout's kill, `is_error`: rate limit, unknown model)
+        // did not vote, whatever its error text looks like
+        let failed = code !== 0;
+        try { const v = JSON.parse(out); if (v.is_error) failed = true; if (typeof v.result === 'string') text = v.result; } catch { /* plain text */ }
+        resolve(parseVote(failed ? '' : text, options));
       });
       child.stdin.on('error', () => { /* closed early */ });
       child.stdin.end(prompt);

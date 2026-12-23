@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { blocksOf, proposalsOf, slug, stripBlocks, toPlan } from '../shared/blocks';
-import { headerCategory, parseVote, promptFor, refusal, reversibleDefault, tally, conventionsOf, type Vote } from './decider';
+import { Decider, headerCategory, parseVote, promptFor, refusal, reversibleDefault, tally, conventionsOf, type Vote } from './decider';
 import { nextStep, type Memory, type Signals } from './next';
 import { productUpdatesLine } from './agents';
 import { DEFAULTS, escalate, normalize } from './settings';
@@ -84,6 +84,45 @@ describe('decider', () => {
     expect(reversibleDefault(t, q, 'balanced')).toMatchObject({ decided: true, choice: 'toCsvRow (Recommended)', tally: { source: { kind: 'recommendation' } } });
     expect(reversibleDefault(t, q, 'prudent')).toBeNull();
     expect(reversibleDefault(tally([v(null, 'reversible', 'none'), v(null, 'visible', 'none')]), q, 'autonomous')).toBeNull();
+  });
+  // audit decider-failed-votes-take-recommendation: "the model did not answer" is not "nothing written settles it"
+  const NAME = { question: 'name?', header: 'visible', multiSelect: false, options: [{ label: 'zod (Recommended)', description: '' }, { label: 'yup', description: '' }] };
+  it('a vote that never happened is marked, and the recommendation is not taken on its silence', () => {
+    for (const reply of ['', 'API Error: rate limit {foo}', '{"choice":"yup","category":"reversible"} note {x}']) expect(parseVote(reply, opts).failed, reply).toBe(true);
+    const nothing = parseVote('{"choice":null,"category":"reversible","source":{"kind":"none"}}', opts);
+    expect(nothing.failed).toBeUndefined(); // a real "nothing settles it" vote
+    const dead = tally([parseVote('', opts), parseVote('', opts), parseVote('', opts)]);
+    expect(dead).toMatchObject({ choice: null, votes: 3, failed: 3 });
+    expect(refusal(dead, 'balanced')).toMatch(/no option was picked \(3\/3 votes got no answer/);
+    expect(reversibleDefault(dead, NAME, 'balanced')).toBeNull();
+    expect(reversibleDefault(dead, NAME, 'autonomous')).toBeNull();
+    expect(reversibleDefault(tally([nothing, nothing, parseVote('', opts)]), NAME, 'balanced')).toBeNull(); // one is enough
+    expect(reversibleDefault(tally([nothing, nothing, nothing]), NAME, 'balanced')).toMatchObject({ decided: true, choice: 'zod (Recommended)' });
+  });
+  it.skipIf(process.platform === 'win32')('a session that errors, exits badly or cannot start did not vote — the question goes to the developer', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decider-'));
+    try {
+      const good = JSON.stringify({ choice: 'yup', category: 'reversible', source: { kind: 'none' } });
+      /** A `claude` that prints `out` and exits with `code`. */
+      const bin = (name: string, out: string, code: number): string => {
+        const f = path.join(dir, name);
+        fs.writeFileSync(f, `#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => process.stdout.write(${JSON.stringify(out)}, () => process.exit(${code})));\n`, { mode: 0o755 });
+        return f;
+      };
+      const vote = (b: string) => new Decider({ bin: b }).vote('p', 'haiku', dir, opts);
+      expect(await vote(bin('ok', JSON.stringify({ type: 'result', is_error: false, result: good }), 0))).toMatchObject({ choice: 'yup' });
+      expect((await vote(bin('ok', JSON.stringify({ type: 'result', is_error: false, result: good }), 0))).failed).toBeUndefined();
+      expect(await vote(bin('limit', JSON.stringify({ type: 'result', is_error: true, result: `usage limit reached ${good}` }), 0))).toMatchObject({ choice: null, failed: true });
+      expect(await vote(bin('crash', JSON.stringify({ type: 'result', is_error: false, result: good }), 1))).toMatchObject({ choice: null, failed: true });
+      expect(await vote(bin('garbage', 'Unknown model: hiaku', 0))).toMatchObject({ choice: null, failed: true });
+      expect(await vote(path.join(dir, 'absent'))).toMatchObject({ choice: null, failed: true });
+      // the whole decision: every vote fails on both models ⇒ not decided, and the reason says no vote was cast
+      const ctx = { plan: null, spec: '', decisions: '', conventions: '', preferences: [], stage: 'build', feature: 'f1' };
+      for (const autonomy of ['balanced', 'autonomous'] as const) {
+        const o = await new Decider({ bin: bin('limit', JSON.stringify({ type: 'result', is_error: true, result: 'usage limit reached' }), 0) }).decide(NAME, ctx, { autonomy, votes: 3, model: 'haiku', escalation: 'sonnet' }, dir);
+        expect(o, autonomy).toMatchObject({ decided: false, advice: { choice: null, agreement: 0, escalated: expect.stringMatching(/3\/3 votes got no answer/) } });
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   it('reads a declared category from the header', () => { expect(headerCategory(' Security ')).toBe('security'); expect(headerCategory('DB')).toBeNull(); });
   it('builds a prompt with the settled context', () => {
