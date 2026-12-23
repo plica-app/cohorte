@@ -93,6 +93,14 @@ The agents of that provider call a `DesignSync` tool that no headless run has. A
 serves your designs to `.mcp.json` and name it in `PIPELINE.md` (`design.mcp_server: <entry>`), or move the
 designs to Figma; until then the stages build from the written brief and say so.
 
+**CP2 says "no stage can do this: …".**
+A finding or your own correction needs something the runs do not have — the reason names it and what it needs
+(a design server signed in, a credential in the local env, a check only you can make). Give it, then
+`cohorte checkpoint <id> correct --note "<what you gave>"`: one fix run tries the item again. Or `defer`: the
+item stays open, the rest of the ticket goes on, and CP3 lists it. Before this fix such an item went round the fix
+loop (a fix, a review, a fix one model up) and ended on "the review is not converging (0 blocking findings, not
+going down)".
+
 ## Gate & permissions
 
 **Every Bash call in the project is refused (and edits and agent dispatches with it).**

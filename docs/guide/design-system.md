@@ -49,6 +49,12 @@ And if a link stops opening mid-flight, the implementer's **first line** is `DES
 <reason>`, its handoff lists the screens not matched to the design, and the build reports that surface as
 *built WITHOUT its design* with an open remediation item — never as a plain success.
 
+The same holds after the build. "Compare the screen with the Figma frames", as a correction at CP2 or as a
+review finding, is an item **no stage can do** while no run can open the design: the fix stage and the review
+say so (`out_of_reach`), and CP2 opens at once with what is missing — sign in (`claude mcp login <entry>`) then
+`correct`, or `defer` it to CP3. It is never turned into a finding whose fix is "in a session with Figma
+access", which a fix round would meet again and again.
+
 ### Already set up with Figma on an older cohorte?
 
 Your agents may list the claude.ai connector's tools. Three steps:

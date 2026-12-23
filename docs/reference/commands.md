@@ -76,7 +76,7 @@ decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, a
 | `cohorte ticket ask --drop RUN` | drop the conversation (no ticket is filed) |
 | `cohorte take <id> [--no-lead]` | worktree + feature record (id = ticket id), then the lead frames it → CP1. `--no-lead`: the calling session is the lead |
 | `cohorte lead <id> --note TEXT` | reply to the lead, print its next turn |
-| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
+| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` — `defer` too when the review is not converging (the open findings are parked, then verify and CP3) or when CP2 names an item no stage can do (it stays open until CP3, the rest goes on), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
 | `cohorte autopilot <id>` | build → review → fix → verify in the terminal: a line per stage, the decider's decisions, CP2/CP3 and handed-over questions asked here |
 | `cohorte autopilot <id> --follow` / `--status` | attach to a detached drive (its log, its questions asked here) / where it stands |
 | `cohorte autopilot <id> --pause` / `--cancel` / `--resume` | stop at CP2 when the stage in flight ends / stop it now / go on from that CP2 (CP2 `continue`; from a pipe, with `--note`), or withdraw a pause not applied yet — see [JSON](json.md) |
@@ -185,7 +185,10 @@ a SHIP take the same route.
 §3 also writes **`specs/reports/<id>.verdict.json`** on every run — counts by severity, per-surface
 breakdown, normalized `blocking_items` and a stable `fingerprint` over them. That file is the only
 machine contract with any automated driver; no prose is ever parsed. A red preflight writes the degraded
-`{"aborted":"preflight"}` form instead of nothing, so an abort reads as a diagnosis.
+`{"aborted":"preflight"}` form instead of nothing, so an abort reads as a diagnosis. What is open but **no fix
+round can close** (it needs a tool, an access or a credential no stage has, or something only a person can do)
+is not a finding: it goes to `out_of_reach` (`item`, `why`, `needs`) and the report's Notes, in no severity
+count and with no "fix" — the autopilot stops on it at CP2 and asks you.
 
 **PR mode** — `/cohorte-review --pr <num>` (or a PR URL) reviews an **incoming** pull request:
 same reviewers, same report format, none of the pipeline's certifications (no spec ⇒ audit mode
@@ -205,7 +208,11 @@ a complete outcome. Worktree torn down either way.
 `## Remediation`, re-authors the contract itself if a finding demands it (full `/cohorte-build` only
 when the change ripples into clean surfaces). §2 maps open items to surfaces by path and
 re-dispatches **only those**, items verbatim in the dispatch. §3 ticks `- [x]` per handoff,
-collapses fully-fixed rounds to one line, metrics, routes to `/cohorte-review`.
+collapses fully-fixed rounds to one line, metrics, routes to `/cohorte-review`. An item **no stage can do**
+(it needs a tool, an access, a credential the runs do not have, or a person) is never dispatched and never
+asked about: it stays `- [ ]`, marked `— out of reach: <why> · needs: <what>`, and is listed in
+`specs/reports/<id>.fix.json` (`out_of_reach`), written on every run — the autopilot reads it and opens CP2 at
+once.
 
 ## `/cohorte-fleet plan|status|sync`
 
