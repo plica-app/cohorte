@@ -172,10 +172,20 @@ def cohorte_cli_args(inv, strict=False):
         return None
     if name in RUNNERS or (name in DLX and vals[:1] in (["dlx"], ["exec"], ["x"])) or \
             (name == "npm" and vals[:1] in (["exec"], ["x"])):
-        for k, v in enumerate(vals):
-            if re.match(r"^(@plica/)?cohorte(@\S*)?$", v):
-                rest = vals[k + 1:]
-                return rest[1:] if rest[:1] == ["--"] else rest
+        # the program the runner starts is its first word that is no option of its own —
+        # not a later one (`npx vitest run cohorte`: a test filter)
+        k = 0 if name in RUNNERS else 1
+        while k < len(vals):
+            v = vals[k]
+            if v in ("-p", "--package", "-c", "--call", "-w", "--workspace", "--filter", "-F", "-C", "--dir", "--cwd"):
+                k += 2
+            elif v.startswith("-"):
+                k += 1
+            else:
+                break
+        if k < len(vals) and re.match(r"^(@plica/)?cohorte(@\S*)?$", vals[k]):
+            rest = vals[k + 1:]
+            return rest[1:] if rest[:1] == ["--"] else rest
     return None
 
 
@@ -219,6 +229,8 @@ class SelfProtection(object):
     def remember_written(self, w, state):
         """The call writes (copies, downloads, extracts into) `w`: running it later in the
         same call runs content the gate has not read."""
+        if not w.dynamic and not w.value:
+            return                      # (`sed -i '' …`: BSD's empty backup suffix, no file)
         if w.dynamic:
             known = self.known_words(w, state)
             if known is None:
@@ -283,6 +295,34 @@ class SelfProtection(object):
         if any("$" in o or "`" in o or "'" in o or '"' in o or "\\" in o for o, _ in outs):
             return []
         return outs
+
+    def known_code(self, w, state):
+        """The code an interpreter is given in double quotes with shell variables in it
+        (`python3 -c "…open('$F/a.json')…"`), when the call itself gave each of them literal
+        text that cannot end a string of the code or start anything in it — letters, digits
+        and `/._-+@:,=~` only. The texts it may be, or [] when the gate cannot tell: another
+        variable, a value read from a pattern, a file or a command, a quote inside."""
+        t = w.raw
+        if w.substs or len(t) < 2 or t[0] != '"' or t[-1] != '"':
+            return []
+        t = t[1:-1]
+        if '"' in t or "`" in t or "\\" in t or re.search(r"\$[^A-Za-z_{]", t):
+            return []
+        outs = [""]
+        at = 0
+        for m in VAR_RE.finditer(t):
+            name = m.group(1) or m.group(2)
+            vals = state.vars.get(name)
+            if not vals or name in state.rebound or any(
+                    g or not re.match(r"^[A-Za-z0-9/._+@:,=~-]*$", v) for v, g in vals):
+                return []
+            lit = t[at:m.start()]
+            outs = [o + lit + v for o in outs for v, _ in sorted(vals)]
+            if len(outs) > 16:
+                return []
+            at = m.end()
+        outs = [o + t[at:] for o in outs]
+        return [] if any("$" in o for o in outs) else outs
 
     def known_text(self, w, state):
         """The one text a run-time word expands to (see known_texts), else None."""

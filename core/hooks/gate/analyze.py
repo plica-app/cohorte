@@ -50,6 +50,9 @@ doas xargs npx bunx pnpx uvx npm pnpm yarn bun uv""".split())
 DATA_TOOLS = set("""brew apt apt-get dnf yum pacman apk zypper port choco winget scoop snap pip pip3
 pipx conda mamba micromamba asdf mise rtx volta gem cargo go rustup aws gsutil gcloud az s3cmd rclone helm
 terraform tofu tldr cheat howdoi apropos whatis""".split())
+# …and these never run a word after their `--`: it goes to the program they built or to its
+# tests (`cargo test --lib -- cohorte jira`, `go run . -- git status`)
+OWN_ARGS_TOOLS = {"cargo", "go"}
 # What the shell that goes on reads for a command in front of the words it was given
 BLOCK_OPEN = {"if", "while", "until", "for", "select", "case", "{"}
 BLOCK_CLOSE = {"fi", "done", "esac", "}"}
@@ -229,6 +232,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
+        self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
 
     def analyze_text(self, text, state, depth):
         if depth > MAX_DEPTH:
@@ -566,12 +570,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             return None                  # `time for …`
         if STATIC_VAR_ALONE_RE.match(cmd.raw):
             # `$HOME` as the whole command name: whatever it holds is the command
-            self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
+            self.unwire_text(seg.text) or self.lit_mode or self.run_opaque_name(seg) or \
                 self.opaque("the command name is computed at run time", seg.text)
             return None
         if cmd.glob and not cmd.dynamic:
             # `/usr/bin/gi? push …`: the shell runs whatever file the pattern matches
-            self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
+            self.unwire_text(seg.text) or self.lit_mode or self.run_opaque_name(seg) or \
                 self.opaque("the command name is a glob pattern, expanded at run time", seg.text)
             return None
         if cmd.value.startswith("=") and len(cmd.value) > 1 and not cmd.dynamic and not cmd.quoted:
@@ -582,11 +586,11 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             cmd = static_word(cmd.value[1:])
         # a path as the command name (`./x.sh`, `scripts/gen`, `/tmp/x`): the file itself runs
         path_cmd = cmd if ("/" in cmd.value.replace("\\", "/") and not cmd.glob
-                           and not seg.noscan) else None
+                           and not seg.noscan and not self.lit_mode) else None
         if cmd.dynamic:
             base = static_basename(cmd)
             if base is None:
-                self.unwire_text(seg.text) or self.run_opaque_name(seg) or \
+                self.unwire_text(seg.text) or self.lit_mode or self.run_opaque_name(seg) or \
                     self.opaque("the command name is computed at run time", seg.text)
                 return None
             cmd = static_word(base)
@@ -652,12 +656,19 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             # a file the call writes with text the gate reads to the letter (`cat > x.sh
             # <<'EOF'`, `echo … > x`): run later in the call, it is judged on that text
             for r in seg.redirs:
-                if r.op in (">", ">|", ">>") and r.fd in (None, 1, "1", "") and not r.target.dynamic:
+                if r.op in (">", ">|", ">>") and r.fd in (None, 1, "1", ""):
+                    target = r.target
+                    if target.dynamic:
+                        # (`S=/tmp/x; cat > $S/run.py <<'E'`: a path the call itself spelled)
+                        known = self.known_words(target, state)
+                        if not known or len(known) != 1 or known[0].glob:
+                            continue
+                        target = known[0]
                     text = static_output(seg, inv)
                     if text is None or not all(h.quoted or not re.search(r"[$`\\]", h.body)
                                                for h in seg.heredocs):
                         continue
-                    key = self.written_key(r.target, state)
+                    key = self.written_key(target, state)
                     if r.op != ">>":
                         state.chain.contents[key] = text
                         continue
@@ -722,12 +733,16 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             there = state.copy()            # inside the container: neither this cwd nor this branch
             there.cwd_known = False
             there.sticky = True
+        elif self.lit_mode:
+            # a string of code that starts no process: it is a command by its own first words
+            # (`'cohorte take x'`, `'npx cohorte …'`), not by a name somewhere in a sentence
+            scan = None
         elif uncertain or not (name in ARGS_ARE_DATA or name in FOLLOWED or INTERP_RE.match(name)):
             scan = args
             if name in DATA_TOOLS and not uncertain:
                 # (`brew install node`, `gsutil rm -rf gs://…`: subcommands, not commands)
                 ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
-                scan = args[ends[0] + 1:] if ends else None
+                scan = args[ends[0] + 1:] if ends and name not in OWN_ARGS_TOOLS else None
         if not scan:
             return
         guarded = self.guarded_names()
@@ -738,12 +753,34 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             n = cmd_name(w.value)
             if n not in guarded and not INTERP_RE.match(n):
                 continue
+            if self.not_a_program(w, n, scan[k + 1:], there):
+                continue
             found += 1
             cost += len(scan) - k
             if found > FOLLOW_MAX or cost > FOLLOW_WORDS:
                 self.opaque("too many command names after `%s` to check each" % name, seg.text)
                 break
             self.synthetic(scan[k:], seg, there, depth, noscan=True)
+
+    @staticmethod
+    def not_a_program(w, n, rest, state):
+        """A word after a program the gate does not know that cannot be the command its name
+        says: a path that is a folder on disk (`npx eslint src/features/cohorte`: nothing runs
+        a folder), and — for the cohorte CLI, whose name is also a word of the projects built
+        around it — one not followed by a verb (`vitest run cohorte --reporter=dot`,
+        `… cohorte 4.2.0`). A bare name is still looked up on the PATH: `arch cohorte take x`."""
+        v = w.value.replace("\\", "/")
+        if "/" in v:
+            p = expand_home(w.value)
+            if not os.path.isabs(p):
+                p = os.path.join(state.cwd, p) if (state.cwd_known and state.cwd) else None
+            if p and os.path.isdir(p):
+                return True
+        if n == "cohorte":
+            first = next((x for x in rest if x.dynamic or not x.value.startswith("-")), None)
+            if first is None or first.dynamic or not re.match(r"^[a-z][a-z-]*$", first.value):
+                return True
+        return False
 
     def expand_git(self, args, state, depth, pre=None):
         for _ in range(6):

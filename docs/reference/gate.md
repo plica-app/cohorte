@@ -312,8 +312,12 @@ same volume (`/System/Volumes/Data/…`) are the same file. A glob is matched na
 the shell does: `rm *.json` at the root reaches nothing under `.claude/`; `rm .claude/*.json`
 does. A target the gate can't resolve but that looks like one of these files gets **ask**. So do
 `chmod`/`chown` on them (a symbolic mode such as `-w` included) and inline `python -c` /
-`node -e` code that names them — in one piece, in pieces (`Path('.claude') / 'settings.json'`)
-or by their bare name from inside `.claude/`.
+`node -e` code that can reach them: it names one in one piece (`.claude/settings.json`), in
+pieces that are paths (`Path('.claude') / 'settings.json'`, `join(d, '.claude',
+'pipeline.json')`), by a string that ends at the `.claude` folder next to code that writes
+(`shutil.rmtree('.claude')`, `open(f'{d}/.claude/{n}', 'w')`), or by a bare name from inside
+`.claude/`. A sentence that mentions `~/.claude` or `.claude/agents/` — a comment, the text the
+code writes to another file — is not a path, and is not asked about.
 
 `git checkout [<rev>] -- <file>` and `git restore [--source=<rev>] <file>` naming one of them
 are writes to it, and are **denied** like any other. A broader pathspec (`.`, `.claude/`,
@@ -446,8 +450,11 @@ continuations, comments and heredocs respected. In each simple command:
   guarded command is judged with the words after it. Not after a program whose own subcommands
   are named like commands — a package manager, a cloud CLI, a manual (`brew install node
   python3`, `apt-get install -y nodejs npm`, `pip install sh requests`, `gsutil -m rm -rf
-  gs://…`, `tldr git commit`): their words are data, except after a literal `--`. More than 40
-  such names, or a command of more than 50,000 words, is **unsure** rather than analysed.
+  gs://…`, `tldr git commit`): their words are data, except after a literal `--` (never for
+  `cargo` and `go`, whose `--` hands the words to the program they built: `cargo test --lib --
+  cohorte jira`). A word that is a folder on disk runs nothing (`npx eslint src/features/git`).
+  More than 40 such names, or a command of more than 50,000 words, is **unsure** rather than
+  analysed.
 - a wrapper-only pattern (`sudo`, `env`) matches commands run through that wrapper
 - a run-time word (`$X`, `$(…)`) can stand for any argument, so a pattern that might match
   gets **ask**. A double-quoted one (`"$f"`, `"$BRANCH"`) is a single word and is not assumed
@@ -492,13 +499,18 @@ The gate follows indirection when the inner text is static:
   starts processes is **unsure** — a call, not a word: `platform.system()`, `/v(\d+)/.exec(s)` and
   `require('./package.json').dependencies.execa` start nothing — and each of its strings that
   reads as a command is judged as one, also given word by word (`['git', 'push', '--force']`).
-  Code built at run time (`python3 -c "$(curl …)"`) is **unsure** too
+  Code built at run time (`python3 -c "$(curl …)"`, `"…open('$f')…"` with a variable the gate
+  cannot read) is **unsure** too; a variable the call itself filled with plain text
+  (`F=out; python3 -c "…open('$F/a.json')…"`) is put in its place and the code is read
 - in inline code that starts no process a string is data: a message (`print('git push --force')`),
   a pattern or a comparison (`re.search('rm -rf', s)`, `s.includes('rm -rf')`, `'git push
   --force' not in text`), a value written to a file (`p.scripts.clean = 'rm -rf dist'`). A
-  forbidden command in a string stays a **deny** when the string is handed to any other
-  function (`s('rm -rf build')`) or when the code could start a process in a way the gate does
-  not read (a module it does not know, `eval`, `getattr`, `__import__`)
+  forbidden command in a string stays a **deny** when the string is handed to a function the
+  code does not define itself (`run('rm -rf build')`) or when the code could start a process in
+  a way the gate does not read (a module it does not know, `eval`, `getattr`, `__import__` —
+  read from the code, not from the text of its strings). A string is a command by its own first
+  words: a backtick or a command name inside a sentence (``"against a real `cohorte` 4.2 CLI"``)
+  is text, and so is a file the code only reads (`readFileSync('notes.md', 'utf8')`)
 - `$(…)` and backticks, judged on their own
 - `find -exec`, `xargs`, `watch`, `timeout`, `env -S`, GNU `parallel ::: '…'`, awk's `system("…")`
   and `print | "…"`, `xargs -I{} sh -c '{}'` fed lines the gate knows. The names `xargs` appends may be options whatever the flags

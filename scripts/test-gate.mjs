@@ -3395,6 +3395,57 @@ console.log("gate.py — ordinary work is not stopped: words after `--`, a known
     ["gh pr edit 12 --body-file -", ...LEFT], ['gh pr edit 12 --title "$(cat x)"', ...LEFT],
     ["gh pr merge 12", ...ASK], ["gh pr ready 12", ...LEFT], ["gh pr close 12", ...LEFT],
   ]);
+  // found by replaying the commands of real runs: a word that is not in command position, a string of code, a sentence
+  mkdirSync(join(d, "apps", "api", "cohorte"), { recursive: true });
+  const UNSURE = ["ask", "deny", "deny"];
+  const run1 = { env: { ...fg, COHORTE_RUN_ID: "r1", COHORTE_RUN_PROJECT: "p1" } };
+  const edit = `def r(a, b):\n    global t\n    t = t.replace(a, b)\nt = open('a.md').read()\n`
+    + `r("against a REAL \`cohorte\` 4.2.x CLI", "cohorte run now")\nr("\`autopilot <id>\` reopens it", "see cohorte take")\nopen('a.md', 'w').write(t)\n`;
+  table("inside a run: a folder, a test filter, a sentence are not the cohorte CLI", d, [
+    ["npx eslint apps/api/cohorte apps/api", "allow"], ["npx vitest run apps/api/cohorte --reporter=dot", "allow"],
+    ["time npx eslint apps/api/cohorte", "allow"], ["npm exec eslint apps/api/cohorte", "allow"], ["npx tsc -p apps/api/cohorte", "allow"],
+    ["npx vitest run cohorte --reporter=dot", "allow"], ["cargo test --lib -- cohorte jira", "allow"],
+    [`python3 - <<'E'\n${edit}E`, "allow"], [`cat > "$TMPDIR/e.py" <<'E'\n${edit}E\npython3 "$TMPDIR/e.py"`, "allow"],
+    // the CLI in command position, behind a runner, behind a program the gate does not know, in code that can start it
+    // (text the code writes: an `import` and the word "exec" inside a string make it no more able to start anything)
+    [`python3 - <<'E'\nimport re\ndef rep(a, b):\n    global t\n    t = t.replace(a, b)\nt = open('a.ts').read()\n`
+      + `rep("""import { x } from './y'\n// exec once""", """seg('cohorte', 'strong', true)""")\n`
+      + `rep("old", "cohorte 4.2.0 relays only")\n# then send, place before the layout\nopen('a.ts', 'w').write(t)\nE`, "allow"],
+    ["npx cohorte take t", "deny"], ["time npx cohorte take t", "deny"], ["arch cohorte take t", "deny"],
+    ["npx -p @plica/cohorte cohorte take t", "deny"], ["npm exec --package=@plica/cohorte -- cohorte take t", "deny"],
+    [`python3 -c "import x; x.run(['cohorte', 'take', 't'])"`, "deny"], [`ruby -e "send :system, 'cohorte take t'"`, "deny"],
+    ["arch /usr/local/bin/cohorte --no-interactive take t", "deny"], ["npx eslint apps/api/nope/cohorte take t", "deny"],
+    [`python3 -c "import os; os.system('cohorte take t')"`, "deny"], [`python3 -c "from x import run; run('cohorte take t')"`, "deny"],
+    [`python3 -c "globals()['ex'+'ec']('cohorte take t')"`, "deny"], [`python3 - <<'E'\nimport os\nos.system("cohorte take t")\nE`, "deny"],
+  ], run1);
+  three("code that mentions `.claude` in a sentence reaches no protected file", d, [
+    [`python3 - <<'E'\n# never seeded from ~/.claude\nopen('notes.md', 'w').write('see .claude/agents/ and \`~/.claude*\` folders')\nE`, ...LEFT],
+    [`node -e "require('fs').writeFileSync('notes.md', 'the agents in .claude/agents/ are rendered')"`, ...LEFT],
+    // a path to the folder, or pieces that end in a protected name
+    [`python3 -c "import shutil; shutil.rmtree('.claude')"`, ...ASK], [`python3 -c "open(f'{d}/.claude/{n}', 'w')"`, ...ASK],
+    [`python3 -c "from pathlib import Path; (Path('.claude') / 'settings.json').write_text('{}')"`, ...ASK],
+    [`node -e "require('fs').writeFileSync(require('path').join(d, '.claude', 'pipeline.json'), '{}')"`, ...ASK],
+    [`python3 -c "open('.claude/gate-config.json', 'w')"`, ...ASK],
+  ]);
+  three("BSD `sed -i ''`: the empty suffix is no file", d, [
+    ["sed -i '' 's/a/b/' x.sh && bash f.sh", ...LEFT], ["sed -i '' 's/a/b/' x.sh && bash x.sh", ...UNSURE],
+  ]);
+  three("a script written under a path the call spelled is judged on its text", d, [
+    [`S=apps; cat > $S/run.py <<'E'\nprint(1)\nE\npython3 $S/run.py`, ...LEFT],
+    [`S=apps; cat > $S/run.sh <<'E'\nrm -rf build\nE\nbash $S/run.sh`, ...NO],
+    [`cat > $U/run.py <<'E'\nprint(1)\nE\npython3 $U/run.py`, ...UNSURE],
+  ]);
+  three("a file the code only reads is not run", d, [
+    [`echo 'rm -rf build' > notes.md && node -e "console.log(require('fs').readFileSync('notes.md', 'utf8').length)"`, ...LEFT],
+    ["echo 'rm -rf build' > n.sh && bash n.sh", ...NO],
+  ]);
+  three("a variable the call filled with plain text, inside the code", d, [
+    [`F=apps; python3 -c "print(open('$F/a.json').read())"`, ...LEFT],
+    // a value the gate does not know, one that ends the string, code that starts a process with it
+    [`python3 -c "print(open('$G/a.json').read())"`, ...UNSURE], [`for f in apps/*.json; do python3 -c "print(open('$f').read())"; done`, ...UNSURE],
+    [`F="x'); import os; os.system('id'); ('"; python3 -c "print(open('$F').read())"`, ...UNSURE],
+    [`F=build; python3 -c "import os; os.system('rm -rf $F')"`, ...NO],
+  ]);
   const m = scratch({ config: AUDIT_CFG }); gitRepo(m, "main");
   three("…never on the default branch", m, [['gh pr edit 12 --title "fix: x"', ...LEFT]]);
   // a branch with no upstream yet: the upstream the call names is where its push may land

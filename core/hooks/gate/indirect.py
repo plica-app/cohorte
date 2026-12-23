@@ -52,7 +52,9 @@ CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:
                             r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
 # (`re.compile` builds a pattern, not code: only `compile` on its own is the builtin)
 CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|(?<!\bre\.)compile|Function|binding|"
-                             r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
+                             r"instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|"
+                             # (ruby's `obj.send(:system, …)`, `send :system` — not the word in a sentence)
+                             r"\b(?:public_)?send\b(?=\s*[(:'\"])")
 AWK_RUNS_RE = re.compile(r"\bsystem\s*\(|\|\s*\"|\"\s*\|\s*getline|\|&")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 # A string that is the first argument of a function that prints: text, not a command
@@ -70,13 +72,25 @@ DATA_CALL_RE = re.compile(r"(?:\.\s*(?:includes|indexOf|lastIndexOf|startsWith|e
                           r"(?<![.\w$])(?:len|str|repr|sorted|set|list|tuple|bool|RegExp|String|isinstance|"
                           r"re\s*\.\s*compile))"
                           r"\s*\(\s*\[?\s*(?:(?<![\w$])[rRbBuU]{1,2})?$")
+LOCAL_DEF_RE = re.compile(r"\b(?:def|function|sub)\s+([A-Za-z_$][\w$]*)|"
+                          r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?"
+                          r"(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|"
+                          r"(?:^|[;\n])\s*([A-Za-z_]\w*)\s*=\s*lambda\b")
 # `'git', ['push', '--force']`: the words of a command given one by one
 ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[^'\\\n]*'|"[^"\\\n]*"))+""")
 # A file the gate depends on, named in pieces (`Path('.claude') / 'settings.json'`) or from
 # inside its folder (`cd .claude && … open('settings.json', 'w')`).
-PROTECTED_BASE_RE = re.compile(r"(?<![\w.-])(settings(\.local)?\.json|profile\.json|pipeline\.json|"
-                               r"gate-config\.json|cohorte-gate\.py|preflight\.ok|ship\.ok)(?![\w-])")
-DOT_CLAUDE_RE = re.compile(r"(?<![\w-])\.claude(?![\w-])")
+# The strings of a piece of code, each as one piece — a block in triple quotes or a template
+# is one string, not the quotes inside it
+CODE_STRING_RE = re.compile(r"\'\'\'(.*?)\'\'\'|\"\"\"(.*?)\"\"\"|`([^`]*)`|"
+                            r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
+PROTECTED_BASES = (r"(?:settings(?:\.local)?\.json|profile\.json|pipeline\.json|gate-config\.json|"
+                   r"cohorte-gate\.py|preflight\.ok|ship\.ok)")
+# a string that is a path: to the `.claude` folder (or a pattern, or a part filled in at run
+# time, right inside it), to a protected name, to a protected name inside `.claude`
+DOT_CLAUDE_DIR_RE = re.compile(r"(?:^|[/\\])\.claude(?:[/\\]?$|[/\\][^/\\]*[*?\[{$%#])", re.I)
+BASE_LIT_RE = re.compile(r"(?:^|[/\\])" + PROTECTED_BASES + r"$", re.I)
+DOT_CLAUDE_BASE_RE = re.compile(r"(?:^|[/\\])\.claude[/\\]" + PROTECTED_BASES + r"$", re.I)
 # The options of each interpreter: letters that take the code, a module, a value (attached or
 # the next word), a value that is only ever attached, and plain flags. Any other letter makes
 # the reading uncertain.
@@ -270,6 +284,24 @@ def interp_args(name, args):
     else:
         r.stdin = True
     return r
+
+
+def code_outside_strings(code):
+    """The code with the text of its strings blanked out, same length — except a string the
+    language fills in with code of its own (an f-string, a template with `${…}`, `"#{…}"`)."""
+    out = []
+    at = 0
+    for m in CODE_STRING_RE.finditer(code):
+        body = next((g for g in m.groups() if g is not None), "")
+        prefix = re.search(r"[A-Za-z]{0,2}$", code[max(0, m.start() - 2):m.start()]).group(0)
+        if "f" in prefix.lower() or "${" in body or "#{" in body or "@{" in body:
+            continue
+        k = m.start() + m.group(0).index(body) if body else m.start()
+        out.append(code[at:k])
+        out.append(re.sub(r"[^\n]", "\x00", body))
+        at = k + len(body)
+    out.append(code[at:])
+    return "".join(out)
 
 
 def lang_of(name):
@@ -722,8 +754,15 @@ class Indirection(object):
         r = interp_args(name, args)
         for code in r.codes:
             if code.dynamic:
-                # (`python3 -c "$(curl …)"`, `node -e "$CODE"`)
-                self.opaque("`%s` runs code built at run time" % name, code.raw)
+                # (`python3 -c "$(curl …)"`, `node -e "$CODE"`) — unless every variable in it
+                # holds text the call itself wrote (`F=out; python3 -c "…open('$F/a.json')…"`):
+                # then the code is known to the letter
+                texts = self.known_code(code, state)
+                if texts:
+                    for text in texts:
+                        self.code_check(lang, text, state, depth)
+                else:
+                    self.opaque("`%s` runs code built at run time" % name, code.raw)
             else:
                 self.code_check(lang, code.value, state, depth)
         if r.uncertain:
@@ -766,17 +805,31 @@ class Indirection(object):
         self.judge_script(script, state, depth, lang, "`%s %s`" % (name, script.value))
 
     def names_protected(self, code, state):
-        """Does a piece of code name a file the gate depends on — in one piece, in pieces
-        (`Path('.claude') / 'settings.json'`, `path.join('.claude', 'settings.json')`), or by
-        its bare name from inside its folder (`cd .claude && … open('settings.json', 'w')`)?"""
+        """Can a piece of code reach a file the gate depends on? It names one in one piece
+        (`.claude/settings.json`, anywhere in the code), or in pieces that are paths: a string
+        that ends at the `.claude` folder (`'.claude'`, `"$d/.claude/"`, `f"{d}/.claude/{n}"`,
+        a pattern right inside it) next to code that changes files or to a string that ends in
+        a protected name (`Path('.claude') / 'settings.json'`, `join(d, '.claude',
+        'pipeline.json')`); or by its bare name from inside its folder (`cd .claude && …
+        open('settings.json', 'w')`). A sentence that mentions `~/.claude` or
+        `.claude/agents/` — a comment, a message, the text the code writes somewhere else — is
+        not a path."""
         code = re.sub(r"(['\"])\s*\+\s*\1", "", code)       # (`'settings' + '.json'`)
         if PROTECTED_NAME_RE.search(code):
             return True
-        if DOT_CLAUDE_RE.search(code) and CHANGES_RE.search(code):
+        lits = []
+        for m in CODE_STRING_RE.finditer(code):
+            lit = next((g for g in m.groups() if g is not None), "")
+            if lit and not re.search(r"\s", lit):
+                lits.append(lit)
+        if any(DOT_CLAUDE_BASE_RE.search(lit) for lit in lits):
+            return True                 # (`'x/.claude/pipeline.json'`)
+        folder = any(DOT_CLAUDE_DIR_RE.search(lit) for lit in lits)
+        if folder and CHANGES_RE.search(code):
             return True                 # (`shutil.rmtree('.claude')`, `unlink glob ".claude/*.json"`)
-        if not re.search(PROTECTED_BASE_RE.pattern, code, re.I):
+        if not any(BASE_LIT_RE.search(lit) for lit in lits):
             return False
-        if re.search(DOT_CLAUDE_RE.pattern, code, re.I):
+        if folder:
             return True
         return bool(state.cwd_known and any(self.ctx.same(os.path.dirname(p), state.cwd)
                                             for p in self.ctx.delete_protected))
@@ -789,6 +842,10 @@ class Indirection(object):
         joined = re.sub(r"(['\"])\s*\+\s*\1", "", code)
         lits = []
         handed = set()
+        argv = set()
+        # (a function the code itself defines runs nothing the code could not: `def r(a, b):
+        # t = t.replace(a, b)` then `r('cohorte run', '…')` is an edit of some text)
+        local = set(x for m in LOCAL_DEF_RE.finditer(joined) for x in m.groups() if x)
         for m in STRING_LIT_RE.finditer(joined):
             lit = m.group(1) if m.group(1) is not None else m.group(2)
             if lit and " " in lit and "\n" not in lit:
@@ -797,33 +854,49 @@ class Indirection(object):
                 lits.append(lit)
                 before = joined[max(0, m.start() - 80):m.start()]
                 if re.search(r"[\w.\])]\s*\(\s*\[?\s*$", before) and not DATA_CALL_RE.search(before):
-                    handed.add(lit)         # (`run('…')`: given to something that may run it)
+                    callee = re.search(r"(?<![\w$.\])])([A-Za-z_$][\w$]*)\s*\(\s*\[?\s*$", before)
+                    if not (callee and callee.group(1) in local):
+                        handed.add(lit)     # (`run('…')`: given to something that may run it)
         for m in ARGV_LIT_RE.finditer(joined):
             words = [x.group(1) if x.group(1) is not None else x.group(2)
                      for x in STRING_LIT_RE.finditer(m.group(0))]
             if all(w and not re.search(r"\s", w) for w in words):
                 lits.append(" ".join(words))
-                handed.add(" ".join(words))
+                argv.add(" ".join(words))
         capable = spawns
         if not spawns:
             # no sign of a process started: a forbidden command in a literal is refused all the
             # same when the code could start one by a way the gate does not read (a module it
             # does not know, `eval`, `getattr`) or hands the literal to a function — otherwise
             # the literal is data (`x = 'rm -rf build'; print(len(x))`)
+            # (read from the code, not from the text it holds: `'send it'`, a TypeScript
+            # `import … from './x'` inside a string the code writes to a file)
+            bare = code_outside_strings(code)
             mods = set()
             for m in CODE_IMPORT_RE.finditer(code):
+                k = m.start() + len(m.group(0)) - len(m.group(0).lstrip(" \t;\n"))
+                if bare[k:k + 1] != code[k:k + 1]:
+                    continue
                 for name in re.split(r"\s*,\s*", m.group(1) or m.group(2) or m.group(3) or ""):
                     mods.add(name.strip().split(" ")[0].split(".")[0].replace("node:", "").split("/")[0])
-            capable = bool(mods - SAFE_MODULES - {""}) or bool(CODE_DYNAMIC_RE.search(code))
+            capable = bool(mods - SAFE_MODULES - {""}) or bool(CODE_DYNAMIC_RE.search(bare))
         for lit in lits[:200]:
             try:
                 parse_command(lit)
             except ParseError:
                 continue                    # prose (`can't …`), not a command
+            if not spawns and re.search(r"`|\$\(", lit):
+                continue                    # no shell reads it: a backtick here is text
             n = len(self.findings)
-            self.analyze_text(lit, state.copy(), depth + 1)
+            was = self.lit_mode
+            self.lit_mode = was or not spawns
+            try:
+                self.analyze_text(lit, state.copy(), depth + 1)
+            finally:
+                self.lit_mode = was
             if not spawns:
-                keep = capable or lit in handed
+                # (a list of words is a command only for code that could start one)
+                keep = capable or (lit in handed and lit not in argv)
                 self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny" and keep]
         return joined
 
