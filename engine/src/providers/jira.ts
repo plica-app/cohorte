@@ -91,9 +91,18 @@ export function pullTask(cfg: JiraConfig, epic?: string): string {
 /** The stable marker a ticket's issue carries in Jira (a label): how a retried create finds the issue it already made. */
 export const markerOf = (id: string): string => `cohorte-${id}`;
 
+/**
+ * The status a push asks Jira for. The agent sheet has a transition for five (backlog, building, pr, done, rejected);
+ * the four others are Cohorte's own and were sent as they are, leaving the agent to guess (audit JIRA-PUSH-STATUS-ENUM).
+ * Not validated yet is To Do — a pull keeps the local discussion/validate over it (KEPT); being framed or at a
+ * checkpoint is in progress, as bin/tracker-mirror.js already sends it.
+ */
+export const pushedStatus = (s: Ticket['status']): Ticket['status'] =>
+  (s === 'discussion' || s === 'validate' ? 'backlog' : s === 'framing' || s === 'checkpoint' ? 'building' : s);
+
 export function pushTask(cfg: JiraConfig, t: Ticket, keys: { parent: string | null; blockedBy: string[] }): string {
   const label = markerOf(t.id);
-  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: t.status, need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, notes: t.notes || '', priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
+  const ticket = { key: t.key || null, id: t.id, label, title: t.title, type: t.type, status: pushedStatus(t.status), need: t.need, value: t.value, criteria: t.criteria, outOfScope: t.outOfScope, notes: t.notes || '', priority: t.priority, parent: keys.parent, blockedBy: keys.blockedBy };
   return [
     `${JIRA_AGENT}: push`,
     `Jira site: ${cfg.site || '(the one the Atlassian MCP server is connected to)'} · project: ${cfg.project}`,

@@ -3,8 +3,8 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toRemoteTicket, type RemoteTicket } from '../../shared/blocks';
-import { Tracker } from '../tracker';
-import { upsert } from './jira';
+import { STATUSES, Tracker } from '../tracker';
+import { JIRA_AGENT, JiraProvider, pushTask, upsert, type JiraConfig, type TrackerRunner } from './jira';
 
 const dirs: string[] = [];
 const tmp = (): string => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-jira-unit-')); dirs.push(d); return d; };
@@ -80,5 +80,27 @@ describe('a pull into the local store', () => {
     expect(tr.get('billing')).toMatchObject({ type: 'epic', key: 'COH-3', need: '' });
     expect(tr.get('send-invoices')?.parent).toBe('billing');
     expect(tr.list()).toHaveLength(2);
+  });
+});
+
+/** A provider on a temp store and a temp Claude profile holding the agent sheet; `run` stands for the session. */
+function provider(cfg: JiraConfig, run?: TrackerRunner, timeoutMs?: number): { pv: JiraProvider; tr: Tracker } {
+  const globalDir = tmp();
+  fs.mkdirSync(path.join(globalDir, 'agents'));
+  fs.writeFileSync(path.join(globalDir, 'agents', `${JIRA_AGENT}.md`), '---\nname: x\n---\nthe sheet');
+  const tr = store();
+  return { pv: new JiraProvider(tr, cfg, { globalDir, cwd: globalDir, run, timeoutMs }), tr };
+}
+
+describe('a push to Jira', () => {
+  // audit JIRA-PUSH-STATUS-ENUM
+  it('only asks for a status the agent sheet has a transition for', () => {
+    const tr = store();
+    const t = tr.create({ title: 'Export CSV' });
+    const sent = (status: (typeof STATUSES)[number]): string => JSON.parse(pushTask({ project: 'COH' }, { ...t, status }, { parent: null, blockedBy: [] }).split('```json\n')[1].split('\n```')[0]).status;
+    expect(STATUSES.map(sent)).toEqual(['backlog', 'backlog', 'backlog', 'building', 'building', 'building', 'pr', 'done', 'rejected']);
+    // the sheet's own list: every status sent is one it names a transition for
+    const sheet = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'core', 'agents', `${JIRA_AGENT}.md`), 'utf8');
+    for (const s of new Set(STATUSES.map(sent))) expect(sheet).toMatch(new RegExp(`\\b${s} → `));
   });
 });
