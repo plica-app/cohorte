@@ -66,6 +66,11 @@ console.log("yaml.js — the profile parser");
   eq("extra spaces after the dash keep every key of the item",
     parse("s:\n  -   key: a\n      path: x").s, [{ key: "a", path: "x" }]);
   eq("`|` block scalar keeps newlines (and a # inside it)", parse("n: |\n  one\n  two # x\nk: 1"), { n: "one\ntwo # x", k: 1 });
+  // Audit yaml-block-scalar-hash-lines: the template's `guidance: |` holds markdown — its `# Rules` line became empty.
+  eq("a line starting with # inside a `|` block scalar is text",
+    parse("g: |\n  line1\n  # Rules\n\n  #123 must be linked\nk: 1"), { g: "line1\n# Rules\n\n#123 must be linked", k: 1 });
+  eq("…a # line at the key's indent is still a comment, and ends nothing",
+    parse("s:\n  g: |\n    # Rules\n    x\n  # between two keys\n  k: 2").s, { g: "# Rules\nx", k: 2 });
   eq("`>` block scalar folds", parse("n: >\n  one\n  two\n").n, "one two");
   eq("double-quoted escapes are decoded", parse('q: "a \\"b\\" \\\\ c"').q, 'a "b" \\ c');
   eq("floats are numbers", parse("f: 1.5").f, 1.5);
