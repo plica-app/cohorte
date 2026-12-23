@@ -7,6 +7,37 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.8.3 — 2026-12-24
+
+The gate after its audit: 103 deviations found by fuzzing and 12 by reading, closed by mechanism, then checked
+against 5,125 commands real pipeline runs issued.
+
+- **Three levels.** Besides deny and ask, the gate answers *unsure* when it cannot read what would run (code
+  piped into a shell, a command name computed at run time, a script the same call wrote with unknown text). It
+  asks in an attended session; under `bypassPermissions`/`dontAsk` and in a background run it refuses, and says
+  how to write the command so that it can be read.
+- **Now refused or asked.** Config written earlier in the call decides a push
+  (`git config push.default matching && git push --force`). The default branch's ref written by other roads
+  (`update-ref` of its remote copy, a symbolic ref, a wildcard fetch from another repository, files under
+  `.git/refs`). Commands git itself runs (`GIT_EDITOR`, `-c core.pager=…`, `rebase --exec`, `bisect run`).
+  `gh pr merge -s --admin`, `gh alias set`, repo-level `gh api` writes, graphql mutations that move a ref. A shell
+  fed by the input of the group around it (`(sh) <<EOF`, a function fed by a pipe), `xargs -I{} sh -c`, awk
+  `system()`. A script written in the same call, judged on its text when known. An unknown program handed a
+  protected file, and a symlink to one. Words appended to a profile command that send it elsewhere.
+- **No longer refused.** `(git switch -c feature/x) && git commit`, `git checkout feat && git push --force`,
+  `git push --force --tags`. `find` actions judged per `-o` branch, with `-prune` and `-not`. Words after `--` of
+  a package script. A gated word behind a command that only reads (`grep psql`), or as a container name.
+  Package-manager subcommands (`brew install node`). Inline code whose strings are only data. A folder, a test
+  filter or a sentence that contains the word `cohorte`.
+- **In a background run** a stage may correct the title and the body of a pull request (`gh pr edit --title`,
+  `--body`, `--body-file`) — nothing that changes where code lands. Read-only commands that were refused for
+  want of an answer pass, and a dependency install becomes a question at CP2.
+- A command of more than 50,000 words asks instead of timing out; two inputs that took 39 s and 6 s to judge
+  take under half a second.
+- **Known and still open**: values that flow through `read`, shell start-up files (`BASH_ENV`, `--rcfile`),
+  Node preloads (`-r`, `NODE_OPTIONS`), other executors (lua, `osascript`, `make --eval`), `curl` straight to the
+  GitHub API. `docs/reference/gate.md` lists them.
+
 ## 1.8.2 — 2026-12-23
 
 - **`cohorte run` survives an update.** When `npm i -g @plica/cohorte` changes the installed code, the
