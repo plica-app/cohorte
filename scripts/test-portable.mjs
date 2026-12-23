@@ -446,6 +446,57 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
       }
     }
   }
+  // ── entry points ─────────────────────────────────────────────────────────────────────────────────────────────
+  section("entry points — runMain: a closed stdout or stderr is not a crash");
+  {
+    const E = require("./lib/entry.cjs");
+    const repo = join(d, "entry-repo"); mkdirSync(join(repo, "specs"), { recursive: true });
+    g(repo, "init", "-q", "-b", "main"); writeFileSync(join(repo, "a.txt"), "a\n"); g(repo, "add", "-A"); g(repo, "commit", "-q", "-m", "one");
+    writeFileSync(join(repo, "journal.md"), "## F-1-R1\n- motif: m\n- severity: blocking\n- existing rule: none\n");
+    writeFileSync(join(repo, "specs", "s.md"), "---\nstatus: ready\n---\n");
+    const S = (n) => join(root, "scripts", `${n}.cjs`);
+    // [script, args, the exit code it must still end with, which stream it writes to]
+    const calls = [
+      ["phase-clock", ["start", "F-1", "build"], 0, "stdout"],
+      ["journal-count", ["journal.md"], 0, "stdout"],
+      ["kanban-move", ["--check"], 0, "stdout"],
+      ["feature-diff", ["--base", "HEAD", "--base-only"], 0, "stdout"],
+      ["ship-check", ["F-1", "--no-stamp"], 1, "stdout"],
+      ["preflight", ["specs/reports/pf.log", `${JSON.stringify(NODE)} -e 0`], 0, "stdout"],
+      ["verify-run", ["rollback-check", "specs/s.md"], 0, "stdout"],
+      ["phase-clock", ["nope"], 2, "stderr"],
+      ["journal-count", [], 2, "stderr"],
+      ["kanban-move", [], 2, "stderr"],
+      ["feature-diff", [], 2, "stderr"],
+      ["ship-check", [], 2, "stderr"],
+      ["preflight", [], 2, "stderr"],
+      ["verify-run", [], 2, "stderr"],
+    ];
+    // The reader closes its end before the script writes: a write then fails with EPIPE (EOF on Windows).
+    const probe = `const [script, cwd, closed, ...args] = process.argv.slice(1);
+      const c = require("child_process").spawn(process.execPath, [script, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, COHORTE_CONFIG: require("path").join(cwd, "no-config.yaml") } });
+      let other = ""; (closed === "stdout" ? c.stdout : c.stderr).destroy(); (closed === "stdout" ? c.stderr : c.stdout).on("data", (x) => { other += x; });
+      c.on("close", (code, sig) => { process.stdout.write(JSON.stringify({ code, sig, other })); });`;
+    for (const [name, args, want, closed] of calls) {
+      const r = spawnSync(NODE, ["-e", probe, S(name), repo, closed, ...args], { encoding: "utf8", env: gitEnv });
+      let got = null; try { got = JSON.parse(r.stdout); } catch { /* reported below */ }
+      check(`${name}.cjs ${args[0] || "(usage)"}: its ${closed} closed ⇒ still exit ${want}, no stack trace`,
+        got && got.code === want && got.sig === null && !/EPIPE|at .*node:|Unhandled/.test(got.other), r.stdout + r.stderr);
+    }
+    const both = spawnSync(NODE, ["-e", `const c = require("child_process").spawn(process.execPath, [${JSON.stringify(S("journal-count"))}, "journal.md"], { cwd: ${JSON.stringify(repo)}, stdio: ["ignore", "pipe", "pipe"] });
+      c.stdout.destroy(); c.stderr.destroy(); c.on("close", (code, sig) => process.stdout.write(code + ":" + sig));`], { encoding: "utf8" });
+    check("stdout AND stderr closed ⇒ the script still ends with its own code", both.stdout === "0:null", both.stdout + both.stderr);
+
+    const crash = join(d, "crash.cjs");
+    writeFileSync(crash, `const { runMain } = require(${JSON.stringify(join(root, "scripts", "lib", "entry.cjs"))});
+      runMain(process.argv[2] === "async" ? async () => { throw new Error("boom"); } : process.argv[2] === "code" ? async () => 7 : () => { throw new Error("boom"); }, { name: "demo", crashCode: 5 });`);
+    for (const mode of ["sync", "async"]) {
+      const r = spawnSync(NODE, [crash, mode], { encoding: "utf8", env: { ...process.env, COHORTE_DEBUG: "" } });
+      check(`runMain: an uncaught exception (${mode}) is one line and the crash code, not a stack trace`, r.status === 5 && r.stderr === "demo: internal error — boom\n", r.status + r.stderr);
+    }
+    check("runMain: the exit code is what main returns or resolves to", spawnSync(NODE, [crash, "code"]).status === 7);
+    check("quietPipes is idempotent (one listener per stream)", (() => { const n = process.stdout.listenerCount("error"); E.quietPipes(); E.quietPipes(); return process.stdout.listenerCount("error") <= n + 1; })());
+  }
 } finally {
   rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

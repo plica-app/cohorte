@@ -65,7 +65,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { run, git, repoTop, gitCommonDir, treeDigest, readText, readJson, writeText, toLF, tempDir, pick, usable, frontMatter } = require('./lib/index.cjs');
+const { run, git, repoTop, gitCommonDir, treeDigest, readText, readJson, writeText, toLF, tempDir, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
@@ -398,5 +398,6 @@ function main(argv, io = {}) {
 }
 
 module.exports = { main, featureDigest, rollbackCheck };
-// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+// runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
+// exception is one line.
+if (require.main === module) runMain(main, { name: 'ship-check' });

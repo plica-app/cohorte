@@ -54,7 +54,7 @@ const os = require('os');
 const path = require('path');
 const {
   parseCommandLine, runCommandLine, descendants, killTreeSync, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile,
+  git, mainCheckout, treeDigest, writeText, sameFile, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -241,10 +241,7 @@ async function main(argv, io = {}) {
 }
 
 module.exports = { main, tailBytes };
-// No process.exit() on the way out: on Windows it can cut what was just written to a pipe.
-if (require.main === module) {
-  main(process.argv.slice(2)).then(
-    (code) => { process.exitCode = code; },
-    (e) => { process.stderr.write(`preflight: ${e && e.stack ? e.stack : e}\n`); process.exitCode = 2; },
-  );
-}
+// runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
+// exception is one line.
+// A crash is exit 2: nothing was verified, and it is not the code under review that is red.
+if (require.main === module) runMain(main, { name: 'preflight', crashCode: 2 });

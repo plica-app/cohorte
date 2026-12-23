@@ -102,7 +102,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, spawnPlan, parseCommandLine, pidAlive, sleep,
-  readText, readLines, writeText, canonical, pathKey, git, repoTop, mainCheckout,
+  readText, readLines, writeText, canonical, pathKey, git, repoTop, mainCheckout, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -793,7 +793,6 @@ async function main(argv, io = {}) {
 }
 
 module.exports = { main, rollbackCheck: (spec, io = {}) => main(['rollback-check', spec], io) };
-// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) {
-  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`verify-run: ${e && e.stack ? e.stack : e}\n`); process.exitCode = 1; });
-}
+// runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
+// exception is one line.
+if (require.main === module) runMain(main, { name: 'verify-run' });

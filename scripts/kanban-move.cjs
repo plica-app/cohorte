@@ -57,7 +57,7 @@ const os = require('os');
 const path = require('path');
 const {
   parseArgs, readYamlFile, configPath, yaml, toLF, writeAtomic, canonical, pathKey, isInside,
-  acquireLock, lockPathFor,
+  acquireLock, lockPathFor, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: kanban-move.cjs <board.md|auto> <feature-id> <column|stage> [--pr <num>] [--title <title>] [--project <name>] [--profile <path>]\n'
@@ -347,5 +347,6 @@ function main(argv, io = {}) {
 }
 
 module.exports = { main, moveCard, readProjectName, DEFAULT_HEADINGS };
-// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+// runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
+// exception is one line.
+if (require.main === module) runMain(main, { name: 'kanban-move' });

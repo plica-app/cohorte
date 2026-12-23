@@ -41,7 +41,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readText } = require('./lib/index.cjs');
+const { readText, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: journal-count.cjs <file-or-dir>...\n';
 
@@ -147,11 +147,6 @@ function main(argv, io = {}) {
 }
 
 module.exports = { main, count, report, journalFiles };
-// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) {
-  // A reader that leaves early (`… | head -1`, a closed pipe) is not an error: the .sh ended 0 there too, awk and
-  // sort dying quietly behind its `exit 0`. Without this Node throws `write EPIPE` and ends 1 with a stack trace.
-  process.stdout.on('error', () => {});
-  process.stderr.on('error', () => {});
-  process.exitCode = main(process.argv.slice(2));
-}
+// runMain (lib/entry.cjs): no process.exit() after writing; a reader that leaves early (`… | head -1`, a closed pipe)
+// is not an error — the .sh ended 0 there too, awk and sort dying quietly behind its `exit 0`.
+if (require.main === module) runMain(main, { name: 'journal-count' });

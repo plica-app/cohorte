@@ -61,7 +61,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { run, git, repoTop, tempDir, caseInsensitive, canonical } = require('./lib/index.cjs');
+const { run, git, repoTop, tempDir, caseInsensitive, canonical, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
@@ -317,5 +317,5 @@ module.exports = { main };
 if (require.main === module) {
   process.once('SIGINT', () => process.exit(130));
   process.once('SIGTERM', () => process.exit(143));
-  process.exitCode = main(process.argv.slice(2));
+  runMain(main, { name: 'feature-diff', crashCode: 3 }); // also: a closed stdout/stderr is not a crash
 }

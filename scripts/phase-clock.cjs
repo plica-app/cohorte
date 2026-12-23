@@ -25,7 +25,7 @@
 //   - surfaces given on several lines is written on one: the sink is one JSON value per line.
 
 const path = require('path');
-const { appendLine, writeText, readText, mainCheckout } = require('./lib/index.cjs');
+const { appendLine, writeText, readText, mainCheckout, runMain } = require('./lib/index.cjs');
 
 const USAGE = "usage: phase-clock.cjs start <feature-id> <phase>\n       phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'\n";
 
@@ -71,5 +71,6 @@ function main(argv, io = {}) {
 }
 
 module.exports = { main };
-// No process.exit(): on Windows it can cut what was just written to a pipe. The exit code is set, Node ends by itself.
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+// runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
+// exception is one line.
+if (require.main === module) runMain(main, { name: 'phase-clock' });
