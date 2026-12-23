@@ -27,6 +27,11 @@ describe('COH-37 — the review converges', () => {
   it('first review: a HIGH or MEDIUM left on a SHIP is fixed', () => {
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 1) }), mem({ stages: [st('build'), st('review')] }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
   });
+  // audit YAML-BOOL-STRICT-FALSE: the profile reader leaves `False`, `no`, `off`, "false" as text — still off
+  it('autopilot.web is off however the profile spells false', () => {
+    for (const off of [false, 'False', 'FALSE', 'false', ' no ', 'off', 'Off', '0', 0]) expect(policyOf({ autopilot: { web: off } }).web, String(off)).toBe(false);
+    for (const on of [true, 'True', 'yes', 'on', 'x', '', null, undefined, 1]) expect(policyOf({ autopilot: { web: on } }).web, String(on)).toBe(true);
+  });
   it('after the first round only CRITICAL/HIGH/security block: MEDIUMs are deferred, verify goes on', () => {
     const stages = [st('build'), st('review'), st('fix'), st('review')];
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 2) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'verify' });
