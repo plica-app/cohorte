@@ -492,6 +492,25 @@ describe('audit fetch-failure-reads-as-current — a fetch that failed says noth
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('(review) a failed fetch still merges what the last fetch left, and a default branch that is only local is not held back', () => {
+    const r = repos();
+    try {
+      // origin/main is ahead of the branch here already (fetched before the network went): merged, and said unfetched
+      const wt = r.worktree('f');
+      write(path.join(wt, 'f.txt'), 'f\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'f work');
+      r.landOnMain({ 'known.txt': 'k\n' });
+      git(r.proj, 'fetch', '-q', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git'));
+      const known = syncWithDefault(wt, 'main');
+      expect(known).toMatchObject({ status: 'merged', unfetched: expect.any(String) });
+      expect(fs.existsSync(path.join(wt, 'known.txt'))).toBe(true);
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'error' }); // nothing more is known: not "current"
+      // a default branch the remote does not have (no origin/<default> here): the local one, as before — never an error
+      git(r.proj, 'branch', '-q', 'develop', 'main');
+      expect(syncWithDefault(wt, 'develop')).toMatchObject({ status: 'current', base: 'develop' });
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('in the flow: after a sibling merged, a feature whose fetch failed stays marked, and takes the default branch once it can', () => {
     const r = repos();
     const { project, flow } = flowFor(r.proj, r.base);

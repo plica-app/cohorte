@@ -1692,7 +1692,7 @@ export class Flow {
   private syncBase(p: Project, f: Feature, why: string, onConflict: 'fix' | 'cp2' = 'fix'): SyncResult {
     const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
-      f.baseStale = null;
+      if (!r.unfetched) f.baseStale = null; // merged from a ref the fetch could not refresh: still marked, tried again
       if (r.status === 'merged' || r.renumbered.length) {
         // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
         const at = now();

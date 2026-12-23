@@ -34,6 +34,8 @@ export interface SyncResult {
   conflicts: string[];
   renumbered: { from: string; to: string }[];
   pushed: boolean;
+  /** The fetch of origin/<default> failed (why): `base` is what the last fetch left — what merged since is not in it. */
+  unfetched?: string;
 }
 export interface SyncOpts {
   /** Push the merge commit to origin/<branch> (the PR is open). Never forced. */
@@ -90,13 +92,17 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   if (!fs.existsSync(wt)) { res.detail = `${wt} does not exist`; return res; }
   const { ref: base, unfetched } = baseOf(wt, def, o.fetch !== false);
   res.base = base;
-  // audit fetch-failure-reads-as-current: a fetch that failed leaves origin/<default> where it was — the branch read
-  // "already contains" it right after a sibling merged, and the feature was reviewed and approved against the old
-  // one. An error instead: the caller keeps the feature marked and tries again before its next stage
-  if (unfetched) { res.detail = `origin/${def} could not be fetched (${unfetched})`; return res; }
-  if (!base) { res.detail = `no ${def} branch to merge from`; return res; }
+  if (!base) { res.detail = unfetched ? `origin/${def} could not be fetched (${unfetched})` : `no ${def} branch to merge from`; return res; }
+  // audit fetch-failure-reads-as-current: a fetch that failed leaves origin/<default> where it was — what merged since
+  // is not in it. Only the remote-tracking ref can be behind that way (a local <default>, with no origin/<default>, is
+  // what it is); what it does hold is still merged in below, as before, and the result says the fetch failed
+  const stale = unfetched && base === `origin/${def}` ? unfetched : null;
+  if (stale) res.unfetched = stale;
   const wasClean = !git(wt, ['status', '--porcelain', '--untracked-files=no']).out.trim();
   if (git(wt, ['merge-base', '--is-ancestor', base, 'HEAD']).code === 0) {
+    // the branch read "already contains" it right after a sibling merged, and the feature was reviewed and approved
+    // against the old one. An error instead: the caller keeps the feature marked and tries again before its next stage
+    if (stale) { res.detail = `origin/${def} could not be fetched (${stale})`; return res; }
     res.status = 'current'; res.detail = `already contains ${base}`;
     // COH-50: current, yet a migration of this branch may still share its number with one of the default branch's
     // (both created from the same "next number"; a conflict fix that kept both) — renamed before anything ships
