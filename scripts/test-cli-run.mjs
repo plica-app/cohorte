@@ -341,6 +341,23 @@ try {
     check("…and returns both answers", a2?.behavior === "allow" && a2.answers["Which export format?"] === "XLSX" && a2.answers["Include archived rows?"] === "yes", JSON.stringify(a2));
   }
 
+  console.log("an empty line is not an answer to a question: it is asked again (audit cli-typeahead-answers)");
+  {
+    const { asker } = require(join(root, "bin/flow.js"));
+    const x = { kind: "question", requestId: "rq", questions: [{ question: "Which export format?", header: "format", options: [{ label: "CSV" }, { label: "XLSX" }] }] };
+    // Enter pressed twice while the stage ran (read the instant the question is printed), then the answer
+    const typed = ["", "   ", "2"]; const said = [];
+    const a = await asker({ next: async () => typed.shift() }, { prompt: (t) => said.push(t), line: (t) => said.push(t) }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("the lines typed before the question was shown do not answer it with \"\"", a?.behavior === "allow" && a.answers["Which export format?"] === "XLSX", JSON.stringify(a));
+    check("…each is answered by asking again", said.filter((t) => /an answer is needed \[1-2, or your own words\]/.test(t)).length === 2 && typed.length === 0, said.join(""));
+    const multi = { kind: "question", requestId: "rm", questions: [{ question: "Which columns?", header: "cols", multiSelect: true, options: [{ label: "date" }, { label: "client" }] }] };
+    const typed2 = [" , ", "1,2"];
+    const m = await asker({ next: async () => typed2.shift() }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, multi, new Promise(() => {}));
+    check("a multi-select too: nothing picked is asked again, never sent as no choice", JSON.stringify(m?.answers["Which columns?"]) === "[\"date\",\"client\"]", JSON.stringify(m));
+    const closed = await asker({ next: async () => null }, { prompt: () => {}, line: () => {} }, true).pending({ meta: { stage: "build" } }, x, new Promise(() => {}));
+    check("a terminal that closes still ends the question (null), it does not loop", closed === null);
+  }
+
   console.log("CP1 in a terminal: the plan's assumptions, risks and open questions are shown before approve (audit PLAN-QUESTIONS-NOT-HONOURED)");
   {
     const { asker } = require(join(root, "bin/flow.js"));

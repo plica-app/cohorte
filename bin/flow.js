@@ -403,12 +403,20 @@ function asker(reader, out, interactive, flow, p) {
           + q.options.map((o, i) => `  ${i + 1}) ${o.label}${o.description ? ` — ${o.description}` : ''}`).join('\n')
           + (x.advice ? `\n  the decider would pick: ${x.advice.choice || '(nothing)'} — handed to you: ${x.advice.escalated}` : '')
           + `\n  answer [1-${q.options.length}${q.multiSelect ? ', comma-separated' : ''}, or your own words]: `);
-        const l = await reader.next(cancel);
-        if (l === null) return null;
-        if (typeof l === 'object') return l;
-        const picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
-          .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
-        answers[q.question] = q.multiSelect ? picks : (picks[0] || '');
+        // audit cli-typeahead-answers: an empty line is not an answer — Enter pressed while the stage ran is read
+        // here the instant the question is printed, and was sent to the agent as the answer "" (allowed). Asked again,
+        // as a checkpoint is
+        let picks;
+        for (;;) {
+          const l = await reader.next(cancel);
+          if (l === null) return null;
+          if (typeof l === 'object') return l;
+          picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
+            .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
+          if (picks.length) break;
+          prompt(`  an answer is needed [1-${q.options.length}${q.multiSelect ? ', comma-separated' : ''}, or your own words]: `);
+        }
+        answers[q.question] = q.multiSelect ? picks : picks[0];
         if (memo) memo.set(answers);
         if (n > 1) prompt(`  recorded ${i + 1}/${n}${i + 1 < n ? '' : ' — sent'}\n`);
       }
