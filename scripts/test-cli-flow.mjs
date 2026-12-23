@@ -53,7 +53,7 @@ const conforms = (args, json) => {
   if (errs.length) check(`cohorte ${args.slice(0, 3).join(" ")} --json conforms to ${json.schema}`, false, errs.slice(0, 5).join("; "));
 };
 
-const { home, globalDir, storePath, proj, ghState } = standIns("cohorte-cliflow-");
+const { home, globalDir, storePath, proj, gh } = standIns("cohorte-cliflow-");
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
 /** One verb, to its end. stdin is a pipe (not a TTY) — what an agent's Bash call is: nothing is asked. */
@@ -288,7 +288,6 @@ try {
     check("at its terminal: the security question and the permission are answered there, then CP3", at.code === 2 && /Should the export require the admin role\?/.test(at.out) && /verify asks to run Bash: docker compose up -d/.test(at.out) && /■ CP3/.test(at.out), at.out.slice(-900));
     check("CP3 lists the remote answer among what was decided on the developer's behalf", /decided on your behalf[\s\S]*validation library\? → zod \(Recommended\) \(answered from elsewhere\)/.test(at.out), at.out.slice(-600));
     await post(`${P}/settings`, { autonomy: "balanced" });
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" })); // the first feature's merge left the fake PR merged
     check("CP3 approve --detach from a pipe → refused", cli(["checkpoint", S, "approve", "--detach"]).code === 5);
     // the old confirm token is gone: a `--driven` call has no authority at all, whatever file or env it brings
     mkdirSync(join(globalDir, "cohorte-ui", "drives", "confirm"), { recursive: true });
@@ -305,6 +304,9 @@ try {
     const seenS = (await call(`${P}/features/${S}`)).json;
     check("a CP3 the host did not see, approved at a terminal, is not flagged", !seenS.integrity && ["shipping", "pr"].includes(seenS.phase), JSON.stringify({ i: seenS.integrity, p: seenS.phase }));
     const fs2 = fo.json?.feature;
+    // audit T09-fake-gh-ignores-head: the PR is the one of this feature's branch — not the first feature's, merged above
+    check("its PR is its own branch's: another number than the first feature's, and open — that one's merge is not its own", fs2?.pr?.number === 8 && fs2.pr.state === "OPEN" && fs2.pr.url.endsWith("/8")
+      && gh.pr(`feature/${S}`)?.number === 8 && gh.pr(`feature/${T}`)?.state === "MERGED", JSON.stringify([fs2?.pr, gh.read().prs]));
     const humanLog = readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8");
     check("the ship approval is the developer's, on the record and in the decision log", fs2?.decisions.some((x) => x.by === "human" && /CP3/.test(x.question)) && /"feature":"second-export","kind":"cp3-approve","by":"cli"/.test(humanLog), humanLog.slice(-400));
   }
@@ -601,7 +603,8 @@ try {
     // A: its PR is open; B: resting at CP3 on clean reports, its next review slow enough to outlast A's close-out
     const fa = rec(A, "Sib merged");
     writeFileSync(join(fa.worktree, "specs", `${A}.md`), `---\nfeature_id: ${A}\ntitle: Sib merged\nstatus: shipped\n---\n`);
-    fa.pr = { number: 7, url: "https://example.test/pr/7", state: "OPEN", checks: "success" }; fa.stages.push(stg("ship"));
+    const prA = gh.set(`feature/${A}`); // its PR on the forge, open
+    fa.pr = { number: prA.number, url: `https://example.test/pr/${prA.number}`, state: "OPEN", checks: "success" }; fa.stages.push(stg("ship"));
     fl.features.phase(fa, "pr");
     const fb = rec(B, "Sib waiting");
     writeFileSync(join(fb.worktree, "specs", `${B}.md`), `---\nfeature_id: ${B}\ntitle: Sib waiting\nstatus: frozen\n---\n## 9. DoD\n- [x] C1 works\n`);
@@ -615,7 +618,7 @@ try {
     writeFileSync(join(proj, "merged-by-a.txt"), "a\n");
     spawnSync("git", ["-C", proj, "add", "merged-by-a.txt"]);
     spawnSync("git", ["-C", proj, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a merged"]);
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN", branches: { [`feature/${A}`]: "MERGED" } }));
+    gh.set(`feature/${A}`, { state: "MERGED" });
     const t0 = Date.now();
     const done = cli(["autopilot", A, "--json"]);
     check("cohorte autopilot on the merged ticket closes it, and says its sibling follows in the background", done.code === 0 && done.json?.feature?.phase === "done" && new RegExp(`${B}: follows the merge in the background`).test(done.err), `${done.code} ${done.err.slice(-500)}`);
@@ -627,7 +630,6 @@ try {
     }, 60000);
     check("…its stages ran to their end (sync → review → verify), none stopped, no 'cohorte restarted' CP2", end && end.stages.map((x) => `${x.stage}:${x.status}`).join() === "build:done,sync:done,review:done,verify:done" && !end.baseStale, JSON.stringify(end && { s: end.stages.map((x) => `${x.stage}:${x.status}`), c: end.checkpoint }));
     check("…in a detached drive of its own (its log)", existsSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`)) && /▶ review/.test(readFileSync(join(globalDir, "cohorte-ui", "drives", id, `${B}.log`), "utf8")));
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
   }
 
   console.log("json contract");

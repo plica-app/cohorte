@@ -31,7 +31,7 @@ const check = (name, cond, detail = "") => {
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
-const { globalDir, proj, home, ghState } = standIns("cohorte-clirun-");
+const { globalDir, proj, home, gh } = standIns("cohorte-clirun-");
 process.env.CLAUDE_CONFIG_DIR = globalDir; // the host drives a ticket in this process
 const env = { ...process.env, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1" };
 const cliPath = join(root, "bin", "cli.js");
@@ -222,7 +222,13 @@ try {
     check("…and to its PR", await wait(() => phase().phase === "pr"), phase().phase);
     await free();
     check("PR open: what depends on it has not started", !eng.flow.features.get(pid, z.id));
-    writeFileSync(ghState, JSON.stringify({ state: "MERGED" }));
+    // audit T09-fake-gh-ignores-head: the PR the run reads is the one of this ticket's branch
+    const branch = phase().branch;
+    check("its PR is its own branch's, open on the forge", !!branch && phase().pr?.number === gh.pr(branch)?.number && phase().pr.state === "OPEN" && Object.keys(gh.read().prs).join() === branch, JSON.stringify([phase().pr, gh.read().prs]));
+    gh.set("feature/some-other-branch", { state: "MERGED" }); // another PR merges: not this ticket's
+    await new Promise((r) => setTimeout(r, 3000)); // three polls of the run (COHORTE_MERGE_POLL_MS)
+    check("another branch's PR merged: this ticket is not closed, what depends on it has not started", tr.get(second.id).status !== "done" && phase().phase === "pr" && !eng.flow.features.get(pid, z.id), JSON.stringify([tr.get(second.id)?.status, phase().phase]));
+    gh.set(branch, { state: "MERGED" });
     check("its PR merged on the forge: the ticket is closed, done", await wait(() => tr.get(second.id).status === "done"), JSON.stringify([tr.get(second.id)?.status, eng.flow.features.get(pid, second.id)?.phase]));
     check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));
     cli(["run", ep.id, "--cancel", "--json"]);
@@ -232,7 +238,6 @@ try {
     const again = status()?.tickets.find((t) => t.id === second.id);
     check("a done ticket moved back to the backlog is ready to be taken again, not counted done", again?.state === "ready" && again.phase === "done" && status().state !== "done", JSON.stringify(again));
     tr.update(second.id, { status: "done" });
-    writeFileSync(ghState, JSON.stringify({ state: "OPEN" }));
   }
 
   console.log("a ticket `take` refuses is said once, never taken again at every tick (audit run-respawn-loop-untakeable-ticket)");
