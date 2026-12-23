@@ -88,6 +88,19 @@ describe('COH-52 — verify gets the ticket\'s dev server, port, log, e2e and ro
     expect(verifyPlan({}, 'x', [], '')).toEqual({ lines: [], flags: [], screenshots: [] });
   });
 
+  // audit E2E-ENV-VALUE-TYPES-DROPPED — what lib/yaml.js gives for `A: {port}` (an empty map), `B: true`, `C:` (null)
+  it('e2e_env takes booleans like local_env does, and a value it cannot pass is named in the plan', () => {
+    const plan = verifyPlan({ ...TEPIDA, verify: { ...TEPIDA.verify, e2e_env: { MY_E2E_PORT: {}, E2E_HEADLESS: true, E2E_DEBUG: false, RETRIES: 2, EMPTY: null, 'bad-name': 'x', QUOTED: '{port}' } } }, 'x', [], '');
+    expect(plan.flags).toEqual(expect.arrayContaining(['--env "E2E_HEADLESS=true"', '--env "E2E_DEBUG=false"', '--env "RETRIES=2"', '--env "QUOTED={port}"']));
+    expect(plan.flags.filter((f) => f.startsWith('--env'))).toHaveLength(4);
+    const line = plan.lines.find((l) => l.startsWith('NOT passed to the e2e'));
+    expect(line).toMatch(/`MY_E2E_PORT`, `EMPTY`, `bad-name`/);
+    expect(line).toMatch(/"\{port\}"/);
+    expect(line).not.toMatch(/E2E_HEADLESS|QUOTED/);
+    // nothing skipped: no such line
+    expect(verifyPlan(TEPIDA, 'x', [], '').lines.join('\n')).not.toMatch(/NOT passed/);
+  });
+
   it('a PASS that never ran the declared e2e is INCOMPLETE: verify again, then a CP2 — never CP3', () => {
     const pass = (checks: unknown[]) => ({ verdict: 'PASS', checks });
     expect(verifySignal(TEPIDA, pass([{ name: 'ready', status: 'PASS' }]))).toBe('INCOMPLETE');
