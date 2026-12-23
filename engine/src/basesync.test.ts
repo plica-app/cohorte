@@ -363,6 +363,23 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('audit T01-gh-checks-mapping: red checks refuse the merge — no decision recorded, no job, the PR stays open', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      pr(r, flow, project.id, 'red', 'red.txt', 'r\n');
+      const f = flow.features.get(project.id, 'red')!; f.pr = { ...f.pr!, checks: 'failure' }; flow.features.save(f);
+      expect(() => flow.merge(project.id, 'red')).toThrow(/the PR checks are red/);
+      expect(() => flow.merge(project.id, 'red', { defer: true })).toThrow(/the PR checks are red/);
+      const g = flow.features.get(project.id, 'red')!;
+      expect(g.phase).toBe('pr');
+      expect(g.pending ?? null).toBeNull();
+      expect(flow.jobs.find(project.id, 'merge', 'red')).toBeNull();
+      expect(flow.human.has(project.id, 'red', 'merge')).toBe(false); // a refused merge is not a decision on file
+      expect(flow.leases.holder(project.id, 'red')).toBeNull();
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);

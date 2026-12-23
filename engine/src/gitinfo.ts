@@ -83,7 +83,8 @@ export async function pullRead(root: string, branch: string): Promise<{ ok: true
   const p = rows[0];
   if (!p) return { ok: true, pull: null };
   const roll: any[] = Array.isArray(p.statusCheckRollup) ? p.statusCheckRollup : [];
-  const bad = roll.some((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(String(c.conclusion || c.state || '').toUpperCase()));
+  // audit T01-gh-checks-mapping: a commit status (no conclusion, a `state`) that says ERROR is red too — it read as green
+  const bad = roll.some((c) => ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(String(c.conclusion || c.state || '').toUpperCase()));
   const pending = roll.some((c) => !c.conclusion && !['SUCCESS', 'FAILURE', 'ERROR'].includes(String(c.state || '').toUpperCase()) && String(c.status || c.state || '').toUpperCase() !== 'COMPLETED');
   return { ok: true, pull: { number: p.number, state: String(p.state), url: String(p.url), title: String(p.title), draft: p.isDraft === true, review: p.reviewDecision ? String(p.reviewDecision) : null,
     checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success' } };
