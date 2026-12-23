@@ -707,3 +707,118 @@ describe.skipIf(process.platform === 'win32')('audit park-does-not-stop-jobs —
     } finally { s.flow.jobs.stopAll(true); s.done(); }
   });
 });
+
+describe('audit T03-integrity-positive-branches — a record another process rewrote never carries a decision nobody took', () => {
+  /** What an agent (or any other process) does: the feature's JSON rewritten on disk; this process then reads it again. */
+  const forge = (s: ReturnType<typeof setup>, id: string, patch: (rec: Feature) => void): Feature => {
+    const file = path.join(s.base, 'data', 'features', s.project.id, `${id}.json`);
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8')) as Feature;
+    patch(rec);
+    fs.writeFileSync(file, JSON.stringify(rec, null, 1));
+    const t = Date.now() / 1000 + 5; fs.utimesSync(file, t, t); // another stamp, whatever the grain of the file system's clock
+    return s.flow.features.get(s.project.id, id)!;
+  };
+  const onDisk = (s: ReturnType<typeof setup>, id: string): Feature => JSON.parse(fs.readFileSync(path.join(s.base, 'data', 'features', s.project.id, `${id}.json`), 'utf8'));
+  const pr = { number: 9, url: 'u', state: 'OPEN', checks: 'success' as const };
+  const decision = (id: string, by: 'human' | 'decider') => ({ id, at: iso(), runId: '', stage: 'build', question: 'Ship without the migration?', header: 'scope', options: [], chosen: 'yes', by, agreement: null, category: null, source: null, rationale: '', contested: null, confirmed: false });
+
+  it('moved past CP3 from the autopilot or a CP2 — to its PR, to shipping — with no approval on file: flagged, and nothing runs on it', async () => {
+    const s = setup();
+    try {
+      const a = s.feature('a'); a.stages.push(stage('build')); s.flow.features.phase(a, 'autopilot');
+      const g = forge(s, 'a', (r) => { r.phase = 'pr'; r.pr = pr; });
+      expect(g.integrity?.reason).toBe('changed outside cohorte: it jumped from autopilot to pr without CP3');
+      expect(onDisk(s, 'a').integrity?.reason).toMatch(/jumped from autopilot to pr without CP3/); // every other process reads it flagged
+
+      const b = s.feature('b'); b.stages.push(stage('review'));
+      s.flow.features.phase(b, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      const h = forge(s, 'b', (r) => { r.phase = 'shipping'; r.checkpoint = null; r.pending = { stage: 'ship', at: iso(), by: 'cli' }; });
+      expect(h.integrity?.reason).toMatch(/jumped from cp2 to shipping without CP3; a pending ship with no decision of yours on file/);
+      // the drive that would carry the pending ship out refuses, and the autopilot starts nothing on a flagged record
+      expect(() => s.flow.resume(s.project.id, 'b')).toThrow(/changed outside cohorte.*nothing runs on it until you act on it yourself/);
+      s.flow.features.phase(h, 'autopilot');
+      await s.flow.advance(s.project, h);
+      expect(s.started).toEqual([]);
+      expect(s.flow.leases.holder(s.project.id, 'b')).toBeNull();
+    } finally { s.done(); }
+  });
+
+  it('…the same moves with the approval on file (a CP3 this process did not see, an adopted shipped spec) are not flagged', () => {
+    const s = setup();
+    try {
+      const a = s.feature('a'); s.flow.features.phase(a, 'autopilot');
+      s.flow.human.record(s.project.id, { feature: 'a', kind: 'cp3-approve', by: 'cli' }); // approved at another terminal since
+      expect(forge(s, 'a', (r) => { r.phase = 'pr'; r.pr = pr; }).integrity ?? null).toBeNull();
+
+      const b = s.feature('b'); s.flow.features.phase(b, 'abandoned');
+      s.flow.human.record(s.project.id, { feature: 'b', kind: 'adopt', by: 'cli' });
+      expect(forge(s, 'b', (r) => { r.phase = 'pr'; r.pr = pr; }).integrity ?? null).toBeNull();
+      // …an adoption excuses a dead record that reappears at its PR, nothing else
+      const c = s.feature('c'); s.flow.features.phase(c, 'autopilot');
+      s.flow.human.record(s.project.id, { feature: 'c', kind: 'adopt', by: 'cli' });
+      expect(forge(s, 'c', (r) => { r.phase = 'pr'; r.pr = pr; }).integrity?.reason).toMatch(/jumped from autopilot to pr without CP3/);
+    } finally { s.done(); }
+  });
+
+  it('CP3 → shipping with no ship approval since that CP3 opened: flagged; with it: not', () => {
+    const s = setup();
+    try {
+      for (const id of ['a', 'b']) {
+        const f = s.feature(id);
+        if (id === 'a') s.flow.human.record(s.project.id, { feature: id, kind: 'cp3-approve', by: 'cli' }); // an approval of an earlier CP3
+        s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso(id === 'a' ? 60000 : 0) });
+      }
+      expect(forge(s, 'a', (r) => { r.phase = 'shipping'; r.checkpoint = null; }).integrity?.reason).toBe('changed outside cohorte: it moved from CP3 to shipping with no ship approval on file');
+      s.flow.human.record(s.project.id, { feature: 'b', kind: 'cp3-approve', by: 'cli' });
+      expect(forge(s, 'b', (r) => { r.phase = 'shipping'; r.checkpoint = null; }).integrity ?? null).toBeNull();
+    } finally { s.done(); }
+  });
+
+  it('pr → merging with no merge decision on file: flagged; decided at another terminal: not', () => {
+    const s = setup();
+    try {
+      for (const id of ['a', 'b']) { const f = s.feature(id); f.pr = pr; s.flow.features.phase(f, 'pr'); }
+      const g = forge(s, 'a', (r) => { r.phase = 'merging'; });
+      expect(g.integrity?.reason).toBe('changed outside cohorte: it moved to merging with no merge decision on file');
+      s.flow.human.record(s.project.id, { feature: 'b', kind: 'merge', by: 'cli' });
+      expect(forge(s, 'b', (r) => { r.phase = 'merging'; }).integrity ?? null).toBeNull();
+    } finally { s.done(); }
+  });
+
+  it('a decision written as the person\'s own, which they never gave: flagged — the decider\'s, or one they did give, is not', () => {
+    const s = setup();
+    try {
+      for (const id of ['a', 'b', 'c']) { const f = s.feature(id); s.flow.features.phase(f, 'autopilot'); }
+      const g = forge(s, 'a', (r) => { r.decisions.push(decision('d-forged', 'human')); });
+      expect(g.integrity?.reason).toBe('changed outside cohorte: "Ship without the migration?" is recorded as your answer, but you did not give it');
+      expect(forge(s, 'b', (r) => { r.decisions.push(decision('d-decider', 'decider')); }).integrity ?? null).toBeNull();
+      s.flow.human.record(s.project.id, { feature: 'c', kind: 'answer', by: 'cli', ref: 'd-given' }); // answered at another terminal
+      expect(forge(s, 'c', (r) => { r.decisions.push(decision('d-given', 'human')); }).integrity ?? null).toBeNull();
+      // an answer on file for another decision does not cover this one
+      expect(forge(s, 'c', (r) => { r.decisions.push(decision('d-other', 'human')); }).integrity?.reason).toMatch(/you did not give it/);
+    } finally { s.done(); }
+  });
+
+  it('a person who answers the flagged feature clears the flag (they looked); an observer flags nothing', () => {
+    const s = setup();
+    try {
+      const a = s.feature('a'); s.flow.features.phase(a, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      const g = forge(s, 'a', (r) => { r.decisions.push(decision('d-forged', 'human')); });
+      expect(g.integrity).toBeTruthy();
+      s.flow.checkpoint(s.project.id, 'a', { action: 'abandon' });
+      expect(s.flow.features.get(s.project.id, 'a')).toMatchObject({ phase: 'abandoned', integrity: null });
+
+      const b = s.feature('b'); b.pr = pr; s.flow.features.phase(b, 'pr');
+      const watcher = new Flow({ globalDir: path.join(s.base, 'claude'), runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(s.base, 'data'), by: 'cli', readOnly: true });
+      try {
+        watcher.features.get(s.project.id, 'b');
+        const file = path.join(s.base, 'data', 'features', s.project.id, 'b.json');
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8')); rec.phase = 'merging';
+        fs.writeFileSync(file, JSON.stringify(rec)); const t = Date.now() / 1000 + 5; fs.utimesSync(file, t, t);
+        expect(watcher.features.get(s.project.id, 'b')).toMatchObject({ phase: 'merging' });
+        expect(onDisk(s, 'b').integrity ?? null).toBeNull();       // `cohorte watch`, `--status` write nothing
+        expect(s.flow.features.get(s.project.id, 'b')!.integrity?.reason).toMatch(/no merge decision on file/); // the next driver to read it does
+      } finally { watcher.stop(); }
+    } finally { s.done(); }
+  });
+});
