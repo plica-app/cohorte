@@ -354,7 +354,9 @@ async function drive(ctx, id, { mode }) {
     if (flow.active(p.id, id)) { await sleep(80); continue; }
 
     // nothing of ours in flight: where does it rest?
-    if (flow.drivenElsewhere(f)) return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${f.driver.pid})` };
+    // audit elsewhere-null-driver-crash: who holds it is what the lease says — a poll of its PR, a sync after a
+    // sibling's merge hold the lease without ever being the record's `driver` (null then, or a stale entry)
+    if (flow.drivenElsewhere(f)) { const h = flow.leases.holder(p.id, id); return { code: EXIT.elsewhere, waiting: 'elsewhere', reason: `driven by another process (pid ${(h || f.driver || {}).pid ?? '?'})` }; }
     if (mode === 'autopilot') {
       // a sibling merged while it rested: this drive takes the default branch (a re-review, a conflict fix run here)
       if (f.baseStale && !followed && ['cp2', 'cp3', 'pr'].includes(f.phase)) { followed = true; try { flow.followBase(p.id, id); } catch (e) { out.line(`  ${e.message}`); } continue; }

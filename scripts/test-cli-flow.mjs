@@ -546,6 +546,17 @@ try {
     rmSync(hang);
   }
 
+  console.log("a lease held by a process that is not the record's driver (audit elsewhere-null-driver-crash)");
+  {
+    // the host holds the lease as it does around a PR poll or a sibling's sync: no run, so no `driver` on the record
+    const E = "closed-terminal";
+    check("the feature has no driver on record", !host.flow.features.get(id, E).driver);
+    host.flow.leases.acquire(id, E, "ui");
+    const r = cli(["autopilot", E, "--json"]);
+    host.flow.leases.release(id, E);
+    check("cohorte autopilot: exit 4, driven elsewhere — named by the lease's holder, not a crash on the missing driver", r.code === 4 && r.json?.rest?.waiting === "elsewhere" && r.json.rest.reason === `driven by another process (pid ${process.pid})`, `${r.code} ${JSON.stringify(r.json?.rest || r.json?.error)} ${r.err.slice(-200)}`);
+  }
+
   console.log("ticket providers (markdown)");
   {
     const pl = cli(["ticket", "pull", "--json"]);
