@@ -536,6 +536,36 @@ console.log("cli — flags");
   check("version prints the package version", cli(sb, "version").out.trim() === pkg.version);
 }
 
+// ── J2. the vault path typed at install ───────────────────────────────────────
+console.log("install — the vault path is read back as typed");
+{
+  // Audit seed-config-windows-path: `vault_path: "C:\Users\tom\notes"` was read back with a tab and a newline in it.
+  const req = createRequire(import.meta.url);
+  const { install } = req(join(root, "lib", "install.js"));
+  const yaml = req(join(root, "lib", "yaml.js"));
+  for (const [what, typed] of [
+    ["a Windows path", "C:\\Users\\tom\\notes\\team"],
+    ["a UNC path", "\\\\server\\share\\vault"],
+    ["a path with a double quote", '/Users/tom/my "shared" vault'],
+    ["a path with an apostrophe", "/Users/tom/Tom's vault"],
+    ["a path with an apostrophe and a backslash", "C:\\Users\\tom's\\notes"],
+    ["a path with a # after a space", "/Users/tom/vault #2"],
+    ["a plain path", "/Users/tom/Documents/vault"],
+  ]) {
+    const sb = sandbox();
+    await install(sb.g, { ask: async () => typed });
+    const text = read(join(sb.g, "cohorte.config.yaml"));
+    const got = yaml.parse(text).obsidian.vault_path;
+    check(`${what} (${typed})`, got === typed, `read back ${JSON.stringify(got)} from ${(text.match(/^.*cfg:vault_path.*$/m) || [""])[0]}`);
+    // scripts/kanban-move.sh copies what stands between the first quote and the next same one
+    const line = (text.match(/vault_path:\s*(.*)$/m) || ["", ""])[1];
+    if (!(typed.includes("'") && /[\\"]/.test(typed))) {
+      check("…and the kanban script's reader gets the same", line.slice(1, line.indexOf(line[0], 1)) === typed, line);
+    }
+    check("…the line keeps its marker", /# cfg:vault_path/.test(text));
+  }
+}
+
 // ── K. the project of the current folder, and reports into a pipe ─────────────
 console.log("cli — run from inside a project");
 {
