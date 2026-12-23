@@ -45,8 +45,8 @@ Three places say so **before** a build when access is missing:
   not open ⇒ `NOT-READY`, no agent starts. (You can still choose to build from the written brief: tell the
   lead at CP1, it records it in the spec.)
 
-And if a link stops opening mid-flight, the implementer's **first line** is `DESIGN NOT OPENED — <link> —
-<reason>`, its handoff lists the screens not matched to the design, and the build reports that surface as
+And if a link stops opening mid-flight, the implementer's **first line** is
+`DESIGN NOT OPENED — <link> — <reason>`, its handoff lists the screens not matched to the design, and the build reports that surface as
 *built WITHOUT its design* with an open remediation item — never as a plain success.
 
 The same holds after the build. "Compare the screen with the Figma frames", as a correction at CP2 or as a
