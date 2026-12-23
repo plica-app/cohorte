@@ -70,6 +70,25 @@ console.log("yaml.js — the profile parser");
   eq("double-quoted escapes are decoded", parse('q: "a \\"b\\" \\\\ c"').q, 'a "b" \\ c');
   eq("floats are numbers", parse("f: 1.5").f, 1.5);
   eq("blank lines inside a map are fine", parse("a:\n  b: 1\n\n  c: 2").a, { b: 1, c: 2 });
+  // Audit yaml-multiline-flow: a flow collection wrapped over several lines lost every item after the first line —
+  // `cohorte sync` wrote the shorter list to .claude/profile.json and doctor called it fresh.
+  eq("a flow list wrapped after its first items keeps them all",
+    parse("tools: [Read, Write,\n  Edit, Bash]\nk: 1"), { tools: ["Read", "Write", "Edit", "Bash"], k: 1 });
+  eq("a flow list opened alone on the key's line", parse("paths: [\n  a,\n  b\n]\nk: 1"), { paths: ["a", "b"], k: 1 });
+  eq("a flow list opened on the line after its key (a trailing comma is not an item)",
+    parse("s:\n  tools:\n    [\n      Read,   # the reader\n      Edit,\n    ]\n  k: 1").s, { tools: ["Read", "Edit"], k: 1 });
+  eq("a flow map wrapped over two lines (the form docs/reference/profile.md shows)",
+    parse("vcs: { host: github, feature_branch_prefix: feature/,\n       patch_branch_prefix: hotfix/ }").vcs,
+    { host: "github", feature_branch_prefix: "feature/", patch_branch_prefix: "hotfix/" });
+  eq("a wrapped flow list as a sequence item", parse("m:\n  - [a,\n     b]\n  - c").m, [["a", "b"], "c"]);
+  eq("an apostrophe or a bracket inside quotes does not keep a one-line list open",
+    parse("a: [don't]\nb: [\"x [\", y]\nc: 2"), { a: ["don't"], b: ["x [", "y"], c: 2 });
+  let threw = false;
+  try { parse("a: [x,\n  y\nb: 2"); } catch { threw = true; }
+  check("a flow list that is never closed is an error, not a shorter list", threw);
+  check("…and the profile block that holds one is unparseable (doctor and sync say so)",
+    parseProfileBlock("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null
+      && profileJsonText("```yaml pipeline-profile\nname: P\ntools: [a,\n  b\n```") === null);
 
   // The real thing: the shipped template must round-trip.
   const tpl = readFileSync(join(root, "profile/PIPELINE.template.md"), "utf8");
