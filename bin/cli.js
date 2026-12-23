@@ -95,10 +95,11 @@ if (wantsTui || process.argv.length === 2) {
   if (!why) { tui.main({ globalDir, version: VERSION }).then((code) => process.exit(code), (e) => { console.error(`error: ${e && e.message ? e.message : e}`); process.exit(1); }); return; }
   if (wantsTui) { console.error(`error: ${why}`); process.exit(1); }
 }
+// COH-66: a large --json into a pipe is written asynchronously — exit once stdout and stderr have taken all of it
+const flushed = (stream) => new Promise((resolve) => { if (!stream.writable || stream.destroyed) return resolve(); stream.write('', () => resolve()); });
+const exitFlushed = (code) => Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => process.exit(code), () => process.exit(code));
 if (flowCli.VERBS.includes(process.argv[2])) {
-  // COH-66: a large --json into a pipe is written asynchronously — exit once stdout and stderr have taken all of it
-  const flushed = (stream) => new Promise((resolve) => { if (!stream.writable || stream.destroyed) return resolve(); stream.write('', () => resolve()); });
-  flowCli.main(process.argv.slice(2), globalDir).then((code) => Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => process.exit(code), () => process.exit(code)));
+  flowCli.main(process.argv.slice(2), globalDir).then(exitFlushed);
   return;
 }
 
@@ -159,14 +160,16 @@ if (mode === 'specs' || mode === 'doctor') {
     if (format === 'json') console.log(JSON.stringify(require('../lib/schemas.js').tag('specs', { project, specs: records }), null, 2));
     else if (format === 'porcelain') { if (records.length) console.log(report.specsPorcelain(records)); }
     else console.log(report.specsHuman(records));
-    process.exit(0);
+    // as the flow verbs: `cohorte specs --json | jq` was cut at 64 KB (audit doctor-specs-json-truncated)
+    exitFlushed(0);
+    return;
   }
   state({ projectRoot: project, globalDir, cliVersion: VERSION }).then((s) => {
     const records = report.checkRecords(s);
     if (format === 'json') console.log(JSON.stringify(require('../lib/schemas.js').tag('doctor', s), null, 2));
     else if (format === 'porcelain') { if (records.length) console.log(report.doctorPorcelain(records)); }
     else console.log(report.doctorHuman(s, records));
-    process.exit(s.summary.bad > 0 ? 1 : 0);
+    return exitFlushed(s.summary.bad > 0 ? 1 : 0);
   }).catch((e) => {
     console.error(`error: ${e && e.message ? e.message : e}`);
     process.exit(1);

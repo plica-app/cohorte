@@ -536,7 +536,7 @@ console.log("cli — flags");
   check("version prints the package version", cli(sb, "version").out.trim() === pkg.version);
 }
 
-// ── K. the project of the current folder ──────────────────────────────────────
+// ── K. the project of the current folder, and reports into a pipe ─────────────
 console.log("cli — run from inside a project");
 {
   // The CLI as a person types it in a folder: no path, its own cwd, stdout alone (what `| jq` reads).
@@ -571,6 +571,17 @@ console.log("cli — run from inside a project");
   mkdirSync(deep, { recursive: true });
   check("no PIPELINE.md and no pointer above ⇒ the current folder, as before",
     from(deep, "sync").status === 0 && existsSync(join(deep, ".claude/pipeline.json")) && !existsSync(join(fresh, ".claude")));
+
+  // Audit doctor-specs-json-truncated: a report larger than the pipe's buffer (64 KB) was cut by process.exit.
+  for (let i = 0; i < 900; i++) {
+    write(join(d, "specs", `feature-number-${i}.md`), `---\nfeature_id: feature-number-${i}\ntitle: A feature with a title long enough to weigh something ${i}\nstatus: shipped\nbranch: feature/feature-number-${i}\n---\n`);
+  }
+  for (const verb of ["specs", "doctor"]) {
+    const j = from(d, verb, "--json");
+    check(`\`cohorte ${verb} --json\` into a pipe is whole past 64 KB`, (() => {
+      try { return j.stdout.length > 65536 && JSON.parse(j.stdout).specs.length === 900; } catch { return false; }
+    })(), `${j.stdout.length} bytes, ends ${JSON.stringify(j.stdout.slice(-40))}`);
+  }
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
