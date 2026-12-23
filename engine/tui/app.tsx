@@ -44,7 +44,8 @@ const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; 
   return wrap(clean(text), width - pad).map((t, i) => ({ l: [...(o.indent ? [i ? seg(' '.repeat(pad)) : o.indent] : []), seg(t, c, o.b)], bg: o.bg, run: o.run }));
 };
 
-type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action } | { kind: 'input'; action: Action } | { kind: 'words' } | { kind: 'help' } | { kind: 'pick' } | { kind: 'need'; projectId: string };
+// a confirmation, a typed text, an answer in one's own words: each remembers the ticket (`on`) it was opened for
+type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action; on: string } | { kind: 'input'; action: Action; on: string } | { kind: 'words'; on: string } | { kind: 'help' } | { kind: 'pick' } | { kind: 'need'; projectId: string };
 type Tab = 'Tickets' | 'Question' | 'Activity' | 'Plan' | 'Ticket';
 /** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
 interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
@@ -353,11 +354,18 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (!row) return;
     setMsg(null);
     if (a.name === 'answer') openQuestion();
-    else if (a.input) setMode({ kind: 'input', action: a });
-    else if (a.confirm) setMode({ kind: 'confirm', action: a });
+    else if (a.input) setMode({ kind: 'input', action: a, on: keyOf(row) });
+    else if (a.confirm) setMode({ kind: 'confirm', action: a, on: keyOf(row) });
     else run({ name: a.name }, a.label);
   };
   const actions = row ? actionsOf(row, snap) : [];
+  // What is asked (`Merge PR #12?`, a correction being typed, an answer in one's own words) is for the ticket it
+  // was opened on, as it then was. That ticket can leave the list meanwhile (its PR merged elsewhere: done tickets
+  // are hidden) and the selection falls on another one — y must never apply to that one (audit tui-confirm-wrong-row).
+  const held = mode.kind === 'words' ? `${rowKey}|${askKey}|${now.at}` : `${rowKey}`;
+  const holds = mode.kind === 'words' ? mode.on === held
+    : mode.kind === 'confirm' || mode.kind === 'input' ? mode.on === held && actions.some((a) => a.name === mode.action.name) : true;
+  useEffect(() => { if (!holds) { setMode({ kind: 'list' }); setMsg({ ok: false, text: 'The ticket changed meanwhile: nothing was done.' }); } }, [holds]);
 
   const settle = (value: string | string[]) => {
     if (!ask) return;
@@ -370,7 +378,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const choose = (i: number) => {
     const q = ask?.questions[now.at];
     if (!q) return;
-    if (i >= q.options.length) { setForm({ ...now, cursor: i }); setFocus('detail'); setMode({ kind: 'words' }); return; }
+    if (i >= q.options.length) { setForm({ ...now, cursor: i }); setFocus('detail'); setMode({ kind: 'words', on: `${rowKey}|${askKey}|${now.at}` }); return; }
     if (!q.multiSelect) { settle(q.options[i].label); return; }
     setForm({ ...now, cursor: i, picked: now.picked.includes(i) ? now.picked.filter((x) => x !== i) : [...now.picked, i].sort((a, b) => a - b) });
   };
@@ -498,7 +506,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const inQuestion = focus === 'detail' && tab === 'Question' && !!ask;
   const multi = !!ask?.questions[now.at]?.multiSelect;
   const sendPicked = () => { const q = ask?.questions[now.at]; if (q && now.picked.length) settle(now.picked.map((i) => q.options[i].label)); };
-  const yes = () => { if (mode.kind === 'confirm') run({ name: mode.action.name }, mode.action.label); };
+  const yes = () => { if (mode.kind === 'confirm' && holds) run({ name: mode.action.name }, mode.action.label); };
   const no = () => setMode({ kind: 'list' });
   const enter = () => {
     if (inQuestion) { if (multi && now.picked.length && now.cursor < (ask?.questions[now.at].options.length || 0)) sendPicked(); else choose(now.cursor); return; }
@@ -610,8 +618,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       </Box>
       <Box flexDirection="column" paddingX={1} height={footH} overflow="hidden">
         {foot.map((r, i) => <Line key={i} row={r} width={size.cols - 2} p={p} />)}
-        {mode.kind === 'input' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { if (text || !mode.action.input?.required) run({ name: mode.action.name, text }, mode.action.label); }} /> : null}
-        {mode.kind === 'words' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { const q = ask?.questions[now.at]; const a = q ? answerOf({ ...q, options: [] }, text) : null; if (a !== null) settle(a); }} /> : null}
+        {mode.kind === 'input' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { if (holds && (text || !mode.action.input?.required)) run({ name: mode.action.name, text }, mode.action.label); }} /> : null}
+        {mode.kind === 'words' ? <Input width={size.cols - 2} p={p} onCancel={no} onSubmit={(text) => { const q = holds ? ask?.questions[now.at] : undefined; const a = q ? answerOf({ ...q, options: [] }, text) : null; if (a !== null) settle(a); }} /> : null}
         {mode.kind === 'input' || mode.kind === 'words' ? <Text color={p.muted}>Enter sends · Esc cancels</Text> : null}
       </Box>
     </Box>
