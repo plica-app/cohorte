@@ -370,6 +370,33 @@ if (process.platform !== "win32") {
   } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
 }
 
+if (process.platform !== "win32") {
+  // Audit trust-worktree-store-rewrite: trusting a worktree rewrites Claude Code's user store (~/.claude.json).
+  const { chmodSync, statSync, lstatSync, symlinkSync, readdirSync } = require("node:fs");
+  const { trustWorktree } = require(join(root, "lib/doctor.js"));
+  const main = scratch(); const wt = scratch(); const wt2 = scratch();
+  const store = join(isolatedHome, ".claude.json");
+  writeFileSync(store, JSON.stringify({ oauthAccount: { id: "kept" }, projects: { [main]: { hasTrustDialogAccepted: true, allowedTools: ["x"] } } }));
+  chmodSync(store, 0o600);
+  const umask = process.umask(0o022);
+  try {
+    eq("a worktree of a trusted checkout is trusted", trustWorktree(wt, main, join(isolatedHome, ".claude")), true);
+    let after = JSON.parse(readFileSync(store, "utf8"));
+    check("…every other key of the store kept", after.oauthAccount.id === "kept" && after.projects[main].allowedTools[0] === "x"
+      && Object.values(after.projects).filter(n => n.hasTrustDialogAccepted).length === 2, JSON.stringify(after));
+    eq("…the store keeps its permissions (0600), whatever the umask", (statSync(store).mode & 0o777).toString(8), "600");
+    eq("…and no temporary file is left next to it", readdirSync(isolatedHome).filter(f => f.endsWith(".tmp")), []);
+    // a dotfiles manager: ~/.claude.json is a link to the real file
+    const real = join(scratch(), "claude.json");
+    writeFileSync(real, readFileSync(store)); chmodSync(real, 0o600);
+    rmSync(store); symlinkSync(real, store);
+    eq("a store that is a symlink: the worktree is trusted", trustWorktree(wt2, main, join(isolatedHome, ".claude")), true);
+    check("…through the link, which stays a link", lstatSync(store).isSymbolicLink()
+      && Object.keys(JSON.parse(readFileSync(real, "utf8")).projects).length === 3 && (statSync(real).mode & 0o777) === 0o600);
+    rmSync(store);
+  } finally { process.umask(umask); }
+}
+
 // ── versions.js ──────────────────────────────────────────────────────────────
 console.log("versions.js — the npm lookup");
 if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
