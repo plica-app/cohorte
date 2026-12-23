@@ -112,6 +112,8 @@ export interface StageRecord {
   escalated?: boolean;
   /** A review's verdict, as it ended (SHIP | REVISE | BLOCK). */
   verdict?: string | null;
+  /** A review that aborted before it reviewed anything (verdict.json's `aborted`: preflight, empty-diff…): not a review round. */
+  aborted?: string;
   /** A failed run whose cause is its environment, not its code (command not found, npm ci failed…): never retried. */
   envCause?: string;
   /** The person answered this stage's stop with continue at CP2: it runs again on the same model, never escalated (COH-45). */

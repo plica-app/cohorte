@@ -53,6 +53,13 @@ export function fixLoad(v: Signals['verdict'], policy: AutopilotPolicy = POLICY)
   return v.blocking + (t !== 'critical' ? v.high : 0) + (t === 'medium' ? v.medium : 0);
 }
 
+/**
+ * Audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: the reviews that did review — done, and not aborted at their preflight
+ * (or on an empty diff) before a reviewer read a line. Only these make a "first round": the review after an aborted one
+ * is still the first, with its full scope and its MEDIUM threshold.
+ */
+export const reviewed = (stages: StageRecord[]): StageRecord[] => stages.filter((x) => x.stage === 'review' && x.status === 'done' && !x.aborted);
+
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
   const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
@@ -114,7 +121,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
 
   // a SHIP that still carries HIGH/MEDIUM findings is not a clean bill: /cohorte-ship would refuse it
   // COH-37: from the second review on, only what reaches the profile's threshold still blocks (MEDIUM/LOW are deferred)
-  const firstRound = mem.stages.filter((x) => x.stage === 'review' && x.status === 'done').length <= 1;
+  const firstRound = reviewed(mem.stages).length <= 1;
   const t = firstRound ? 'medium' : policy.blockAfterFirstRound;
   const dirtyShip = sig.verdict?.verdict === 'SHIP' && ((t !== 'critical' && sig.verdict.high > 0) || (t === 'medium' && sig.verdict.medium > 0));
 

@@ -35,7 +35,7 @@ import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { fixLoad, nextStep, type Memory, type Signals, type Stage } from './next';
+import { fixLoad, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
 import { tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
@@ -1324,7 +1324,11 @@ export class Flow {
     if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
     if (stage === 'review' && !/^DEFER-REST\b/.test(text)) {
       const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
-      const round = lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
+      // audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: incremental only over a review that did review. After a review
+      // that aborted (preflight red) and its fix, this one is the FIRST: told to read the fix's diff first and to send
+      // MEDIUM findings to ## Deferred, it never reviewed the feature
+      const first = reviewed(f.stages.slice(f.epoch || 0)).length === 0;
+      const round = !first && lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
     }
     // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
@@ -1382,6 +1386,7 @@ export class Flow {
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
       if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
+      if (rec && v && typeof v.aborted === 'string' && v.aborted) rec.aborted = v.aborted; // it reviewed nothing: not a round (audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW)
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);

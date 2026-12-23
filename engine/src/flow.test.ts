@@ -3,6 +3,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 import { Flow } from './flow';
 import { Runs } from './runs';
@@ -381,6 +382,54 @@ describe('audit PO-REF-LINKS-UNRESOLVED — the PO\'s parent and dependsOn are r
       r.events.push({ kind: 'text', text: block({ ref: 'send', title: 'Send the welcome email', type: 'feature', need: 'a new client hears from us', criteria: ['an email leaves'], parent: 'onboarding', dependsOn: ['form'] }) });
       await poEnds(s, r);
       expect(tr.get('send-the-welcome-email')).toMatchObject({ parent: epic, dependsOn: ['shorter-sign-up-form'], notes: '' });
+    } finally { s.done(); }
+  });
+});
+
+describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an aborted one and its fix is a first review', () => {
+  /** The flow's own startStage (the stub of setup() aside), its run recorded instead of spawned: the prompt it sends. */
+  const realStart = (s: ReturnType<typeof setup>, f: Feature, st: string): string => {
+    let prompt = '';
+    write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
+    (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
+    (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
+    return prompt;
+  };
+  const gitWt = (f: Feature): void => {
+    const git = (...a: string[]) => spawnSync('git', ['-C', f.worktree as string, ...a], { encoding: 'utf8' });
+    git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+    write(path.join(f.worktree as string, 'a.ts'), 'export const a = 1;\n'); git('add', '-A'); git('commit', '-qm', 'base');
+  };
+  const endReview = async (s: ReturnType<typeof setup>, f: Feature, verdict: Record<string, unknown>): Promise<void> => {
+    f.stages.push(stage('review', { status: 'running', runId: `rv-${f.stages.length}`, endedAt: null }));
+    f.currentRunId = f.stages[f.stages.length - 1].runId; s.flow.features.save(f);
+    write(path.join(f.worktree as string, 'specs', 'reports', `${f.id}.verdict.json`), JSON.stringify(verdict));
+    await (s.flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
+      { id: f.currentRunId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'review', featureId: f.id }, events: [] }, f);
+  };
+
+  it.skipIf(process.platform === 'win32')('preflight red → fix → review: no INCREMENTAL note; after a review that did review, the note is there', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('inc'); gitWt(f);
+      f.stages.push(stage('build'));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'held for the test', openedAt: iso() }); // the stage ends are recorded, nothing is routed
+      await endReview(s, f, { id: 'inc', phase: 'review', aborted: 'preflight', verdict: 'BLOCK', blocking: null });
+      expect(f.stages[f.stages.length - 1]).toMatchObject({ stage: 'review', status: 'done', aborted: 'preflight' });
+
+      const fix = (): void => {
+        realStart(s, f, 'fix'); // records the tree the round starts from
+        write(path.join(f.worktree as string, 'a.ts'), `export const a = ${f.stages.length};\n`);
+        f.stages[f.stages.length - 1].status = 'done'; s.flow.features.save(f);
+      };
+      fix();
+      expect(realStart(s, f, 'review')).not.toMatch(/INCREMENTAL REVIEW/); // the first review that reviews: the whole feature, MEDIUM included
+      f.stages.pop();
+
+      await endReview(s, f, { id: 'inc', phase: 'review', verdict: 'REVISE', blocking: 1, severity: { CRITICAL: 1 } });
+      expect(f.stages[f.stages.length - 1].aborted).toBeUndefined();
+      fix();
+      expect(realStart(s, f, 'review')).toMatch(/INCREMENTAL REVIEW[\s\S]*inc\.round\.diff/);
     } finally { s.done(); }
   });
 });
