@@ -472,3 +472,38 @@ describe('audit JOURNAL-ID-SUFFIX-COLLISION — a journal is "filed already" onl
     } finally { s.done(); }
   });
 });
+
+describe('audit DETAIL-LISTS-MISREAD — the DoD and the assumptions a host reads follow the formats the commands write', () => {
+  it('dod: the Definition of Done section only — never the Remediation items (severity first), fixed or open', () => {
+    const spec = ['---', 'status: frozen', '---', '# f', '', '## 3. Acceptance criteria', '- [x] C1 the export downloads', '', '## 5. Tasks', '- [ ] api: the endpoint', '',
+      '## 9. Definition of Done', '- [x] Each surface\'s tests (TDD) green', '- [ ] The app starts and the feature\'s main flow works · runtime: e2e', '',
+      '## Remediation', '- [ ] CRITICAL · apps/api/x.ts:3 · quality · validate the input', '- [x] HIGH · apps/web/y.tsx:9 · a11y · label the button',
+      '### Decisions — build', '- [ ] MEDIUM · api · decision · apply "one file" to the format question', ''].join('\n');
+    expect(Flow.dodOf(spec)).toEqual([
+      { done: true, text: 'C1 the export downloads' },
+      { done: true, text: 'Each surface\'s tests (TDD) green' },
+      { done: false, text: 'The app starts and the feature\'s main flow works · runtime: e2e' },
+    ]);
+    // a short spec with no such heading (a patch): its checkboxes, the Remediation still aside
+    expect(Flow.dodOf('# p\n- [ ] the crash is gone\n## Remediation\n- [ ] HIGH · a.ts:1 · quality · x\n- [ ] no severity here\n')).toEqual([{ done: false, text: 'the crash is gone' }]);
+  });
+
+  it('assumptions: the surfaces\' assumptions — not their learnings, the decisions, nor "none"', () => {
+    const notes = ['## api · build', 'Assumptions', '- the export is UTF-8', '- none', 'Learnings', '- the test DB needs a seed before each run', '',
+      '## web · build', '- Assumptions: the button sits in the toolbar', '- Learnings: vitest needs jsdom here', '',
+      '## web · fix 1', '### Assumptions', '- None.', '### Learnings', '- none', '',
+      '## worker · build', '- a job per export is enough', '',
+      '## Decisions', '- One file or one per month? → one file', ''].join('\n');
+    expect(Flow.assumptionsOf(notes)).toEqual(['the export is UTF-8', 'the button sits in the toolbar', 'a job per export is enough']);
+  });
+
+  it('detail() returns them', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d');
+      write(path.join(f.worktree as string, 'specs', 'd.md'), '---\nfeature_id: d\nstatus: frozen\n---\n# d\n## 9. Definition of Done\n- [ ] tests green\n## Remediation\n- [ ] HIGH · a.ts:1 · quality · fix it\n');
+      write(path.join(f.worktree as string, 'specs', 'reports', 'd.notes.md'), '## api · build\nAssumptions\n- UTF-8\nLearnings\n- none\n## Decisions\n- q → a\n');
+      expect(await s.flow.detail(s.project.id, 'd')).toMatchObject({ dod: [{ done: false, text: 'tests green' }], assumptions: ['UTF-8'] });
+    } finally { s.done(); }
+  });
+});

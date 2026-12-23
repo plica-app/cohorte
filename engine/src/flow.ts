@@ -1773,6 +1773,56 @@ export class Flow {
     f.freezeOpen = false;
   }
 
+  /**
+   * Audit DETAIL-LISTS-MISREAD: the spec's Definition of Done, as the commands write it — the checkboxes of its
+   * acceptance criteria / DoD sections (the heading test of tickRuntimeDoD). A spec with no such heading gives every
+   * checkbox outside ## Remediation. Never a review finding: a Remediation item is `- [ ] <SEVERITY> · <file:line> · …`,
+   * the severity FIRST (the old filter wanted a `·` before it, matched none, and listed findings as criteria).
+   */
+  static dodOf(spec: string): { done: boolean; text: string }[] {
+    const titled = /^#{1,3} .*(acceptance criteria|definition of done|\bdod\b)/im.test(spec);
+    const out: { done: boolean; text: string }[] = [];
+    let inside = !titled;
+    for (const line of spec.split('\n')) {
+      if (/^#{1,3} /.test(line)) { inside = titled ? /acceptance criteria|definition of done|\bdod\b/i.test(line) : !/remediation/i.test(line); continue; }
+      const m = /^\s*[-*] \[( |x|X)\] (.+)$/.exec(line);
+      if (!inside || !m || /^(CRITICAL|HIGH|MEDIUM|LOW)\s*·/.test(m[2].trim())) continue;
+      out.push({ done: m[1] !== ' ', text: m[2].trim() });
+    }
+    return out.slice(0, 60);
+  }
+
+  /**
+   * Audit DETAIL-LISTS-MISREAD: the implementers' assumptions in specs/reports/<id>.notes.md — the lead appends, under
+   * one `## <surface> · build` heading per surface, the handoffs' Assumptions AND Learnings lines, then `## Decisions`.
+   * Read: the bullets of each surface, those under a Learnings / Questions / Decisions / TODO label or heading aside,
+   * and never "none". (Every bullet of the file was an assumption: learnings, decisions and "none" among them.)
+   */
+  static assumptionsOf(notes: string): string[] {
+    const other = /^(learnings?|questions?|decisions?|todo|remediation|tests?)\b/i;
+    const label = (line: string): string | null => {
+      const m = /^\s*(?:#{1,6}\s+|[-*]\s+)?(?:\*\*|__)?([A-Za-z][A-Za-z /&-]*?)(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/.exec(line);
+      return m && (/^assumptions?$/i.test(m[1].trim()) || other.test(m[1].trim())) ? m[1].trim() : null;
+    };
+    const out: string[] = [];
+    let keep = true;
+    for (const line of notes.split('\n')) {
+      const l = label(line);
+      if (l) { keep = /^assumptions?$/i.test(l); continue; }
+      if (/^#{1,6} /.test(line)) { keep = !other.test(line.replace(/^#+\s*/, '')); continue; } // a surface's heading: its bullets, until a label says otherwise
+      const m = /^\s*[-*] (.+)$/.exec(line);
+      if (!m) continue;
+      let text = m[1].trim();
+      const tagged = /^(?:\*\*|__)?([A-Za-z]+)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/.exec(text);
+      if (tagged && other.test(tagged[1])) continue; // `- Learnings: …` on one line
+      if (tagged && /^assumptions?$/i.test(tagged[1])) text = tagged[2].trim();
+      else if (!keep) continue;
+      if (!text || /^[("'`*_]*(none|n\/a|aucune?|rien)\b[)."'`*_]*$/i.test(text)) continue;
+      out.push(text);
+    }
+    return out.slice(0, 40);
+  }
+
   /** A ticket whose feature closed (merged, done) and that was moved back to the backlog since: open again. */
   static reopened(t: Pick<Ticket, 'status'> | null | undefined, f: Pick<Feature, 'phase'> | null | undefined): boolean {
     return !!t && !!f && f.phase === 'done' && ['backlog', 'framing'].includes(t.status);
@@ -2192,9 +2242,9 @@ export class Flow {
     const spec = this.specOf(f);
     const wt = f.worktree && fs.existsSync(f.worktree) ? f.worktree : null;
     const specText = wt ? readText(path.join(wt, 'specs', `${f.id}.md`)) : '';
-    const dod = [...specText.matchAll(/^\s*- \[( |x|X)\] (.+)$/gm)].filter((m) => !/·\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*·/.test(m[2])).map((m) => ({ done: m[1] !== ' ', text: m[2].trim() })).slice(0, 60);
+    const dod = Flow.dodOf(specText);
     const notes = wt ? readText(path.join(wt, 'specs', 'reports', `${f.id}.notes.md`)) : '';
-    const assumptions = [...notes.matchAll(/^\s*- (.+)$/gm)].map((m) => m[1].trim()).slice(0, 40);
+    const assumptions = Flow.assumptionsOf(notes);
     const rr = wt ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))) : null;
     let diff: FeatureDetail['diff'] = null;
     if (wt) { try { diff = (await gitinfo.worktreeGit(wt, this.profileOf(p.root).vcs?.default_branch || 'main')).diff; } catch { diff = null; } }
