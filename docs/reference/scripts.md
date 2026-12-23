@@ -122,9 +122,9 @@ Prints one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candid
 ## `kanban-move.sh` — board updates outside agent context
 
 ```sh
-kanban-move.sh auto <feature_id> <stage> [--pr <num>] [--title <title>]
+kanban-move.sh auto <feature_id> <stage> [--pr <num>] [--title <title>] [--project <name>] [--profile <path>]
 kanban-move.sh <board.md> <feature_id> <column> [--pr <num>] [--title <title>]
-kanban-move.sh --check
+kanban-move.sh --check [--project <name>] [--profile <path>]
 ```
 
 Moves (or creates) the `#<feature_id>` card under the target `## <column>` heading — find,
@@ -134,14 +134,15 @@ with every feature ever tracked) into context.
 
 **`auto` resolves the board itself** — `name` from `PIPELINE.md`, then `kanban.enabled` /
 `obsidian.vault_path` / `boards[name]` from `~/.claude/cohorte.config.yaml` (override with
-`COHORTE_CONFIG`; skip the profile with `--project <name>`) — and maps a **stage key** (`ideas`,
+`COHORTE_CONFIG`; skip the profile with `--project <name>`, or read another one with `--profile <path>`) — and maps a **stage key** (`ideas`,
 `brainstorm`, `spec`, `ready`, `building`, `review`, `fix`, `ship`, `shipped`) to that board's
 heading via `boards[name].columns` → `kanban.columns` → the built-in default. An explicit board
 path and a literal heading still work.
 
 When nothing resolves it prints `kanban: <reason>` — naming the missing link — and exits **0**. A
-board that *is* configured but can't be moved is loud instead: exit 2 usage, exit 3 missing board
-file or unknown column. Callers report which line they got; none of them may infer "no board" on
+board that *is* configured but can't be moved is loud instead: exit 2 usage, exit 3 unknown column or an
+explicit `<board.md>` that does not exist, exit 4 the board stayed locked by another move for ~30 s (moves
+on one board are serialized — retry). Callers report which line they got; none of them may infer "no board" on
 their own. `--check` does the resolution and nothing else, which is what `/cohorte-check` and
 `/cohorte-update` use to tell "not configured" from "configured and broken".
 

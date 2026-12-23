@@ -746,6 +746,15 @@ if (existsSync(join(root, "bin/flow-talk.js"))) {
   }
 }
 
+// DOC-KANBAN-EXIT4: scripts.md tells callers to act on each script's exit code, and gave kanban-move.sh's as
+// 0/2/3 — two moves on one board can end with 4 (locked, retry). Its `--profile` flag was not listed either.
+{
+  const sh = read("scripts/kanban-move.sh"), doc = read("docs/reference/scripts.md");
+  const section = (doc.split("## `kanban-move.sh`")[1] || "").split("\n## ")[0];
+  if (/exit 4/.test(sh) && !/exit 4/.test(section)) fail("docs/reference/scripts.md", "kanban-move.sh exits 4 when the board stays locked — the reference lists only 0/2/3");
+  if (/--profile <path>/.test(sh) && !/--profile <path>/.test(section)) fail("docs/reference/scripts.md", "kanban-move.sh takes `--profile <path>` — not in the reference");
+}
+
 // ── report ──────────────────────────────────────────────────────────────────
 if (errors.length) {
   console.error(`validate-core: ${errors.length} error(s)\n`);
