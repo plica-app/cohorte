@@ -1446,6 +1446,13 @@ export class Flow {
     if (pull && pull.state === 'MERGED') await this.onMerged(p, f);
   }
 
+  /** The note of a sync whose push to the open PR failed: the branch is ahead of its PR until a push goes through. */
+  static readonly NOT_PUSHED = 'not pushed — ';
+  /** The last sync of the feature (a merge of the default branch, a renumbering, a push) left its PR behind the branch. */
+  static unpushed(f: Pick<Feature, 'stages'>): boolean {
+    const last = [...f.stages].reverse().find((x) => x.stage === 'sync');
+    return !!last && (last.note || '').startsWith(Flow.NOT_PUSHED);
+  }
   /** How long onShipEnd waits before it asks gh about the PR again, each time gh could not say. */
   static ghRetryMs = [1500, 4000];
   /** The note of a ship stage whose PR gh could not read: the next read that works settles it (PR, or none: CP3). */
@@ -1489,6 +1496,24 @@ export class Flow {
         this.changed(p.id);
         return null;
       }
+    }
+    // audit sync-push-failure-not-retried: the default branch was merged into this branch (its migrations renumbered)
+    // but the push to the PR failed — `gh pr merge` would merge the PR's head, which has none of it. Pushed again
+    // first: the PR then waits for its checks on that tree; a push that fails again merges nothing
+    if (Flow.unpushed(f) && f.worktree && f.branch && fs.existsSync(f.worktree)) {
+      const r = pushBranch(f.worktree, f.branch);
+      const at = now();
+      f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
+        note: (r.ok ? `pushed to PR #${f.pr.number} what the last sync could not push` : `${Flow.NOT_PUSHED}the push failed again: ${r.detail}`).slice(0, 200) });
+      if (r.ok) {
+        f.pr = { ...f.pr, checks: 'pending' };
+        f.warning = `${this.defaultBranch(p)} was merged into the PR first: merge it once its checks are green`;
+        this.features.phase(f, 'pr');
+      } else {
+        this.features.phase(f, 'pr', null, `not merged: PR #${f.pr.number} does not have what cohorte merged into this branch, and the push failed again (${r.detail}) — push ${f.branch} from ${f.worktree}, then merge`);
+      }
+      this.changed(p.id);
+      return null;
     }
     const method = this.settings.get(p.id).mergeMethod;
     const job = this.jobs.start({ projectId: p.id, kind: 'merge', tag: f.id, label: `merge · PR #${f.pr.number}`, cwd: p.root, file: process.env.COHORTE_GH_BIN || 'gh',
@@ -1662,8 +1687,11 @@ export class Flow {
       if (r.status === 'merged' || r.renumbered.length) {
         // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
         const at = now();
-        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: r.detail.slice(0, 200) });
-        f.warning = `${why}: ${r.detail}${f.phase === 'pr' && !r.pushed ? ' (not pushed)' : ''}`;
+        // audit sync-push-failure-not-retried: an open PR whose push failed is on record as such (Flow.unpushed): the
+        // PR's head is not this tree, and the merge pushes again before it merges anything
+        const unpushed = f.phase === 'pr' && !r.pushed;
+        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `${unpushed ? Flow.NOT_PUSHED : ''}${r.detail}`.slice(0, 200) });
+        f.warning = `${why}: ${r.detail}${unpushed ? ' (not pushed)' : ''}`;
         // COH-53: the review and the verify certified the tree before the merge: both run again (an open PR is shipped)
         // (a renumbering alone moves migration files: verify again, the review stands)
         if (f.phase !== 'pr') { if (r.status === 'merged') Flow.staleReview(f); Flow.staleVerify(f); }

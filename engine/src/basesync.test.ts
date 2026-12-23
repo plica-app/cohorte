@@ -324,6 +324,45 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('audit sync-push-failure-not-retried: a sync that could not push is pushed again before the merge — never merged on the PR head that lacks it', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    const GH = process.env.COHORTE_GH_BIN;
+    process.env.COHORTE_GH_BIN = 'true'; // `gh pr merge` stands for itself: the test is whether it is run
+    try {
+      const wt = pr(r, flow, project.id, 'u', 'migrations/0002_u.sql', 'create table u(x int);\n');
+      // the forge refuses pushes to feature branches (a hook, an expired token); main still moves
+      const hook = path.join(r.origin, 'hooks', 'pre-receive');
+      fs.writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/heads/feature/*) echo "refused by the forge" >&2; exit 1;; esac; done\n', { mode: 0o755 });
+      const a = flow.features.create(project.id, 'a', 'A');
+      r.landOnMain({ 'migrations/0002_a.sql': 'create table a2(x int);\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      const local = git(wt, 'rev-parse', 'HEAD');
+      expect(fs.existsSync(path.join(wt, 'migrations', '0003_u.sql'))).toBe(true); // merged and renumbered here…
+      expect(git(r.origin, 'rev-parse', 'feature/u')).not.toBe(local);            // …but the PR's head still has 0002_u.sql
+      const g = flow.features.get(project.id, 'u')!;
+      expect(g).toMatchObject({ phase: 'pr', baseStale: null, warning: expect.stringMatching(/\(not pushed\)$/) });
+      expect(Flow.unpushed(g)).toBe(true);
+
+      // `cohorte merge`: the push is tried again; it fails again: nothing is merged, and the feature says why
+      expect(flow.merge(project.id, 'u')).toBeNull();
+      expect(flow.features.get(project.id, 'u')).toMatchObject({ phase: 'pr', error: expect.stringMatching(/not merged: PR #13 does not have what cohorte merged into this branch, and the push failed again/) });
+      expect(flow.jobs.find(project.id, 'merge', 'u')).toBeNull();
+
+      // the forge takes pushes again: pushed first, and the PR waits for its checks on that tree
+      fs.rmSync(hook);
+      expect(flow.merge(project.id, 'u')).toBeNull();
+      expect(git(r.origin, 'rev-parse', 'feature/u')).toBe(local);
+      expect(flow.features.get(project.id, 'u')).toMatchObject({ phase: 'pr', error: null, pr: { checks: 'pending' } });
+      expect(Flow.unpushed(flow.features.get(project.id, 'u')!)).toBe(false);
+
+      // checks green: now it merges
+      const h = flow.features.get(project.id, 'u')!; h.pr = { ...h.pr!, checks: 'success' }; flow.features.save(h);
+      expect(flow.merge(project.id, 'u')).toMatchObject({ kind: 'merge' });
+      expect(flow.features.get(project.id, 'u')!.phase).toBe('merging');
+    } finally { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
