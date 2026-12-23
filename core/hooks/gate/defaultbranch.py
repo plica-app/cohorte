@@ -803,6 +803,22 @@ class DefaultBranch(object):
         m = re.search(r"branchName\s*:\s*\\?\"([^\"\\$]+)\\?\"", body)
         return bool(m) and not self.ctx.is_default(m.group(1).replace("refs/heads/", ""))
 
+    def ref_elsewhere(self, body):
+        """A `createRef` mutation (and no other that moves a ref or a protection) whose ref is
+        written in the query and is a branch other than the default one, or a tag — like its
+        REST twin `gh api repos/o/r/git/refs -f ref=refs/heads/feat-x`. `deleteRef` and
+        `updateRef` name their ref by an id the gate cannot read: they stay refused."""
+        if GH_GRAPHQL_DENY_RE.findall(body) != ["createRef"]:
+            return False
+        names = re.findall(r"(?<![\w$])name\s*:\s*(\\?\"[^\"\\$]*\\?\"|[^\s,})]+)", body)
+        if len(names) != 1:
+            return False
+        m = re.match(r"^\\?\"(refs/(heads|tags)/[^\"\\$\s*?\[]+)\\?\"$", names[0])
+        if not m:
+            return False
+        ref = m.group(1)
+        return ref.startswith("refs/tags/") or not self.ctx.is_default(ref[len("refs/heads/"):])
+
     def gh_floor(self, inv, state=None):
         args = inv.args
         o = read_options(args, GH_SPEC)
@@ -887,7 +903,7 @@ class DefaultBranch(object):
                       "developer does it in the host's settings"
                       % (method or "(a method computed at run time)", " ".join(vals[1:2])))
         elif graphql:
-            if GH_GRAPHQL_DENY_RE.search(body):
+            if GH_GRAPHQL_DENY_RE.search(body) and not (self.ref_elsewhere(body) and not hidden):
                 self.deny("`gh api graphql` with a mutation that moves a ref or changes the "
                           "host's branch protection or rulesets — never an agent's change: the "
                           "default branch moves only through a reviewed pull request")

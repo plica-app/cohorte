@@ -123,6 +123,15 @@ class ScriptFiles(object):
             # written, copied or downloaded by this same call: what is on disk now is not
             # what will run
             text = state.chain.contents.get(self.written_key(word, state))
+            more = state.chain.appended.get(self.written_key(word, state))
+            if text is None and more is not None:
+                # known text added to the end of a file on disk (`echo … >> x.mjs; node x.mjs`):
+                # the added text is judged like text the call wrote, the file like any file
+                known = lang or self.disk_lang(word, state)
+                if known is not None:
+                    self.judge_text(more, known, word, state, depth, how)
+                    self.judge_file(word, state, depth, lang, how)
+                    return
             if text is None:
                 self.opaque("%s runs a file written earlier in this same command" % how, word.value)
                 return
@@ -137,17 +146,46 @@ class ScriptFiles(object):
                         self.opaque("%s runs a file written earlier in this same command, for an "
                                     "interpreter the gate does not read" % how, word.value)
                         return
-            n = len(self.findings)
-            if lang == "sh":
-                self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
-                                  else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
-            else:
-                self.code_check(lang, text, state, depth)
-            for i in range(n, len(self.findings)):
-                lv, msg = self.findings[i]
-                self.findings[i] = (lv, "%s runs `%s`, written earlier in this command, whose content "
-                                    "is checked like a command: %s" % (how, word.value, msg))
+            self.judge_text(text, lang, word, state, depth, how)
             return
+        self.judge_file(word, state, depth, lang, how)
+
+    def disk_lang(self, word, state):
+        """The language of the script `word` run by its path, from the `#!` line of the file on
+        disk (no file, no `#!`: the shell runs it). None for an interpreter the gate does not
+        read, or a file it cannot open."""
+        if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
+            return None
+        p = self.path_key(word, state)
+        if not os.path.lexists(p):
+            return "sh"
+        try:
+            with open(p, "rb") as fh:
+                head = fh.read(512)
+        except OSError:
+            return None
+        if head[:4] in BINARY_MAGIC or head[:2] == b"MZ":
+            return None
+        m = SHEBANG_RE.match(head.decode("utf-8", "replace").split("\n", 1)[0])
+        if not m:
+            return "sh"
+        return lang_of_interp(m.group(2) if os.path.basename(m.group(1)) == "env" and m.group(2) else m.group(1))
+
+    def judge_text(self, text, lang, word, state, depth, how):
+        """Text the call itself wrote into the script `word`, known to the letter."""
+        n = len(self.findings)
+        if lang == "sh":
+            self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
+                              else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+        else:
+            self.code_check(lang, text, state, depth)
+        for i in range(n, len(self.findings)):
+            lv, msg = self.findings[i]
+            self.findings[i] = (lv, "%s runs `%s`, written earlier in this command, whose content "
+                                "is checked like a command: %s" % (how, word.value, msg))
+
+    def judge_file(self, word, state, depth, lang, how):
+        """The script `word` as it is on disk."""
         if not os.path.isabs(expand_home(word.value)) and not state.cwd_known:
             return
         p = os.path.realpath(self.path_key(word, state))

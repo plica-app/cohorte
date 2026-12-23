@@ -50,7 +50,8 @@ tarfile shutil tempfile locale calendar bisect heapq array abc contextlib warnin
 strict vars POSIX""".split())
 CODE_IMPORT_RE = re.compile(r"(?:^|[;\n])\s*(?:import|from|use|require)\s+([\w.:]+(?:\s*,\s*[\w.]+)*)|"
                             r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]|\bfrom\s+['\"]([^'\"]+)['\"]")
-CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|compile|Function|binding|"
+# (`re.compile` builds a pattern, not code: only `compile` on its own is the builtin)
+CODE_DYNAMIC_RE = re.compile(r"\b(eval|exec|__import__|getattr|globals|locals|(?<!\bre\.)compile|Function|binding|"
                              r"send|public_send|instance_eval|const_get|syscall|qx|dlopen|ctypes|ffi)\b|`")
 AWK_RUNS_RE = re.compile(r"\bsystem\s*\(|\|\s*\"|\"\s*\|\s*getline|\|&")
 STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
@@ -58,6 +59,17 @@ STRING_LIT_RE = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
 PRINTED_RE = re.compile(r"(?:\b(?:print|println|printf|puts|echo|say|warn|die|p|pp|raise|log|debug|info|error)|"
                         r"\bconsole\.\w+|\blogging\.\w+|\bprocess\.std(?:out|err)\.write|"
                         r"\bsys\.std(?:out|err)\.write|\bSTDERR\.puts|\bthrow new \w+)\s*\(?\s*f?$")
+# A string handed to a function that only reads text — a search, a comparison, a split: a
+# method of that name on any value (`s.includes('…')`, `re.search('…', s)`, `line.startswith(…)`),
+# or a builtin that measures or converts. Data, not a command (`s('…')` and `run('…')` are not).
+DATA_CALL_RE = re.compile(r"(?:\.\s*(?:includes|indexOf|lastIndexOf|startsWith|endsWith|startswith|endswith|"
+                          r"search|match|matchAll|fullmatch|findall|finditer|test|split|rsplit|find|rfind|"
+                          r"index|rindex|count|strip|lstrip|rstrip|removeprefix|removesuffix|join|"
+                          r"replace|replaceAll|sub|subn|encode|lower|upper|get|has|add|append|push|"
+                          r"assertEqual|assertIn|assertNotIn|toBe|toEqual|toContain|toMatch)|"
+                          r"(?<![.\w$])(?:len|str|repr|sorted|set|list|tuple|bool|RegExp|String|isinstance|"
+                          r"re\s*\.\s*compile))"
+                          r"\s*\(\s*\[?\s*(?:(?<![\w$])[rRbBuU]{1,2})?$")
 # `'git', ['push', '--force']`: the words of a command given one by one
 ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[^'\\\n]*'|"[^"\\\n]*"))+""")
 # A file the gate depends on, named in pieces (`Path('.claude') / 'settings.json'`) or from
@@ -783,7 +795,8 @@ class Indirection(object):
                 if not spawns and PRINTED_RE.search(joined[max(0, m.start() - 200):m.start()]):
                     continue                # (`print('never run rm -rf build')`: a message)
                 lits.append(lit)
-                if re.search(r"[\w.\])]\s*\(\s*\[?\s*$", joined[max(0, m.start() - 40):m.start()]):
+                before = joined[max(0, m.start() - 80):m.start()]
+                if re.search(r"[\w.\])]\s*\(\s*\[?\s*$", before) and not DATA_CALL_RE.search(before):
                     handed.add(lit)         # (`run('…')`: given to something that may run it)
         for m in ARGV_LIT_RE.finditer(joined):
             words = [x.group(1) if x.group(1) is not None else x.group(2)

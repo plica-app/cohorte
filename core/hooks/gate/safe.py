@@ -81,6 +81,12 @@ GIT_SYMREF_OK = {"-q", "--quiet", "--short", "--no-recurse", "--recurse"}
 # Words appended to a profile command that send it somewhere else, or hand it another file to run
 RETARGET_OPTS = {"--prefix", "-C", "--cwd", "--dir", "-f", "--file", "--makefile", "--script-shell",
                  "--userconfig", "--globalconfig", "--directory"}
+GIT_TOP_SUBST = r"\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)"
+# `"$PWD"`, `"$CLAUDE_PROJECT_DIR/apps/api"`, `"$(git rev-parse --show-toplevel)/docs"`
+KNOWN_DIR_RE = re.compile(r'^"(\$PWD|\$\{PWD\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|' + GIT_TOP_SUBST
+                          + r')((?:/[A-Za-z0-9_.@+-]+)*/?)"$')
+GIT_TOP_BARE_RE = re.compile(r"^(" + GIT_TOP_SUBST + r")$")
+SHELL_PLAIN_RE = re.compile(r"^[A-Za-z0-9_./@+:,=-]+$")
 TMPDIR_VAR_RE = re.compile(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])")
 GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "branch", "blame", "grep",
             "merge-base", "rev-list", "cat-file", "describe", "shortlog", "ls-tree",
@@ -178,6 +184,12 @@ SURFACE_KEYS = {"test_cmd", "test_quiet_cmd", "lint_cmd", "lint_quiet_cmd", "typ
 
 # …where a second file changes what the command does (`uniq in out`), a pattern is no path, or
 # the paths themselves are judged (the check tools: where a pattern expands is not known here)
+# Read-only commands none of whose words is run as written here (`env` runs its arguments;
+# `find -exec` and `git` are held to their reading forms further down, whatever the words)
+DATA_HEADS = READ_ONLY - {"env"}
+# `gh pr edit`: the options that change the text of a pull request, each with its value
+PR_TEXT_OPTS = {"-t": "--title", "--title": "--title", "-b": "--body", "--body": "--body",
+                "-F": "--body-file", "--body-file": "--body-file"}
 GLOB_NEVER = {"uniq", "env", "curl", "sqlite3", "npx", "prettier", "eslint", "tsc", "vitest"}
 
 
@@ -295,7 +307,7 @@ class SafeCommands(object):
         for cmd, env in self.e2e:
             if text != cmd and not text.startswith(cmd + " "):
                 continue
-            if text != cmd and not self.appended_ok(ws[len(cmd.split()):]):
+            if text != cmd and not self.appended_ok(ws[len(cmd.split()):], *self.is_script(cmd)):
                 continue
             if all(k in env and self.e2e_value(env[k], v) for k, v in given):
                 return True
@@ -334,6 +346,12 @@ class SafeCommands(object):
                 c = self.pkg_canon(form, check_paths=False)
                 if c:
                     self.pkg_profile.append(c)
+
+    def is_script(self, cmd):
+        """(a profile command is a package script run — `npm test`, `pnpm run lint` —, it
+        already holds the `--` after which the words are the script's)."""
+        script = self.pkg_parts(cmd.split(), check_paths=False) is not None
+        return script, script and "--" in cmd.split()
 
     def pkg_canon(self, vals, check_paths=True):
         """`npm --prefix x run-script build -w web -- --flag` → `npm run build -w web -- --flag`:
@@ -439,7 +457,7 @@ class SafeCommands(object):
             return False
         for p in self.pkg_profile:
             if c == p or (c.startswith(p + " ")
-                          and self.appended_ok([Word(v, v) for v in c[len(p):].split()])):
+                          and self.appended_ok([Word(v, v) for v in c[len(p):].split()], True, "--" in p.split())):
                 return True
         return False
 
@@ -594,8 +612,9 @@ class SafeCommands(object):
             return self.check_tool(name, args)
         if name not in READ_ONLY:
             raise NotSafe()
+        harmless = "f" if name == "date" and self.date_only_prints(args) else ""
         for w in args:
-            if self.bad_flag(name, w.value):
+            if self.bad_flag(name, w.value, harmless):
                 raise NotSafe()
         if name == "env" and args:
             raise NotSafe()
@@ -606,16 +625,17 @@ class SafeCommands(object):
         if name == "git":
             self.git(args)
 
-    def bad_flag(self, name, v):
+    def bad_flag(self, name, v, harmless=""):
         """Is `v` an option that makes the read-only `name` write or run something — as the
         command reads it: a long option shortened to any prefix (`sort --outp=f`, `git grep
         --open-files-in-p=sh`), a short one inside a cluster or with its value attached
-        (`sort -uo f`, `git grep -O'cmd'`)."""
+        (`sort -uo f`, `git grep -O'cmd'`). `harmless`: short options that are not bad in this
+        call, and take a value (`date -j -f <format>`)."""
         bad = BAD_FLAGS.get(name, ())
         if not bad or not v.startswith("-") or v in ("-", "--"):
             return False
         flag = v.split("=", 1)[0]
-        if flag in bad:
+        if flag in bad and not (len(flag) == 2 and flag[1] in harmless):
             return True
         if name == "find":
             return v.startswith("-fprint")
@@ -624,10 +644,28 @@ class SafeCommands(object):
                 and any(b.startswith(flag) for b in bad if b.startswith("--"))
         letters, valued = BAD_SHORT.get(name, ("", ""))
         for c in v[1:]:
+            if c in harmless:
+                return False             # (its value is the rest of the word, or the next one)
             if c in letters:
                 return True
             if c in valued or not c.isalpha():
                 return False             # the rest of the word is that option's value
+        return False
+
+    @staticmethod
+    def date_only_prints(args):
+        """BSD `date -j`: the date is not set, and `-f <format>` then reads the date given on
+        the command line (`date -jf "%Y-%m-%d" 2026-01-01 +%s`). GNU date has no `-j` and stops
+        there. Only when `-j` comes first, in its own cluster or just before the `f`."""
+        for w in args:
+            v = w.value
+            if not v.startswith("-") or v.startswith("--") or len(v) < 2:
+                return False
+            for c in v[1:]:
+                if c == "j":
+                    return True
+                if c not in "nRu":       # (flags that take no value and set nothing)
+                    return False
         return False
 
     def apart(self, segs):
@@ -645,7 +683,9 @@ class SafeCommands(object):
         writes to an absolute temporary path are allowed without asking."""
         vals = [w for w in args if not (w.value in ("-L", "-P", "-e", "-@", "--") and not w.dynamic)]
         target = None
-        if name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
+        if name == "cd" and len(vals) == 1 and vals[0].dynamic and self.cwd_known:
+            target = self.known_dir(vals[0])
+        elif name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
                 and vals[0].value not in ("-", ""):
             p = expand_home(vals[0].value)
             if not (os.path.isabs(p) or p.startswith("/")):
@@ -659,21 +699,76 @@ class SafeCommands(object):
         else:
             self.cwd, self.cwd_known = target, True
 
-    def appended_ok(self, words):
+    def known_dir(self, w):
+        """Where `cd "$PWD"`, `cd "$CLAUDE_PROJECT_DIR"` and `cd "$(git rev-parse
+        --show-toplevel)"` go, when that is a folder of the project: the chain's own directory,
+        the project the session was started in, the top of the checkout the chain stands in —
+        or a folder under one of them, named in plain letters (`"$CLAUDE_PROJECT_DIR/apps/api"`).
+        In double quotes: unquoted, an empty or a split value is another command (only the
+        toplevel git prints may go unquoted, when no character of it is the shell's to read).
+        None for any other run-time word.
+
+        `"$CLAUDE_PROJECT_DIR"` may be unset in the call's shell: `cd ""` then stays where the
+        chain stands, so it is followed only when the chain stands inside the project (a
+        profile command runs in either) — and `cd "/apps/api"` must then lead nowhere."""
+        raw = w.raw
+        m = KNOWN_DIR_RE.match(raw)
+        bare = None if m else GIT_TOP_BARE_RE.match(raw)
+        if not (m or bare):
+            return None
+        var, sub = (m.group(1), m.group(2) or "") if m else (bare.group(1), "")
+        parts = [x for x in sub.split("/") if x]
+        if any(x in (".", "..") for x in parts):
+            return None
+        target = None
+        if var in ("$PWD", "${PWD}"):
+            if "PWD" not in self.assigned:
+                target = self.cwd
+        elif var in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"):
+            env = os.environ.get("CLAUDE_PROJECT_DIR") or ""
+            if "CLAUDE_PROJECT_DIR" not in self.assigned and env and os.path.isabs(env) \
+                    and os.path.isdir(env) and self.inside(self.cwd) \
+                    and not (parts and os.path.lexists(os.sep + parts[0])):
+                target = os.path.normpath(env)
+        else:
+            top = git_top_and_common(self.cwd)[0] if self.cwd else None
+            if top and os.path.isdir(top) and (m or SHELL_PLAIN_RE.match(top)):
+                target = os.path.normpath(top)
+        if target and parts:
+            target = os.path.normpath(os.path.join(target, *parts))
+            if not os.path.isdir(target):
+                return None
+        if target is None or not self.inside(target):
+            return None
+        return target
+
+    def appended_ok(self, words, script=False, passed=False):
         """The words written after a profile command (`npm test -- src/a.test.ts`, `npx eslint .
         --max-warnings 0`): none may send the command to another folder or hand it another file
         to run (RETARGET_OPTS), none may name a file the gate depends on, and every path among
         them — a word or the value of `--opt=value` — stays inside the project or the
         temporary directory. A word computed at run time is accepted as before, unless the
-        command itself set the variable."""
+        command itself set the variable.
+
+        `script`: the command is a package script run (`npm test`, `pnpm run lint`). After a
+        literal `--` (`passed`: the profile command already holds one) its words are no longer the package manager's: they go to the tool the
+        script runs, where `-f json` is eslint's formatter and `--dir apps/api` vitest's
+        folder. Their names are then not judged, their paths still are.
+
+        A word that starts with `/` is a path only when something is there: `/api returns
+        200` (a test's name), `/auth/` (a pattern), `/dist/` name no file when the root has no
+        such entry — nothing can be read, run or written under it."""
         for w in words:
             if w.dynamic:
                 if any(re.search(r"\$\{?%s(?![A-Za-z0-9_])" % re.escape(n), w.raw) for n in self.assigned):
                     return False
                 continue
             v = w.value
+            if script and v == "--":
+                passed = True
+                continue
             flag = v.split("=", 1)[0]
-            if flag in RETARGET_OPTS:
+            if flag in RETARGET_OPTS and not passed:
                 return False
             if re.match(r"^-[Cf].*[/\\.~]", v):
                 return False             # `-C/elsewhere`, `-f../x.mk`: the value attached
@@ -689,9 +784,23 @@ class SafeCommands(object):
                     continue             # a name, a number, a pattern: not a path
                 if cand in (".", "./"):
                     continue
+                if self.names_nothing(cand):
+                    continue
                 if not (self.inside(cand) or self.is_tmp(Word(cand, cand))):
                     return False
         return True
+
+    @staticmethod
+    def names_nothing(v):
+        """A word that starts with `/` and whose first component is not an entry of the root
+        folder: no file, no folder, and none can be made there without being root. POSIX only
+        (on Windows `/x` is a folder of the current drive, which anyone may create)."""
+        if os.name == "nt" or not v.startswith("/") or v.startswith("//"):
+            return False
+        first = v[1:].split("/", 1)[0]
+        if not first or first in (".", ".."):
+            return False
+        return not os.path.lexists("/" + first)
 
     def find_exec(self, args):
         """1.6.1: the arguments without their `-exec <read-only command> … {} ;|+`; NotSafe on
@@ -819,11 +928,19 @@ class SafeCommands(object):
                     raise NotSafe()
 
     def gate_patterns(self, words):
+        """A word any gate-config pattern names keeps the command out of the allow — wherever
+        it stands, since a later word may be what runs (`npx psql`, a profile command behind a
+        wrapper). Not behind a command that only reads what it is given: `grep -rn psql .`,
+        `ls psql`, `echo psql` name the word, they run nothing (the Analyzer reads them the
+        same way, analyze.py ARGS_ARE_DATA) — there only the command itself is compared."""
         vals = [w.value.lower() for w in words]
         names = [cmd_name(v) for v in vals]
+        reads = not words[0].dynamic and not words[0].glob and names[0] in DATA_HEADS
         for pat in self.gate_pats:
             k = len(pat)
-            for i in range(0, len(vals) - k + 1):
+            for i in range(0, 1 if reads else len(vals) - k + 1):
+                if i + k > len(vals):
+                    break
                 if all(vals[i + j] == pat[j] or names[i + j] == pat[j] for j in range(k)):
                     raise NotSafe()
 
@@ -1007,7 +1124,7 @@ class SafeCommands(object):
         for p in self.profile:
             if text == p:
                 return True
-            if text.startswith(p + " ") and self.appended_ok(words[len(p.split()):]):
+            if text.startswith(p + " ") and self.appended_ok(words[len(p.split()):], *self.is_script(p)):
                 return True
         return False
 
@@ -1104,8 +1221,51 @@ class SafeCommands(object):
             if not api.reads or api.endpoint.value.strip("/") == "graphql":
                 raise NotSafe()
             return
+        if vals[:2] == ["pr", "edit"]:
+            return self.pr_text_edit(args[2:])
         subs = GH_READ.get(vals[0])
         if not subs or len(vals) < 2 or vals[1] not in subs:
+            raise NotSafe()
+
+    def pr_text_edit(self, args):
+        """`gh pr edit [<number>|<this branch>] --title … --body … --body-file <file>` in a
+        background run, from a feature branch: a ship stage corrects the title or the
+        description of the pull request it has just opened (it was refused, and the stage could
+        not finish). Only those three options, each with its value — `--base`, reviewers,
+        labels, `--repo` and every other option change more than the text and are left as
+        they were; so is the whole command in a session a person attends (Claude Code's own
+        permission decides there, as before). The body file is one of the project or of the
+        temporary directory. Never on the default branch, nor where the branch is unknown:
+        without a number the pull request is the one of the branch checked out."""
+        if os.environ.get("COHORTE_DETACHED") != "1" or not self.cwd_known or not self.cwd:
+            raise NotSafe()
+        branch = self.ctx.current_branch(self.cwd)
+        if not branch or self.ctx.is_default(branch):
+            raise NotSafe()
+        seen, target, i = set(), [], 0
+        while i < len(args):
+            v = args[i].value
+            flag, eq, val = v.partition("=")
+            if v.startswith("-"):
+                opt = PR_TEXT_OPTS.get(flag)
+                if opt is None or (eq and not flag.startswith("--")):
+                    raise NotSafe()
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        raise NotSafe()
+                    val = args[i].value
+                if opt == "--body-file" and not (
+                        val and val != "-" and (self.inside(val) or self.is_tmp(Word(val, val)))
+                        and not self.ctx.is_protected(self._abs(val) or val)):
+                    raise NotSafe()
+                seen.add(opt)
+            else:
+                target.append(v)
+            i += 1
+        if not seen or len(target) > 1 or ("--body" in seen and "--body-file" in seen):
+            raise NotSafe()
+        if target and not (re.match(r"^[1-9][0-9]{0,8}$", target[0]) or target[0] == branch):
             raise NotSafe()
 
     def cohorte(self, args):

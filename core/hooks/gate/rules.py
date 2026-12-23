@@ -188,6 +188,14 @@ class RuleChecks(object):
                     n = normalize_ref(val.lstrip("+").rpartition(":")[2], dwim=True)
                     if n:
                         dests.add(n)
+        if state.chain.upstreams and (not refs or any(
+                not r.dynamic and ":" not in r.value and r.value != "tag" for r in refs)):
+            # `git branch -u origin/<name>` earlier in the call: with push.default=upstream a
+            # push of the branch lands on the upstream it was just given — the default branch
+            # only under that setting, so that one is a "may reach" (asked), not a known target
+            if any(self.ctx.is_default(u) for u in state.chain.upstreams):
+                unknown = True
+            dests |= set(u for u in state.chain.upstreams if not self.ctx.is_default(u))
         touches = touches or any(self.ctx.is_default(d) for d in dests)
         inv.push_touches = touches
         inv.push_unknown = unknown or (pi.wild and not dests)

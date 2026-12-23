@@ -18,10 +18,12 @@ from .shell import (
     SCRIPT_INTERPS, static_basename, static_word, wildcard_word,
 )
 from .git import (
-    config_write, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE,
+    config_write, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE, PUSH_DEFAULT_PLAIN,
 )
 from .options import OptSpec, read_options, tail_word
-from .patterns import READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, WRAPPERS
+from .patterns import (
+    READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, wrapper_names_only, WRAPPERS,
+)
 from .findings import Findings, norm_lower, short
 from .rules import RuleChecks
 from .protect import SelfProtection, WRITERS
@@ -46,7 +48,7 @@ doas xargs npx bunx pnpx uvx npm pnpm yarn bun uv""".split())
 # Programs whose own subcommands are named like commands (`brew install node`, `gsutil rm -rf
 # gs://…`, `tldr git commit`): their words are data — except after a literal `--`.
 DATA_TOOLS = set("""brew apt apt-get dnf yum pacman apk zypper port choco winget scoop snap pip pip3
-pipx conda mamba micromamba asdf gem cargo go rustup aws gsutil gcloud az s3cmd rclone helm
+pipx conda mamba micromamba asdf mise rtx volta gem cargo go rustup aws gsutil gcloud az s3cmd rclone helm
 terraform tofu tldr cheat howdoi apropos whatis""".split())
 # What the shell that goes on reads for a command in front of the words it was given
 BLOCK_OPEN = {"if", "while", "until", "for", "select", "case", "{"}
@@ -97,6 +99,9 @@ class Chain(object):
         self.fetched = None           # what the call's `git fetch` left in FETCH_HEAD: "own" (the
         #                               default branch of a remote) or "other"
         self.refmap = {}              # branch the call created or moved -> the revision it was put on
+        self.upstreams = set()        # branches a `git branch -u <remote>/<name>` of the call named:
+        #                               where a push that follows its branch's upstream may land
+        self.appended = {}            # file on disk the call appended known text to -> that text
 
     def settle(self):
         """The `&&` chain a switch was part of is over: what follows runs whether or not the
@@ -492,10 +497,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if seg.funcdef:
             while words and words[0].value != "{":
                 words.pop(0)
+        grown = {}          # `>>` targets: what the gate knew of the file before this command
         for r in seg.redirs:
             if r.op in WRITE_OPS or (r.op == ">&" and not (r.target.value.isdigit()
                                                           or r.target.value == "-")):
                 self.check_path(r.target, state, "write", "a redirection")
+                if r.op == ">>" and not r.target.dynamic:
+                    key = self.written_key(r.target, state)
+                    grown[key] = (self.was_written(r.target, state), state.chain.contents.get(key),
+                                  state.chain.appended.get(key))
                 self.remember_written(r.target, state)
         # (`time` stays: it takes options — `time -p cmd` — and command_prefix reads them)
         while words and not words[0].quoted and words[0].value in RESERVED_SKIP - {"time"}:
@@ -642,11 +652,24 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             # a file the call writes with text the gate reads to the letter (`cat > x.sh
             # <<'EOF'`, `echo … > x`): run later in the call, it is judged on that text
             for r in seg.redirs:
-                if r.op in (">", ">|") and r.fd in (None, 1, "1", "") and not r.target.dynamic:
+                if r.op in (">", ">|", ">>") and r.fd in (None, 1, "1", "") and not r.target.dynamic:
                     text = static_output(seg, inv)
-                    if text is not None and all(h.quoted or not re.search(r"[$`\\]", h.body)
-                                                for h in seg.heredocs):
-                        state.chain.contents[self.written_key(r.target, state)] = text
+                    if text is None or not all(h.quoted or not re.search(r"[$`\\]", h.body)
+                                               for h in seg.heredocs):
+                        continue
+                    key = self.written_key(r.target, state)
+                    if r.op != ">>":
+                        state.chain.contents[key] = text
+                        continue
+                    # `echo … >> x`: known text added to what the gate knew of the file — the
+                    # text the call gave it, or the file on disk (read when it is run)
+                    was, had, added = grown.get(key, (True, None, None))
+                    if had is not None:
+                        state.chain.contents[key] = had + "\n" + text
+                    elif not was:
+                        state.chain.appended[key] = text
+                    elif added is not None:
+                        state.chain.appended[key] = added + "\n" + text
         return inv
 
     def guarded_names(self):
@@ -694,7 +717,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             if run.uncertain:
                 scan = args
         elif name in WRAPPERS:
-            scan = args
+            # (`docker logs psql`, `docker compose up -d psql`: a container's name, a service's)
+            scan = None if wrapper_names_only(name, args) else args
             there = state.copy()            # inside the container: neither this cwd nor this branch
             there.cwd_known = False
             there.sticky = True
@@ -941,9 +965,16 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             if kv is None:
                 return
             key, val = kv
-            if PUSH_CONFIG_RE.match(key.head) or not key.head:
-                chain.push_config = True
             low = key.head.lower()
+            # `git config push.default current|simple|nothing`, written to this repository's own
+            # configuration and nowhere else, is read for what it says (like the same `-c`)
+            plain = low == "push.default" and not key.dynamic and val is not None \
+                and not val.dynamic and val.value.strip().lower() in PUSH_DEFAULT_PLAIN \
+                and not g.relocated and not state.git_env and not g.push_config \
+                and all(w is key or w is val or (not w.dynamic and w.value in ("set", "--local"))
+                        for w in g.args)
+            if (PUSH_CONFIG_RE.match(key.head) and not plain) or not key.head:
+                chain.push_config = True
             if low.startswith("branch.") or not key.head:
                 chain.upstream = True
             if not key.dynamic and val is not None:
@@ -975,7 +1006,23 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 state.sticky = True
                 chain.moved = True
             if o.has("--set-upstream-to", "--unset-upstream"):
-                chain.push_config = True
+                # the upstream it names is where a later push may land — read when it is
+                # written out (`-u origin/feat`), unknown otherwise
+                up = None if o.has("--unset-upstream") else o.value("--set-upstream-to")
+                names = None
+                if up is not None and not up.dynamic and not up.glob and up.value:
+                    remote, _, rest = up.value.partition("/")
+                    if None in chain.remotes or remote in chain.remotes:
+                        names = None        # a remote the call itself (re)defined
+                    elif remote in self.ctx.remotes() and rest:
+                        names = {rest}
+                    else:
+                        # a local branch — or a remote the gate does not list here: both readings
+                        names = {up.value} | ({rest} if rest else set())
+                if names is None:
+                    chain.push_config = True
+                else:
+                    chain.upstreams |= names
                 chain.upstream = True
             elif not o.has("--delete", "-D", "--list", "--show-current") and o.positionals:
                 # `git branch [-f] <name> [<start>]`: the name is that revision from here on

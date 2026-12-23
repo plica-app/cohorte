@@ -226,9 +226,11 @@ class SelfProtection(object):
             for k in known:
                 state.written.add(self.written_key(k, state))
                 state.chain.contents.pop(self.written_key(k, state), None)
+                state.chain.appended.pop(self.written_key(k, state), None)
             return
         state.written.add(self.written_key(w, state))
         state.chain.contents.pop(self.written_key(w, state), None)
+        state.chain.appended.pop(self.written_key(w, state), None)
 
     def was_written(self, w, state):
         """Did the call write the file `w` (a static word), or a folder that holds it?"""

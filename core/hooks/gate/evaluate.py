@@ -18,6 +18,7 @@ from .preflight import Dispatch
 from .safe import SafeCommands
 from .approve import rule_matches
 from .findings import short
+from .shell import parse_command, ParseError
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -119,10 +120,26 @@ PKG_INSTALL_VERBS = {"install", "i", "add", "ci", "clean-install", "uninstall", 
 
 def is_install(text):
     """Whether one simple command, as written, is a package manager changing or installing the
-    dependencies: `npm install -D yaml@^2.9.1 -w @p/api`, `pnpm add zod`, `npm ci`. Literal
-    words only, the verb first among the words that are not options."""
-    words = text.split()
-    if len(words) < 2 or words[0] not in PKG_INSTALLERS or re.search(r"[$`\\'\"(){}<>*?\[\]!#;&|]", text):
+    dependencies: `npm install -D yaml@^2.9.1 -w @p/api`, `pnpm add "zod@^3"`, `npm ci`, a bare
+    `yarn`, `yarn workspace @p/api add zod`. The words as the shell reads them — a quoted
+    version range is the same word —, literal words only, nothing redirected, the verb first
+    among the words that are not options."""
+    try:
+        segs = parse_command(text)
+    except ParseError:
+        return False
+    if len(segs) != 1 or segs[0].redirs or segs[0].heredocs or segs[0].subshell or segs[0].funcdef:
+        return False
+    if any(w.dynamic or w.glob or w.substs or re.search(r"\s", w.value) for w in segs[0].words):
+        return False
+    words = [w.value for w in segs[0].words]
+    if not words or words[0] not in PKG_INSTALLERS:
+        return False
+    if words == ["yarn"]:
+        return True                     # (a bare `yarn` installs)
+    if words[0] == "yarn" and len(words) > 3 and words[1] == "workspace" and not words[2].startswith("-"):
+        words = words[:1] + words[3:]   # `yarn workspace <name> add …`
+    if len(words) < 2:
         return False
     skip = False
     for w in words[1:]:

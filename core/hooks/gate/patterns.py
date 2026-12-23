@@ -254,10 +254,76 @@ def runner_core(name, args, depth=0):
 WRAPPERS = {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "oc", "lima", "colima"}
 
 
+# The verbs of a container tool that run no command given on its line: what follows them names
+# a container, a service, an image, a resource (`docker logs psql`, `docker compose up -d
+# psql`, `kubectl logs psql-0`). Every other verb — `run`, `exec`, `create`, `debug`, one the
+# table does not know — keeps its later words judged as commands.
+DOCKER_NAMES = set("""logs ps images pull push stop start restart kill rm rmi inspect top stats port
+tag pause unpause wait rename attach history login logout version info search events diff export
+image volume network system context""".split())
+COMPOSE_NAMES = set("""up down logs ps stop start restart kill rm pull push build config top images
+port pause unpause ls events version wait watch""".split())
+KUBE_NAMES = set("""logs get describe delete apply rollout port-forward top scale label annotate
+config cluster-info version api-resources api-versions explain wait diff patch expose autoscale
+cordon uncordon""".split())
+# the options in front of the verb that take a value in the next word
+WRAPPER_VALUED = {
+    "docker": {"--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert",
+               "--tlscert", "--tlskey"},
+    "compose": {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile",
+                "--env-file", "--ansi", "--parallel", "--progress"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s",
+                "--server", "--as", "--token", "--request-timeout"},
+}
+WRAPPER_FLAGS = {"-D", "--debug", "--tls", "--tlsverify", "--dry-run", "--compatibility",
+                 "--all-resources", "--insecure-skip-tls-verify"}
+
+
+def wrapper_verb(args, valued):
+    """(the verb, the words after it) of a container tool's line, its own options skipped;
+    (None, []) when a word in front of the verb is one the gate cannot place (computed at run
+    time, an option no table knows: the next word may be its value)."""
+    k = 0
+    while k < len(args):
+        w = args[k]
+        if w.dynamic or w.glob:
+            return None, []
+        v = w.value
+        if not v.startswith("-"):
+            return v, args[k + 1:]
+        flag, eq, _ = v.partition("=")
+        if flag in valued and not eq:
+            k += 2
+        elif (flag in valued and flag.startswith("--")) or v in WRAPPER_FLAGS:
+            k += 1
+        else:
+            return None, []
+    return None, []
+
+
+def wrapper_names_only(name, args):
+    """Whether a container tool's line runs no command of its own words: its verb only takes
+    names (`docker logs <container>`, `docker compose up -d <service>`, `kubectl get pods`)."""
+    if name in ("docker", "podman", "nerdctl"):
+        verb, rest = wrapper_verb(args, WRAPPER_VALUED["docker"])
+        if verb == "compose":
+            verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
+            return verb in COMPOSE_NAMES
+        if verb == "container":
+            verb, rest = wrapper_verb(rest, set())
+        return verb in DOCKER_NAMES
+    if name == "docker-compose":
+        return wrapper_verb(args, WRAPPER_VALUED["compose"])[0] in COMPOSE_NAMES
+    if name in ("kubectl", "oc"):
+        return wrapper_verb(args, WRAPPER_VALUED["kubectl"])[0] in KUBE_NAMES
+    return False
+
+
 def wrapper_cores(name, args):
     """Container wrappers (`docker compose exec api node ace …`, `kubectl exec pod -- psql`)
-    run a command given as later words: try a pattern at every later static word."""
-    if name not in WRAPPERS:
+    run a command given as later words: try a pattern at every later static word — unless the
+    verb only takes names (`docker logs psql`)."""
+    if name not in WRAPPERS or wrapper_names_only(name, args):
         return []
     out = []
     for k, w in enumerate(args):
