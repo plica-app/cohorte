@@ -216,7 +216,8 @@ node scripts/build-gate.mjs --check   # exit 1 if core/hooks/gate.py is stale (w
 The gate ships as **one** stdlib-only file, `core/hooks/gate.py`: `lib/install.js` copies it to
 `<core>/hooks/gate.py` and `cohorte sync` into each project as `.claude/hooks/cohorte-gate.py`.
 Its source is split into modules under `core/hooks/gate/` — `runtime` (time budget, git runner),
-`shell` (lexer, prefix stripping), `git` (global options, push semantics), `config`
+`shell` (lexer, prefix stripping), `options` (one option parser: a table per command), `git` (global
+options, push semantics, the option tables of the subcommands the floor reads), `config`
 (gate-config.json validation, project roots), `ownership` (profile.json surfaces), `patterns`
 (pattern matching), `approve` (which commands handed to a pipeline script may run unprompted:
 the profile's own and `permissions.allow`), `context` (`Ctx`), then the Bash analyzer: `findings` (the deny/ask list,

@@ -68,7 +68,9 @@ the ones the project allows; anything else waits on a permission, and under the 
      `gh pr create --base <default_branch> --head <branch> --title "<one-line title>" --body-file specs/reports/<feature_id>.pr.md`
      — never `--body "<multi-line>"`. Then check it exists: `gh pr view <branch> --json url`. No PR (the
      create was refused or failed) ⇒ say so plainly in your report — never report a PR you did not see;
-     cohorte checks it too and rests the feature at CP3.
+     cohorte checks it too and rests the feature at CP3. To correct the title or the description afterwards:
+     rewrite the body file, then `gh pr edit <number> --title "<title>" --body-file specs/reports/<feature_id>.pr.md`
+     — those options only (never `--base`, reviewers or labels).
    - Otherwise (no `gh`, or `host: gitlab/none`) → do NOT fail: push, then emit the compare URL
      (`https://github.com/<vcs.remote>/compare/<default_branch>...<branch>?expand=1`, or the host's
      equivalent) and print the drafted PR title + body for the human to open.
