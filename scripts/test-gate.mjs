@@ -3657,6 +3657,10 @@ console.log("gate.py — closing pass: the default branch floor");
     ["git remote add a1 . && git remote rename a1 b1 && git push b1 feat:main", "deny"],
     ["git config remote.self.url . && git push self feat:main", "deny"], [`git push ${pathToFileURL(d).href} feat:main`, "deny"],
     [`git push file://localhost${pathToFileURL(d).pathname} feat:main`, "deny"], [`git push file://example.com${pathToFileURL(d).pathname} feat:main`, "allow"],
+    // git reads `%xx` in a URL as the character it stands for: the same repository, spelled otherwise
+    [`git push ${pathToFileURL(d).href.replace(/gate-/, "g%61te-")} feat:main`, "deny"],
+    [`git push file://${sh(d).replace(/^(?=[A-Za-z]:)/, "/").replace(/gate-/, "%67ate-")} feat:main`, "deny"],
+    [`git push ${pathToFileURL(d).href.replace(/gate-/, "g%62te-")} feat:main`, "allow"],
     ["git push --recurse-submodules no . feat:main", "deny"], ["HOME=/tmp/h git push --force", "ask"],
     // the commands git runs
     ["git bisect run git push --force origin main", "deny"], ["git rebase -x 'git push --force origin main' HEAD~1", "deny"],

@@ -7159,6 +7159,13 @@ class DefaultBranch(object):
                 u = u[len("file://"):]
                 if u.lower().startswith("localhost/"):
                     u = u[len("localhost"):]
+                # git reads `%xx` in a URL as the character it stands for (`file:///tmp/pro%6Aect`)
+                if "%" in u:
+                    try:
+                        u = re.sub(br"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]),
+                                   u.encode("utf-8", "surrogateescape")).decode("utf-8", "surrogateescape")
+                    except Exception:
+                        return None
                 if re.match(r"^/[A-Za-z]:[/\\]", u):
                     u = u[1:]               # file:///C:/x
             u = expand_home(u)
