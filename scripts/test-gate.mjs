@@ -14,7 +14,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, symlinkSync, chmodSync, utimesSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const GATE = join(root, "core", "hooks", "gate.py");
@@ -2585,8 +2585,8 @@ function aheadRepo(config = null) {
   return d;
 }
 // "silent": the gate says nothing; "outright": its explicit allow.
-const gateSays = (cmd, cwd) => {
-  const r = run(bash(cmd, cwd), { projectDir: cwd, ...ISOLATED_USER });
+const gateSays = (cmd, cwd, env = {}) => {
+  const r = run(bash(cmd, cwd), { projectDir: cwd, env: { ...ISOLATED_USER.env, ...env } });
   return r.raw === "" ? "silent" : /allowed without asking/.test(r.reason || "") ? "outright" : r.decision;
 };
 
@@ -3222,21 +3222,16 @@ console.log("gate.py — allowed without asking: options as the command reads th
     ["git symbolic-ref -q -d refs/remotes/origin/HEAD", "silent"], ["git symbolic-ref -m why HEAD", "silent"],
     ["git symbolic-ref HEAD refs/heads/x", "silent"],
     ["git symbolic-ref refs/remotes/origin/HEAD", "outright"], ["git symbolic-ref --short -q HEAD", "outright"],
-    // $TMPDIR is read from the environment, then judged like a path written out (audit gate-rm-rf-tmpdir-root)
-    ["rm -rf $TMPDIR/", "silent"], ["rm -rf \"$TMPDIR/\"", "silent"], ["rm -rf $TMPDIR", "silent"], ["rm -rf \"${TMPDIR}/.\"", "silent"],
-    ["rmdir $TMPDIR/", "silent"], ["rm -rf $TMPDIR/../x", "silent"], ["rm -rf $TMPDIRX/a", "silent"],
-    ["rm -rf $TMPDIR/cohorte-x", "outright"], ["rm -rf \"${TMPDIR}/cohorte-x/out\"", "outright"], ["echo x > \"$TMPDIR/a.log\"", "outright"],
-    ["mkdir -p $TMPDIR/a/b", "outright"],
     // the chain's directory: a `cd` out of the project ends what is the project's (fuzz F73; audit gate-safe-ignores-cd)
     ["cd ~ && npx prettier --write .", "silent"], ["cd /etc && npm test", "silent"], ["cd /etc && echo x > specs/reports/a.txt", "silent"],
-    ["cd ~ && rm -f specs/reports/a.txt", "silent"], [`cd ${other} && npm test`, "silent"], [`cd ${other} && npx eslint .`, "silent"],
+    ["cd ~ && rm -f specs/reports/a.txt", "silent"], [`cd ${sh(other)} && npm test`, "silent"], [`cd ${sh(other)} && npx eslint .`, "silent"],
     ["cd \"$D\" && npm test", "silent"], ["cd - && npm test", "silent"], ["cd && npm test", "silent"], ["pushd /etc && npm test", "silent"],
-    ["cd src/../.. && npm test", "silent"], ["cd .. && make build", "silent"], [`cd ${other}; tsc --noEmit`, "silent"],
+    ["cd src/../.. && npm test", "silent"], ["cd .. && make build", "silent"], [`cd ${sh(other)}; tsc --noEmit`, "silent"], [`cd "${other}" && npm test`, "silent"],
     ["echo \"$(cd /etc && npm test)\"", "silent"],
-    ["cd src && npm test", "outright"], ["cd ./src && npx eslint .", "outright"], [`cd ${d} && npm test`, "outright"],
+    ["cd src && npm test", "outright"], ["cd ./src && npx eslint .", "outright"], [`cd ${sh(d)} && npm test`, "outright"], [`cd "${d}" && npm test`, "outright"],
     ["cd src && cd .. && npm test", "outright"], ["cd src && echo x > ../specs/reports/a.txt", "silent"],
-    ["cd src; echo x > $TMPDIR/a.log", "outright"], ["cd /etc && cat hosts", "outright"], ["cd ~ && git status", "outright"],
-    ["cd /etc && echo x > /tmp/a.log", "outright"], [`cd /etc && cd ${d} && npm test`, "outright"],
+    ["cd /etc && cat hosts", "outright"], ["cd ~ && git status", "outright"],
+    ["cd /etc && echo x > /tmp/a.log", "outright"], [`cd /etc && cd ${sh(d)} && npm test`, "outright"],
     ["echo \"$(cd src && pwd)\" && npm test", "outright"],
     // words appended to a profile command (audit gate-profile-prefix-retarget)
     ["npx eslint . -o .claude/settings.json", "ask"], ["npx eslint . --output-file=.claude/gate-config.json", "ask"],
@@ -3252,6 +3247,28 @@ console.log("gate.py — allowed without asking: options as the command reads th
   ]) {
     const got = gateSays(cmd, d);
     check(`allowed outright or not: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}`);
+  }
+  // $TMPDIR is read from the environment, then judged like a path written out (audit gate-rm-rf-tmpdir-root).
+  // The value is given here: a Linux or Windows runner has none, macOS always has one.
+  const tmpRows = [
+    ["rm -rf $TMPDIR/", "silent"], ["rm -rf \"$TMPDIR/\"", "silent"], ["rm -rf $TMPDIR", "silent"], ["rm -rf \"${TMPDIR}/.\"", "silent"],
+    ["rmdir $TMPDIR/", "silent"], ["rm -rf $TMPDIR/../x", "silent"], ["rm -rf $TMPDIRX/a", "silent"],
+    ["rm -rf $TMPDIR/cohorte-x", "outright"], ["rm -rf \"${TMPDIR}/cohorte-x/out\"", "outright"], ["echo x > \"$TMPDIR/a.log\"", "outright"],
+    ["mkdir -p $TMPDIR/a/b", "outright"], ["cd src; echo x > $TMPDIR/a.log", "outright"],
+  ];
+  for (const [cmd, want] of tmpRows) {
+    const got = gateSays(cmd, d, { TMPDIR: tmpdir() });
+    check(`allowed outright or not, TMPDIR set: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}`);
+  }
+  // no TMPDIR, an empty one, one that is no absolute path: the shell reads `$TMPDIR/x` as `/x` (or a
+  // path under the folder it stands in) — nothing of it is a temporary file, the gate allows none of it
+  for (const [label, env] of [["unset", { TMPDIR: undefined }], ["empty", { TMPDIR: "" }], ["relative", { TMPDIR: "tmp" }]]) {
+    for (const [cmd] of tmpRows) {
+      const got = gateSays(cmd, d, env);
+      check(`allowed outright or not, TMPDIR ${label}: ${JSON.stringify(cmd).slice(0, 90)} ⇒ silent`, got === "silent", `got ${got}`);
+    }
+    const got = gateSays("echo x > /tmp/a.log", d, env);
+    check(`allowed outright or not, TMPDIR ${label}: a path written out under /tmp ⇒ outright`, got === "outright", `got ${got}`);
   }
 }
 
@@ -3638,7 +3655,8 @@ console.log("gate.py — closing pass: the default branch floor");
     // only a remote of the project has a `main` that is the default branch
     ["git fetch ../c.git main:main", "deny"], ["git remote add -t x self . && git push self feat:main", "deny"],
     ["git remote add a1 . && git remote rename a1 b1 && git push b1 feat:main", "deny"],
-    ["git config remote.self.url . && git push self feat:main", "deny"], [`git push file://localhost${d} feat:main`, "deny"],
+    ["git config remote.self.url . && git push self feat:main", "deny"], [`git push ${pathToFileURL(d).href} feat:main`, "deny"],
+    [`git push file://localhost${pathToFileURL(d).pathname} feat:main`, "deny"], [`git push file://example.com${pathToFileURL(d).pathname} feat:main`, "allow"],
     ["git push --recurse-submodules no . feat:main", "deny"], ["HOME=/tmp/h git push --force", "ask"],
     // the commands git runs
     ["git bisect run git push --force origin main", "deny"], ["git rebase -x 'git push --force origin main' HEAD~1", "deny"],
