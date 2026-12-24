@@ -547,7 +547,9 @@ console.log("self.js — the installed package changed under a process that stay
 {
   const { watch, version } = require(join(root, "lib/self.js"));
   const d = scratch();
-  const pkg = (v) => write(join(d, "package.json"), JSON.stringify({ name: "x", version: v }));
+  // two writes of the same size inside one tick of the file clock leave the same size and times: Windows runners do that
+  const tickOver = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  const pkg = (v) => { tickOver(); write(join(d, "package.json"), JSON.stringify({ name: "x", version: v })); };
   pkg("1.0.0"); write(join(d, "bin", "cli.js"), "// cli\n"); write(join(d, "lib", "a.js"), "// a\n"); write(join(d, "engine", "dist", "src", "engine.js"), "// engine\n");
   let ahead = 0; // the clock, moved by hand: what was just written is "at rest" once it is ahead of the settle time
   const w = watch({ root: d, pollMs: 0, settleMs: 60000, now: () => Date.now() + ahead });
