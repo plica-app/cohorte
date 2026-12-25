@@ -616,8 +616,13 @@ const publishYml = existsSync(join(root, ".github/workflows/publish.yml"))
   ? read(".github/workflows/publish.yml") : "";
 const runner = existsSync(join(root, "scripts/test-all.mjs")) ? read("scripts/test-all.mjs") : "";
 if (!runner) fail("scripts/test-all.mjs", "missing — npm test, CI and publish run the suite through it");
-for (const [name, yml] of [[".github/workflows/ci.yml", ciYml], [".github/workflows/publish.yml", publishYml]]) {
-  if (yml && !yml.includes("scripts/test-all.mjs"))
+// ci.yml and ci-macos.yml run it through the local action that holds the test steps once for both.
+const testAction = ".github/actions/test/action.yml";
+const actionYml = existsSync(join(root, testAction)) ? read(testAction) : "";
+const macYml = existsSync(join(root, ".github/workflows/ci-macos.yml")) ? read(".github/workflows/ci-macos.yml") : "";
+const runsSuite = (yml) => yml.includes("scripts/test-all.mjs") || (/^\s+- uses: \.\/\.github\/actions\/test$/m.test(yml) && actionYml.includes("scripts/test-all.mjs"));
+for (const [name, yml] of [[".github/workflows/ci.yml", ciYml], [".github/workflows/ci-macos.yml", macYml], [".github/workflows/publish.yml", publishYml]]) {
+  if (yml && !runsSuite(yml))
     fail(name, "never runs scripts/test-all.mjs — a suite the workflow does not run is a suite that does not exist");
 }
 for (const f of readdirSync(join(root, "scripts")).filter((f) => /^(test-.*|validate-core)\.mjs$/.test(f) && f !== "test-all.mjs")) {
