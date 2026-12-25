@@ -231,6 +231,27 @@ try {
     gh.set("feature/some-other-branch", { state: "MERGED" }); // another PR merges: not this ticket's
     await new Promise((r) => setTimeout(r, 3000)); // three polls of the run (COHORTE_MERGE_POLL_MS)
     check("another branch's PR merged: this ticket is not closed, what depends on it has not started", tr.get(second.id).status !== "done" && phase().phase === "pr" && !eng.flow.features.get(pid, z.id), JSON.stringify([tr.get(second.id)?.status, phase().phase]));
+    // after the PR: its checks go red. A job the forge cancelled starts nothing; a job that failed is read by a drive of
+    // the run — here (prudent) it opens the CP2 that waits on you like any other, and the run stays behind it
+    eng.flow.settings.set(pid, { autonomy: "prudent" });
+    const ci = (conclusion) => [{ __typename: "CheckRun", name: "build (windows-latest)", workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: "https://github.com/octo/app/actions/runs/900/job/77" }];
+    gh.logs({ 77: "build\tCompile\t2026-12-23T17:41:09.0000000Z error: unused import: `unused`\nbuild\tCompile\t2026-12-23T17:41:10.0000000Z ##[error]Process completed with exit code 101." });
+    gh.set(branch, { checks: ci("CANCELLED") });
+    await new Promise((r) => setTimeout(r, 3000));
+    check("a cancelled job on its PR: the run starts nothing for it", phase().phase === "pr" && !phase().checkpoint && !(gh.read().logCalls || []).length, JSON.stringify([phase().phase, phase().checkpoint]));
+    gh.set(branch, { checks: ci("FAILURE") });
+    check("a failed job on its PR: the run's drive reads it — CP2, cause pr-checks, the job and its first error", await wait(() => phase().phase === "cp2" && phase().checkpoint?.cause === "pr-checks" && !eng.flow.drivenElsewhere(phase()))
+      && /the job "CI \/ build \(windows-latest\)" failed — first error: error: unused import: `unused`/.test(phase().checkpoint.reason), JSON.stringify([phase().phase, phase().checkpoint]));
+    const red = status();
+    const row = red?.tickets.find((t) => t.id === second.id);
+    check("…run --status: the ticket waits on you, as at any CP2 — and the run waits behind it", row?.state === "you" && row.checkpoint?.kind === "cp2" && red.state === "waiting" && red.running === true
+      && red.waiting.some((w) => w.ticket === second.id && w.kind === "cp2" && /the checks of PR #\d+ are red/.test(w.reason)), JSON.stringify([row, red?.waiting]));
+    check("…what depends on it has still not started", !eng.flow.features.get(pid, z.id));
+    // the job is run again on the forge and passes: the checkpoint closes at the next look, the feature is back at its PR
+    gh.set(branch, { checks: null });
+    cli(["autopilot", second.id, "--json"]);
+    check("green again: back at its PR, nothing flagged", phase().phase === "pr" && !phase().checkpoint && !phase().integrity, JSON.stringify([phase().phase, phase().integrity]));
+    eng.flow.settings.set(pid, { autonomy: "balanced" });
     gh.set(branch, { state: "MERGED" });
     check("its PR merged on the forge: the ticket is closed, done", await wait(() => tr.get(second.id).status === "done"), JSON.stringify([tr.get(second.id)?.status, eng.flow.features.get(pid, second.id)?.phase]));
     check("…and what depended on it starts", await wait(() => eng.flow.features.get(pid, z.id)?.phase === "cp1"));

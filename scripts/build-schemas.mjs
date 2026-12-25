@@ -34,7 +34,7 @@ const TICKET_STATUS = ["discussion", "validate", "backlog", "framing", "building
 const PHASES = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "cp3", "shipping", "pr", "merging", "closing", "done", "abandoned", "failed"];
 const RUN_STATUS = ["running", "done", "failed", "stopped"];
 /** cohorte run: the run as a whole, and each of its tickets. */
-const CP_CAUSE = ["security", "not-converging", "environment", "not-ready", "conflict", "out-of-reach"];
+const CP_CAUSE = ["security", "not-converging", "environment", "not-ready", "conflict", "out-of-reach", "pr-checks"];
 const numOrNull = { type: ["number", "null"] };
 const RUN_STATE = ["running", "waiting", "done", "stopped"];
 /** Who drives a run: a live orchestrator, or why none (flow-run.js orchestratorState). */

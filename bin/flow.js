@@ -238,6 +238,8 @@ function restOf(f, flow) {
     return { code: EXIT.waiting, waiting: 'lead', reason: f.error || (asks.length ? `the lead asks: ${asks.join(' · ')}` : 'the lead waits for your reply') };
   }
   if (f.phase === 'failed') return { code: EXIT.error, waiting: 'failed', reason: f.error || 'failed' };
+  // its checks are red and no fix is cohorte's to start (a job cancelled or timed out, a commit pushed from elsewhere): said
+  if (f.phase === 'pr' && f.pr && f.pr.checks === 'failure' && f.warning) return { code: EXIT.ok, waiting: 'pr', reason: f.warning };
   return { code: EXIT.ok, waiting: f.phase };
 }
 
@@ -375,7 +377,9 @@ async function drive(ctx, id, { mode }) {
       if (f.baseStale && !followed && ['cp2', 'cp3', 'pr'].includes(f.phase)) { followed = true; try { flow.followBase(p.id, id); } catch (e) { out.line(`  ${e.message}`); } continue; }
       if (f.pending && !resumed) { resumed = true; flow.resume(p.id, id); continue; } // checked against the person's decision on file
       if (f.phase === 'autopilot' && !kicked) { kicked = true; await flow.advance(flow.project(p.id), f); continue; }
-      if (f.phase === 'pr' && !prChecked) { prChecked = true; await flow.checkPR(p.id, id); continue; }
+      // at its PR — or at the CP2 its red checks opened, which closes by itself once they are green again: read it now.
+      // Red on a job that failed: the fix round starts here, or its CP2 opens (engine/src/prchecks.ts)
+      if (flow.constructor.atPR(f) && !prChecked) { prChecked = true; await flow.checkPR(p.id, id); continue; }
       if (f.checkpoint && ask.interactive) {
         const c = await ask.checkpoint(f);
         if (c === null) return restOf(flow.features.get(p.id, id), flow);
@@ -444,6 +448,7 @@ function asker(reader, out, interactive, flow, p) {
       if (cp.kind === 'cp2' && cp.cause === 'not-converging') lines.push('  defer: the open findings are parked (Deferred), then verify and CP3 — where each may become a ticket');
       if (cp.kind === 'cp2' && cp.cause === 'out-of-reach') lines.push('  correct: once you gave what is missing, a fix run tries it again (say what you gave) · defer: it stays open, listed at CP3 — the rest goes on');
       if (cp.kind === 'cp2' && cp.cause === 'not-ready') lines.push('  correct: the lead completes the spec with your note · continue: the readiness check runs again');
+      if (cp.kind === 'cp2' && cp.cause === 'pr-checks') lines.push('  continue: a fix round repairs what failed, is reviewed and verified, then pushed to the same PR (no new CP3 while it stays a small repair of the PR\'s own files) · correct: the same with your note, approved again at CP3');
       if (cp.kind === 'cp2' && cp.cause === 'conflict') lines.push('  correct: a fix stage resolves the conflict markers (your note joins its brief) · continue: once you resolved them yourself');
       if (cp.kind === 'cp1' && f.plan) {
         lines.push(`  plan: ${f.plan.summary}`, ...f.plan.criteria.map((c) => `    ${c.id} ${c.text}`));
@@ -524,6 +529,7 @@ const NEXT = {
   cp2: (id, cp) => cp && cp.cause === 'security' ? `cohorte checkpoint ${id} correct --note "…"   (or abandon — continue does not clear a security finding)`
     : cp && cp.cause === 'not-converging' ? `cohorte checkpoint ${id} defer   (or abandon, correct, continue)`
       : cp && cp.cause === 'out-of-reach' ? `cohorte checkpoint ${id} correct --note "…"   (once you gave what is missing — or defer: it stays open until CP3)`
+      : cp && cp.cause === 'pr-checks' ? `cohorte checkpoint ${id} continue   (the fix round, pushed to the same PR — or correct --note "…", abandon; cohorte autopilot ${id} asks it at a terminal)`
       : `cohorte autopilot ${id}   (or cohorte checkpoint ${id} continue|correct|reframe|abandon)`,
   cp3: (id) => `cohorte checkpoint ${id} approve   (ships: opens the PR — or correct --note "…", abandon)`,
   lead: (id) => `cohorte lead ${id} --note "…"`,

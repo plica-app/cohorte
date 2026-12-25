@@ -224,7 +224,7 @@ function survey(h, plan) {
       row.state = 'shipped';
       const notMerged = deps.filter((d) => !mergedTicket(d));
       row.waitingOn = notMerged;
-      if (f.phase === 'pr' && !notMerged.length) waits.push({ kind: 'merge', ticket: id, reason: `the PR is open${row.pr ? ` (${row.pr})` : ''} — merge it?` });
+      if (f.phase === 'pr' && !notMerged.length) waits.push({ kind: 'merge', ticket: id, reason: f.pr && f.pr.checks === 'failure' ? `the PR is open${row.pr ? ` (${row.pr})` : ''} and its checks are red — ${oneLine(f.warning) || `cohorte autopilot ${id} reads what failed and opens the fix`}` : `the PR is open${row.pr ? ` (${row.pr})` : ''} — merge it?` });
     } else {
       const rest = restOf(f, flow);
       if (rest.code === 1) { row.state = 'failed'; row.error = oneLine(rest.reason) || row.error; } else if (rest.code === 2 || rest.code === 3) {
@@ -553,7 +553,16 @@ async function closeMerged(h, rows, { quiet, event }) {
     if (!f || !f.branch || f.integrity) continue; // changed outside cohorte: a person looks at it first
     try {
       const pull = await gitinfo.pullFor(p.root, f.branch);
-      if (!pull || pull.state !== 'MERGED') continue;
+      if (!pull) continue;
+      // its checks went red on a job that failed: its drive reads what failed and starts the fix round — or opens the
+      // CP2 that waits on you, as any CP2 of the run does. (Cancelled, timed out, still running: nothing to start.)
+      if (pull.state === 'OPEN' && eng.flow.prFixDue(p.id, r.id, pull)) {
+        if (eng.flow.drivenElsewhere(f)) continue;
+        event(r.id, `the checks of its PR are red (${pull.survey.failed.map((c) => c.name).slice(0, 3).join(', ')}) — reading what failed`);
+        await detach({ args: ['autopilot', r.id], id: r.id, p, eng, out: quiet, drives, history });
+        continue;
+      }
+      if (pull.state !== 'MERGED') continue;
       event(r.id, 'its PR is merged — closing the ticket');
       await detach({ args: ['autopilot', r.id], id: r.id, p, eng, out: quiet, drives, history });
     } catch (e) { event(r.id, `not closed: ${e.message}`); }
