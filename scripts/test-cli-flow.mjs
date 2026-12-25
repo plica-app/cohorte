@@ -750,6 +750,100 @@ try {
     rmSync(gate); rmSync(script);
   }
 
+  console.log("after the PR: its checks go red — the fix round pushed to the same PR, its CP2, its cap");
+  {
+    host.flow.stop(); // the host's own poll of the PRs would race this block's verbs for the same red PR
+    const X = "red-checks"; const branch = `feature/${X}`;
+    const fl = host.flow;
+    const g = (...a) => spawnSync("git", a, { encoding: "utf8" });
+    const show = () => cli(["ticket", "show", X, "--json"]).json?.feature;
+    // a forge to push to, and a feature whose PR is open: its branch pushed (api/x.ts, its shipped spec), clean reports
+    const origin = join(home, "origin.git");
+    g("init", "-q", "--bare", "-b", "main", origin);
+    g("-C", proj, "remote", "add", "origin", origin);
+    g("-C", proj, "push", "-q", "origin", "main");
+    fl.createTicket(id, { title: "Red checks" });
+    const wt = join(home, `app-${X}`);
+    g("-C", proj, "worktree", "add", "-q", "-b", branch, wt);
+    mkdirSync(join(wt, "api"), { recursive: true }); mkdirSync(join(wt, "specs", "reports"), { recursive: true });
+    writeFileSync(join(wt, "api", "x.ts"), 'import { unused } from "./y";\nexport const x = 1;\n');
+    writeFileSync(join(wt, "specs", `${X}.md`), `---\nfeature_id: ${X}\ntitle: Red checks\nstatus: shipped\n---\n## 9. DoD\n- [x] C1 works\n`);
+    g("-C", wt, "add", "-A"); g("-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feat: red checks"); g("-C", wt, "push", "-q", "origin", branch);
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: X, surfaces: { api: "ok" }, dead: [] }, verify: { verdict: "PASS" },
+      verdict: { verdict: "SHIP", blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] } }))
+      writeFileSync(join(wt, "specs", "reports", `${X}.${k}.json`), JSON.stringify(v));
+    writeFileSync(join(wt, "specs", "reports", ".reviews"), "1"); // the stand-in's next reviews say SHIP
+    const at = new Date().toISOString();
+    const f = fl.features.create(id, X, "Red checks");
+    f.worktree = wt; f.branch = branch; f.reservationsAck = true;
+    for (const stage of ["build", "review", "verify", "ship"]) f.stages.push({ stage, runId: `${stage}-by-hand`, model: "sonnet", status: "done", costUsd: 0, startedAt: at, endedAt: at });
+    const prX = gh.set(branch);
+    f.pr = { number: prX.number, url: `https://example.test/pr/${prX.number}`, state: "OPEN", checks: "success" };
+    fl.features.phase(f, "pr");
+    await post(`${P}/settings`, { autonomy: "balanced" });
+    const job = (name, conclusion, n) => ({ __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: `https://github.com/octo/app/actions/runs/900/job/${n}` });
+    const RED = [job("build (ubuntu-latest)", "SUCCESS", 76), job("build (windows-latest)", "FAILURE", 77)];
+    gh.logs({ 77: ["build (windows-latest)\tCompile\t2026-12-23T17:41:00.0000000Z ##[group]Run cargo build -- -D warnings",
+      "build (windows-latest)\tCompile\t2026-12-23T17:41:09.0000000Z error: unused import: `unused`",
+      "build (windows-latest)\tCompile\t2026-12-23T17:41:09.1000000Z   --> api/x.ts:1:10",
+      "build (windows-latest)\tCompile\t2026-12-23T17:41:10.0000000Z ##[error]Process completed with exit code 101."].join("\n") });
+
+    // a job the forge cancelled is red, and not a failure of the code: no fix, no checkpoint — and the merge says what to do
+    gh.set(branch, { checks: [job("build (windows-latest)", "CANCELLED", 77)] });
+    const cn = cli(["autopilot", X, "--json"]);
+    check("a cancelled job: the PR stays at `pr`, no fix stage — the rest says it is to be run again on the forge", cn.code === 0 && cn.json?.feature?.phase === "pr" && !cn.json.feature.checkpoint && cn.json.feature.stages.length === 4
+      && /no job failed on the code: "CI \/ build \(windows-latest\)" cancelled — run it again on the forge/.test(cn.json.rest?.reason || ""), `${cn.code} ${JSON.stringify(cn.json?.rest)} ${cn.err.slice(-300)}`);
+    const mr = term(["merge", X, "--json"], "yes\n");
+    check("merge on red checks still refuses — and says what to do now", mr.code === 1 && /the PR checks are red — `cohorte autopilot red-checks` reads what failed and opens the fix/.test(mr.out) && gh.pr(branch).state === "OPEN", `${mr.code} ${mr.out.slice(-300)}`);
+
+    // a job that failed (balanced, the first time): straight to the fix round, pushed to the same PR — no CP2, no second CP3
+    gh.set(branch, { checks: RED });
+    const before = g("-C", origin, "rev-parse", branch).stdout.trim();
+    const r1 = cli(["autopilot", X, "--json"]);
+    const f1 = r1.json?.feature;
+    check("a failed job: fix → review → verify, then the push — back at `pr`, its checks pending, no checkpoint on the way", r1.code === 0 && f1?.phase === "pr" && f1.pr.checks === "pending" && f1.pr.number === prX.number
+      && f1.stages.slice(4).map((x) => `${x.stage}:${x.status}`).join() === "fix:done,review:done,verify:done,sync:done" && !f1.checkpoint, `${r1.code} ${JSON.stringify(f1 && { p: f1.phase, c: f1.checkpoint, s: f1.stages.slice(4).map((x) => `${x.stage}:${x.status}`) })} ${r1.err.slice(-600)}`);
+    const head1 = g("-C", wt, "rev-parse", "HEAD").stdout.trim();
+    check("…one commit more on the branch of the SAME PR, pushed: the fix, and the spec still `shipped` in it", head1 !== before && g("-C", origin, "rev-parse", branch).stdout.trim() === head1
+      && /^fix\(ci\): make the PR checks pass — CI \/ build \(windows-latest\)$/.test(g("-C", wt, "log", "-1", "--format=%s").stdout.trim())
+      && g("-C", wt, "show", "--name-only", "--format=", "HEAD").stdout.trim() === "api/x.ts" && /^status: shipped$/m.test(g("-C", wt, "show", `HEAD:specs/${X}.md`).stdout), g("-C", wt, "log", "-2", "--stat").stdout);
+    const report = readFileSync(join(wt, "specs", "reports", `${X}.pr-checks.md`), "utf8");
+    check("…the report in the worktree: the failing job, its first error, a bounded excerpt read with `gh run view --job … --log-failed`", /\*\*CI \/ build \(windows-latest\)\*\* — first error: `error: unused import: 'unused'`/.test(report) && /--> api\/x\.ts:1:10/.test(report) && report.length < 4000
+      && gh.read().logCalls.some((a) => a.join(" ") === "--job 77 --log-failed") && !gh.read().logCalls.some((a) => a.includes("--log")), report.slice(0, 600));
+    const brief = readFileSync(join(wt, "specs", "reports", ".pr-fix-brief"), "utf8");
+    check("…the fix stage was briefed with it: reproduce here if it can be, else fix from the log and say so, or mark it out of reach", /read specs\/reports\/red-checks\.pr-checks\.md/.test(brief) && /Reproduce the failure here first when it can be reproduced here; when it cannot \(another OS, a secret, a service the runs do not have\), fix it from the log and say so, or mark it out of reach/.test(brief), brief);
+    check("…its cost shows as any stage's, and no approval was recorded on the person's behalf", f1?.costUsd > 0.5 && !new RegExp(`"feature":"${X}","kind":"cp3-approve"`).test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), String(f1?.costUsd));
+
+    // red again after that push (balanced): a CP2 — which waits on the person like any other
+    const r2 = cli(["autopilot", X, "--json"]);
+    check("red again after a fix was pushed: CP2, cause pr-checks — the job and its first error in the reason", r2.code === 2 && r2.json?.feature?.phase === "cp2" && r2.json.feature.checkpoint.cause === "pr-checks"
+      && /^the checks of PR #\d+ are red: the job "CI \/ build \(windows-latest\)" failed — first error: error: unused import: `unused` \(specs\/reports\/red-checks\.pr-checks\.md\) — continue: a fix round/.test(r2.json.feature.checkpoint.reason), `${r2.code} ${JSON.stringify(r2.json?.feature?.checkpoint)} ${r2.err.slice(-300)}`);
+    check("…the next step it prints answers that CP2", /cohorte checkpoint red-checks continue {3}\(the fix round, pushed to the same PR/.test(r2.json?.next || ""), r2.json?.next);
+    check("…autopilot --status and the host's inbox show it waiting on you", cli(["autopilot", X, "--status", "--json"]).json?.rest?.waiting === "cp2" && (await call("/api/inbox")).json.items.some((i) => i.kind === "cp2" && i.feature === X));
+    const m2 = term(["merge", X, "--json"], "yes\n");
+    check("…merge refuses and points at the checkpoint", m2.code === 1 && /the PR checks are red — answer the checkpoint first: `cohorte checkpoint red-checks continue`/.test(m2.out), m2.out.slice(-300));
+    // correct --note steers the round: what it changes is approved again at CP3, and approve pushes to the same PR (no ship stage)
+    const c2 = cli(["checkpoint", X, "correct", "--note", "also add the other module NEWFILE", "--json"]);
+    check("correct at that CP2: the round runs with the note, and its result waits at CP3 — it is no longer only the repair", c2.code === 2 && c2.json?.feature?.phase === "cp3"
+      && /is not pushed on your first approval: the fix followed a note of yours, not only the failing checks — approve pushes it to the same PR/.test(c2.json.feature.checkpoint.reason) && g("-C", origin, "rev-parse", branch).stdout.trim() === head1, `${c2.code} ${JSON.stringify(c2.json?.feature?.checkpoint)} ${c2.err.slice(-400)}`);
+    gh.set(branch, { checks: [{ __typename: "CheckRun", name: "build (windows-latest)", status: "IN_PROGRESS", conclusion: "" }] }); // the forge runs the checks of what is pushed
+    const a2 = term(["checkpoint", X, "approve", "--json"], "yes\n");
+    const f2 = show();
+    check("…approved: pushed to the same PR — the file the fix created with it, never a second ship stage", f2?.phase === "pr" && f2.pr.checks === "pending" && f2.stages.filter((x) => x.stage === "ship").length === 1
+      && g("-C", origin, "rev-parse", branch).stdout.trim() === g("-C", wt, "rev-parse", "HEAD").stdout.trim() && /export const y = 2/.test(g("-C", origin, "show", `${branch}:api/other.ts`).stdout), `${a2.code} ${JSON.stringify(f2 && { p: f2.phase, pr: f2.pr })} ${a2.out.slice(-400)}`);
+
+    // the cap (autopilot.pr_fix_rounds, 2 by default): a third red is not fixed — CP2 says it stops, and why
+    gh.set(branch, { checks: RED });
+    const r3 = cli(["autopilot", X, "--json"]);
+    check("still red after 2 fix rounds: CP2 says it stops and why — no third fix stage", r3.json?.feature?.phase === "cp2" && r3.json.feature.checkpoint.cause === "pr-checks"
+      && /still red after 2 fix rounds pushed to the PR \(autopilot\.pr_fix_rounds\): cohorte stops here/.test(r3.json.feature.checkpoint.reason) && r3.json.feature.stages.filter((x) => x.stage === "fix").length === 2, JSON.stringify(r3.json?.feature?.checkpoint));
+    // the job is run again on the forge and passes: the question no longer stands
+    gh.set(branch, { checks: null });
+    const r4 = cli(["autopilot", X, "--json"]);
+    check("green again on the forge: that CP2 closes by itself, the feature is back at its PR", r4.code === 0 && r4.json?.feature?.phase === "pr" && !r4.json.feature.checkpoint && r4.json.feature.pr.checks === "success" && !r4.json.feature.integrity, `${r4.code} ${JSON.stringify(r4.json?.feature && { p: r4.json.feature.phase, i: r4.json.feature.integrity })}`);
+    check("…and the host, which last saw the CP2, does not flag it", !(await call(`${P}/features/${X}`)).json.integrity && (await call(`${P}/features/${X}`)).json.phase === "pr");
+  }
+
   console.log("json contract");
   for (const n of ["ticket", "ticket-list", "ticket-show", "flow-step", "autopilot-status", "autopilot-control", "detached", "take-over", "watch-event", "error"])
     check(`a ${n} output was produced and checked against schemas/${n}.json`, seenSchemas.has(n), [...seenSchemas].join(","));

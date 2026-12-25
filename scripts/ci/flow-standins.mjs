@@ -39,7 +39,9 @@ for (const c of ["ticket", "plan", "build", "review", "fix", "verify", "ship", "
 // branch, has no PR (`[]`); no `--head` at all is an error. `gh pr merge <n>` merges the PR that has this number and
 // no other, and keeps what it was called with (`merges`). A test sets a PR's state, its checks (`checks`: the
 // statusCheckRollup gh would print) or a refusal of its merge (`refuse`: what gh says on stderr, exit 1) with the
-// `gh.set(branch, {…})` this function returns.
+// `gh.set(branch, {…})` this function returns. `gh run view --job <id> --log-failed` prints the log the state
+// file keeps for that job (`logs: { "<id>": "…" }`, set with `gh.logs({…})`) and exits 1 when it has none; a PR's
+// `head` is printed as its headRefOid.
 // Kept from before: `branches: { "<branch>": "MERGED" }` written to the state file overrides one branch's state, and a
 // top-level `state` other than OPEN is the state of every PR.
 const bin = join(home, "bin");
@@ -72,8 +74,16 @@ if (a[0] === "pr" && a[1] === "list") {
   const pr = s.prs[head];
   const state = (s.branches && s.branches[head]) || (s.state && s.state !== "OPEN" ? s.state : pr.state);
   console.log(JSON.stringify([{ number: pr.number, state, url: "https://example.test/pr/" + pr.number, title: "feat", isDraft: false, reviewDecision: null,
+    ...(pr.head ? { headRefOid: pr.head } : {}),
     statusCheckRollup: pr.checks || [{ conclusion: "SUCCESS", state: "SUCCESS", status: "COMPLETED" }] }]));
   process.exit(0);
+}
+if (a[0] === "run" && a[1] === "view") {
+  const job = a.includes("--job") ? a[a.indexOf("--job") + 1] : null;
+  const s = locked(() => { const s = read(); s.logCalls = [...(s.logCalls || []), a.slice(2)]; save(s); return s; });
+  const log = a.includes("--log-failed") && job && s.logs ? s.logs[job] : null;
+  if (!log) { console.error("fake gh: no failed log for job " + job); process.exit(1); }
+  process.stdout.write(log); process.exit(0);
 }
 if (a[0] === "api" && a[1] === "user") { console.log(a.includes("--jq") ? "octo" : JSON.stringify({ login: "octo", id: 583231, name: "Octo Cat" })); process.exit(0); }
 if (a[0] === "repo" && a[1] === "create") { require("child_process").spawnSync("git", ["remote", "add", "origin", "https://github.com/octo/" + a[2] + ".git"], { cwd: process.cwd() }); locked(() => { const s = read(); s.created = a; save(s); }); console.log("created"); process.exit(0); }
@@ -250,6 +260,13 @@ rl.on("line", (line) => {
       W("specs/reports/" + id + ".md", "# REVIEW REPORT\\nVerdict: SHIP\\n\\n## Findings\\n\\n- **[LOW]** \`api/x.ts:9\` · quality · naming → **Fix:** rename\\n\\n## Deferred\\n\\nNone.\\n"); }
     text("review " + n); return done("reviewed", 0.3);
   }
+  if (cmd === "cohorte-fix" && /the checks of PR #\\d+ are red/.test(prompt)) {   // the fix round of a red PR: a small repair of the PR's own file, no question
+    W("specs/reports/.pr-fix-brief", (prompt.match(/the checks of PR #[^\\n]*/) || [""])[0]);
+    const big = /REWRITE/.test(prompt) ? Array.from({ length: 120 }, (_, i) => "// line " + i).join("\\n") + "\\n" : "";
+    fs.appendFileSync(path.join(process.cwd(), "api/x.ts"), "// ci: unused import removed\\n" + big);
+    if (/NEWFILE/.test(prompt)) W("api/other.ts", "export const y = 2;\\n");
+    text("fixed from the CI log"); return done("fixed", 0.2);
+  }
   if (cmd === "cohorte-fix") {
     const kept = (prompt.match(/admin role\\? → answer: ([^\\n]+)/) || [])[1]; // answered since its run stopped: applied, not asked again
     if (kept) { text("fixed with the kept answer " + kept); return done("fixed", 0.2); }
@@ -288,6 +305,7 @@ process.env.COHORTE_CLAUDE_BIN = fake;
       for (const [k, v] of Object.entries(patch)) { if (v === null) delete pr[k]; else pr[k] = v; }
       save(s); return { ...pr };
     }),
+    logs: (logs) => locked(() => { const s = read(); s.logs = { ...(s.logs || {}), ...logs }; save(s); }),
   };
   return { home, globalDir, storePath, proj, vault, bin, ghState, gh, log, fake, hameauLog };
 }

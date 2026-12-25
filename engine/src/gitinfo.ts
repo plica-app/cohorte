@@ -5,16 +5,18 @@
 
 import { spawn } from 'child_process';
 import type { GitInfo, PullInfo } from '../shared/api';
+import { surveyChecks } from './prchecks';
 
 interface Out { code: number | null; out: string; err: string }
-function run(file: string, args: string[], cwd: string, timeout = 8000, max = 400_000): Promise<Out> {
+/** `tail`: past `max`, the END of the output is what is kept (a log's failure is at its end) — never more than `max` in memory. */
+function run(file: string, args: string[], cwd: string, timeout = 8000, max = 400_000, tail = false): Promise<Out> {
   return new Promise((resolve) => {
     let out = ''; let err = ''; let done = false;
     let child: ReturnType<typeof spawn>;
     const finish = (code: number | null): void => { if (!done) { done = true; clearTimeout(timer); resolve({ code, out, err }); } };
     try { child = spawn(file, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }); } catch { return resolve({ code: -1, out, err: 'spawn failed' }); }
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } finish(-1); }, timeout);
-    child.stdout?.on('data', (d: Buffer) => { if (out.length < max) out += d; });
+    child.stdout?.on('data', (d: Buffer) => { if (tail) { out += d; if (out.length > max * 2) out = out.slice(-max); } else if (out.length < max) out += d; });
     child.stderr?.on('data', (d: Buffer) => { if (err.length < 20_000) err += d; });
     child.on('error', () => finish(-1));
     child.on('close', (c: number | null) => finish(c));
@@ -75,7 +77,7 @@ export async function pullFor(root: string, branch: string): Promise<PullInfo | 
  * expired token, its timeout) are two answers — only the first says that no PR exists.
  */
 export async function pullRead(root: string, branch: string): Promise<{ ok: true; pull: PullInfo | null } | { ok: false; error: string }> {
-  const r = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,title,isDraft,reviewDecision,statusCheckRollup'], root, 12000);
+  const r = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,title,isDraft,reviewDecision,statusCheckRollup,headRefOid'], root, 12000);
   if (r.code !== 0) return { ok: false, error: r.code === -1 && !r.err.trim() ? 'gh pr list did not answer in time' : (r.err.trim().split('\n').pop() || `gh pr list exited ${r.code}`).slice(0, 200) };
   let rows: any[];
   try { rows = JSON.parse(r.out); } catch { return { ok: false, error: 'gh pr list answered something that is not JSON' }; }
@@ -87,6 +89,19 @@ export async function pullRead(root: string, branch: string): Promise<{ ok: true
   const bad = roll.some((c) => ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(String(c.conclusion || c.state || '').toUpperCase()));
   const pending = roll.some((c) => !c.conclusion && !['SUCCESS', 'FAILURE', 'ERROR'].includes(String(c.state || '').toUpperCase()) && String(c.status || c.state || '').toUpperCase() !== 'COMPLETED');
   return { ok: true, pull: { number: p.number, state: String(p.state), url: String(p.url), title: String(p.title), draft: p.isDraft === true, review: p.reviewDecision ? String(p.reviewDecision) : null,
-    checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success' } };
+    checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success',
+    // what is red, and why (prchecks.ts): only a job that ran to its end and failed is a fix's to repair
+    head: typeof p.headRefOid === 'string' && p.headRefOid ? p.headRefOid : null, survey: surveyChecks(roll) } };
+}
+/**
+ * The log of the failed steps of one GitHub Actions job (`gh run view --job <id> --log-failed`), bounded: the last
+ * `max` characters at most are kept while it is read — the caller cuts its excerpt from that (prchecks.ts). Null when
+ * gh could not give it (another CI, a log that expired, no access), with why.
+ */
+export async function failedLog(root: string, jobId: string, max = 200_000): Promise<{ log: string | null; why: string }> {
+  if (!/^\d+$/.test(jobId)) return { log: null, why: 'not a GitHub Actions job' };
+  const r = await run('gh', ['run', 'view', '--job', jobId, '--log-failed'], root, 45000, max, true);
+  if (r.code !== 0 || !r.out.trim()) return { log: null, why: r.code === -1 && !r.err.trim() ? 'gh run view did not answer in time' : (r.err.trim().split('\n').pop() || 'gh run view printed no log').slice(0, 160) };
+  return { log: r.out.slice(-max), why: '' };
 }
 export async function ghAvailable(): Promise<boolean> { return (await run('gh', ['--version'], process.cwd(), 4000)).code === 0; }

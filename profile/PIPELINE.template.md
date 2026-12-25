@@ -119,6 +119,7 @@ ownership:
 #   block_after_first_round: high             # critical | high | medium — what still blocks from the 2nd review on
 #   review_budget_usd: 10                     # fix + review cost before CP2 "not converging" (0: no cap)
 #   max_escalation: 1                         # models above a stage's own a retry may climb (0: never)
+#   pr_fix_rounds: 2                          # fix rounds pushed to an open PR whose checks are red, before CP2 stops (0: never)
 #   web: true                                 # false: agents never read the web (WebFetch, WebSearch)
 
 # ── tickets (where the team's epics and tickets live — docs/reference/tickets.md) ──
