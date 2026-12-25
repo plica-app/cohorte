@@ -1,0 +1,27 @@
+name: CI macOS
+
+# The same suite as ci.yml's Test job, on macOS — in its own workflow so that it is informational: not a required
+# check, and not part of the CI run that publish.yml waits for. Hosted macOS runners are often not to be had; a job
+# no runner picks up is cancelled after 15 minutes. Read it before a release that touches paths, the gate or the
+# installer; re-run it when it was cancelled.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The floor (3.9) is what stock macOS ships as /usr/bin/python3 — no runner image offers it through
+    # setup-python any more, so test it as users have it.
+    name: Test (macos-latest, Node 24, Python system)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: ./.github/actions/test
+        with:
+          node: 24
+          python: system
