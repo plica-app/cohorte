@@ -2,8 +2,9 @@
 
 `Lexer` turns a command line into `Seg`s (simple commands with their words, redirections,
 heredocs and separators) the way a POSIX shell / bash would: quotes, escapes, `$(…)`,
-backticks, `<(…)`, subshells, comments, heredocs. `strip_prefixes` then drops what runs in
-front of the real command (`VAR=val`, `env`, `sudo`, `nice`, `timeout`, …).
+backticks, `<(…)`, subshells, comments, heredocs, brace expansion. `command_prefix` then
+establishes the command position: it drops what runs in front of the real command (`VAR=val`,
+`env`, `sudo`, `nice`, `timeout`, …), from one option table per wrapper.
 """
 
 import os
@@ -13,6 +14,10 @@ from .runtime import home_dir
 
 # ── lexer ────────────────────────────────────────────────────────────────────
 DYN = "\x00"   # stands for a run-time expansion inside a word's value
+# The work budget of one text: beyond it the gate does not judge (ParseError ⇒ unsure) rather
+# than spend the hook's time limit.
+MAX_WORDS = 50000
+MAX_SEGS = 25000
 
 
 class ParseError(Exception):
@@ -20,7 +25,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -30,6 +35,8 @@ class Word(object):
         self.quoted = False
         self.substs = []      # inner command lists ($(…), `…`, <(…))
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
+        self.alts = None      # the words an unquoted brace expansion makes of this one
+        self.elems = None     # the element words of `name=( … )`
 
     @property
     def head(self):
@@ -43,11 +50,33 @@ def static_word(v):
     return Word(v, v)
 
 
+def static_basename(w):
+    """The program a run-time command name runs, when only its directory is computed:
+    `"$S/smoke.sh"` runs `smoke.sh`. None when the basename itself is computed, a glob, or the
+    word is unquoted (field splitting could make the command name any word)."""
+    if w.split or w.glob:
+        return None
+    tail = w.value.split(DYN)[-1]
+    if "/" not in tail:
+        return None
+    base = tail.rsplit("/", 1)[1]
+    return base or None
+
+
+APPENDED_RAW = "$…"
+
+
 def wildcard_word():
-    w = Word(DYN, "$…")
+    """The words a command receives at run time after the ones written (`xargs rm` + the
+    names it reads): any number of words, each one possibly an option."""
+    w = Word(DYN, APPENDED_RAW)
     w.dynamic = True
     w.split = True
     return w
+
+
+def is_appended(w):
+    return w.dynamic and w.raw == APPENDED_RAW
 
 
 # ── variables the gate resolves itself ────────────────────────────────────────
@@ -64,8 +93,23 @@ STATIC_VARS = ("HOME", "CLAUDE_CONFIG_DIR")
 KNOWN_VARS = STATIC_VARS + ("CLAUDE_PROJECT_DIR", "PWD")
 REBINDERS_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(export|declare|typeset|local|readonly|read|readarray|mapfile|eval|"
-    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])|(?<![A-Za-z0-9_./-])printf\b[^\n;&|]*\s-v"
+    r"source|let|getopts|unset)(?![A-Za-z0-9_./-])"
     r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)\s*\.(?=\s)")
+PRINTF_RE = re.compile(r"(?<![A-Za-z0-9_./-])printf\b")
+PRINTF_V_RE = re.compile(r"\s-v")
+
+
+def printf_assigns(text):
+    """Does `text` hold a `printf … -v` (which assigns a variable)? Read command by command,
+    one search each: a pattern that looks for `-v` after every `printf` takes a time that
+    grows with the square of a long command."""
+    if "printf" not in text or "-v" not in text:
+        return False
+    for chunk in re.split(r"[\n;&|]", text):
+        m = PRINTF_RE.search(chunk)
+        if m and PRINTF_V_RE.search(chunk, m.end()):
+            return True
+    return False
 SAFE_VALUE_RE = re.compile(r"^[^\s*?\[\]$`'\"\\{}]*$")
 
 
@@ -90,7 +134,7 @@ def rebound_vars(text, names):
     """The names in `names` that `text` may assign: all of them when it uses a builtin that
     assigns by a computed name (REBINDERS_RE), else those it names other than as a plain
     expansion — quotes and backslashes removed first, so `HO\\ME=` and `HO""ME=` count."""
-    if REBINDERS_RE.search(text):
+    if REBINDERS_RE.search(text) or printf_assigns(text):
         return set(names)
     flat = re.sub(r"[\\'\"]", "", text)
     out = set()
@@ -106,7 +150,101 @@ def rebound_vars(text, names):
     return out
 
 
+BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
+
+
+# ── brace expansion ───────────────────────────────────────────────────────────
+# `a{b,c}` and `{1..3}` are rewritten by the shell into separate words before anything else is
+# expanded, so the lexer does the same: each word is then judged as written. Above BRACE_MAX
+# words the result is one run-time word that may be any words.
+B_OPEN, B_CLOSE, B_COMMA = 0, 1, 2      # an unquoted `{`, `}`, `,` in a word's characters
+BRACE_CHARS = "{},"
+BRACE_MAX = 1024
+SEQ_RE = re.compile(r"^(?:(-?[0-9]{1,15})\.\.(-?[0-9]{1,15})|([A-Za-z])\.\.([A-Za-z]))"
+                    r"(?:\.\.(-?[0-9]{1,15}))?$")
+
+
+def brace_sequence(body):
+    """The items of `{1..5}`, `{a..e}`, `{01..10..2}`: a list of strings; None when `body` is
+    not a sequence; False when it has more than BRACE_MAX items."""
+    m = SEQ_RE.match(body)
+    if not m:
+        return None
+    step = abs(int(m.group(5))) if m.group(5) else 1
+    step = step or 1
+    if m.group(1) is not None:
+        a, b = int(m.group(1)), int(m.group(2))
+    else:
+        a, b = ord(m.group(3)), ord(m.group(4))
+    if abs(b - a) // step + 1 > BRACE_MAX:
+        return False
+    nums = list(range(a, b + 1, step)) if a <= b else list(range(a, b - 1, -step))
+    if m.group(1) is None:
+        return [chr(x) for x in nums]
+    width = 0
+    for t in (m.group(1), m.group(2)):
+        if len(t.lstrip("-")) > 1 and t.lstrip("-").startswith("0"):
+            width = max(len(m.group(1)), len(m.group(2)))
+    if not width:
+        return [str(x) for x in nums]
+    return ["-" + str(-x).zfill(width - 1) if x < 0 else str(x).zfill(width) for x in nums]
+
+
+def brace_expand(items):
+    """`items`: a word's raw characters, its unquoted `{`, `}`, `,` given as B_OPEN, B_CLOSE,
+    B_COMMA. Returns the list of expansions (lists of the same kind), in the shell's order —
+    [items] when nothing expands — or None above BRACE_MAX words."""
+    n = len(items)
+    i = 0
+    while i < n:
+        if items[i] != B_OPEN or isinstance(items[i], str):
+            i += 1
+            continue
+        d = 0
+        commas = []
+        j = i
+        while j < n:
+            c = items[j]
+            if not isinstance(c, str):
+                if c == B_OPEN:
+                    d += 1
+                elif c == B_CLOSE:
+                    d -= 1
+                    if d == 0:
+                        break
+                elif d == 1:
+                    commas.append(j)
+            j += 1
+        alts = None
+        if j < n:
+            if commas:
+                cuts = [i] + commas + [j]
+                alts = [items[cuts[k] + 1:cuts[k + 1]] for k in range(len(cuts) - 1)]
+            elif all(isinstance(c, str) for c in items[i + 1:j]):
+                seq = brace_sequence("".join(items[i + 1:j]))
+                if seq is False:
+                    return None
+                if seq is not None:
+                    alts = [list(x) for x in seq]
+        if alts is None:
+            i += 1              # `{a}`, `{`: ordinary characters
+            continue
+        post = brace_expand(items[j + 1:])
+        if post is None:
+            return None
+        out = []
+        for a in alts:
+            mid = brace_expand(a)
+            if mid is None:
+                return None
+            for x in mid:
+                for y in post:
+                    out.append(items[:i] + x + y)
+                    if len(out) > BRACE_MAX:
+                        return None
+        return out
+    return [items]
 
 
 class Redir(object):
@@ -125,7 +263,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -137,17 +275,35 @@ class Seg(object):
         self.start = start
         self.end = start
         self.src = src
+        self.noscan = False     # built from the later words of a command (analyze.py follow_words)
+        self.nres = 0           # lexer: how many reserved words (`if`, `!`, `{`, …) lead the words
+        self.in_test = False    # lexer: inside `[[ … ]]`, its `]]` not read yet
+        self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
+        self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
+        self.outer = None       # the segment that closes the group or block around it and redirects its input
 
     @property
     def text(self):
         return self.src[self.start:self.end].strip()
 
 
+REDIR_OPS = ("&>>|", "&>>!", "&>>", "&>|", "&>!", "&>", "<<<", "<<-", "<<", "<>", "<&", "<",
+             ">>&|", ">>&!", ">>&", ">>|", ">>!", ">>", ">&|", ">&!", ">&", ">|", ">!", ">")
+# zsh's forced-write spellings (`>!`, `>>|`, `&>!`, …) and `>>&`, as the operator both shells share
+REDIR_SAME = {"&>>|": "&>>", "&>>!": "&>>", "&>|": "&>", "&>!": "&>", ">>&|": "&>>",
+              ">>&!": "&>>", ">>&": "&>>", ">>|": ">>", ">>!": ">>", ">&|": ">&", ">&!": ">&",
+              ">!": ">|"}
+EXT_GLOB_RE = re.compile(r"^[A-Za-z0-9_.*?|\[\]!^,@+~/()-]*$")
+# zsh glob qualifiers that run nothing: file types, nullglob, dot files, an order, a subscript
+GLOB_QUAL_RE = re.compile(r"\((?:[NDn.@/*^-]|[oO][nLlamcd]|\[-?[0-9]+(?:,-?[0-9]+)?\])+\)(?=[\s;&|)<>]|$)")
+
 SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
 def ansi_c(s):
+    """The value of `$'…'`. A NUL (`\\0`, `\\x00`, `\\c@`) is kept as it is: bash cuts the word
+    there and zsh keeps it, so the word is not a literal either way."""
     out = []
     i = 0
     n = len(s)
@@ -173,8 +329,8 @@ def ansi_c(s):
             if m:
                 try:
                     out.append(chr(int(m.group(), 16)))
-                except ValueError:
-                    pass
+                except (ValueError, OverflowError):
+                    pass                # beyond U+10FFFF: no character, never an exception
                 i += len(m.group())
             else:
                 out.append("\\" + d)
@@ -187,19 +343,22 @@ def ansi_c(s):
             i += 1
         else:
             out.append("\\" + d)
-    return "".join(out).replace("\x00", "")
+    return "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
 
 
 class Lexer(object):
     """Just enough of the POSIX/bash grammar to find every simple command and its words."""
 
-    def __init__(self, src, env=None):
+    def __init__(self, src, env=None, budget=None):
         self.s = src
+        self.budget = [0, 0] if budget is None else budget   # words and segments read so far
         self.n = len(src)
         self.i = 0
         self.pending = []      # heredocs waiting for the end of the line
         self.depth = 0         # $( … ) nesting, for `EOF)` heredoc ends
         self.env = env or {}   # variables expanded statically (static_env)
+        self.no_brace = False  # lexing one result of a brace expansion: it expands no further
+        self.groups = [0]      # the last subshell id given (shared with nothing: one text)
 
     def peek(self, k=0):
         j = self.i + k
@@ -212,8 +371,28 @@ class Lexer(object):
     def _push(self, segs, seg, sep):
         seg.sep = sep
         seg.end = self.i
+        if not (seg.words or seg.redirs) and sep is not None and segs and segs[-1].sep is None:
+            # `( … ) | cmd`, `( … ) && cmd`: the operator after a subshell joins its last command
+            segs[-1].sep = sep
         if seg.words or seg.redirs:
             segs.append(seg)
+            self.budget[1] += 1
+            if self.budget[1] > MAX_SEGS:
+                raise ParseError("more than %d commands in one call" % MAX_SEGS)
+
+    @staticmethod
+    def _add(seg, w):
+        """Append a word, keeping count of the reserved words that lead the segment and of an
+        open `[[` (what the grammar needs to know, without re-reading the words each time)."""
+        if not w.quoted:
+            if seg.nres == len(seg.words):
+                if w.value in RESERVED_SKIP:
+                    seg.nres += 1
+                elif w.value == "[[":
+                    seg.in_test = True
+            elif w.value == "]]":
+                seg.in_test = False
+        seg.words.append(w)
 
     def parse_list(self, closer, subshell):
         segs = []
@@ -229,7 +408,7 @@ class Lexer(object):
             if c == "\\" and self.peek(1) == "\n":
                 self.i += 2
                 continue
-            if c in " \t\r":
+            if c in " \t":
                 self.i += 1
                 continue
             if c == "#":
@@ -264,8 +443,12 @@ class Lexer(object):
                 cases[-1] = True
                 seg = Seg(self.s, self.i, subshell)
                 continue
-            if c in "()|&<>" and self._in_test(seg):
-                # inside `[[ … ]]` these are operators of the test, not shell syntax
+            if c in "()|&<>" and seg.in_test:
+                # inside `[[ … ]]` these are operators of the test, not shell syntax — but a
+                # process substitution still runs
+                if c in "<>" and self.peek(1) == "(":
+                    seg.words.append(self._procsub())
+                    continue
                 start = self.i
                 while self.i < self.n and self.s[self.i] in "()|&<>":
                     self.i += 1
@@ -304,32 +487,53 @@ class Lexer(object):
                 continue
             if c in "<>":
                 if self.peek(1) == "(":
-                    start = self.i
-                    self.i += 2
-                    self.depth += 1
-                    inner = self.parse_list(")", False)
-                    self.depth -= 1
-                    w = Word(DYN, self.s[start:self.i])
-                    w.dynamic = True
-                    w.substs.append(inner)
-                    seg.words.append(w)
+                    seg.words.append(self._procsub())
                     continue
                 self._redir(seg, None)
                 continue
+            if c == "!" and self.peek(1) == "(" and not seg.redirs and seg.nres == len(seg.words):
+                # `!(cmd)` in command position: `(` ends the word, so this is `! (cmd)`
+                self._add(seg, static_word("!"))
+                self.i += 1
+                continue
             if c == "(":
-                if seg.words and not seg.redirs and self._only_reserved(seg.words):
+                if seg.words and not seg.redirs and seg.nres == len(seg.words):
                     # `do (…)`, `then (…)`, `! (…)`: a subshell after a reserved word
                     self._push(segs, seg, None)
                     seg = Seg(self.s, self.i, subshell)
                 if not seg.words and not seg.redirs:
                     self.i += 1
-                    if self.peek() == "(":          # (( arithmetic ))
+                    if self.peek() == "(":          # (( arithmetic )) — or `( (cmd); … )`
                         self.i += 1
-                        self._skip_arith()
-                        continue
+                        w = Word(DYN, "((")
+                        w.dynamic = True
+                        if self._scan_arith(w):
+                            if w.substs:
+                                # its command substitutions run: a segment of its own, headed
+                                # by a reserved word so that it is walked and never judged
+                                m = Seg(self.s, self.i, subshell)
+                                m.words = [static_word("in"), w]
+                                m.sep = ";"
+                                m.end = self.i
+                                segs.append(m)
+                            continue
+                        self.i -= 1
                     inner = self.parse_list(")", True)
+                    self.groups[0] += 1
+                    for s_in in inner:
+                        s_in.group = (self.groups[0],) + s_in.group
                     segs.extend(inner)
                     seg = Seg(self.s, self.i, subshell)
+                    continue
+                if (self.peek(1) == "(" and len(seg.words) == seg.nres + 1
+                        and not seg.words[-1].quoted and seg.words[-1].value == "for"):
+                    # `for (( init; test; step ))`: the header is arithmetic
+                    w = Word(DYN, "((")
+                    w.dynamic = True
+                    self.i += 2
+                    if not self._scan_arith(w):
+                        raise ParseError("unexpected `(`")
+                    seg.words.append(w)
                     continue
                 fwords = seg.words[1:] if (seg.words and not seg.words[0].quoted
                                            and seg.words[0].value == "function") else seg.words
@@ -348,34 +552,25 @@ class Lexer(object):
             if self.peek() in ("<", ">") and w.raw.isdigit():
                 self._redir(seg, w.raw)
                 continue
-            seg.words.append(w)
-            head = self._command_words(seg.words)
-            if cases and not cases[-1] and len(head) == 1 and not w.quoted and w.value == "esac":
-                cases.pop()
-            elif (len(head) == 3 and not head[0].quoted and head[0].value == "case"
-                  and not head[2].quoted and head[2].value == "in"):
-                # `case WORD in`: the header is its own (ignored) segment; clauses follow
-                self._push(segs, seg, ";")
-                cases.append(True)
-                seg = Seg(self.s, self.i, subshell)
-
-    @staticmethod
-    def _command_words(words):
-        k = 0
-        while k < len(words) and not words[k].quoted and words[k].value in RESERVED_SKIP:
-            k += 1
-        return words[k:]
-
-    @staticmethod
-    def _only_reserved(words):
-        return all(not w.quoted and w.value in RESERVED_SKIP for w in words)
-
-    def _in_test(self, seg):
-        """Inside `[[ … ]]` (its closing `]]` not read yet)."""
-        head = self._command_words(seg.words)
-        if not head or head[0].quoted or head[0].value != "[[":
-            return False
-        return not any(not w.quoted and w.value == "]]" for w in head[1:])
+            for w in (w.alts if w.alts is not None else (w,)):
+                if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
+                        and not seg.funcdef and not seg.in_test
+                        and seg.words[0].value not in ("function", "coproc")):
+                    # zsh's short forms `while cond { … }`, `if cond { … }`: a `{` behind a
+                    # command opens a body. (bash hands it to the command as a word: read as a
+                    # body all the same, what it holds is judged.)
+                    self._push(segs, seg, ";")
+                    seg = Seg(self.s, self.i - 1, subshell)
+                self._add(seg, w)
+                nhead = len(seg.words) - seg.nres
+                if cases and not cases[-1] and nhead == 1 and not w.quoted and w.value == "esac":
+                    cases.pop()
+                elif (nhead == 3 and not w.quoted and w.value == "in"
+                      and not seg.words[-3].quoted and seg.words[-3].value == "case"):
+                    # `case WORD in`: the header is its own (ignored) segment; clauses follow
+                    self._push(segs, seg, ";")
+                    cases.append(True)
+                    seg = Seg(self.s, self.i, subshell)
 
     def _case_pattern(self, seg):
         """Read one `case` clause pattern up to and including its `)`. Returns a segment
@@ -385,7 +580,7 @@ class Lexer(object):
         if self.peek() == "(":
             self.i += 1
         while True:
-            while self.peek() in (" ", "\t", "\r", "\n") and self.i < self.n:
+            while self.peek() in (" ", "\t", "\n") and self.i < self.n:
                 self.i += 1
             if self.peek() == "\\" and self.peek(1) == "\n":
                 self.i += 2
@@ -414,21 +609,50 @@ class Lexer(object):
         m.end = self.i
         return m
 
+    def _procsub(self):
+        """`<(…)` / `>(…)` at self.i: a run-time word that carries the inner command list."""
+        start = self.i
+        self.i += 2
+        self.depth += 1
+        inner = self.parse_list(")", False)
+        self.depth -= 1
+        w = Word(DYN, self.s[start:self.i])
+        w.dynamic = True
+        w.substs.append(inner)
+        return w
+
     def _redir(self, seg, fd):
         s, i = self.s, self.i
-        for op in ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&", ">|", ">"):
+        for op in REDIR_OPS:
             if s.startswith(op, i):
                 break
         self.i = i + len(op)
+        blank = self.peek() in (" ", "\t")
         while self.peek() in (" ", "\t"):
             self.i += 1
-        if self.i >= self.n or self.peek() in ";&|<>()\n":
+        if self.i < self.n and self.peek() in "<>" and self.peek(1) == "(" and op[:2] != "<<":
+            target = self._procsub()        # `> >(tee log)`, `< <(cmd)`
+        elif self.i >= self.n or self.peek() in ";&|<>()\n":
             raise ParseError("missing redirection target after `%s`" % op)
-        target = self.read_word()
+        else:
+            target = self.read_word()
         if op in ("<<", "<<-"):
+            # The delimiter is the word as written, quotes removed: the shell expands nothing in
+            # it. One that holds `$` or a backtick is not followed (`<<$X` ends at a line `$X`).
+            if DYN in target.value or "$" in target.raw or "`" in target.raw:
+                raise ParseError("a heredoc delimiter with `$` or a backtick")
             quoted = target.quoted or any(ch in target.raw for ch in "'\"\\")
-            self.pending.append((target.value.replace(DYN, ""), op == "<<-", quoted, seg))
-        seg.redirs.append(Redir(op, fd, target))
+            self.pending.append((target.value, op == "<<-", quoted, seg))
+            seg.redirs.append(Redir(op, fd, target))
+            return
+        # a brace list in a target: bash refuses it, zsh writes every file it names
+        targets = target.alts if target.alts is not None else (target,)
+        for t in targets:
+            seg.redirs.append(Redir(REDIR_SAME.get(op, op), fd, t))
+        if op.endswith("!") and blank:
+            # zsh reads `>! f` as a forced write to f; bash writes a file named `!` and hands
+            # f to the command as an argument: both readings are kept
+            seg.words.extend(targets)
 
     def _read_heredocs(self):
         while self.pending:
@@ -449,62 +673,196 @@ class Lexer(object):
                 lines.append(line)
                 self.i = nxt
             body = "\n".join(lines)
-            substs = [] if quoted else expansions_in(body, self.env)
+            substs = [] if quoted else expansions_in(body, self.env, self.budget)
             seg.heredocs.append(Heredoc(body, quoted, substs))
 
-    def _skip_arith(self):
-        d = 2
-        while self.i < self.n:
-            c = self.s[self.i]
-            self.i += 1
-            if c == "(":
+    def _ext_glob(self, w, buf):
+        """A pattern group glued to `?`, `*`, `+`, `@` or `!` (ksh/bash extglob, a zsh glob
+        qualifier): part of a glob word. Only pattern characters are accepted — quotes, `$`,
+        `:`, blanks or a leading `+` (zsh `(e:'code':)`, `(+cmd)` run code) stay unparsed."""
+        s = self.s
+        j = self.i
+        d = 0
+        while j < self.n:
+            if s[j] == "(":
                 d += 1
-            elif c == ")":
+            elif s[j] == ")":
                 d -= 1
                 if d == 0:
-                    return
-        raise ParseError("unterminated arithmetic expression")
+                    break
+            j += 1
+        body = s[self.i + 1:j]
+        if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
+            raise ParseError("unexpected `(`")
+        # judged as `*`, which matches every name the group can match
+        buf[-1] = "*"
+        w.glob = True
+        self.i = j + 1
 
-    def _skip_balanced(self):
-        """Skip `( … )` (array assignments), honouring quotes."""
-        d = 0
-        while self.i < self.n:
+    def _scan_arith(self, w):
+        """self.i is just after `((` or `$((`. Bash's rule: this is arithmetic only when the
+        `)` that closes the inner parenthesis is directly followed by the `)` that closes the
+        outer one. Then the text is read (not skipped): its command substitutions are added
+        to `w`, self.i ends after the `))`, and True is returned. Otherwise nothing is
+        consumed and False is returned: the caller parses `( (…) … )` as commands."""
+        s = self.s
+        save = self.i
+        t = Word()
+        d = 2
+        try:
+            while self.i < self.n:
+                c = s[self.i]
+                if c == "\\":
+                    self.i += 2
+                    continue
+                if c == "'":
+                    j = s.find("'", self.i + 1)
+                    if j < 0:
+                        break
+                    self.i = j + 1
+                    continue
+                if c == '"':
+                    self.i += 1
+                    self._read_dq(t, [], '"')
+                    continue
+                if c == "$":
+                    self._read_dollar(t, [], True)
+                    continue
+                if c == "`":
+                    self._read_backtick(t, [], True)
+                    continue
+                self.i += 1
+                if c == "(":
+                    d += 1
+                elif c == ")":
+                    d -= 1
+                    if d == 1:
+                        if self.peek() == ")":
+                            self.i += 1
+                            w.substs.extend(t.substs)
+                            return True
+                        break
+        except ParseError:
+            pass                    # not arithmetic as far as it can be read
+        self.i = save
+        return False
+
+    def _scan_array(self, w):
+        """self.i is on the `(` of `name=( … )`: read the element words up to the `)`, and add
+        the substitutions they run to `w`."""
+        self.i += 1
+        while True:
+            while self.i < self.n and self.s[self.i] in " \t\n":
+                self.i += 1
+            if self.i >= self.n:
+                raise ParseError("unterminated `(`")
             c = self.s[self.i]
-            if c == "\\":
+            if c == "\\" and self.peek(1) == "\n":
                 self.i += 2
                 continue
-            if c in "'\"":
-                j = self.s.find(c, self.i + 1)
-                if j < 0:
-                    raise ParseError("unterminated quote")
-                self.i = j + 1
+            if c == ")":
+                self.i += 1
+                return
+            if c == "#":
+                j = self.s.find("\n", self.i)
+                self.i = self.n if j < 0 else j
+                continue
+            if c in "<>" and self.peek(1) == "(":
+                el = self._procsub()
+            else:
+                at = self.i
+                el = self.read_word()
+                if self.i == at:
+                    raise ParseError("unexpected `%s` in an array" % c)
+            w.substs.extend(el.substs)
+            if w.elems is not None:
+                w.elems.extend(el.alts if el.alts is not None else (el,))
+
+    def _scan_brace(self, w, in_dq):
+        """self.i is on the `$` of `${…}`: read up to the closing `}` and return the text
+        between the braces. Nothing in it is skipped: the command substitutions of a default
+        or replacement word (`${x:-$(cmd)}`, `${x/$(cmd)/}`) are added to `w`."""
+        s = self.s
+        self.i += 2
+        start = self.i
+        t = Word()
+        # inside double quotes (or a heredoc body), `'` quotes only in a pattern
+        # (`"${x//'}'/}"`); in the word of `"${x:-it's}"` it is an ordinary character
+        m = BRACE_HEAD_RE.match(s, self.i)
+        sq = not in_dq or s[m.end():m.end() + 1] in ("#", "%", "/", "^", ",")
+        while self.i < self.n:
+            ch = s[self.i]
+            if ch == "\\":
+                self.i += 2
+                continue
+            if ch == "}":
+                body = s[start:self.i]
+                self.i += 1
+                w.substs.extend(t.substs)
+                return body
+            if ch == "'" and sq:
+                k = s.find("'", self.i + 1)
+                if k < 0:
+                    raise ParseError("unterminated quote in ${…}")
+                self.i = k + 1
+                continue
+            if ch == '"':
+                self.i += 1
+                self._read_dq(t, [], '"')
+                continue
+            if ch == "$":
+                self._read_dollar(t, [], not sq)
+                continue
+            if ch == "`":
+                self._read_backtick(t, [], True)
+                continue
+            if ch in "<>" and self.peek(1) == "(" and not in_dq:
+                t.substs.extend(self._procsub().substs)
                 continue
             self.i += 1
-            if c == "(":
-                d += 1
-            elif c == ")":
-                d -= 1
-                if d == 0:
-                    return
-        raise ParseError("unterminated `(`")
+        raise ParseError("unterminated ${…}")
 
     def read_word(self):
+        self.budget[0] += 1
+        if self.budget[0] > MAX_WORDS:
+            raise ParseError("more than %d words in one call" % MAX_WORDS)
         w = Word()
         start = self.i
         buf = []
         s = self.s
+        plain_end = -1      # index just after the last unquoted ordinary character
+        marks = []          # (offset in the raw word, B_OPEN|B_CLOSE|B_COMMA): unquoted `{` `}` `,`
         while self.i < self.n:
             c = s[self.i]
-            if c in " \t\r\n":
+            if c in " \t\n":
                 break
             if c in ";&|<>()":
-                if c == "(" and buf and "".join(buf).endswith("=") and not w.quoted:
-                    self._skip_balanced()
+                if c == "(" and buf and buf[-1].endswith("=") and plain_end == self.i:
+                    if self.i - start == 1:
+                        # zsh `=(cmd)`: the command runs, the word is a temporary file's name
+                        self.i += 1
+                        self.depth += 1
+                        w.substs.append(self.parse_list(")", False))
+                        self.depth -= 1
+                        buf[-1] = ""
+                    else:
+                        w.elems = []
+                        self._scan_array(w)     # `name=( … )`: its words are read, not skipped
                     buf.append(DYN)
                     w.dynamic = True
+                    plain_end = -1
                     continue
-                if c in "<>" and self.peek(1) == "(" and buf:
-                    break
+                if c == "(" and plain_end == self.i and self.i > start and s[self.i - 1] in "?*+@!":
+                    self._ext_glob(w, buf)      # `!(*.md)`, `@(a|b)`, zsh `*(.)`
+                    plain_end = -1
+                    continue
+                if c == "(" and plain_end == self.i and w.glob:
+                    # zsh: a glob qualifier that only filters or sorts (`*.sql(N)`, `*.log(.om[1])`)
+                    m = GLOB_QUAL_RE.match(s, self.i)
+                    if m:
+                        self.i = m.end()
+                        plain_end = -1
+                        continue
                 break
             if c == "\\":
                 nx = self.peek(1)
@@ -537,13 +895,56 @@ class Lexer(object):
                 continue
             if c in "*?[":
                 w.glob = True
+            elif c in BRACE_CHARS:
+                marks.append((self.i - start, BRACE_CHARS.index(c)))
             buf.append(c)
             self.i += 1
+            plain_end = self.i
         w.value = "".join(buf)
         w.raw = s[start:self.i]
-        if not w.quoted and "{" in w.raw and "," in w.raw and "}" in w.raw:
-            w.dynamic = True            # brace expansion: {a,b}
+        if w.glob and w.raw in ("[", "[["):
+            w.glob = False              # the `test` command and the reserved word, not a pattern
+        if marks and not self.no_brace:
+            w.alts = self._brace_words(w, marks)
+            if w.alts is not None:
+                w.dynamic = True        # for a reader that takes the word unexpanded
         return w
+
+    def _brace_words(self, w, marks):
+        """The words the shell makes of `w` by brace expansion (`a{b,c}`, `{1..3}`), each lexed
+        on its own — None when `w` holds none. Too many of them, or pieces that are not words
+        on their own, give one run-time word that may be any words."""
+        kinds = [k for _, k in marks]
+        if B_OPEN not in kinds or B_CLOSE not in kinds:
+            return None
+        items = list(w.raw)
+        for off, kind in marks:
+            items[off] = kind
+        found = brace_expand(items)
+        if found is not None and len(found) == 1 and found[0] == items:
+            return None
+        out = []
+        for a in found or ():
+            text = "".join(c if isinstance(c, str) else BRACE_CHARS[c] for c in a)
+            if not text:
+                continue                # an empty unquoted word vanishes
+            lx = Lexer(text, self.env, self.budget)
+            lx.no_brace = True
+            try:
+                aw = lx.read_word()
+            except ParseError:
+                aw = None
+            if aw is None or lx.i != lx.n:
+                found = None
+                break
+            out.append(aw)
+        if found is None:
+            any_words = Word(DYN, w.raw)
+            any_words.dynamic = True
+            any_words.split = True
+            any_words.substs = w.substs
+            return [any_words]
+        return out
 
     def _read_dq(self, w, buf, term):
         s = self.s
@@ -581,11 +982,10 @@ class Lexer(object):
         s = self.s
         nx = self.peek(1)
         if nx == "(":
-            if self.peek(2) == "(":
-                self.i += 3
-                self._skip_arith()
-            else:
-                self.i += 2
+            self.i += 3
+            if self.peek(-1) != "(" or not self._scan_arith(w):
+                # `$(cmd)` — or `$((cmd); cmd)`, which is not arithmetic
+                self.i -= 1
                 self.depth += 1
                 inner = self.parse_list(")", False)
                 self.depth -= 1
@@ -595,36 +995,15 @@ class Lexer(object):
             w.split = w.split or not in_dq
             return
         if nx == "{":
-            j = self.i + 2
-            d = 1
-            while j < self.n:
-                ch = s[j]
-                if ch == "\\":
-                    j += 2
-                    continue
-                if ch in "'\"" and not in_dq:
-                    k = s.find(ch, j + 1)
-                    if k < 0:
-                        raise ParseError("unterminated quote in ${…}")
-                    j = k + 1
-                    continue
-                if ch == "{":
-                    d += 1
-                elif ch == "}":
-                    d -= 1
-                    if d == 0:
-                        break
-                j += 1
-            if j >= self.n:
-                raise ParseError("unterminated ${…}")
-            known = self._static_brace(s[self.i + 2:j])
-            self.i = j + 1
+            body = self._scan_brace(w, in_dq)
+            known = self._static_brace(body)
             if known or (known is not None and in_dq):
                 buf.append(known)
                 return
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            # (`"${a[@]}"`, `"${@}"`, `"${@:2}"` are several words even inside quotes)
+            w.split = w.split or not in_dq or bool(re.match(r"^!?(@|[A-Za-z_][A-Za-z0-9_]*\[@\])", body))
             return
         if nx == "'" and not in_dq:
             j = self.i + 2
@@ -632,7 +1011,10 @@ class Lexer(object):
                 j += 2 if s[j] == "\\" else 1
             if j >= self.n:
                 raise ParseError("unterminated $'…'")
-            buf.append(ansi_c(s[self.i + 2:j]))
+            val = ansi_c(s[self.i + 2:j])
+            if DYN in val:
+                w.dynamic = True        # a NUL: not a literal word (see ansi_c)
+            buf.append(val)
             w.quoted = True
             self.i = j + 1
             return
@@ -662,7 +1044,7 @@ class Lexer(object):
             self.i += 2
             buf.append(DYN)
             w.dynamic = True
-            w.split = w.split or not in_dq
+            w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
         buf.append("$")
         self.i += 1
@@ -705,36 +1087,45 @@ class Lexer(object):
         if j >= self.n:
             raise ParseError("unterminated backtick")
         self.i = j + 1
-        w.substs.append(Lexer("".join(inner), self.env).parse())
+        w.substs.append(Lexer("".join(inner), self.env, self.budget).parse())
         buf.append(DYN)
         w.dynamic = True
         w.split = w.split or not in_dq
 
 
-def expansions_in(text, env=None):
+def expansions_in(text, env=None, budget=None):
     """Command substitutions inside an unquoted heredoc body (they run when it expands)."""
     if "$(" not in text and "`" not in text:
         return []
-    lx = Lexer(text, env)
+    lx = Lexer(text, env, budget)
     w = Word()
-    try:
-        lx._read_dq(w, [], None)
-    except ParseError:
-        return [[]]
+    lx._read_dq(w, [], None)        # a ParseError goes up: what can't be read is not ignored
     return w.substs
 
 
 def parse_command(text, env=None):
-    return Lexer(text.replace("\x00", ""), env).parse()
+    """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end (and
+    a carriage return that ends the text) is read as a line end — any other carriage return is
+    an ordinary word character, as in bash and zsh. Only ParseError leaves the lexer."""
+    text = text.replace("\x00", "").replace("\r\n", "\n")
+    if text.endswith("\r"):
+        text = text[:-1]
+    try:
+        return Lexer(text, env).parse()
+    except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
+        raise ParseError("nested too deep")
 
 
 # ── command normalisation ────────────────────────────────────────────────────
-ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=")
+ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")   # `a=`, `a+=`, `a[0]=`
 RESERVED_SKIP = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
-RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "coproc", "}"}
+RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "in", "}"}
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh",
+          "rbash", "rzsh", "rksh", "csh", "tcsh"}
 INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
+# Interpreters that run a TypeScript/JavaScript file given as their first argument.
+SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 
 
 def cmd_name(v):
@@ -748,119 +1139,252 @@ def is_assignment(w):
     return bool(ASSIGN_RE.match(w.raw))
 
 
+def assigned_word(w):
+    """The value of the assignment word `w` (`NAME=value`), as a word; None when the word
+    assigns something else than one plain value (`a[0]=…`, `a+=…`, a name built at run time)."""
+    name, eq, val = w.value.partition("=")
+    if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return None
+    t = Word(val, w.raw)
+    t.dynamic = w.dynamic
+    t.split = w.split
+    t.glob = w.glob
+    return t
+
+
 def is_flag_word(w):
     v = w.value
     return (not w.dynamic) and len(v) > 1 and v.startswith("-") and v != "--"
 
 
-PREFIX_NAMES = {"env", "command", "builtin", "exec", "nice", "time", "sudo", "doas", "nohup",
-                "setsid", "chronic", "unbuffer", "caffeinate", "ionice", "stdbuf", "timeout"}
-PREFIXES_SEEN = []    # filled by the last strip_prefixes() call
+# ── what runs in front of the command ─────────────────────────────────────────
+# One table per wrapper: (short options that take a value, long options that take a value,
+# short flags, long flags, operands before the command). The command position is established
+# from the table, never guessed: an option that is not in it makes the result `uncertain`, and
+# the caller then trusts no word as "the command" (it looks at every later word).
+PREFIX_OPTS = {
+    "command": ("", (), "pvV", (), 0),
+    "builtin": ("", (), "", (), 0),
+    "exec": ("a", (), "cl", (), 0),
+    "nice": ("n", ("adjustment",), "0123456789", (), 0),
+    "time": ("of", ("output", "format"), "pvaqhl", ("portability", "verbose", "append", "quiet"), 0),
+    "sudo": ("ugCDhprtUTR", ("user", "group", "close-from", "chdir", "host", "prompt", "role",
+                             "type", "other-user", "command-timeout", "chroot"),
+             "AbEeHiKklnPSsVvBN", ("askpass", "background", "preserve-env", "edit", "set-home",
+                                   "login", "remove-timestamp", "reset-timestamp", "list",
+                                   "non-interactive", "preserve-groups", "stdin", "shell",
+                                   "validate", "bell", "no-update"), 0),
+    "doas": ("uCa", (), "nsL", (), 0),
+    "nohup": ("", (), "", (), 0),
+    "setsid": ("", (), "cfw", ("ctty", "fork", "wait"), 0),
+    "chronic": ("", (), "ve", (), 0),
+    "unbuffer": ("", (), "p", (), 0),
+    "caffeinate": ("tw", (), "dimsu", (), 0),
+    "ionice": ("cnpPu", ("class", "classdata", "pid", "pgid", "uid"), "t", ("ignore",), 0),
+    "stdbuf": ("ioe", ("input", "output", "error"), "", (), 0),
+    "timeout": ("sk", ("signal", "kill-after"), "vpf", ("preserve-status", "foreground", "verbose"), 1),
+    # zsh precommand modifiers
+    "noglob": ("", (), "", (), 0),
+    "nocorrect": ("", (), "", (), 0),
+    "-": ("", (), "", (), 0),
+    "repeat": ("", (), "", (), 1),
+}
+PREFIX_NAMES = set(PREFIX_OPTS) | {"env", "coproc"}
+ENV_LONG_FLAGS = {"ignore-environment", "null", "debug", "block-signal", "default-signal",
+                  "ignore-signal", "list-signal-handling"}
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def strip_prefixes(words):
-    """Drop `VAR=val`, `env …`, `command`, `sudo`, … in front of the real command.
-    Returns (argv, assigned names, env -S string or None, relocated, lookup_only)."""
+class Prefix(object):
+    """What `command_prefix` found in front of a command."""
+    __slots__ = ("argv", "assigns", "env_s", "env_rest", "relocated", "lookup", "names",
+                 "uncertain", "shell", "login", "values", "chdirs", "env_clear", "env_unset")
+
+    def __init__(self):
+        self.argv = []          # the command and its arguments
+        self.assigns = []       # names assigned in front of it (`A=1 cmd`, `env A=1 cmd`)
+        self.env_s = None       # the string of `env -S`, which env splits into a command…
+        self.env_rest = []      # …and the words after it, which it appends
+        self.relocated = False  # `env -C dir`: the command runs somewhere else
+        self.lookup = False     # `command -v name`: nothing runs
+        self.names = []         # the wrappers seen, in order
+        self.uncertain = False  # an option no table knows: the command position is a guess
+        self.shell = None       # `sudo -s cmd…` / `sudo -i cmd…`: words a shell runs as one line
+        self.login = False      # …`-i`: from the target user's home
+        self.values = {}        # name -> the word assigned to it in front of the command
+        self.chdirs = []        # the directories of `env -C dir`, in order (None: not given)
+        self.env_clear = False  # `env -i`, `env -`: the command starts from an empty environment
+        self.env_unset = []     # the words of `env -u NAME` (None: not given)
+
+
+def _is_reserved(w):
+    return not w.quoted and not w.dynamic and w.value in RESERVED_SKIP
+
+
+def _skip_options(words, i, spec, res, seen):
+    """The index after the options (and operands) of a wrapper whose table is `spec`."""
+    vshort, vlong, fshort, flong, operands = spec
+    n = len(words)
+    while i < n:
+        w = words[i]
+        v = w.head if w.dynamic else w.value
+        if not v.startswith("-") or v == "-":
+            break
+        if w.dynamic:
+            res.uncertain = True    # an option built at run time: a flag, or a flag and its value
+            i += 1
+            continue
+        if v == "--":
+            i += 1
+            break
+        if v.startswith("--"):
+            name, eq, _ = v[2:].partition("=")
+            seen.add(name)
+            if name in vlong:
+                i += 1 if eq else 2
+                continue
+            if name not in flong:
+                res.uncertain = True
+            i += 1
+            continue
+        j = 1
+        takes_next = False
+        while j < len(v):
+            c = v[j]
+            if c in vshort:
+                takes_next = j + 1 == len(v)     # `-u root`; in `-uroot` the value is attached
+                break
+            seen.add(c)
+            if c not in fshort:
+                res.uncertain = True
+            j += 1
+        i += 2 if takes_next else 1
+    for _ in range(operands):
+        if i < n:
+            i += 1
+    return i
+
+
+def command_prefix(words):
+    """Establish the command position: drop `VAR=val`, `env …`, `command`, `sudo`, `time -p`,
+    `coproc`, zsh's `noglob`/`nocorrect`/`-`, … in front of the real command. Returns a Prefix."""
+    res = Prefix()
     i = 0
     n = len(words)
-    assigns = []
-    env_s = None
-    relocated = False
-    del PREFIXES_SEEN[:]
-
-    def val(k):
-        return words[k].value if k < n else ""
-
     while i < n:
         while i < n and is_assignment(words[i]):
-            assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
+            res.assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
+            res.values[res.assigns[-1]] = assigned_word(words[i])
             i += 1
         if i >= n or words[i].dynamic:
             break
         name = cmd_name(words[i].value)
-        if name in PREFIX_NAMES:
-            PREFIXES_SEEN.append(name)
+        if name not in PREFIX_NAMES:
+            break
+        res.names.append(name)
+        i += 1
         if name == "env":
-            i += 1
             while i < n:
-                v = val(i)
-                if words[i].dynamic:
+                w = words[i]
+                v = w.value
+                h = w.head
+                if not h.startswith("-") and "=" in h[1:]:
+                    # env's own argument: any `name=value`, however it is quoted
+                    if ENV_NAME_RE.match(h.split("=", 1)[0]):
+                        res.assigns.append(h.split("=", 1)[0])
+                        res.values[res.assigns[-1]] = assigned_word(w)
+                    i += 1
+                    continue
+                if w.dynamic:
+                    if h.startswith("-"):
+                        res.uncertain = True
+                        i += 1
+                        continue
                     break
-                if v in ("-u", "--unset"):
-                    i += 2
-                elif v in ("-C", "--chdir"):
-                    relocated = True
-                    i += 2
-                elif v.startswith("--chdir="):
-                    relocated = True
+                if v == "-":                    # the same as -i
+                    res.env_clear = True
                     i += 1
-                elif v in ("-S", "--split-string"):
-                    env_s = words[i + 1] if i + 1 < n else None
-                    return [], assigns, env_s, relocated, False
-                elif v.startswith("-S") or v.startswith("--split-string="):
-                    env_s = static_word(v[2:] if v.startswith("-S") else v.split("=", 1)[1])
-                    return [], assigns, env_s, relocated, False
-                elif v == "--":
-                    i += 1
-                    break
-                elif is_assignment(words[i]):
-                    assigns.append(ASSIGN_RE.match(words[i].raw).group(1))
-                    i += 1
-                elif v.startswith("-") and len(v) > 1:
-                    i += 1
-                else:
-                    break
-            continue
-        if name in ("command", "builtin"):
-            i += 1
-            while i < n and val(i).startswith("-") and val(i) != "--":
-                if "v" in val(i) or "V" in val(i):
-                    return [], assigns, None, relocated, True
-                i += 1
-            if val(i) == "--":
-                i += 1
-            continue
-        if name == "exec":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) == "-a" else 1
-            continue
-        if name == "nice":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-n", "--adjustment") else 1
-            continue
-        if name == "time":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-o", "-f", "--output", "--format") else 1
-            continue
-        if name in ("sudo", "doas"):
-            i += 1
-            while i < n and val(i).startswith("-"):
-                v = val(i)
+                    continue
                 if v == "--":
                     i += 1
                     break
-                if v in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user",
-                         "--group", "--chdir", "--host", "--prompt", "--role", "--type",
-                         "--other-user", "--command-timeout"):
-                    i += 2
-                else:
+                if v.startswith("--"):
+                    opt, eq, val = v[2:].partition("=")
+                    if opt == "split-string":
+                        res.env_s = static_word(val) if eq else (words[i + 1] if i + 1 < n else None)
+                        res.env_rest = words[i + (1 if eq else 2):]
+                        return res
+                    if opt and "ignore-environment".startswith(opt):
+                        res.env_clear = True
+                    if opt in ("unset", "argv0", "chdir"):
+                        if opt == "unset":
+                            res.env_unset.append(static_word(val) if eq else
+                                                 (words[i + 1] if i + 1 < n else None))
+                        if opt == "chdir":
+                            res.relocated = True
+                            res.chdirs.append(static_word(val) if eq else
+                                              (words[i + 1] if i + 1 < n else None))
+                        i += 1 if eq else 2
+                        continue
+                    if opt not in ENV_LONG_FLAGS:
+                        res.uncertain = True
                     i += 1
+                    continue
+                if v.startswith("-"):
+                    j = 1
+                    takes_next = False
+                    while j < len(v):
+                        c = v[j]
+                        if c == "S":            # anywhere in a cluster: `-iS 'cmd …'`
+                            rest = v[j + 1:]
+                            res.env_s = static_word(rest) if rest else (words[i + 1] if i + 1 < n else None)
+                            res.env_rest = words[i + (1 if rest else 2):]
+                            return res
+                        if c == "i":
+                            res.env_clear = True
+                        if c in "uCPa":
+                            takes_next = j + 1 == len(v)
+                            if c == "u":
+                                res.env_unset.append((words[i + 1] if i + 1 < n else None)
+                                                     if takes_next else static_word(v[j + 1:]))
+                            if c == "C":
+                                res.relocated = True
+                                res.chdirs.append((words[i + 1] if i + 1 < n else None)
+                                                  if takes_next else static_word(v[j + 1:]))
+                            break
+                        if c not in "i0v":
+                            res.uncertain = True
+                        j += 1
+                    i += 2 if takes_next else 1
+                    continue
+                break
             continue
-        if name in ("nohup", "setsid", "chronic", "unbuffer", "caffeinate", "ionice", "stdbuf"):
-            i += 1
-            while i < n and val(i).startswith("-"):
-                v = val(i)
-                i += 2 if (v in ("-c", "-n", "-t", "-i", "-o", "-e", "-w", "-s", "-p")
-                           and name in ("ionice", "stdbuf", "caffeinate")) else 1
+        if name == "coproc":
+            # bash: `coproc NAME { …; }` names it only before a compound command
+            if i + 1 < n and _is_reserved(words[i + 1]):
+                i += 1
+            while i < n and _is_reserved(words[i]):
+                i += 1
             continue
-        if name == "timeout":
-            i += 1
-            while i < n and val(i).startswith("-"):
-                i += 2 if val(i) in ("-s", "-k", "--signal", "--kill-after") else 1
-            i += 1   # the duration
-            continue
-        break
-    return words[i:], assigns, env_s, relocated, False
+        seen = set()
+        i = _skip_options(words, i, PREFIX_OPTS[name], res, seen)
+        if name in ("command", "builtin") and seen & {"v", "V"}:
+            res.lookup = True
+            return res
+        if name in ("sudo", "doas") and seen & {"s", "i", "shell", "login"} and i < n:
+            res.shell = words[i:]
+            res.login = bool(seen & {"i", "login"})
+            return res
+        if name == "time":
+            while i < n and _is_reserved(words[i]):     # `time { …; }`, `time ! cmd`
+                i += 1
+    res.argv = words[i:]
+    return res
+
+
+def strip_prefixes(words):
+    """`command_prefix` as (argv, assigned names, env -S string or None, relocated, lookup_only)."""
+    res = command_prefix(words)
+    if res.env_s is not None or res.lookup or res.shell is not None:
+        return [], res.assigns, res.env_s, res.relocated, res.lookup
+    return res.argv, res.assigns, res.env_s, res.relocated, res.lookup
