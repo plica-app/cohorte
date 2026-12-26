@@ -44,8 +44,8 @@ export interface Doctor {
   trustWorktree(worktree: string, mainRoot: string, globalDir: string): boolean;
 }
 export const doctor: Doctor = load('lib/doctor.js');
-/** The permission rules for the machine's cohorte core (its scripts, commands, spill files) — lib/project.js. */
-export const machineAllow: (coreDir: string) => string[] = load('lib/project.js').machineAllow;
+/** The permission rules for the machine's cohorte core (its scripts, commands, spill files) — lib/project.js. `oldGate`: the scripts by their .sh names. */
+export const machineAllow: (coreDir: string, oldGate?: boolean) => string[] = load('lib/project.js').machineAllow;
 export const parseProfileBlock: (text: string) => Record<string, any> | null = load('lib/yaml.js').parseProfileBlock;
 
 

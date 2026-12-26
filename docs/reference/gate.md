@@ -559,7 +559,7 @@ The gate follows indirection when the inner text is static:
 ### Commands handed to pipeline scripts
 
 `cohorte sync` allowlists each `node <core>/pipeline/scripts/<name>.cjs` (one rule per script and spelling of its
-path) in `.claude/settings.json`, so Claude Code approves a `preflight.cjs …` or `verify-run.cjs …` call without a prompt, and the commands those
+path) in `.claude/settings.local.json`, which is not committed, so Claude Code approves a `preflight.cjs …` or `verify-run.cjs …` call without a prompt, and the commands those
 scripts run get no prompt of their own. So each handed command is judged like any command (deny,
 ask, floor, self-protection) and then, when nothing denied or asked, it runs unprompted only if:
 
@@ -1018,9 +1018,10 @@ block skips the phase gate.
 
 ## `settings.json` permissions
 
-`cohorte sync` writes the pipeline's own allow rules into the repo's `.claude/settings.json` — each shipped
-script (`node <core>/pipeline/scripts/<name>.cjs`), read-only git and shell commands (`git status`, `cat`, `ls`, `grep`, `jq`…), `Read` of the
-core and of tool-results files, and the format commands. `/cohorte-setup` adds the rest:
+`cohorte sync` writes the pipeline's own allow rules. Into the repo's `.claude/settings.json`: read-only git and shell
+commands (`git status`, `cat`, `ls`, `grep`, `jq`…) and the format commands. Into `.claude/settings.local.json`, which is
+not committed, the ones that name a folder of this machine: each shipped script (`node <core>/pipeline/scripts/<name>.cjs`),
+`Read` of the core and of tool-results files. `/cohorte-setup` adds the rest to `settings.json`:
 
 - **`ask`/`deny` rules** mirroring the gate patterns. This is defense in depth: the hook
   catches the chained and obfuscated forms the rules miss, and the rules still apply if the

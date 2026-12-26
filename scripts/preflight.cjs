@@ -28,6 +28,8 @@
 // `preflight …` call: one that no gate rule denies or asks still needs to be a command of the
 // project's .claude/profile.json (or covered by a permissions.allow rule), else the call is asked
 // (denied when unattended). /cohorte-review passes exactly the profile's commands.
+// A gate older than the Node scripts does not read this call: this script then asks it about each command, and one it
+// does not allow is refused (exit 2, nothing run, `cohorte sync` named).
 //
 // The stamp is a LOCAL, GITIGNORED artifact. Versioning it breaks the gate outright: the
 // stamp records the pre-commit sha, committing it moves HEAD, so the checked-out stamp can
@@ -35,7 +37,8 @@
 // A tracked stamp also rides into every new worktree, handing it a green it never earned.
 //
 // Exit codes: 0 all green, stamped · 1 a check failed · 2 nothing was verified (no report file, no command, every
-// command empty, a command that needs a shell where there is no bash, a report that cannot be written).
+// command empty, a command that needs a shell where there is no bash, one an older project gate does not allow, a report
+// that cannot be written).
 //
 // Differences from the .sh, on purpose:
 //   - A command is run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand: words, quotes,
@@ -65,7 +68,7 @@ const os = require('os');
 const path = require('path');
 const {
   readCommand, runSteps, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain,
+  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain, refusedByOldGate,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -153,6 +156,10 @@ async function main(argv, io = {}) {
     // All-empty arguments verified nothing — stamping green here would gate reviews on a
     // check that never ran. Same failure as zero arguments, and the same exit (the report is left empty, as by the .sh).
     if (!cmds.length) { err('preflight: every command argument was empty — nothing was verified\n'); return 2; }
+
+    // A project gate older than this script did not read the commands of this call: it is asked here (lib/oldgate.cjs).
+    const held = refusedByOldGate('preflight', cmds, { cwd, env });
+    if (held) { fs.writeSync(fd, held); err(held); return 2; }
 
     // Read every command before running any: one that needs a shell where there is none is a setup problem (exit 2), and finding
     // it after ten minutes of green tests would be the expensive way to say so.

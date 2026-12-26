@@ -2,7 +2,9 @@
 // project: until `cohorte sync` is run and committed there — and in the worktrees already open — its gate
 // (.claude/hooks/cohorte-gate.py) knows the pipeline's scripts by their .sh names only. In a background run it refuses
 // `node …/feature-diff.cjs`, and it would not read the commands handed to preflight.cjs. The .sh names still answer
-// (wrappers, for one version): the run is told to use them, so that gate judges every call as it always did.
+// (wrappers, for one version): the run is told to use them, and is allowed those only (flow.ts `settings`), so that gate
+// judges every call as it always did. The project's settings.local.json may still allow the .cjs names: preflight.cjs then
+// asks that gate itself (scripts/lib/oldgate.cjs).
 import fs from 'fs';
 import path from 'path';
 
