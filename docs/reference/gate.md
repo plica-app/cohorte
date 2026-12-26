@@ -663,6 +663,9 @@ must be one of:
      options (`-iX DELETE` and `-if a=b` are writes): no method other than `GET`, no
      `-f`/`-F`/`--field`/`--raw-field` unless `-X GET` is given (a query), no `--input`, no
      option gh does not have, no `graphql`;
+   - `rustup` when it only prints: `target list`, `component list` (`--installed`), `toolchain list`,
+     `show`, `which <tool>`, `--version` — not with a toolchain named (`+nightly`, `--toolchain`),
+     which an older rustup installs when it is missing;
    - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
      `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
      `--resume`/`--follow`);

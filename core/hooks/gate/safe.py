@@ -38,7 +38,8 @@ command in it is one of:
    profile runs uses vitest.
 9. (audit) `mv <file> <new name>` inside the run's own checkout, nothing overwritten, away from `.git/`,
    `.claude/` and the files the gate depends on; more read-only `gh` verbs (`secret list`, `issue view`, …);
-   an exact profile package script with `-w <package name>` added.
+   an exact profile package script with `-w <package name>` added; `rustup` that only lists (`target list
+   --installed`, `toolchain list`, `component list`, `show`, `which <tool>`, `--version`), no toolchain named.
 
 Anything else — a substitution that isn't itself safe, process substitution, a subshell,
 `eval`/`source`/a non-literal `sh -c`/`xargs`, an unquoted expansion where it could become an option, a word
@@ -117,6 +118,8 @@ GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "
            "repo": {"view", "list"}, "issue": {"view", "list", "status"}, "release": {"view", "list"},
            "workflow": {"view", "list"}, "secret": {"list"}, "variable": {"list"}, "label": {"list"}}
 GH_BAD = {"-w", "--web", "--browser"}
+RUSTUP_READ = {"target list", "component list", "toolchain list", "show", "show active-toolchain", "show home",
+               "show profile"}
 COHORTE_BAD = {"--pause", "--cancel", "--resume", "--follow", "--detach", "--note", "--parallel"}
 GIT_COLOR_RE = re.compile(r"^(color(\.[A-Za-z0-9.-]+)?|core\.quotepath|column\.ui|log\.decorate)=[A-Za-z0-9_-]*$")
 GIT_PAGER_RE = re.compile(r"^(core\.pager=(cat|less)|pager\.[a-z-]+=(true|false|0|1|off|on))$")
@@ -597,6 +600,8 @@ class SafeCommands(object):
             return self.gh(args)
         if name == "cohorte":
             return self.cohorte(args)
+        if name == "rustup":
+            return self.rustup(args)
         if name == "npx" or name in CHECK_TOOLS:
             if not here:
                 raise NotSafe()          # another folder's configuration would be the one loaded
@@ -1226,6 +1231,21 @@ class SafeCommands(object):
         subs = GH_READ.get(vals[0])
         if not subs or len(vals) < 2 or vals[1] not in subs:
             raise NotSafe()
+
+    @staticmethod
+    def rustup(args):
+        """`rustup` that only prints what is installed. Not with a toolchain named (`+nightly`,
+        `--toolchain x`): an older rustup installs the one it does not have."""
+        if any(w.dynamic or w.glob for w in args):
+            raise NotSafe()
+        vals = [w.value for w in args if w.value not in ("-v", "--verbose", "-q", "--quiet")]
+        if vals in (["--version"], ["-V"]) or (len(vals) < 3 and " ".join(vals) in RUSTUP_READ):
+            return
+        if len(vals) == 3 and vals[2] == "--installed" and vals[1] == "list" and vals[0] in ("target", "component"):
+            return
+        if len(vals) == 2 and vals[0] == "which" and re.match(r"^[a-z][\w-]*$", vals[1]):
+            return
+        raise NotSafe()
 
     def pr_text_edit(self, args):
         """`gh pr edit [<number>|<this branch>] --title … --body … --body-file <file>` in a

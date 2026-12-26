@@ -3842,6 +3842,19 @@ modes("container", familyRepo(), [
   ["docker exec db rm -rf /x", "deny"],
 ]);
 
+console.log("gate.py — rustup's listings are allowed, what installs or runs is not");
+{
+  const d = familyRepo();
+  for (const [cmd, want] of [["rustup target list --installed", true], ["rustup toolchain list", true], ["rustup component list", true], ["rustup show", true],
+    ["rustup show active-toolchain", true], ["rustup which cargo", true], ["rustup --version", true], ["rustup target list --installed | grep linux", true],
+    ["rustup target add wasm32-wasip1", false], ["rustup toolchain install nightly", false], ["rustup run stable cargo test", false], ["rustup update", false],
+    ["rustup +nightly target list", false], ["rustup target list --toolchain nightly", false], ["rustup default nightly", false], ["rustup target list > list.txt", false],
+    ["rustup $X list", false], ["rustup", false]]) {
+    const r = run(bash(cmd, d, { permission_mode: "acceptEdits" }), { projectDir: d, env: DETACHED });
+    check(`rustup, background run: ${JSON.stringify(cmd)} ⇒ ${want ? "allow" : "deny"}`, r.decision === (want ? "allow" : "deny"), `got ${r.decision}: ${r.reason || r.stderr}`);
+  }
+}
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`
