@@ -177,6 +177,11 @@ branch the query names, other than the default one, is free.
 (The company flow's own merge, `cohorte merge`, runs `gh pr merge` from its process after a
 person typed `yes` — it never goes through an agent's Bash.)
 
+**`curl` and `wget` straight to the host's API** are read as the `gh api` call they stand for —
+`api.github.com`, a GitHub Enterprise `/api/v3/` or `/api/graphql`, GitLab's `/api/v4/projects/` —
+with the same answers: `curl -X DELETE …/git/refs/heads/main` is refused, `PUT …/pulls/1/merge` is
+asked, a GET, an issue or a feature branch is free, and so is anything on `localhost`.
+
 **Not covered by this floor:** `git commit` on the default branch (a new project's first commit
 is one) — add it to `ask_on_default_branch` (the generated config does). A plain push of the
 default branch is a project rule too (`ask_on_default_branch: git push`); a force push of it is
@@ -445,6 +450,9 @@ continuations, comments and heredocs respected. In each simple command:
   verb the gate does not know, an option it cannot place in front of the verb). After a verb
   that only takes names, a word is the name of a container, a service or a resource: `docker
   logs psql`, `docker compose up -d psql` and `kubectl logs psql-0` do not match a `psql` rule.
+  Neither do the container in `docker exec psql ls`, the name in `docker run --name psql postgres`
+  and the tag in `docker build -t psql .`; the image does (`docker run alpine/git push --force`),
+  and so does `--entrypoint`.
   `ssh host '<cmd>'` is analyzed as a remote command, with the branch unknown.
 - after a program the gate does not know (`arch git push …`), each later word that names a
   guarded command is judged with the words after it. Not after a program whose own subcommands
@@ -517,6 +525,28 @@ The gate follows indirection when the inner text is static:
   already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
   `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
+- `curl -K <file>`: the options the file holds, judged with the others
+- `hub`, which is `git` for every command that is not its own; `hub api` is read like `gh api`
+- other programs that run code: lua, `Rscript`/`R`, `osascript` (`do shell script "…"` is judged as
+  the command it holds), `make --eval` and `make -f -` (their recipes and `$(shell …)`), `at` and
+  `batch`. PowerShell (`pwsh -c`) is **unsure**, except plain cmdlets that only print
+  (`Get-ChildItem | Select-Object Name`)
+- what node loads before the program: `-r`/`--require`, `--import`, `--loader` (and bun's `--preload`),
+  `NODE_OPTIONS` in front of any command or exported, npm's `--node-options`. A file is read like
+  `node <file>`, a `data:` URL like `node -e`; a package named by its name (`tsx`,
+  `dotenv/config`) is dependency code
+- a shell's start-up files, read like a script it runs: `BASH_ENV` (in front of any command, or
+  exported), `ENV` for an interactive `sh`, `ZDOTDIR`, `--rcfile`, `--init-file`. `ENV=production
+  npm start` names no file
+- descriptors: `bash /dev/fd/3 3< x.sh`, `exec 3<<< '…'; sh <&3`, `exec < x.sh; bash`, and the
+  input `sh -c 'sh' < x.sh` hands to the shell inside
+- a value that flows through `read`, `mapfile`/`readarray` or `printf -v`: the text when the gate
+  knows it (a here-string, a heredoc, `echo`/`printf` in front of the pipe or in `<(…)`, a file the
+  same call wrote), split by `IFS` as the shell splits it —
+  `read x <<< .claude/settings.json; rm "$x"` is `rm .claude/settings.json`. In a loop every line counts. When the text is not known but
+  the command that prints it lists files the gate depends on (`find .claude -name '*.json' | while
+  read f; do rm "$f"; done`, `for f in $(ls .claude/*.json)`), a write through that variable is
+  asked; reading them, or copying them elsewhere (`cp "$f" "/tmp/bk/$f"`), is free
 - `preflight.cjs`'s check commands, and `verify-run.cjs`'s `--dev` /
   `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below), however Node is started
   (`node --no-warnings …/preflight.cjs`, `bun …`) and in the deprecated `.sh` form too
@@ -635,6 +665,9 @@ must be one of:
      options (`-iX DELETE` and `-if a=b` are writes): no method other than `GET`, no
      `-f`/`-F`/`--field`/`--raw-field` unless `-X GET` is given (a query), no `--input`, no
      option gh does not have, no `graphql`;
+   - `rustup` when it only prints: `target list`, `component list` (`--installed`), `toolchain list`,
+     `show`, `which <tool>`, `--version` — not with a toolchain named (`+nightly`, `--toolchain`),
+     which an older rustup installs when it is missing;
    - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
      `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
      `--resume`/`--follow`);
@@ -882,22 +915,22 @@ agent that runs it directly.
   interpreter can do anything the user can.
 - **Other tools are mostly out of scope.** Beyond `gh pr merge`, `gh api` writes to branch
   protection/rulesets/refs, `gh repo delete|edit|sync`, `gh alias set` and `glab mr merge`, host
-  CLIs (`gh api -X DELETE …` on other endpoints, `curl` straight to the host's API, `hub`, cloud
+  CLIs (`gh api -X DELETE …` on other endpoints, an HTTP client other than `curl` and `wget`, cloud
   CLIs) and inline code that builds its argv at run time
   (`subprocess.run(args)` only gets the generic "starts processes" ask; a literal list —
   `["git", "push", "-f"]` — is read) get past the specific rules.
 - **Self-protection covers direct writes, not every way to change a file.** These can revert
   or remove a protected file without being flagged: `git checkout`/`restore`/`reset --hard`/
   `stash` (an uncommitted change to `settings.json`), `git clean -x` (the gitignored stamp or
-  `settings.local.json`), `tar -x`/`unzip`/`patch` into `.claude/`, and a script that does the
-  write itself.
-- **Known families the gate does not read yet** (silent today): a value that flows through
-  `read` (`read x <<< .claude/settings.json; rm "$x"`, `find … | while read f; do rm "$f"; done`,
-  `printf -v`); a shell's start-up files (`BASH_ENV=x.sh bash -c true`, `ENV=x.sh sh -i`,
-  `bash --rcfile x.sh`, `bash /dev/fd/3 3< x.sh`); preloaded code (`node -r ./x.js`, `--require`,
-  `--import`, `NODE_OPTIONS`); other languages and tools that run commands (lua, Rscript, `pwsh
-  -c`, `osascript -e 'do shell script …'`, `make --eval`, `php -r pcntl_exec`, `at now`, `curl
-  -K`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
+  `settings.local.json`), `patch` run from inside `.claude/`, and a script that does the
+  write itself. What fills the folder that holds those files is asked: an archive (`tar -x`,
+  `unzip`, 7-Zip, `pax`, `cpio`), `git clone`, `git init`, `git worktree add` or `git submodule add`
+  into `.claude` or `.claude/hooks` — not into a folder beside them (`.claude/worktrees/x`).
+- **Known families the gate does not read yet** (silent today): a list read from a file on
+  disk (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first
+  (`RUBYOPT`, `ruby -r ./x.rb`, `PERL5OPT`, `LD_PRELOAD`, an `.npmrc`'s `node-options`); a
+  language the gate has no reading for, `crontab`, a shell escape inside a tool
+  (`sqlite3 db '.shell …'`), `wget`'s own configuration. And by design:
   git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
   `revert`, `read-tree`, `apply`, `stash`) — the gate guards against hand edits, not against
   checking out a reviewed revision.

@@ -113,6 +113,9 @@ FIND_READS = (READ_ONLY | set("file du od hexdump strings cksum sum readlink".sp
 GIT_RM_SPEC = OptSpec("r f|force n|dry-run q|quiet k cached ignore-unmatch sparse v|verbose "
                       "pathspec-from-file= pathspec-file-nul")
 
+WORKTREE_ADD_SPEC = OptSpec("b= B= d|detach f|force checkout guess-remote track lock reason= orphan q|quiet "
+                            "relative-paths")
+
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9])")
 VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
@@ -346,7 +349,7 @@ class SelfProtection(object):
         literal (`${x%}`, `${x[0]}`, `${!y}`, `"${f%.json}.json"`): may it name a protected
         file? Judged on the values the variable was given."""
         for n in VAR_USE_RE.findall(w.raw):
-            for val, _g in state.vars.get(n) or ():
+            for val, _g in state.vars.get(n) or state.near.get(n, ()):
                 names = [val] + [v for v, _ in state.vars.get(val) or ()]      # (`${!y}`)
                 for t in names:
                     if PROTECTED_HINT_RE.search(t) or CORE_TEXT_RE.search(t):
@@ -367,7 +370,8 @@ class SelfProtection(object):
         if w.dynamic:
             known = self.known_words(w, state)
             if known is None:
-                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state):
+                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state) or \
+                        self.uses_hint(w, state):
                     return "suspect"
                 return None
             if len(known) > 1:
@@ -1274,7 +1278,8 @@ class SelfProtection(object):
         elif g.sub == "init":
             dest = pos[:1]
         elif g.sub == "worktree" and pos and pos[0].value == "add" and len(pos) >= 2:
-            dest = [pos[1]]
+            # (`worktree add -b feat ../x`: the folder is not the branch's name)
+            dest = read_options(g.args[1:], WORKTREE_ADD_SPEC).positionals[:1]
         if g.sub == "clone" and len(pos) == 1 and not pos[0].dynamic:
             # `git clone <url>`: into a folder named after the repository
             made = re.sub(r"\.git$", "", pos[0].value.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])

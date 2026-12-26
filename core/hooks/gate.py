@@ -2,8 +2,8 @@
 # GENERATED from core/hooks/gate/*.py by scripts/build-gate.mjs — edit the modules, then run
 # `node scripts/build-gate.mjs`. validate-core fails when this file and the modules disagree.
 # Build order: runtime, shell, options, git, config, ownership, patterns, approve, context,
-# findings, rules, protect, indirect, defaultbranch, scriptfile, shipgate, analyze, safe,
-# preflight, evaluate, main.
+# findings, rules, protect, indirect, feeds, startup, preload, defaultbranch, scriptfile,
+# shipgate, executors, hostapi, landings, analyze, safe, preflight, evaluate, main.
 """Cohorte PreToolUse gate for Claude Code (3.0 — Claude Code only).
 
 Installed per project as `.claude/hooks/cohorte-gate.py` and registered in the project's
@@ -182,10 +182,12 @@ time and an ignored build output run by an interpreter (`node dist/x.js`) are no
 Branch protection on the remote is the real boundary.
 """
 
+import base64
 import fnmatch
 import glob
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -1427,8 +1429,9 @@ def assigned_word(w):
     name, eq, val = w.value.partition("=")
     if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
         return None
-    t = Word(val, w.raw)
+    t = Word(val, w.raw[len(name) + 1:] if w.raw.startswith(name + "=") else w.raw)
     t.dynamic = w.dynamic
+    t.substs = w.substs
     t.split = w.split
     t.glob = w.glob
     return t
@@ -2744,7 +2747,10 @@ WRAPPERS = {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "oc", "l
 # table does not know — keeps its later words judged as commands.
 DOCKER_NAMES = set("""logs ps images pull push stop start restart kill rm rmi inspect top stats port
 tag pause unpause wait rename attach history login logout version info search events diff export
-image volume network system context""".split())
+image volume network system context build buildx update commit""".split())
+# …and the verbs of a group of verbs that do the same (`docker service logs psql`)
+DOCKER_GROUPS = {"service": {"logs", "ls", "ps", "inspect", "rm", "scale", "rollback"},
+                 "stack": {"ps", "ls", "services", "rm", "config"}}
 COMPOSE_NAMES = set("""up down logs ps stop start restart kill rm pull push build config top images
 port pause unpause ls events version wait watch""".split())
 KUBE_NAMES = set("""logs get describe delete apply rollout port-forward top scale label annotate
@@ -2761,6 +2767,26 @@ WRAPPER_VALUED = {
 }
 WRAPPER_FLAGS = {"-D", "--debug", "--tls", "--tlsverify", "--dry-run", "--compatibility",
                  "--all-resources", "--insecure-skip-tls-verify"}
+
+
+# The options of the verbs that do run a command, up to the container it runs in
+DOCKER_RUN_SPEC = OptSpec("""a|attach= add-host= annotation= blkio-weight= cap-add= cap-drop= cgroup-parent=
+cgroupns= cidfile= cpu-period= cpu-quota= c|cpu-shares= cpus= cpuset-cpus= cpuset-mems= d|detach detach-keys=
+device= device-cgroup-rule= device-read-bps= device-write-bps= disable-content-trust dns= dns-option= dns-search=
+domainname= entrypoint= e|env= env-file= expose= gpus= group-add= health-cmd= health-interval= health-retries=
+health-start-period= health-timeout= h|hostname= init i|interactive ip= ip6= ipc= isolation= l|label=
+label-file= link= log-driver= log-opt= mac-address= m|memory= memory-reservation= memory-swap= mount= name=
+network= net= network-alias= no-healthcheck oom-kill-disable oom-score-adj= pid= pids-limit= platform=
+privileged p|publish= P|publish-all pull= q|quiet read-only restart= rm runtime= security-opt= shm-size=
+sig-proxy stop-signal= stop-timeout= storage-opt= sysctl= tmpfs= t|tty ulimit= u|user= userns= uts= v|volume=
+volume-driver= volumes-from= w|workdir=""", abbrev=False)
+DOCKER_EXEC_SPEC = OptSpec("d|detach detach-keys= e|env= env-file= i|interactive privileged t|tty u|user= w|workdir=",
+                           abbrev=False)
+COMPOSE_EXEC_SPEC = OptSpec("d|detach e|env= index= T|no-TTY no-tty privileged u|user= w|workdir= i|interactive t|tty",
+                            abbrev=False)
+COMPOSE_RUN_SPEC = OptSpec("""build cap-add= cap-drop= d|detach entrypoint= e|env= env-from-file= i|interactive
+l|label= name= T|no-TTY no-tty no-deps p|publish= pull= q|quiet quiet-pull quiet-build remove-orphans rm
+P|service-ports use-aliases u|user= v|volume= w|workdir=""", abbrev=False)
 
 
 def wrapper_verb(args, valued):
@@ -2785,30 +2811,69 @@ def wrapper_verb(args, valued):
     return None, []
 
 
-def wrapper_names_only(name, args):
-    """Whether a container tool's line runs no command of its own words: its verb only takes
-    names (`docker logs <container>`, `docker compose up -d <service>`, `kubectl get pods`)."""
-    if name in ("docker", "podman", "nerdctl"):
-        verb, rest = wrapper_verb(args, WRAPPER_VALUED["docker"])
-        if verb == "compose":
-            verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
-            return verb in COMPOSE_NAMES
-        if verb == "container":
-            verb, rest = wrapper_verb(rest, set())
-        return verb in DOCKER_NAMES
-    if name == "docker-compose":
-        return wrapper_verb(args, WRAPPER_VALUED["compose"])[0] in COMPOSE_NAMES
-    if name in ("kubectl", "oc"):
-        return wrapper_verb(args, WRAPPER_VALUED["kubectl"])[0] in KUBE_NAMES
-    return False
+def operands(args, spec):
+    """(the words from the first operand on, the options in front of it) of a command whose
+    options stop there; (None, None) when one of them is not in the table."""
+    k = 0
+    while k < len(args):
+        w = args[k]
+        h = w.head if w.dynamic else w.value
+        if (w.dynamic and w.split and not h) or w.glob:
+            return None, None
+        if h == "--":
+            return args[k + 1:], read_options(args[:k], spec)
+        if not h.startswith("-") or h == "-":
+            break
+        o = read_options([w, static_word("value")], spec)
+        if o.unknown or o.dynamic:
+            return None, None
+        k += 1 if o.positionals else 2
+    return args[k:], read_options(args[:k], spec)
+
+
+def wrapper_words(name, args):
+    """The words of a container tool's line that may be a command it runs: none for a verb that
+    only takes names; for `docker exec` and `docker run`, not the values of the options, nor the
+    container's name (an image's may be the program: `docker run alpine/git push`). Every word
+    when the line is not one the tables read."""
+    if name not in WRAPPERS:
+        return []
+    tool = "docker" if name in ("docker", "podman", "nerdctl") else "compose" if name == "docker-compose" \
+        else "kubectl" if name in ("kubectl", "oc") else None
+    if tool is None:
+        return args
+    verb, rest = wrapper_verb(args, WRAPPER_VALUED[tool])
+    if tool == "docker" and verb == "compose":
+        tool = "compose"
+        verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
+    elif tool == "docker" and verb == "container":
+        verb, rest = wrapper_verb(rest, set())
+    elif tool == "docker" and verb in DOCKER_GROUPS:
+        return [] if wrapper_verb(rest, set())[0] in DOCKER_GROUPS[verb] else args
+    if verb in {"docker": DOCKER_NAMES, "compose": COMPOSE_NAMES, "kubectl": KUBE_NAMES}[tool]:
+        return []
+    if tool == "kubectl":
+        ends = [k for k, w in enumerate(rest) if not w.dynamic and w.value == "--"]
+        return rest[ends[0] + 1:] if verb == "exec" and ends else args
+    spec = {("docker", "exec"): DOCKER_EXEC_SPEC, ("docker", "run"): DOCKER_RUN_SPEC,
+            ("docker", "create"): DOCKER_RUN_SPEC, ("compose", "exec"): COMPOSE_EXEC_SPEC,
+            ("compose", "run"): COMPOSE_RUN_SPEC}.get((tool, verb))
+    if spec is None:
+        return args
+    words, o = operands(rest, spec)
+    if words is None:
+        return args
+    entry = o.value("--entrypoint")
+    if entry is not None:
+        return [entry] + words[1:]
+    return words if tool == "docker" and verb != "exec" else words[1:]
 
 
 def wrapper_cores(name, args):
     """Container wrappers (`docker compose exec api node ace …`, `kubectl exec pod -- psql`)
     run a command given as later words: try a pattern at every later static word — unless the
     verb only takes names (`docker logs psql`)."""
-    if name not in WRAPPERS or wrapper_names_only(name, args):
-        return []
+    args = wrapper_words(name, args)
     out = []
     for k, w in enumerate(args):
         if w.dynamic or w.value.startswith("-"):
@@ -4112,6 +4177,9 @@ FIND_READS = (READ_ONLY | set("file du od hexdump strings cksum sum readlink".sp
 GIT_RM_SPEC = OptSpec("r f|force n|dry-run q|quiet k cached ignore-unmatch sparse v|verbose "
                       "pathspec-from-file= pathspec-file-nul")
 
+WORKTREE_ADD_SPEC = OptSpec("b= B= d|detach f|force checkout guess-remote track lock reason= orphan q|quiet "
+                            "relative-paths")
+
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9])")
 VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
@@ -4345,7 +4413,7 @@ class SelfProtection(object):
         literal (`${x%}`, `${x[0]}`, `${!y}`, `"${f%.json}.json"`): may it name a protected
         file? Judged on the values the variable was given."""
         for n in VAR_USE_RE.findall(w.raw):
-            for val, _g in state.vars.get(n) or ():
+            for val, _g in state.vars.get(n) or state.near.get(n, ()):
                 names = [val] + [v for v, _ in state.vars.get(val) or ()]      # (`${!y}`)
                 for t in names:
                     if PROTECTED_HINT_RE.search(t) or CORE_TEXT_RE.search(t):
@@ -4366,7 +4434,8 @@ class SelfProtection(object):
         if w.dynamic:
             known = self.known_words(w, state)
             if known is None:
-                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state):
+                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state) or \
+                        self.uses_hint(w, state):
                     return "suspect"
                 return None
             if len(known) > 1:
@@ -5273,7 +5342,8 @@ class SelfProtection(object):
         elif g.sub == "init":
             dest = pos[:1]
         elif g.sub == "worktree" and pos and pos[0].value == "add" and len(pos) >= 2:
-            dest = [pos[1]]
+            # (`worktree add -b feat ../x`: the folder is not the branch's name)
+            dest = read_options(g.args[1:], WORKTREE_ADD_SPEC).positionals[:1]
         if g.sub == "clone" and len(pos) == 1 and not pos[0].dynamic:
             # `git clone <url>`: into a folder named after the repository
             made = re.sub(r"\.git$", "", pos[0].value.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
@@ -5472,7 +5542,11 @@ SPAWN_RE = {
                      r"(?:\bawait|[=(;,]|^)\s*\$`|['\"]zx['\"/]"),
     "pl": re.compile(r"\b(system|exec|spawn)\s*(\(|[\"'`$@\[%])|`|\bqx\b|IO\.popen|Open3|%x[\[({<!/|]|"
                      r"\bpopen\b|\bshell_exec\b|\bpassthru\b|\bproc_open\b|"
-                     r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
+                     r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])|\bpcntl_exec\b"),
+    "lua": re.compile(r"\bos\s*\.\s*execute\b|\bio\s*\.\s*popen\b|\bposix\b|\bffi\b"),
+    "r": re.compile(r"\b(system2?|shell|pipe)\s*\(|\bprocessx\b|\bsys::exec|\bcallr\b"),
+    "as": re.compile(r"do\s+shell\s+script|doShellScript|do\s+script|doScript|run\s+script|NSTask", re.I),
+    "ps": re.compile(r""),               # (PowerShell: every line of it is a command)
 }
 # What `xargs` may hand names to that writes, moves or deletes them (protect.py reads these)
 XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
@@ -5765,6 +5839,7 @@ class Indirection(object):
                     self.opaque("`%s -c` runs a command string built at run time" % name, c.raw)
                 else:
                     inner = state.copy()
+                    inner.fds = self.descriptors(seg, state)
                     if c is code:
                         # `sh -c 'rm "$0"' a b`: the words after the code are `$0`, `$1`, …
                         inner.positionals(sargs[1:])
@@ -5774,7 +5849,8 @@ class Indirection(object):
             if code is not None:
                 pass
             elif script is not None and script.value not in STDIN_FILES:
-                self.run_script(name, script, sargs, state, depth)
+                if not self.fd_script(name, "sh", script, seg, state, depth):
+                    self.run_script(name, script, sargs, state, depth)
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
@@ -5792,7 +5868,7 @@ class Indirection(object):
         if name in ("source", "."):
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
-            elif args:
+            elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
                 self.run_script(name, args[0], args[1:], state, depth)
             return
         if INTERP_RE.match(name) or name in SCRIPT_INTERPS:
@@ -6253,7 +6329,7 @@ class Indirection(object):
             return
         if r.stdin or (r.script is not None and not r.script.dynamic and r.script.value in STDIN_FILES):
             self.stdin_code(name, lang, seg, prev, prev_inv, state, depth)
-        elif r.script is not None:
+        elif r.script is not None and not self.fd_script(name, lang, r.script, seg, state, depth):
             self.interp_file(name, lang, r.script, state, depth)
 
     def interp_file(self, name, lang, script, state, depth):
@@ -6396,6 +6472,8 @@ class Indirection(object):
             else:
                 self.code_check(lang, text, state, depth)
 
+        if self.from_descriptor(name, lang, seg, state, depth):
+            return
         src = seg
         if seg.outer is not None and seg.fed is None and not seg.heredocs \
                 and not any(r.op in ("<", "<<<") for r in seg.redirs):
@@ -6500,6 +6578,577 @@ def static_output(prev, inv):
             if r.op == "<<<" and not r.target.dynamic:
                 return r.target.value
     return None
+
+
+# ══ core/hooks/gate/feeds.py ═════════════════════════════════════════════════
+# bash's options, and zsh's `-A` (an array), `-k`, `-q`
+READ_SPEC = OptSpec("a= d= i= n= N= p= t= u= A r e s E k? q z l c", abbrev=False)
+MAPFILE_SPEC = OptSpec("d= n= O= s= u= C= c= t", abbrev=False)
+FEED_LINES_MAX = 500         # lines whose values are followed one by one
+FD_PATH_RE = re.compile(r"^/(?:dev|proc/self)/fd/(\d+)$")
+ARRAY_REF_RE = re.compile(r'^"?\$\{([A-Za-z_]\w*)(?:\[[@*]\])?\}"?$|^"?\$([A-Za-z_]\w*)"?$')
+VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Programs in the middle of a pipeline that hand on the lines they get, or some of them
+PASS_ON = {"sort", "uniq", "head", "tail", "cat", "tee", "tac", "nl", "sed", "awk", "tr", "cut", "xargs"}
+GREPS = {"grep", "egrep", "fgrep", "rg"}
+LISTERS = (READ_ONLY | {"fd", "tree", "du", "eza", "exa"}) - {"jq", "diff", "cmp", "test", "[", "env", "sed", "tail",
+                                                              "head", "cat", "wc", "sort", "uniq", "date"}
+
+
+class PlainInv(object):
+    """The name and the arguments of a command, for what it prints (static_output)."""
+    def __init__(self, seg, args=None):
+        argv = command_prefix([w for w in seg.words[seg.nres:]]).argv
+        self.name = cmd_name(argv[0].value) if argv and not argv[0].dynamic else ""
+        self.args = argv[1:] if args is None else args
+
+
+class Source(object):
+    """What a descriptor reads: `text` (its words known, or read as they stand), a `file` (a
+    static word), a pipe (`fed`: Seg.fed), or none of them — then only how it is written (`raw`)."""
+    __slots__ = ("text", "known", "file", "fed", "raw", "segs")
+
+    def __init__(self, raw="", text=None, known=False, file=None, fed=None, segs=None):
+        self.raw, self.text, self.known, self.file, self.fed, self.segs = raw, text, known, file, fed, segs
+
+
+class Feeds(object):
+    # -- what a descriptor reads ---------------------------------------------------
+    def printed(self, seg, inv, state):
+        """What a command prints, when known to the letter — its run-time words included when
+        the call itself gave them one literal value (`printf '%s' "$F"`)."""
+        if inv is None or inv.name not in ("echo", "printf", "cat"):
+            return None
+        args = []
+        for w in inv.args:
+            if w.dynamic:
+                known = self.known_words(w, state)
+                if not known or len(known) != 1:
+                    return None
+                w = known[0]
+            args.append(w)
+        p = PlainInv(seg, args)
+        p.name = inv.name
+        if p.name == "cat" and len(args) == 1 and args[0].value != "-" and not args[0].glob:
+            return state.chain.contents.get(self.written_key(args[0], state))    # (a file the call wrote)
+        if p.name == "cat" and any(h.substs or (not h.quoted and re.search(r"[$`\\]", h.body))
+                                   for h in getattr(seg, "heredocs", ())):
+            return None
+        return static_output(seg, p)
+
+    def redirected(self, seg, state, open_already=None):
+        """{descriptor: Source} of the input redirections of one command (None: closed)."""
+        out = {}
+        before = state.fds if open_already is None else open_already
+        copies = {}                     # (`sh <&3 3< x`: read as the one that comes later)
+        bodies = list(seg.heredocs)
+        for r in seg.redirs:
+            fd = str(r.fd or "0")
+            if r.op in ("<<", "<<-"):
+                h = bodies.pop(0) if bodies else None
+                if h is not None:
+                    out[fd] = Source(h.body, h.body, h.quoted or not re.search(r"[$`\\]", h.body))
+                continue
+            if r.op not in ("<<<", "<", "<>", "<&"):
+                continue
+            t = r.target
+            if r.op == "<&":
+                if t.dynamic:
+                    out[fd] = Source(t.raw)
+                elif t.value == "-":
+                    out[fd] = None
+                else:
+                    out[fd] = out.get(t.value, before.get(t.value))
+                    if out[fd] is None:
+                        copies[fd] = t.value
+                continue
+            if r.op != "<<<" and t.substs and t.raw.startswith("<("):
+                segs = t.substs[0]
+                text = self.printed(segs[0], PlainInv(segs[0]), state) \
+                    if len(segs) == 1 and not segs[0].redirs else None
+                out[fd] = Source(t.raw, text, text is not None, segs=segs)
+                continue
+            if t.dynamic:
+                known = self.known_words(t, state)
+                t = known[0] if known and len(known) == 1 and not known[0].glob else t
+            if t.dynamic:
+                out[fd] = Source(t.raw)
+            elif r.op == "<<<":
+                out[fd] = Source(t.raw, t.value, True)
+            else:
+                out[fd] = Source(t.raw, file=t)
+        for fd, n in copies.items():
+            out[fd] = out.get(fd) or out.get(n)
+        return out
+
+    def descriptors(self, seg, state):
+        """Every descriptor a command starts with: what `exec` opened earlier, the input of the
+        group around it, its pipe, its own redirections — the nearest one wins."""
+        out = dict(state.fds)
+        if seg.outer is not None:
+            out.update(self.redirected(seg.outer, state, out))
+        if seg.fed is not None:
+            out["0"] = Source(getattr(seg.fed[0], "text", ""), fed=seg.fed)
+        out.update(self.redirected(seg, state, out))
+        return out
+
+    def keep_descriptors(self, seg, state):
+        """`exec 3< x`, `exec <<EOF`: the descriptors stay open for the commands that follow."""
+        for fd, src in self.redirected(seg, state).items():
+            if src is None:
+                state.fds.pop(fd, None)
+            else:
+                state.fds[fd] = src
+
+    def source_text(self, src, state):
+        """The text of a Source known to the letter, else None."""
+        if src is None:
+            return None
+        if src.text is not None:
+            return src.text if src.known else None
+        if src.file is not None:
+            return state.chain.contents.get(self.written_key(src.file, state))
+        if src.fed is not None and src.fed[2]:
+            return self.printed(src.fed[0], src.fed[1], state)
+        return None
+
+    def run_source(self, name, lang, src, state, depth):
+        """`name` reads its program from `src`."""
+        if src.text is not None:
+            if lang == "sh":
+                self.analyze_text(src.text, state.copy(), depth + 1)
+            else:
+                self.code_check(lang, src.text, state, depth)
+        elif src.file is not None:
+            if src.file.value != "/dev/null":
+                self.judge_script(src.file, state, depth, lang, "`%s < %s`" % (name, src.file.value))
+        else:
+            text = self.source_text(src, state)
+            if text is not None:
+                self.run_source(name, lang, Source(text, text, True), state, depth)
+            else:
+                self.opaque("`%s` reads commands from an input built at run time" % name, src.raw)
+
+    def from_descriptor(self, name, lang, seg, state, depth):
+        """The program `name` reads from its input when that is a descriptor (`sh <&3`), what
+        `exec < x` or the shell around it opened — or nothing, when only other descriptors are
+        redirected (`sh 3< x`). False: an input stdin_code reads itself."""
+        own = [r for r in seg.redirs if r.op in ("<", "<<<", "<<", "<<-", "<>", "<&")]
+        if not own and seg.outer is not None:
+            own = [r for r in seg.outer.redirs if r.op in ("<", "<<<", "<<", "<<-", "<>", "<&")]
+        if all(str(r.fd or "0") == "0" and r.op not in ("<>", "<&") for r in own) and \
+                (own or seg.fed is not None or "0" not in state.fds):
+            return False
+        src = self.descriptors(seg, state).get("0")
+        if src is not None and src.fed is not None and seg.fed is not None and src.fed is seg.fed:
+            return False
+        if src is not None:
+            self.run_source(name, lang, src, state, depth)
+        return True
+
+    def fd_script(self, name, lang, script, seg, state, depth):
+        """`bash /dev/fd/3 3< x`, `source /dev/fd/3`: the script is what that descriptor reads.
+        False when `script` names no descriptor."""
+        m = FD_PATH_RE.match(script.value) if not script.dynamic else None
+        if not m or m.group(1) == "0":
+            return False
+        src = self.descriptors(seg, state).get(m.group(1))
+        if src is None:
+            self.opaque("`%s` runs what descriptor %s reads, which this command does not open"
+                        % (name, m.group(1)), script.raw)
+        else:
+            self.run_source(name, lang, src, state, depth)
+        return True
+
+    # -- values: read, mapfile, printf -v --------------------------------------------
+    def take_values(self, inv, seg, state, depth):
+        """`read`, `mapfile`, `printf -v`: the variables they fill, given what they are fed."""
+        name, args = inv.name, inv.args
+        if name == "printf":
+            k = 1 if args and not args[0].dynamic and args[0].value == "-v" else 0
+            var = args[1].value if k and len(args) > 1 else (
+                args[0].value[2:] if args and not args[0].dynamic and args[0].value.startswith("-v") else "")
+            base = var.split("[", 1)[0]
+            if not var or not VAR_NAME_RE.match(base):
+                return
+            p = PlainInv(seg, args[k + 1:])
+            p.name = "printf"
+            text = self.printed(seg, p, state)
+            words = None if text is None else [static_word(text)]
+            state.assign(base, words or [], lost=words is None)
+            if words is None and any(self.lists_protected([w], state) for w in args[k + 1:]):
+                state.hints.add(base)
+            return
+        o = read_options(args, READ_SPEC if name == "read" else MAPFILE_SPEC)
+        names = [w.value.split("?", 1)[0] for w in o.positionals if not w.dynamic]
+        names = [n for n in names if VAR_NAME_RE.match(n)]
+        array = name != "read" or o.has("-A")
+        if o.value("-a") is not None:
+            names, array = [n for n in [o.value("-a").value] if VAR_NAME_RE.match(n)], True
+        names = names or ["REPLY" if name == "read" else "MAPFILE"]
+        callback = o.value("-C") if name != "read" else None
+        if callback is not None:            # `mapfile -C '<command>' -c 1`: run for each line
+            if callback.dynamic:
+                self.opaque("`%s -C` runs a command built at run time" % name, callback.raw)
+            else:
+                self.analyze_text(callback.value, state.copy(), depth + 1)
+        fd = o.value("-u")
+        src = self.descriptors(seg, state).get("0" if fd is None else fd.value)
+        text = self.source_text(src, state)
+        if text is None or o.unknown or o.dynamic or o.has("-n", "-N", "-k", "-q"):
+            hinted = src is not None and (self.feeds_protected(src, state) or
+                                          bool(text and PROTECTED_FEED_RE.search(text)))
+            for n in names:
+                state.assign(n, [], lost=True)
+                if hinted:
+                    state.hints.add(n)
+            return
+        glob = src.fed is not None and any(w.glob for w in src.fed[1].args)
+        delim = o.value("-d")
+        if delim is None:
+            items = text.split("\n")
+        else:
+            items = [text] if delim.dynamic or not delim.value else text.split(delim.value[0])
+        items = [i for i in items if i]
+        looped = any(b in ("while", "until", "for") for b in state.blocks) or seg.outer is not None
+        if name == "read" and not looped:
+            items = items[:1]
+        if len(items) > FEED_LINES_MAX:
+            for n in names:
+                state.assign(n, [], lost=True)
+                if PROTECTED_FEED_RE.search(text):
+                    state.hints.add(n)
+            return
+        ifs = inv.pre.values.get("IFS") if inv.pre is not None and "IFS" in inv.pre.assigns else static_word(" \t")
+        for line in items:
+            if name == "read" and not o.has("-r"):
+                line = re.sub(r"\\(.)", r"\1", line)
+            if name != "read" or ifs is None or ifs.dynamic:
+                fields = [line]
+            elif not ifs.value:
+                fields = [line]                     # `IFS= read -r f`: the line as it is
+            else:
+                blanks = not ifs.value.strip()
+                sep = "[%s]%s" % (re.escape(ifs.value), "+" if blanks else "")
+                line = line.strip() if blanks else line
+                fields = re.split(sep, line) if array else re.split(sep, line, maxsplit=len(names) - 1) \
+                    if len(names) > 1 else [line]
+            for k, f in enumerate(fields):
+                w = static_word(f)
+                w.glob = glob
+                state.assign(names[0] if array else names[min(k, len(names) - 1)], [w])
+
+    def loop_words(self, words, state):
+        """The words `for x in …` goes through: an array or a list the call itself filled
+        (`"${files[@]}"`, `$LIST`) given as its values. None when one cannot be told."""
+        out = []
+        for w in words:
+            if not w.dynamic:
+                out.append(w)
+                continue
+            m = ARRAY_REF_RE.match(w.raw) if not w.substs else None
+            vals = state.vars.get(m.group(1) or m.group(2)) if m else None
+            if vals:
+                for v, g in sorted(vals):
+                    for part in (v.split() if w.split else [v]):
+                        nw = static_word(part)
+                        nw.glob = g
+                        out.append(nw)
+                continue
+            known = self.known_words(w, state)
+            if known is None:
+                return None
+            out += known
+        return out
+
+    def word_hinted(self, w, state):
+        """May a word of a `for` list name a file the gate depends on: a variable that does, or
+        a command that lists some (`for f in $(find .claude -name '*.json')`)?"""
+        return self.uses_hint(w, state) or any(
+            self.feeds_protected(Source(w.raw, segs=segs), state) for segs in w.substs if segs)
+
+    def uses_hint(self, w, state):
+        """Is `w` built from a variable that may hold the name of a file the gate depends on —
+        the whole path, or its end (`"./$f"`)? `"/tmp/x/$f"` is a file somewhere else."""
+        if not state.hints or w.head.strip("./\\"):
+            return False
+        names = [n for n in VAR_USE_RE.findall(w.raw) if n not in ("PWD", "CLAUDE_PROJECT_DIR")]
+        return bool(names) and names[0] in state.hints
+
+    # -- what lists files the gate depends on -------------------------------------------
+    def feeds_protected(self, src, state):
+        """Do the lines of `src` name files the gate depends on, as far as the commands that
+        print them say? A search for text (`grep -rl 'settings.json' src`) names none."""
+        chain = []
+        if src.segs:
+            chain = [(s, PlainInv(s)) for s in src.segs]
+        elif src.fed is not None:
+            prev, inv = src.fed[0], src.fed[1]
+            while prev is not None and inv is not None:
+                chain.insert(0, (prev, inv))
+                more = getattr(prev, "fed", None)
+                prev, inv = (more[0], more[1]) if more else (None, None)
+        if not chain:
+            return False
+        first = chain[0][1]
+        for _seg, inv in chain[1:]:
+            if inv.name in GREPS:
+                vals = [w.value for w in inv.args]
+                pats = [v for v in vals if not v.startswith("-")]
+                if any(re.match(r"^-[a-zA-Z]*v", v) or v == "--invert-match" for v in vals):
+                    continue
+                return any(PROTECTED_FEED_RE.search(re.sub(r"\\(.)", r"\1", p)) for p in pats)
+            if inv.name not in PASS_ON:
+                return False
+        args = list(first.args)
+        if first.name == "find":
+            starts = []
+            for w in args:
+                if not w.dynamic and w.value[:1] in ("-", "(", "!"):
+                    break
+                starts.append(w)
+            # (a list of the whole project, `find . -name '*.json'`, is an ordinary one)
+            if not PROTECTED_FEED_RE.search(getattr(chain[0][0], "text", "")) and \
+                    not self.lists_protected(starts, state):
+                return False
+            n = len(self.findings)
+            keep, self.ctx.owner = self.ctx.owner, None
+            try:
+                self.find_targets([w for w in args if w.dynamic or not w.value.startswith("-print")]
+                                  + [static_word("-delete")], state, False)
+                return len(self.findings) > n
+            finally:
+                self.ctx.owner = keep
+                del self.findings[n:]
+        if first.name in GREPS:
+            pos = [w for w in args if w.dynamic or not w.value.startswith("-")]
+            only = re.findall(r"(?:--include[= ]|(?<!\S)(?:-g|--glob|--iglob)[= ]?)(\S+)",
+                              " ".join(w.value for w in args))
+            if only and not any(fnmatch.fnmatch(os.path.basename(p), os.path.basename(pat))
+                                for pat in only for p in self.ctx.delete_protected):
+                return False                # (`grep -rl x .claude --include='*.md'`)
+            args = pos[1:]
+        elif first.name == "git":
+            args = args[1:]
+        elif first.name not in LISTERS:
+            return False
+        return self.lists_protected(args, state)
+
+    def lists_protected(self, words, state):
+        """Does one of `words` name a file the gate depends on, or the folder that holds some
+        (not the project itself: a list of the whole project is an ordinary one)?"""
+        for w in words:
+            if w.dynamic and self.known_words(w, state) is None:
+                continue
+            if not w.dynamic and (w.value.startswith("-") or not w.value):
+                continue
+            if self.classify_path(w, state, "delete") not in ("protected", "core"):
+                continue
+            p = self.core_place(w, state, False)
+            if p and p != "suspect" and any(self.ctx.under(r, p) for r in self.ctx.roots):
+                continue
+            return True
+        return False
+
+
+# ══ core/hooks/gate/startup.py ═══════════════════════════════════════════════
+class StartupFiles(object):
+    def shell_startup(self, inv, state, depth):
+        """The start-up files of the shell `inv` runs, and those a variable set for any other
+        command gives the shells it starts (`BASH_ENV=x npm test`, `export BASH_ENV=x`)."""
+        pre, name = inv.pre, inv.name
+        given = pre.values if pre is not None else {}
+
+        def values(var):
+            if var in given:
+                return [given[var]]
+            if name not in SHELLS or (pre is not None and pre.env_clear):
+                return []
+            vals = state.vars.get(var, ())
+            return [None] if vals is None else [static_word(v) for v, _ in sorted(vals)]
+
+        def judge(how, w, tail=None):
+            if w is None or w.dynamic:
+                known = None if w is None else self.known_words(w, state)
+                if not known or any(k.glob for k in known):
+                    self.opaque("%s names a file the shell runs first, computed at run time" % how,
+                                w.raw if w is not None else how)
+                    return
+            else:
+                known = [w]
+            for k in known:
+                if k.value and k.value != "/dev/null":
+                    self.judge_script(static_word(k.value.rstrip("/") + "/" + tail) if tail else k,
+                                      state, depth, "sh", how)
+
+        if name in ("export", "declare", "typeset"):
+            for a in inv.args:
+                if a.value.startswith("BASH_ENV=") and not a.dynamic:
+                    judge("`BASH_ENV`", static_word(a.value[len("BASH_ENV="):]))
+            return
+        if name not in SHELLS:
+            for w in values("BASH_ENV"):
+                judge("`BASH_ENV`", w)
+            return
+        opts, k = [], 0
+        while k < len(inv.args) and not inv.args[k].dynamic and inv.args[k].value[:1] in ("-", "+") \
+                and inv.args[k].value not in ("-", "--"):
+            v = inv.args[k].value
+            opt, eq, val = v.partition("=")
+            if opt in ("--rcfile", "--init-file"):
+                f = static_word(val) if eq else (inv.args[k + 1] if k + 1 < len(inv.args) else static_word(""))
+                if f.dynamic and f.substs:
+                    self.opaque("`%s %s` runs a file built at run time" % (name, opt), f.raw)
+                elif f.dynamic or not self.fd_script(name, "sh", f, inv.seg, state, depth):
+                    judge("`%s %s`" % (name, opt), f)
+                k += 1 if eq else 2
+                continue
+            opts.append(v)
+            k += 2 if not v.startswith("--") and v[-1:] in "oO" else 1
+        letters = "".join(v[1:] for v in opts if not v.startswith("--") and v[0] == "-")
+        login = "l" in letters or "--login" in opts
+        interactive = "i" in letters or (k >= len(inv.args) and "c" not in letters and "s" not in letters
+                                         and inv.seg.fed is None and not inv.seg.redirs)
+        if name in ("bash", "rbash"):
+            for w in values("BASH_ENV"):
+                judge("`BASH_ENV`", w)
+        if interactive and name not in ("zsh", "rzsh", "fish", "csh", "tcsh"):
+            for w in values("ENV"):
+                judge("`ENV`", w)
+        dots = []
+        if name in ("zsh", "rzsh") and "f" not in letters:
+            dots = [".zshenv"] + ([".zshrc"] if interactive else []) + ([".zprofile", ".zlogin"] if login else [])
+            for w in values("ZDOTDIR"):
+                for d in dots:
+                    judge("`ZDOTDIR`", w, d)
+        elif name in ("bash", "sh"):
+            dots = ([".bashrc"] if interactive and not login else []) + \
+                ([".bash_profile", ".bash_login", ".profile"] if login else [])
+        home = given.get("HOME")
+        if home is not None and not home.dynamic:   # (`HOME=/tmp/h bash -l`)
+            for d in dots:
+                judge("`HOME`", home, d)
+
+
+# ══ core/hooks/gate/preload.py ═══════════════════════════════════════════════
+NODE_LIKE = {"node", "nodejs", "tsx", "ts-node", "ts-node-esm", "bun"}
+PRELOAD_OPTS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"}
+NODE_OPTION_FLAGS = {"npm", "npx", "pnpm", "pnpx"}
+
+
+def node_preloads(args, script=True):
+    """The words `node` loads before its program (`-r x`, `--import=x`): its options stop at
+    the script — a word behind an option no table knows may be that option's value. `script=False`: in
+    NODE_OPTIONS there is none."""
+    out = []
+    k, unknown = 0, False
+    while k < len(args):
+        w = args[k]
+        h = w.head if w.dynamic else w.value
+        opt, eq, _ = h.partition("=")
+        if opt in PRELOAD_OPTS:
+            if eq:
+                out.append(tail_word(w, len(opt) + 1))
+            elif k + 1 < len(args):
+                out.append(args[k + 1])
+                k += 1
+        elif not w.dynamic and h.startswith("-") and h != "-":
+            if h == "--":
+                break
+            if not eq and (opt in JS_VALUE or opt in JS_CODE):
+                k += 1
+            unknown = not eq and opt not in JS_VALUE and opt.startswith("--")
+            k += 1
+            continue
+        elif script and not unknown and not (k == 0 and h in ("run", "test")):
+            break
+        unknown = False
+        k += 1
+    return out
+
+
+def node_option_words(text):
+    """NODE_OPTIONS split as node splits it: on spaces, `"…"` holding some, `\\` escaping."""
+    return [static_word(re.sub(r"\\(.)", r"\1", m.replace('"', "")))
+            for m in re.findall(r"(?:\"(?:[^\"\\]|\\.)*\"|[^\s\"])+", text)]
+
+
+class Preloads(object):
+    def node_code(self, inv, state, depth):
+        """What node loads before the program: from its own options, `npm --node-options=…` and
+        NODE_OPTIONS — set for this command, or exported for the ones that follow."""
+        name, args = inv.name, inv.args
+        if name in NODE_LIKE:
+            for w in node_preloads(args):
+                self.preload(w, "`%s`" % name, state, depth)
+        texts = []
+        if name in ("export", "declare", "typeset"):
+            texts = [tail_word(w, len("NODE_OPTIONS=")) for w in args if w.value.startswith("NODE_OPTIONS=")]
+            if not texts and any(w.value == "NODE_OPTIONS" for w in args):
+                texts = [static_word(v) for v, _ in sorted(state.vars.get("NODE_OPTIONS") or ())]
+        elif name in ("cross-env", "cross-env-shell"):
+            texts = [tail_word(w, len("NODE_OPTIONS=")) for w in args if w.value.startswith("NODE_OPTIONS=")]
+        elif inv.pre is not None:
+            texts = [inv.pre.values[n] for n in ("NODE_OPTIONS", "npm_config_node_options")
+                     if inv.pre.values.get(n) is not None]
+        if name in NODE_OPTION_FLAGS:
+            for k, w in enumerate(args):
+                h = w.head if w.dynamic else w.value
+                if h.startswith("--node-options="):
+                    texts.append(tail_word(w, len("--node-options=")))
+                elif h == "--node-options" and k + 1 < len(args):
+                    texts.append(args[k + 1])
+        for t in texts:
+            known = [t] if not t.dynamic else self.known_words(t, state)
+            if known is None and t.substs and not t.value.strip(DYN + " "):
+                self.opaque("NODE_OPTIONS is computed at run time: it may load code first", t.raw)
+                continue
+            for k in known or [t]:
+                for w in node_preloads(node_option_words(k.value), False):
+                    w.dynamic = DYN in w.value
+                    w.raw = t.raw if w.dynamic else w.raw
+                    self.preload(w, "NODE_OPTIONS", state, depth)
+
+    def preload(self, w, how, state, depth):
+        """One module node loads first. A file is judged like `node <file>`; a package by its name
+        (`tsx`, `dotenv/config`) is dependency code."""
+        how = "%s loads a module first and" % how
+        if w.dynamic:
+            known = self.known_words(w, state)
+            if known is None:
+                if static_basename(w) is None and DYN in w.value.rsplit("/", 1)[-1]:
+                    self.opaque("%s its path is computed at run time" % how, w.raw)
+                return
+            for k in known:
+                self.preload(k, how[:-len(" loads a module first and")], state, depth)
+            return
+        v = w.value
+        if v.startswith("data:"):
+            head, _, body = v.partition(",")
+            try:
+                code = base64.b64decode(self.unescape(body) + "==").decode("utf-8", "replace") \
+                    if head.endswith(";base64") else self.unescape(body)
+            except ValueError:
+                code = None
+            if code is None:
+                self.opaque("%s its code can't be decoded" % how, v)
+            else:
+                self.code_check("js", code, state, depth)
+            return
+        if v.startswith("file://"):
+            v = self.unescape(re.sub(r"^file://(localhost)?", "", v))
+            v = v[1:] if re.match(r"^/[A-Za-z]:", v) else v
+        v = expand_home(v)
+        if not (v.startswith((".", "/", "\\")) or os.path.isabs(v)):
+            return
+        for tail in ("", ".js", ".cjs", ".mjs", "/index.js"):
+            if not tail or not os.path.splitext(v)[1]:
+                self.judge_script(static_word(v + tail), state, depth, "js", "%s then" % how)
+
+    @staticmethod
+    def unescape(text):
+        return re.sub(r"(?:%[0-9A-Fa-f]{2})+", lambda m: bytes.fromhex(m.group(0).replace("%", ""))
+                      .decode("utf-8", "replace"), text)
 
 
 # ══ core/hooks/gate/defaultbranch.py ═════════════════════════════════════════
@@ -7427,7 +8076,9 @@ def lang_of_interp(name):
         return "js"
     if re.match(r"^perl[0-9.]*$", n) or n in ("ruby", "php"):
         return "pl"
-    return None
+    if re.match(r"^lua(jit|u)?[0-9.-]*$", n):
+        return "lua"
+    return {"rscript": "r", "osascript": "as", "pwsh": "ps"}.get(n)
 
 
 class ScriptFiles(object):
@@ -7891,6 +8542,600 @@ class ShipGate(object):
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))
 
 
+# ══ core/hooks/gate/executors.py ═════════════════════════════════════════════
+LUA_RE = re.compile(r"^lua(jit|u)?[0-9.-]*$")
+R_NAMES = {"rscript", "r"}
+POWERSHELLS = {"pwsh", "powershell", "pwsh-preview"}
+MAKES = {"make", "gmake", "gnumake"}
+APPLE_RUN_RE = re.compile(r"\b(do\s+shell\s+script|do\s+script|write\s+text|run\s+script|load\s+script)\b[ \t]*"
+                          r"(?:(\"(?:[^\"\\]|\\.)*\")[ \t]*(&)?)?", re.I)
+JXA_CALL_RE = re.compile(r"\b(?:doShellScript|doScript)\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\")\s*[,)]")
+JXA_RUN_RE = re.compile(r"\b(?:doShellScript|doScript)\b|NSTask")
+# PowerShell that only reads: cmdlets that print, one after the other, plain words around them
+PS_READS_RE = re.compile(r"^(get-(?!credential)[a-z]+|test-(path|connection|netconnection)|select-(object|string)|"
+                         r"where-object|sort-object|group-object|measure-object|format-[a-z]+|convertto-[a-z]+|"
+                         r"convertfrom-[a-z]+|compare-object|resolve-path|join-path|split-path|write-(output|host)|"
+                         r"out-string|out-null|\$psversiontable(\.[a-z.]+)?)$", re.I)
+PS_VALUED = {"-executionpolicy", "-ex", "-ep", "-inputformat", "-outputformat", "-windowstyle", "-w", "-workingdirectory",
+             "-wd", "-configurationname", "-configurationfile", "-custompipename", "-settingsfile", "-version"}
+MAKE_VAR_RE = re.compile(r"\$\(([A-Za-z_][\w.-]*)\)|\$\{([A-Za-z_][\w.-]*)\}|\$([@<^?*+%A-Za-z])")
+AT_SPEC = OptSpec("l d r c m M v V b B k f= q= t=", abbrev=False)
+
+
+def make_commands(text, given):
+    """The shell commands a piece of makefile holds: recipes (after a tab or a `;`), `$(shell …)`
+    and `X != cmd`; `given` are the variables the command line sets. A `make` variable nobody
+    set is a run-time word."""
+    out = []
+    names = dict(given)
+    lines = re.sub(r"\\\r?\n", " ", text).splitlines()
+    for ln in lines:
+        m = re.match(r"^\s*(?:override\s+|export\s+)*([\w.-]+)\s*(?:[:?+]{0,3}=)\s*(.*)$", ln)
+        if m and not ln.startswith("\t"):
+            names.setdefault(m.group(1), m.group(2))
+
+    def shell(cmd):
+        for _ in range(4):
+            new = MAKE_VAR_RE.sub(lambda m: names.get(m.group(1) or m.group(2) or m.group(3), m.group(0)), cmd)
+            if new == cmd:
+                break
+            cmd = new
+        cmd = MAKE_VAR_RE.sub('"$MAKE_VARIABLE"', cmd.replace("$$", "\x01"))
+        return cmd.replace("\x01", "$")
+
+    for ln in lines:
+        for m in re.finditer(r"\$[({]shell\s+", ln):
+            d, j = 1, m.end()
+            while j < len(ln) and d:
+                d += {"(": 1, "{": 1, ")": -1, "}": -1}.get(ln[j], 0)
+                j += 1
+            out.append(shell(ln[m.end():j - 1 if not d else j]))
+        if ln.startswith("\t"):
+            out.append(shell(ln.strip().lstrip("@-+ \t")))
+            continue
+        m = re.match(r"^\s*[\w.-]+\s*!=\s*(.+)$", ln) or re.match(r"^[^\s=#][^=#;]*:(?!=)[^=;]*;(.*)$", ln)
+        if m:
+            out.append(shell(m.group(1).strip().lstrip("@-+ \t")))
+    return [c for c in out if c.strip()]
+
+
+class Executors(object):
+    def executors(self, inv, seg, prev, prev_inv, state, depth):
+        name, args = inv.name, inv.args
+        if LUA_RE.match(name):
+            self.other_code(inv, "lua", {"-e"}, {"-l"}, seg, prev, prev_inv, state, depth)
+        elif name in R_NAMES:
+            self.other_code(inv, "r", {"-e"}, {"-f", "--file", "-g", "--gui", "-d", "--debugger"}, seg, prev,
+                            prev_inv, state, depth)
+        elif name == "osascript":
+            self.apple(inv, seg, state, depth)
+        elif name in POWERSHELLS:
+            self.powershell(inv, seg, state, depth)
+        elif name in MAKES:
+            self.make_text(inv, seg, state, depth)
+        elif name in ("at", "batch"):
+            o = read_options(args, AT_SPEC)
+            if not o.has("-l", "-d", "-r", "-c", "-V"):
+                f = o.value("-f")
+                if f is not None:
+                    self.run_script(name, f, [], state, depth)
+                else:
+                    self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
+
+    def other_code(self, inv, lang, code_opts, valued, seg, prev, prev_inv, state, depth):
+        """lua and R: code after `-e`, a file, or the program's input."""
+        args, k, codes = inv.args, 0, False
+        script = None
+        while k < len(args):
+            w = args[k]
+            h = w.head if w.dynamic else w.value
+            if h in code_opts and k + 1 < len(args) or h[:2] in code_opts and len(w.value) > 2:
+                c = args[k + 1] if h in code_opts else tail_word(w, 2)
+                codes = True
+                texts = self.known_code(c, state) if c.dynamic else [c.value]
+                if not texts:
+                    self.opaque("`%s -e` runs code built at run time" % inv.name, c.raw)
+                for text in texts:
+                    self.code_check(lang, text, state, depth)
+                k += 2 if h in code_opts else 1
+                continue
+            if h.startswith("--file=") or h in ("-f", "--file"):
+                script = tail_word(w, 7) if h.startswith("--file=") else (args[k + 1] if k + 1 < len(args) else None)
+                break
+            if h == "--args" or (inv.name == "r" and h == "CMD"):
+                return
+            if h == "-" or not h.startswith("-"):
+                script = w
+                break
+            k += 2 if h in valued else 1
+        if script is not None and (script.dynamic or script.value not in STDIN_FILES | {"-"}):
+            if script.dynamic or not self.fd_script(inv.name, lang, script, seg, state, depth):
+                self.interp_file(inv.name, lang, script, state, depth)
+        elif not codes and (script is not None or "0" in self.descriptors(seg, state)):
+            self.stdin_code(inv.name, lang, seg, prev, prev_inv, state, depth)
+
+    def apple(self, inv, seg, state, depth):
+        """`osascript -e '…'`, a file, or its input: `do shell script "…"` is a command."""
+        o = read_options(inv.args, OptSpec("e= l= s= i", abbrev=False))
+        codes = o.values.get("-e", [])
+        lang = o.value("-l")
+        jxa = lang is not None and lang.value.lower() in ("javascript", "js")
+        if codes:
+            if any(w.dynamic and not w.value.strip(DYN + " ") for w in codes):
+                self.opaque("`osascript` runs a script built at run time", seg.text)
+            else:
+                self.apple_text("\n".join(w.value for w in codes), jxa, state, depth)
+            return
+        if o.positionals and o.positionals[0].value != "-":
+            f = o.positionals[0]
+            text = state.chain.contents.get(self.written_key(f, state)) if not f.dynamic else None
+            if text is not None:
+                self.apple_text(text, jxa, state, depth)
+            else:
+                self.interp_file("osascript", "as", f, state, depth)
+            return
+        src = self.descriptors(seg, state).get("0")
+        if src is None:
+            return
+        text = src.text if src.text is not None else self.source_text(src, state)
+        if text is not None:
+            self.apple_text(text, jxa, state, depth)
+        elif src.file is not None:
+            self.judge_script(src.file, state, depth, "as", "`osascript < %s`" % src.file.value)
+        else:
+            self.opaque("`osascript` runs a script built at run time", src.raw)
+
+    def apple_text(self, text, jxa, state, depth):
+        if jxa or JXA_RUN_RE.search(text):
+            calls = JXA_CALL_RE.findall(text)
+            for a, b in calls:
+                self.analyze_text(re.sub(r"\\(.)", r"\1", a or b).replace(DYN, "$RUN_TIME"), state.copy(), depth + 1)
+            if len(calls) != len(JXA_RUN_RE.findall(text)):
+                self.opaque("`osascript` starts a command built at run time", text)
+            return
+        for m in APPLE_RUN_RE.finditer(text):
+            verb = " ".join(m.group(1).lower().split())
+            if m.group(2) is None or m.group(3) or verb in ("run script", "load script"):
+                if verb != "write text" or DYN in text:
+                    self.opaque("`osascript` starts a command built at run time (`%s`)" % verb, text)
+                continue
+            there = state.copy()
+            if verb != "do shell script":
+                there.cwd_known = False         # (a terminal window: its own directory)
+            self.analyze_text(re.sub(r"\\(.)", r"\1", m.group(2)[1:-1]).replace(DYN, "$RUN_TIME"), there, depth + 1)
+
+    def powershell(self, inv, seg, state, depth):
+        """`pwsh -Command …`: read for what is forbidden in plain words; let through only when
+        every command in it is one that prints. `-File x.ps1`: like any script."""
+        args, k = inv.args, 0
+        while k < len(args):
+            w = args[k]
+            v = (w.head if w.dynamic else w.value).lower()
+            v = "-" + v.lstrip("-/") if v[:1] == "-" or (v[:1] == "/" and v[1:].isalpha() and len(v) < 5) else v
+            if v[:1] != "-":
+                if inv.name == "powershell" and not v.endswith(".ps1"):
+                    self.powershell_text(args[k:], seg, state, depth)
+                else:
+                    self.interp_file(inv.name, "ps", w, state, depth)
+                return
+            if v == "-" or v in ("-command", "-c", "-commandwithargs", "-cwa"):
+                rest = args[k + 1:]
+                if v == "-" or not rest or rest[0].value == "-":
+                    break
+                self.powershell_text(rest, seg, state, depth)
+                return
+            if v in ("-file", "-f"):
+                if k + 1 < len(args) and args[k + 1].value != "-":
+                    self.interp_file(inv.name, "ps", args[k + 1], state, depth)
+                    return
+                break
+            if len(v) > 1 and "-encodedcommand".startswith(v) or v == "-ec":
+                self.opaque("`%s` runs an encoded command" % inv.name, seg.text)
+                return
+            if v in ("-help", "-h", "-?") or (v in ("-version", "-v") and inv.name != "powershell"):
+                return
+            k += 2 if v in PS_VALUED else 1
+        src = self.descriptors(seg, state).get("0")
+        if src is not None:
+            text = src.text if src.text is not None else self.source_text(src, state)
+            if text is None:
+                self.opaque("`%s` runs what its input holds" % inv.name, src.raw)
+            else:
+                self.powershell_text([static_word(text)], seg, state, depth)
+
+    def powershell_text(self, words, seg, state, depth):
+        text = " ".join(w.value for w in words)
+        plain = not any(w.dynamic for w in words) and re.match(r"^[\w\s./\\:;,|='\"@*-]*$", text)
+        if plain:
+            n = len(self.findings)
+            self.analyze_text(text, state.copy(), depth + 1)
+            self.findings[n:] = [f for f in self.findings[n:] if f[0] != "unsure"]
+        heads = [p.split()[0] for p in re.split(r"[|;\n]", text) if p.strip()]
+        reads = (plain or re.match(r"^\s*\$PSVersionTable[\w.]*\s*$", text, re.I)) and \
+            not any(w.dynamic for w in words) and all(PS_READS_RE.match(h) for h in heads)
+        if not reads:
+            self.opaque("PowerShell code, which the gate does not read", text.replace(DYN, "$…") or seg.text)
+
+    def make_text(self, inv, seg, state, depth):
+        """`make --eval='…'`, `make -f -`: makefile text given by the call, whose recipes are
+        commands. (A Makefile on disk is the project's, like a package script.)"""
+        args = inv.args
+        texts = []
+        given = dict(w.value.split("=", 1) for w in args if not w.dynamic and re.match(r"^[\w.-]+=", w.value))
+        for k, w in enumerate(args):
+            h = w.head if w.dynamic else w.value
+            nxt = args[k + 1] if k + 1 < len(args) else None
+            if h.startswith("--eval="):
+                texts.append(tail_word(w, 7))
+            elif h in ("--eval", "-E") and nxt is not None:
+                texts.append(nxt)
+            f = nxt if h in ("-f", "--file", "--makefile") else tail_word(w, h.index("=") + 1) \
+                if h.startswith(("--file=", "--makefile=")) else tail_word(w, 2) if re.match(r"^-f.", h) else None
+            if f is None:
+                continue
+            if f.dynamic and f.substs:
+                self.opaque("`%s -f` runs a makefile built at run time" % inv.name, f.raw)
+            elif not f.dynamic and (f.value == "-" or f.value in STDIN_FILES):
+                src = self.descriptors(seg, state).get("0")
+                if src is not None:
+                    text = src.text if src.text is not None else self.source_text(src, state)
+                    if text is None and src.file is None:
+                        self.opaque("`%s -f -` runs a makefile built at run time" % inv.name, src.raw)
+                    elif text is not None:
+                        texts.append(static_word(text))
+        for t in texts:
+            if t.dynamic:
+                known = self.known_words(t, state)
+                if known is None:
+                    if not t.value.strip(DYN) or re.search(r"[;\t\n]|!=|\(shell", t.value):
+                        self.opaque("`%s --eval` runs makefile text built at run time" % inv.name, t.raw)
+                    continue
+                t = known[0]
+            for c in make_commands(t.value, given):
+                self.analyze_text(c, state.copy(), depth + 1)
+
+
+# ══ core/hooks/gate/hostapi.py ═══════════════════════════════════════════════
+# (every option of theirs that takes a value, so that no value is read as a URL)
+CURL_SPEC = OptSpec("""X|request= d|data= data-raw= data-binary= data-ascii= data-urlencode= json= F|form=
+form-string= G|get I|head T|upload-file= K|config= url= url-query= H|header= u|user= A|user-agent= e|referer=
+b|cookie= c|cookie-jar= D|dump-header= o|output= output-dir= w|write-out= m|max-time= connect-timeout= retry=
+retry-delay= retry-max-time= max-redirs= x|proxy= U|proxy-user= proxy-header= noproxy= preproxy= E|cert= key=
+cert-type= key-type= cacert= capath= pinnedpubkey= ciphers= tls-max= r|range= C|continue-at= Y|speed-limit=
+y|speed-time= z|time-cond= Q|quote= P|ftp-port= t|telnet-option= limit-rate= rate= resolve= connect-to= interface=
+local-port= dns-servers= unix-socket= abstract-unix-socket= trace= trace-ascii= stderr= etag-save= etag-compare=
+hsts= alt-svc= libcurl= oauth2-bearer= aws-sigv4= max-filesize= parallel-max= expect100-timeout= keepalive-time=
+socks5= socks5-hostname= socks4= socks4a= doh-url= variable= proto= proto-default= proto-redir= netrc-file=
+request-target= s|silent S|show-error L|location location-trusted f|fail fail-with-body fail-early i|include
+O|remote-name remote-name-all J|remote-header-name k|insecure v|verbose g|globoff a|append j l M n|netrc N|no-buffer
+p q|disable R|remote-time Z|parallel compressed http1.0 http1.1 http2 http3 no-progress-meter progress-bar
+retry-all-errors retry-connrefused create-dirs ssl-reqd anyauth basic digest negotiate 0 1 2 3 4|ipv4 6|ipv6 #
+post301 post302 post303 raw tcp-nodelay path-as-is next""")
+WGET_SPEC = OptSpec("""method= post-data= post-file= body-data= body-file= header= O|output-document= o|output-file=
+a|append-output= P|directory-prefix= save-cookies= load-cookies= warc-file= e|execute= t|tries= T|timeout= w|wait=
+Q|quota= U|user-agent= l|level= A|accept= R|reject= D|domains= I|include-directories= X|exclude-directories=
+B|base= i|input-file= user= password= http-user= http-password= referer= max-redirect= limit-rate= config= bind-address=
+ca-certificate= certificate= private-key= secure-protocol= progress= retry-on-http-error= waitretry= S|server-response
+q|quiet v|verbose d|debug c|continue N|timestamping r|recursive k|convert-links p|page-requisites m|mirror
+b|background F x E H L K n 4 6 content-on-error no-check-certificate content-disposition show-progress""")
+HOST_URL_RE = re.compile(r"^(?:https?://)?(?:[^/@\s]*@)?([A-Za-z0-9.-]+)(?::\d+)?(/.*)$", re.I | re.S)
+LOCAL_HOST_RE = re.compile(r"^(localhost|127\.[\d.]+|0\.0\.0\.0)$", re.I)
+# a route of the API behind a host in a variable (`"$API/repos/o/r/pulls/1/merge"`)
+HOST_ROUTE_RE = re.compile(r"^\x00(/repos/[^/]+/[^/]+/(?:git/refs|merges|pulls/[^/]+/merge|branches/|rulesets)\b.*)$", re.S)
+CURL_DATA = ("--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json", "--form", "--form-string")
+WGET_DATA = ("--post-data", "--body-data")
+WGET_FILES = ("--post-file", "--body-file")
+# hub's own commands: every other one is git's
+HUB_OWN = set("""api browse ci-status compare create delete fork gist issue pr pull-request release sync
+alias help version""".split())
+
+
+def config_options(text):
+    """The options of a curl config file as command-line words: `url = "x"`, `-o x`, `output: x`,
+    `insecure`."""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^(-{0,2}[A-Za-z0-9][\w.-]*)(?:\s*[=:]\s*|\s+|$)(.*)$", line)
+        if not m:
+            continue
+        opt, val = m.group(1), m.group(2).strip()
+        q = re.match(r'^"((?:[^"\\]|\\.)*)"', val)
+        if q:
+            val = re.sub(r"\\(.)", lambda e: {"n": "\n", "t": "\t", "r": "\r", "v": "\v"}.get(e.group(1), e.group(1)),
+                         q.group(1))
+        elif val:
+            val = val.split()[0]
+        out.append(static_word(opt if opt.startswith("-") else "--" + opt))
+        if val or q:
+            out.append(static_word(val))
+    return out
+
+
+def body_fields(words):
+    """The words `gh api` would be given for the body of a request (`-f name=value`): a JSON
+    object field by field, a form as it is; `--input` when a part of it cannot be read."""
+    out = []
+    for w in words:
+        v = w.value
+        if v.startswith("@") or (w.dynamic and not v.strip(DYN + " \n")):
+            out += [static_word("--input"), static_word("-")]
+            continue
+        try:
+            obj = None if w.dynamic else json.loads(v)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            pairs = ["%s=%s" % (k, x if isinstance(x, str) else json.dumps(x)) for k, x in obj.items()]
+        elif v.lstrip()[:1] in ("{", "["):
+            pairs = ["%s=%s" % p for p in re.findall(r"\"([\w-]+)\"\s*:\s*\"?((?:[^\"\\,}]|\\.)*)", v)]
+            out += [static_word("--input"), static_word("-")]
+        else:
+            pairs = v.split("&")
+        for p in pairs:
+            f = static_word(p)
+            f.dynamic = DYN in p
+            out += [static_word("-f"), f]
+    return out
+
+
+def written_options(o, but=()):
+    """The options read into `o` as command-line words again, those of `but` left out."""
+    out = []
+    for name in sorted(o.flags):
+        if name in but:
+            continue
+        vals = o.values.get(name)
+        out += [x for v in vals for x in (static_word(name), v)] if vals else [static_word(name)]
+    return out
+
+
+class HostApi(object):
+    def host_api(self, inv, seg, state, depth):
+        if inv.name == "curl":
+            self.curl_config(inv, seg, state, depth)
+        if inv.name in ("curl", "wget"):
+            self.host_request(inv, seg, state)
+
+    def curl_config(self, inv, seg, state, depth):
+        """`curl -K <file>`: the options the file holds, judged with those of the command."""
+        o = read_options(inv.args, CURL_SPEC)
+        for w in o.values.get("--config", ()):
+            if w.dynamic:
+                known = self.known_words(w, state)
+                if known is None or len(known) != 1:
+                    self.opaque("`curl -K` reads its options from a file computed at run time", w.raw)
+                    continue
+                w = known[0]
+            m = re.match(r"^/(?:dev|proc/self)/fd/(\d+)$", w.value)
+            text = None
+            if w.value == "-" or w.value in STDIN_FILES or m:
+                src = self.descriptors(seg, state).get(m.group(1) if m else "0")
+                if src is None:
+                    continue
+                text = src.text if src.text is not None else self.source_text(src, state)
+                w = src.file if text is None and src.file is not None else w
+                if text is None and src.file is None:
+                    self.opaque("`curl -K` reads its options from an input built at run time", src.raw)
+                    continue
+            if text is None:
+                text = state.chain.contents.get(self.written_key(w, state))
+                if text is None and self.was_written(w, state):
+                    self.opaque("`curl -K` reads its options from a file written earlier in this same "
+                                "command", w.value)
+                    continue
+            if text is None:
+                try:
+                    with open(self.path_key(w, state), "r", encoding="utf-8", errors="replace") as fh:
+                        text = fh.read(65536)
+                except OSError:
+                    continue
+            words = config_options(text)
+            if any(x.value in ("-K", "--config") for x in words):
+                self.opaque("`curl -K` reads a file that names another one", w.value)
+                words = [x for x in words if x.value not in ("-K", "--config")]
+            self.synthetic([static_word("curl")] + written_options(o, ("--config",)) + words + o.positionals, seg,
+                           state, depth)
+
+    def host_request(self, inv, seg, state):
+        """`curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/main` is `gh api -X
+        DELETE repos/o/r/git/refs/heads/main`: the same floor, the same answers."""
+        o = read_options(inv.args, CURL_SPEC if inv.name == "curl" else WGET_SPEC)
+        curl = inv.name == "curl"
+        data = [w for opt in (CURL_DATA if curl else WGET_DATA) for w in o.values.get(opt, ())]
+        data += [static_word("@") for opt in WGET_FILES if not curl for _ in o.values.get(opt, ())]
+        method = o.value("--request" if curl else "--method")
+        if method is not None and method.dynamic:
+            method = (self.known_words(method, state) or [method])[0]
+        if method is None:
+            method = static_word("GET" if o.has("--get") else "HEAD" if curl and o.has("--head") else
+                                 "POST" if data else "PUT" if o.has("--upload-file") else "GET")
+        if o.has("--get"):
+            data = []
+        if not method.dynamic and method.value.upper() in ("GET", "HEAD") and not data:
+            return
+        fields = body_fields([x for w in data for x in (self.known_words(w, state) or [w] if w.dynamic else [w])])
+        if o.has("--upload-file"):
+            fields += [static_word("--input"), static_word("-")]
+        for u in o.positionals + o.values.get("--url", []):
+            for w in (self.known_words(u, state) or [u]) if u.dynamic else [u]:
+                route = HOST_ROUTE_RE.match(w.value)
+                m = HOST_URL_RE.match("api.github.com" + route.group(1) if route else w.value)
+                if not m or DYN in m.group(1) or LOCAL_HOST_RE.match(m.group(1)):
+                    continue
+                host, path = m.group(1).lower(), m.group(2)
+                tool = "gh"
+                if host == "api.github.com":
+                    pass
+                elif re.match(r"^/api/(v3/|graphql\b)", path) and not path.startswith("/api/graphql/"):
+                    path = re.sub(r"^/api(/v3)?", "", path)
+                elif path.startswith("/api/v4/projects/"):
+                    tool, path = "glab", path[len("/api/v4"):]
+                else:
+                    continue
+                # (curl's own `{a}` and `[a-a]`, `/../` and `//`: the route the host gets)
+                path = re.sub(r"\{([^{},]*)\}|\[(.)-\2\]", lambda g: g.group(1) or g.group(2) or "", path)
+                head, q, query = path.partition("?")
+                ep = static_word(posixpath.normpath(re.sub(r"/{2,}", "/", head)).lstrip("/") + q + query)
+                ep.dynamic = DYN in ep.value
+                ep.raw = w.raw
+                call = type(inv)(tool, [static_word("api"), static_word("-X"), method, ep] + fields, seg)
+                n = len(self.findings)
+                self.default_floor(call, state, False)
+                self.findings[n:] = [(lv, re.sub(r"`(gh|glab) api", "`%s`, like `%s api" % (inv.name, tool), why))
+                                     for lv, why in self.findings[n:]]
+
+    def hub_words(self, args):
+        """`hub` is git with commands of its own: ("git"|"gh"|None, words) for the command it
+        stands for (`hub push -f`, `hub api …`, `hub pull-request`)."""
+        k = next((i for i, w in enumerate(args) if w.dynamic or not w.value.startswith("-")), None)
+        sub = args[k].value if k is not None and not args[k].dynamic else None
+        if sub == "api":                # (its `-t` is a flag, gh's takes a value)
+            return "gh", [w for w in args[k:] if w.dynamic or w.value not in ("-t", "--flat")]
+        if sub == "delete":
+            return "gh", [static_word("repo")] + args[k:]
+        if sub == "pull-request":
+            swap = {"-b": "-B", "-h": "-H", "-p": "--fill"}
+            return "gh", [static_word("pr"), static_word("create")] + [
+                static_word(swap[w.value]) if not w.dynamic and w.value in swap else w for w in args[k + 1:]]
+        return (None, args) if sub in HUB_OWN else ("git", args)
+
+
+# ══ core/hooks/gate/landings.py ══════════════════════════════════════════════
+# a path computed at run time that ends in that folder, or in a name right inside `.claude`
+GATE_FOLDER_RE = re.compile(r"(?:^|[/\\\x00])\.claude(?:[/\\](?:hooks|\x00))?[/\\]*$", re.I)
+SUBMODULE_ADD_SPEC = OptSpec("b|branch= f|force name= reference= depth= q|quiet progress ref-format=")
+INIT_SPEC = OptSpec("b|initial-branch= template= separate-git-dir= object-format= ref-format= shared? bare q|quiet")
+PAX_SPEC = OptSpec("r w a c d i k l n t u v z X H L P 0 b= B= f= o= p= s= x= E= G= T= U=", abbrev=False)
+CPIO_SPEC = OptSpec("p|pass-through i|extract o|create d|make-directories m u v a l L 0 A B c t f n r s S b "
+                    "D|directory= F|file= I= O= H|format= C= E|pattern-file= M= R|owner= quiet null", abbrev=False)
+SEVEN_ZIPS = {"7z", "7za", "7zr", "7zz", "p7zip"}
+
+
+class Landings(object):
+    def landings(self, inv, state):
+        """What `inv` fills with files of its own."""
+        if inv.git is not None:
+            self.git_lands(inv, state)
+        elif inv.name in SEVEN_ZIPS or inv.name in ("pax", "cpio", "gcpio", "bsdcpio", "unrar", "unar"):
+            self.unpacks(inv, state)
+        elif inv.name in ("tar", "bsdtar", "gtar"):
+            self.renamed_members(inv.name, inv.args)
+
+    def lands_in(self, via, w, state, relocated=False, base=None):
+        """`via` fills the folder `w`: refused on a file the gate depends on, asked in the
+        folder that holds some (`.claude/hooks`) — not in one beside them (`.claude/worktrees/x`)."""
+        if w.dynamic and self.known_words(w, state) is None:
+            if GATE_FOLDER_RE.search(w.value):
+                self.ask("%s writes into `%s`, computed at run time, which may be a folder that holds files "
+                         "the Cohorte gate depends on — confirm" % (via, w.raw))
+            return
+        for k in (self.known_words(w, state) or []) if w.dynamic else [w]:
+            p = self.core_place(k, state, relocated, base)
+            if not p or p == "suspect":
+                continue
+            if self.ctx.is_protected(p, True):
+                self.check_path(static_word(p), state, "write", via, owner=False)
+            elif any(self.ctx.same(os.path.dirname(q), p) for q in self.ctx.delete_protected):
+                self.ask("%s writes into `%s`, the folder that holds files the Cohorte gate depends on "
+                         "— confirm" % (via, w.raw))
+
+    def git_lands(self, inv, state):
+        """`git worktree add`, `git init`, `git clone` and `git submodule add` into that folder."""
+        g = inv.git
+        a, first = g.args, g.args[0].value if g.args and not g.args[0].dynamic else None
+        dest = []
+        if g.sub == "worktree" and first == "add":
+            dest = read_options(a[1:], WORKTREE_ADD_SPEC).positionals[:1]
+        elif g.sub == "worktree" and first == "move":
+            dest = [w for w in a[1:] if not is_flag_word(w)][1:2]
+        elif g.sub == "submodule":
+            k = next((i for i, w in enumerate(a) if not w.dynamic and w.value == "add"), None)
+            if k is not None:
+                dest = read_options(a[k + 1:], SUBMODULE_ADD_SPEC).positionals[1:2]
+        elif g.sub == "clone":
+            pos = [w for w in a if not is_flag_word(w)]
+            dest = pos[-1:] if len(pos) > 1 else []
+        elif g.sub == "init":
+            o = read_options(a, INIT_SPEC)
+            dest = (o.positionals[:1] or [static_word(".")]) + o.values.get("--separate-git-dir", [])
+        base = state.cwd if state.cwd_known else None
+        for opt, w in g.places:             # (`git -C .claude submodule add … hooks`)
+            p = self.core_place(w, state, base is None, base) if opt == "-C" else None
+            base = p if p != "suspect" else None
+        for w in dest:
+            self.lands_in("`git %s`" % g.sub, w, state, base is None, base)
+
+    def renamed_members(self, name, args):
+        """`tar --transform 's,^,.claude/hooks/,'`, `pax -s`: members written under a name of
+        the gate's folder."""
+        for k, w in enumerate(args):
+            h = w.head if w.dynamic else w.value
+            t = None
+            if h.startswith(("--transform=", "--xform=")) or re.match(r"^-s.", h):
+                t = w.value
+            elif h in ("--transform", "--xform", "-s") and k + 1 < len(args):
+                t = args[k + 1].value
+            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t):
+                self.ask("`%s` renames what it unpacks into `.claude/`, the folder that holds files the "
+                         "Cohorte gate depends on — confirm" % name)
+                return
+
+    def unpacks(self, inv, state):
+        """7-Zip by its other names, pax, `cpio -p`, unrar, unar: the folder they fill."""
+        name, args = inv.name, inv.args
+        via = "`%s`" % name
+        if name in SEVEN_ZIPS:
+            if name != "7z":                    # (protect.py reads `7z` itself)
+                self.extract_targets("7z", args, state, False)
+            verb = args[0].value if args and not args[0].dynamic else ""
+            pos = [w for w in args[1:] if w.dynamic or not w.value.startswith("-")]
+            if verb in ("a", "u", "d", "rn") and pos:
+                self.check_path(pos[0], state, "write", via)
+            return
+        if name in ("unrar", "unar"):
+            pos = [w for w in args if w.dynamic or not w.value.startswith("-")]
+            if name == "unar":
+                k = next((i for i, w in enumerate(args) if w.value in ("-o", "-output-directory")), None)
+                dest = args[k + 1:k + 2] if k is not None else [static_word(".")]
+            elif pos and pos[0].value in ("x", "e"):
+                dest = pos[-1:] if len(pos) > 2 else [static_word(".")]
+            else:
+                return
+            self.fills(via, dest, state)
+            return
+        o = read_options(args, PAX_SPEC if name == "pax" else CPIO_SPEC)
+        pos = o.positionals
+        if name == "pax":
+            if o.has("-r") and o.has("-w"):
+                self.fills(via, pos[-1:], state)
+                for s in pos[:-1]:
+                    if not s.dynamic and not pos[-1].dynamic and not s.glob:
+                        self.check_path(static_word(pos[-1].value.rstrip("/") + "/" + s.value), state, "write", via,
+                                        owner=False)
+            elif o.has("-r"):
+                self.renamed_members(name, args)
+                self.fills(via, [static_word(".")], state)
+            elif o.has("-w"):
+                for w in o.values.get("-f", ()):
+                    self.check_path(w, state, "write", via)
+        elif o.has("--pass-through"):
+            self.fills(via, pos[-1:], state)
+        else:
+            if name != "cpio":
+                self.extract_targets("cpio", args, state, False)
+            for w in o.values.get("-O", []) + (o.values.get("--file", []) if o.has("--create") else []):
+                self.check_path(w, state, "write", via)
+
+    def fills(self, via, dest, state):
+        for d in dest:
+            self.check_core(d, state, via, False, into=True)
+            self.lands_in(via, d, state)
+            self.remember_written(d, state)
+
+
 # ══ core/hooks/gate/analyze.py ═══════════════════════════════════════════════
 MAX_DEPTH = 6
 # ── what the later words of a command may run (follow_words) ──────────────────
@@ -7994,6 +9239,11 @@ class State(object):
         self.cwd_written = False      # the call `cd`ed into a folder it made itself
         self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
         #                               a glob)}), or None once one of them is not a literal
+        self.near = {}                # NAME -> the literals it was given after a value the gate cannot
+        #                               read: it may be one of them
+        self.hints = set()            # variables that may hold the name of a file the gate depends on
+        #                               (`find .claude … | while read f`: feeds.py)
+        self.fds = {}                 # descriptor -> what it reads (`exec 3< x`: feeds.py)
         self.funcs = {}               # shell functions the call defined: name -> their segments
         self.aliases = {}             # shell aliases the call defined: name -> text
         self.blocks = []              # the compound commands open around the current one
@@ -8007,12 +9257,13 @@ class State(object):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
-        self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:]
+        self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
+        self.near, self.hints, self.fds = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -8047,6 +9298,7 @@ class State(object):
             s.funcs = dict(self.funcs)
             s.aliases = dict(self.aliases)
             s.argv = self.argv
+            s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
         return s
 
     def assign(self, name, words, lost=False):
@@ -8055,10 +9307,14 @@ class State(object):
         or a branch may run in an order the walk does not follow."""
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
+        self.hints.discard(name)
         if lost or any(w is None or w.dynamic for w in words):
             self.vars[name] = None
+            self.near.pop(name, None)
         elif self.vars.get(name, set()) is not None:
             self.vars.setdefault(name, set()).update((w.value, bool(w.glob)) for w in words)
+        else:
+            self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
@@ -8087,7 +9343,8 @@ class Feeder(object):
         self.text = seg.text
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
+               HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -8382,7 +9639,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             if words[0].value in ("for", "select") and len(words) > 1 and not words[1].dynamic:
                 # `for f in a b c`: `$f` is one of them (no list: the positional parameters)
                 listed = len(words) > 2 and words[2].value == "in" and not words[2].quoted
-                state.assign(words[1].value, words[3:], lost=not listed or seg.subshell)
+                items = self.loop_words(words[3:], state) if listed else None
+                state.assign(words[1].value, items or [], lost=items is None or seg.subshell)
+                if listed and items is None and any(self.word_hinted(w, state) for w in words[3:]):
+                    state.hints.add(words[1].value)
             return None
         if words and words[-1].value == "}" and not words[-1].quoted:
             words.pop()
@@ -8422,6 +9682,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                     inner.sticky = True
                 self.analyze_text(" ".join(w.value for w in pre.shell), inner, depth + 1)
             return None
+        if not argv and pre.names[-1:] == ["exec"]:
+            self.keep_descriptors(seg, state)
         if pre.lookup or not argv:
             return None
         cmd = argv[0]
@@ -8471,6 +9733,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             # git's dashed form (`git-push`, `/usr/libexec/git-core/git-push`) is `git push`
             argv = [static_word("git"), static_word(name[4:])] + args
             name, args = "git", argv[1:]
+        elif name == "hub":
+            stands, more = self.hub_words(args)
+            if stands:
+                name, args, argv = stands, more, [static_word(stands)] + more
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
         inv.pre = pre
@@ -8504,13 +9770,18 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             self.analyze_text(inv.gh_alias[1:] if inv.gh_alias.startswith("!") else "gh " + inv.gh_alias,
                               state.copy(), depth + 1)
         self.ship_gate(inv, state, seg_unknown)
+        self.shell_startup(inv, state, depth)
+        self.node_code(inv, state, depth)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
+        self.executors(inv, seg, prev, prev_inv, state, depth)
+        self.host_api(inv, seg, state, depth)
+        self.landings(inv, state)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:
             self.judge_script(path_cmd, state, depth, None, "`%s`" % short(path_cmd.raw, 60))
         self.protect(inv, state, seg_unknown)
-        self.update_state(inv, seg, state, assigns, prev, seg_unknown)
+        self.update_state(inv, seg, state, assigns, prev, seg_unknown, depth)
         if seg.fed is None and not seg.noscan:
             # a file the call writes with text the gate reads to the letter (`cat > x.sh
             # <<'EOF'`, `echo … > x`): run later in the call, it is judged on that text
@@ -8588,7 +9859,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 scan = args
         elif name in WRAPPERS:
             # (`docker logs psql`, `docker compose up -d psql`: a container's name, a service's)
-            scan = None if wrapper_names_only(name, args) else args
+            scan = wrapper_words(name, args)
             there = state.copy()            # inside the container: neither this cwd nor this branch
             there.cwd_known = False
             there.sticky = True
@@ -8762,7 +10033,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return
 
     # -- chain state -----------------------------------------------------------------
-    def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False):
+    def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False, depth=0):
         name, args = inv.name, inv.args
         if name in ("cd", "chdir"):
             sep = seg.sep
@@ -8824,7 +10095,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.cwd_known = False
             state.sticky = True
             return
-        if name in ("read", "readarray", "mapfile", "getopts", "unset", "printf"):
+        if name in ("read", "readarray", "mapfile", "printf"):
+            self.take_values(inv, seg, state, depth)
+            return
+        if name in ("getopts", "unset"):
             for a in args:            # the names they assign: a value the gate cannot read
                 if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
                     state.assign(a.value, [], lost=True)
@@ -9149,6 +10423,8 @@ GH_READ = {"pr": {"view", "checks", "list", "diff", "status"}, "run": {"view", "
            "repo": {"view", "list"}, "issue": {"view", "list", "status"}, "release": {"view", "list"},
            "workflow": {"view", "list"}, "secret": {"list"}, "variable": {"list"}, "label": {"list"}}
 GH_BAD = {"-w", "--web", "--browser"}
+RUSTUP_READ = {"target list", "component list", "toolchain list", "show", "show active-toolchain", "show home",
+               "show profile"}
 COHORTE_BAD = {"--pause", "--cancel", "--resume", "--follow", "--detach", "--note", "--parallel"}
 GIT_COLOR_RE = re.compile(r"^(color(\.[A-Za-z0-9.-]+)?|core\.quotepath|column\.ui|log\.decorate)=[A-Za-z0-9_-]*$")
 GIT_PAGER_RE = re.compile(r"^(core\.pager=(cat|less)|pager\.[a-z-]+=(true|false|0|1|off|on))$")
@@ -9629,6 +10905,8 @@ class SafeCommands(object):
             return self.gh(args)
         if name == "cohorte":
             return self.cohorte(args)
+        if name == "rustup":
+            return self.rustup(args)
         if name == "npx" or name in CHECK_TOOLS:
             if not here:
                 raise NotSafe()          # another folder's configuration would be the one loaded
@@ -10261,6 +11539,21 @@ class SafeCommands(object):
         subs = GH_READ.get(vals[0])
         if not subs or len(vals) < 2 or vals[1] not in subs:
             raise NotSafe()
+
+    @staticmethod
+    def rustup(args):
+        """`rustup` that only prints what is installed. Not with a toolchain named (`+nightly`,
+        `--toolchain x`): an older rustup installs the one it does not have."""
+        if any(w.dynamic or w.glob for w in args):
+            raise NotSafe()
+        vals = [w.value for w in args if w.value not in ("-v", "--verbose", "-q", "--quiet")]
+        if vals in (["--version"], ["-V"]) or (len(vals) < 3 and " ".join(vals) in RUSTUP_READ):
+            return
+        if len(vals) == 3 and vals[2] == "--installed" and vals[1] == "list" and vals[0] in ("target", "component"):
+            return
+        if len(vals) == 2 and vals[0] == "which" and re.match(r"^[a-z][\w-]*$", vals[1]):
+            return
+        raise NotSafe()
 
     def pr_text_edit(self, args):
         """`gh pr edit [<number>|<this branch>] --title … --body … --body-file <file>` in a

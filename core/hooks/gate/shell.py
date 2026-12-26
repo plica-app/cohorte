@@ -1145,8 +1145,9 @@ def assigned_word(w):
     name, eq, val = w.value.partition("=")
     if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
         return None
-    t = Word(val, w.raw)
+    t = Word(val, w.raw[len(name) + 1:] if w.raw.startswith(name + "=") else w.raw)
     t.dynamic = w.dynamic
+    t.substs = w.substs
     t.split = w.split
     t.glob = w.glob
     return t
