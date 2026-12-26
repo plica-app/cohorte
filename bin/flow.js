@@ -711,7 +711,8 @@ async function run(argv, globalDir) {
     };
     // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
     // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
-    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+    // (twice, often: the terminal app signals it, then the kernel as the terminal goes — only a Ctrl-C or a SIGTERM quits at once)
+    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); if (!stopping) onInt(); };
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onInt);
     process.on('SIGHUP', onHup);

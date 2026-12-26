@@ -644,6 +644,16 @@ try {
     check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
     try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
 
+    // the terminal app signals the drive, then the kernel does as the terminal goes: the second one is no "quit at once"
+    const h = await taking("Closed twice", "closed-twice", "deaf");
+    h.driver.kill("SIGHUP"); await sleep(300); h.driver.kill("SIGHUP"); await sleep(300);
+    check("SIGHUP twice: the second changes nothing, the drive still waits for its agent to stop", h.driver.exitCode === null);
+    const hw = await Promise.race([h.ended, sleep(20000).then(() => "still running")]);
+    const fh = host.flow.features.get(id, "closed-twice");
+    check("…then parks: no driver left on the record, not lost", typeof hw === "number" && fh && !fh.driver && !host.flow.lostDriver(fh), JSON.stringify([hw, fh?.phase, fh?.driver]));
+    check("…and leaves no agent behind", await until("the lead's claude is gone", async () => gone(h.agent), 6000) === true);
+    try { process.kill(h.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+
     // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
     const b = await taking("Quit at once", "quit-at-once", "deaf");
     b.driver.kill("SIGINT");

@@ -462,7 +462,7 @@ async function runVerb(h) {
   // audit orphaned-claude-never-reaped: what this process itself drives (an answer applied in the foreground) is
   // killed before it quits at once; a terminal that closes (SIGHUP) stops the run as Ctrl-C does
   const onInt = (sig) => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; stopBy = typeof sig === 'string' ? sig : 'SIGHUP'; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
-  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); if (!stop) onInt(); }; // a second one (the kernel's, after the terminal app's) quits nothing at once
   process.on('SIGINT', onInt); process.on('SIGTERM', onInt); process.on('SIGHUP', onHup);
   try {
     for (;;) {
