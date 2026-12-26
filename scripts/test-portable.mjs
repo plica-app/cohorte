@@ -182,6 +182,38 @@ else{cp.spawn(process.execPath,[__filename,dir,'child'],{stdio:'ignore'}).unref(
       }
     }
 
+    if (!WIN) {
+      // The pids are noted at the polite stop and used again after the grace period: one that ended meanwhile may be
+      // somebody else's by then. A process of ours plays that part: the same pid, noted with another start time.
+      const asleep = (o = {}) => spawn(NODE, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore", ...o });
+      const ours = asleep(); const reused = asleep(); const lead = asleep({ detached: true });
+      await until(() => [ours, reused, lead].every((c) => L.procStart(c.pid) !== null), 5000);
+      const gone = L.spawnTree(NODE, ["-e", ""]); await gone.done;
+      L.finishTree(gone.pid, [{ pid: ours.pid, start: L.procStart(ours.pid) }, { pid: reused.pid, start: L.procStart(reused.pid) - 3600 }]);
+      check("SIGKILL goes to what is still the process it was, not to a pid that is another's by now", await until(() => ours.signalCode === "SIGKILL", 5000) && L.pidAlive(reused.pid) && reused.signalCode === null, [ours.signalCode, reused.signalCode]);
+      L.finishTree(lead.pid, [{ pid: lead.pid, start: L.procStart(lead.pid) - 3600 }]);
+      await wait(200);
+      check("…nor to the group of a leader that is another's by now", lead.signalCode === null && L.pidAlive(lead.pid), lead.signalCode);
+      L.finishTree(lead.pid, [{ pid: lead.pid, start: L.procStart(lead.pid) }]);
+      check("…and to its group when it is the same", await until(() => lead.signalCode === "SIGKILL", 5000), lead.signalCode);
+      if (process.platform === "darwin") {
+        // the whole way, with a `ps` that first lists that process under the tree, then as it really is
+        const fake = join(d, "fake ps"); mkdirSync(fake); const once = join(fake, "listed");
+        writeFileSync(join(fake, "ps"), `#!/bin/sh
+if [ "$1" = -A ] && [ ! -e "$ONCE" ]; then : > "$ONCE"; echo "$REUSED $ROOT $ROOT S Thu Jan  1 10:00:00 2026"; /bin/ps "$@" | grep -v "^ *$REUSED "; exit; fi
+exec /bin/ps "$@"
+`); chmodSync(join(fake, "ps"), 0o755);
+        const bystander = spawn(NODE, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" }); await wait(500);
+        const deaf = L.spawnTree(NODE, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"]); await wait(500);
+        const was = process.env.PATH; Object.assign(process.env, { PATH: `${fake}:${was}`, ONCE: once, REUSED: String(bystander.pid), ROOT: String(deaf.pid) });
+        try { await L.killTree(deaf.pid, { graceMs: 300 }); } finally { process.env.PATH = was; for (const k of ["ONCE", "REUSED", "ROOT"]) delete process.env[k]; }
+        await wait(200);
+        check("killTree: a pid of the tree that was reused during the grace period is left alone, the tree is gone", existsSync(once) && bystander.signalCode === null && L.pidAlive(bystander.pid) && !L.pidAlive(deaf.pid), [bystander.signalCode, L.pidAlive(deaf.pid)]);
+        bystander.kill("SIGKILL");
+      }
+      reused.kill("SIGKILL");
+    }
+
     const quick = await L.spawnTree(NODE, ["-e", "process.exit(7)"]).done;
     check("a program that ends by itself reports its status", quick.status === 7 && quick.signal === null, quick);
     const none = await L.spawnTree("cohorte-no-such-command-xyz", []).done;

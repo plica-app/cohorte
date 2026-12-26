@@ -173,6 +173,13 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 let bootS;
+/** When this Linux started, in epoch seconds · null. */
+function bootTime() {
+  try {
+    if (bootS === undefined) bootS = Number((fs.readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)/m) || [])[1]) || null;
+  } catch { bootS = null; }
+  return bootS;
+}
 function linuxStat(pid) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -183,12 +190,10 @@ function linuxStat(pid) {
 function procStart(pid) {
   if (pid === process.pid) return selfProc.start;
   if (process.platform === 'linux') {
-    try {
-      if (bootS === undefined) bootS = Number((fs.readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)/m) || [])[1]) || null;
-    } catch { bootS = null; }
+    const boot = bootTime();
     const f = linuxStat(pid);
     const ticks = f ? Number(f[19]) : NaN;
-    return bootS && Number.isFinite(ticks) ? Math.round(bootS + ticks / 100) : null;
+    return boot && Number.isFinite(ticks) ? Math.round(boot + ticks / 100) : null;
   }
   const r = WIN
     ? run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)}).StartTime.ToUniversalTime().ToString('o')`], { timeout: 5000, trim: true })
@@ -205,30 +210,31 @@ function sameProcess(pid, start) {
 }
 
 // ── process trees ───────────────────────────────────────────────────────────────────────────────────────────────
-/** Every process there is: { pid, ppid, pgid, zombie } (POSIX) · [] when the OS will not say. */
+/** Every process there is: { pid, ppid, pgid, start (epoch seconds), zombie } (POSIX) · [] when the OS will not say. */
 function processes() {
   const out = [];
   if (process.platform === 'linux') {
+    const boot = bootTime();
     let names = [];
     try { names = fs.readdirSync('/proc'); } catch { /* no /proc */ }
     for (const n of names) {
       if (!/^\d+$/.test(n)) continue;
       const f = linuxStat(n);
-      if (f) out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), zombie: f[0] === 'Z' });
+      if (f) out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), start: boot ? Math.round(boot + Number(f[19]) / 100) : null, zombie: f[0] === 'Z' });
     }
   } else if (!WIN) {
-    const r = run('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat='], { timeout: 5000 });
+    const r = run('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='], { env: { LC_ALL: 'C' }, timeout: 5000 });
     for (const l of r.stdout.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)/.exec(l);
-      if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), zombie: m[4].startsWith('Z') });
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)/.exec(l);
+      if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: Math.round(Date.parse(m[5]) / 1000) || null, zombie: m[4].startsWith('Z') });
     }
   }
   return out;
 }
 /** Every live descendant pid of `root` (POSIX; on Windows taskkill walks the tree itself). */
-function descendants(root) {
+function descendants(root, all = processes()) {
   const kids = new Map();
-  for (const { pid, ppid } of processes()) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); }
+  for (const { pid, ppid } of all) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); }
   const out = [];
   const queue = [root];
   while (queue.length) for (const k of kids.get(queue.pop()) || []) { out.push(k); queue.push(k); }
@@ -250,17 +256,38 @@ function winKill(pid) {
   const exe = sys ? path.win32.join(sys, 'System32', 'taskkill.exe') : 'taskkill';
   return run(isFile(exe) ? exe : 'taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 15000 });
 }
+/**
+ * `pid`, what it started and what is left in its group, each with its start time: the pids of a tree are signalled
+ * again after the grace period, and one that ended meanwhile may be another program's by then.
+ */
+function members(pid, all = processes()) {
+  const under = new Set([pid, ...descendants(pid, all)]);
+  return all.filter((p) => under.has(p.pid) || p.pgid === pid).map(({ pid: id, start }) => ({ pid: id, start }));
+}
 function termTree(pid) {
-  const tree = descendants(pid);
+  const tree = members(pid);
+  const rest = tree.map((p) => p.pid).filter((p) => p !== pid);
   // The group can outlive its leader (children re-parented to init are no longer descendants): probe it too.
-  if (!signal(-pid, 0) && !running(pid) && !tree.some(pidAlive)) return null;
+  if (!signal(-pid, 0) && !running(pid) && !rest.some(pidAlive)) return null;
   if (!signal(-pid, 'SIGTERM')) signal(pid, 'SIGTERM'); // the group when it leads one (spawnTree), else the process
-  for (const p of tree) signal(p, 'SIGTERM');
+  for (const p of rest) signal(p, 'SIGTERM');
   return tree;
 }
-function finishTree(pid, tree) {
-  signal(-pid, 'SIGKILL'); signal(pid, 'SIGKILL');
-  for (const p of tree) signal(p, 'SIGKILL');
+/**
+ * SIGKILL to those of `tree` that are still the process they were, and to what these started since. `start`s are read
+ * the same way both times: a second apart at most (Linux adds a rounded boot time).
+ */
+function finishTree(pid, tree, all = processes()) {
+  if (!all.length) { // the OS lists nothing (no `ps`): the group it was given, and those it still says are the same
+    if (!signal(-pid, 'SIGKILL')) signal(pid, 'SIGKILL');
+    for (const p of tree) if (p.start !== null && procStart(p.pid) === p.start) signal(p.pid, 'SIGKILL');
+    return;
+  }
+  const now = new Map(all.map((p) => [p.pid, p]));
+  const same = tree.filter((p) => { const n = now.get(p.pid); return n && n.start !== null && p.start !== null && Math.abs(n.start - p.start) <= 1; });
+  // the group is still this one while no other process has its number (it cannot get it while a member lives)
+  if (!now.has(pid) || same.some((p) => p.pid === pid)) signal(-pid, 'SIGKILL');
+  for (const p of new Set(same.flatMap((s) => [s.pid, ...descendants(s.pid, all)]))) signal(p, 'SIGKILL');
 }
 /** Does a process still run in group `g`, its leader gone or not? (A zombie nobody reaped yet does not.) */
 function groupRunning(g) {
@@ -268,7 +295,7 @@ function groupRunning(g) {
   const all = processes();
   return !all.length || all.some((p) => p.pgid === g && !p.zombie);
 }
-const treeRunning = (pid, tree) => running(pid) || tree.some(pidAlive) || groupRunning(pid);
+const treeRunning = (pid, tree) => running(pid) || tree.some((p) => p.pid !== pid && pidAlive(p.pid)) || groupRunning(pid);
 const validPid = (pid) => Number.isInteger(pid) && pid > 1;
 
 /**
@@ -835,6 +862,6 @@ async function runCommandLine(text, opts = {}) {
 }
 
 module.exports = {
-  WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
+  WIN, run, spawnTree, killTree, killTreeSync, finishTree, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
   parseCommandLine, readCommand, hasBash, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep, timerMs,
 };
