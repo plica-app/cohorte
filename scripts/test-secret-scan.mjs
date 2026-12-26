@@ -13,7 +13,7 @@
 //   node scripts/test-secret-scan.mjs
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -186,7 +186,7 @@ try {
     const old = (scanner = "gitleaks stdin --redact --no-banner", branch = "main", core = "~/.claude/cohorte/pipeline/scripts") =>
       `P=specs/reports/security-scan.patch; ${core}/feature-diff.sh --default ${branch} --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; ${scanner} < "$P.added" && rm -f "$P" "$P.added"`;
     const TH = "trufflehog stdin --fail --no-update --results=verified,unknown";
-    const preOld = (d, cmd) => { rmSync(join(d, ".claude", "preflight.ok"), { force: true }); rmSync(seen, { force: true }); return spawnSync(NODE, [PREFLIGHT, "specs/reports/f.preflight.txt", ": cohorte-security-scans", cmd], { cwd: d, env: ENV, encoding: "utf8" }); };
+    const preOld = (d, cmd, env = ENV) => { rmSync(join(d, ".claude", "preflight.ok"), { force: true }); rmSync(seen, { force: true }); return spawnSync(NODE, [PREFLIGHT, "specs/reports/f.preflight.txt", ": cohorte-security-scans", cmd], { cwd: d, env, encoding: "utf8" }); };
     const stamped = (d) => existsSync(join(d, ".claude", "preflight.ok"));
     const SAY = /secret-scan\.cjs was run in its place\. In PIPELINE\.md, commands\.security, write instead: node ~\/\.claude\/cohorte\/pipeline\/scripts\/secret-scan\.cjs (gitleaks|trufflehog) --default main\n/;
     for (const [name, flags] of [["gitleaks", undefined], ["trufflehog", TH]]) {
@@ -202,14 +202,17 @@ try {
     r = preOld(lost, old(undefined, "no-such-branch"));
     check("…and a branch that resolves to no base is red: nothing was scanned, no stamp", r.status === 1 && !stamped(lost) && sawWhat() === null && /no merge-base/.test(r.stderr), `${r.status} ${r.stderr}`);
     const near = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+    const noBash = { ...ENV }; // a machine without bash: Windows, or a PATH that has none
+    if (!WIN) { const only = join(tmp, "no bash"); mkdirSync(only); for (const n of ["git", "node", "ps"]) symlinkSync(n === "node" ? NODE : L.resolveCommand(n), join(only, n)); noBash.PATH = `${bin}${delimiter}${only}`; }
     for (const [what, cmd] of [["another flag", old("gitleaks stdin --redact")], ["one flag more", old("gitleaks stdin --redact --no-banner --exit-code 0")], ["`|| true` at the end", `${old()} || true`],
       ["a command added after it", `${old()}; node evil.js`], ["a command added before it", `node evil.js; ${old()}`], ["a branch that is an expansion", old(undefined, "$(node evil.js)")],
       ["a branch that is an option", old(undefined, "--evil")], ["another script", old().replace("feature-diff.sh", "other.sh")], ["another patch file", old().replace("P=specs/reports/security-scan.patch", "P=/tmp/x")],
       ["a scanner of its own", old("./gitleaks stdin --redact --no-banner")]]) {
-      r = preOld(near, cmd);
+      if (!WIN) { r = preOld(near, cmd); if (SAY.test(r.stderr) || SAY.test(report(near))) check(`a recipe with ${what} is not replaced by secret-scan.cjs`, false, r.stderr); }
+      r = preOld(near, cmd, noBash);
       if (!(r.status === 2 && !stamped(near) && sawWhat() === null && /not run — it needs a shell/.test(r.stderr))) check(`a recipe with ${what} is refused`, false, `${r.status} ${r.stderr}`);
     }
-    check("a recipe that is not word for word (a flag, a command around it, a computed branch, another script or file…) is refused: exit 2, nothing scanned, no stamp", !stamped(near));
+    check("a recipe that is not word for word (a flag, a command around it, a computed branch, another script or file…) is a command like any other: never replaced, and without bash refused (exit 2, nothing scanned, no stamp)", !stamped(near));
     check("the kept patch does not move the stamp digest or the feature diff (specs/reports is outside both)", (() => {
       const before = L.treeDigest(leak); rmSync(join(leak, "specs", "reports", "security-scan.patch")); rmSync(join(leak, "specs", "reports", "security-scan.patch.added")); return before !== null && before === L.treeDigest(leak);
     })());
@@ -241,6 +244,25 @@ try {
         mine.status === sh.status && sameLeft && (shSaw === null) === (mineSaw === null) && (!shSaw || shSaw.stdin.equals(mineSaw.stdin)) && (!shSaw || JSON.stringify(shSaw.argv) === JSON.stringify(mineSaw.argv)),
         `sh ${sh.status} [${left(a)}] ${shSaw && JSON.stringify(shSaw.stdin.toString())} / port ${mine.status} [${left(b)}] ${mineSaw && JSON.stringify(mineSaw.stdin.toString())} ${mine.stderr}`);
     }
+  }
+
+  section("a feature that changes what the scan can find: said, never a failure");
+  {
+    const notes = (r) => r.stderr.split("\n").filter((l) => /^secret-scan: note — /.test(l));
+    const says = (what, files, committed, want, o = {}) => {
+      const d = repo(files, committed); if (o.then) o.then(d);
+      const r = scan(d, [o.scanner || "gitleaks", "--default", "main"], o.env);
+      check(what, r.status === (o.status || 0) && notes(r).length === want.length && want.every((w, k) => w.test(notes(r)[k])), `${r.status} ${r.stderr}`);
+    };
+    says("an ordinary feature: no note", { "a.ts": "x\n" }, {}, []);
+    says(".gitleaks.toml added", { ".gitleaks.toml": "[allowlist]\n" }, {}, [/\.gitleaks\.toml is changed by this feature/]);
+    says(".gitleaks.toml changed, .gitleaksignore too", { ".gitleaks.toml": "b\n", ".gitleaksignore": "x\n" }, { ".gitleaks.toml": "a\n" }, [/\.gitleaks\.toml/, /\.gitleaksignore/]);
+    says(".gitleaks.toml deleted", {}, { ".gitleaks.toml": "a\n" }, [/\.gitleaks\.toml is changed/], { then: (d) => rmSync(join(d, ".gitleaks.toml")) });
+    says("the file GITLEAKS_CONFIG names", { "conf/leaks x.toml": "b\n" }, {}, [/conf\/leaks x\.toml is changed/], { env: { GITLEAKS_CONFIG: "conf/leaks x.toml" } });
+    says("an inline gitleaks:allow, counted; the code it hides is still scanned", { "a.ts": "k = 1 // gitleaks:allow\nj = 2 // gitleaks:allow\nSECRET_TOKEN=1\n" }, {}, [/`gitleaks:allow` is added in a\.ts \(2 lines\)/], { status: 1 });
+    says("one that was there already: no note", { "a.ts": "k = 1 // gitleaks:allow\nnew\n" }, { "a.ts": "k = 1 // gitleaks:allow\n" }, []);
+    says("a line that sets GITLEAKS_CONFIG", { "ci.yml": "env: { GITLEAKS_CONFIG: x }\n" }, {}, [/GITLEAKS_CONFIG is named in ci\.yml/]);
+    says("trufflehog has its own: trufflehog:ignore", { "a.ts": "k // trufflehog:ignore\nk // gitleaks:allow\n", ".gitleaks.toml": "x\n" }, {}, [/`trufflehog:ignore` is added in a\.ts/], { scanner: "trufflehog" });
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

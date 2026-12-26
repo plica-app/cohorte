@@ -11,7 +11,7 @@
 //       - node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main
 //
 // It replaces the one-line shell recipe profile/schema/preflight.md documented, which needed `;`, `>`, `||` and
-// `<` — a shell — and which preflight no longer runs (profile commands are read without a shell on every OS):
+// `<` — a shell, which Windows does not have (preflight.cjs runs this script for that line, word for word):
 //
 //   P=specs/reports/security-scan.patch; feature-diff.sh --default <branch> --patch > "$P" || exit 2;
 //   grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"
@@ -32,6 +32,10 @@
 //      file at the top of the checkout (`.gitleaks.toml`), which gitleaks reads by itself.
 //      Never the scanner's history modes (`gitleaks git`, `trufflehog git`): feature work is uncommitted until
 //      /cohorte-ship, and a whole-history scan reports every old leak on every review.
+//      What the feature itself changes about the scan — `.gitleaks.toml`, `.gitleaksignore`, the file GITLEAKS_CONFIG
+//      names, a line that sets GITLEAKS_CONFIG, an inline `gitleaks:allow` / `trufflehog:ignore` — is said in the
+//      report, one line each: it may well be right, but a scan that was told to look away should not pass in silence.
+//      A note, never a failure.
 //   4. exit 0 ⇒ both files are removed. Anything else ⇒ they are KEPT: the scanner's line numbers point into
 //      `.added`; the patch tells which file a line comes from.
 //
@@ -47,8 +51,8 @@
 //   - the two files are written at the top of the checkout, whatever subfolder the command runs from.
 //   - a stale security-scan.patch(.added) from an earlier hit is replaced, and removed on a pass.
 //   - when no patch can be computed nothing is left behind (the recipe left an empty security-scan.patch).
-//   - it is ONE command of the shell-less subset the profile's commands are run in; the recipe needed `;`, `>`, `<`
-//     and `||`, which preflight.cjs refuses.
+//   - it is ONE command of the shell-less subset the profile's commands are run in on every OS; the recipe needed `;`,
+//     `>`, `<` and `||`.
 
 const fs = require('fs');
 const path = require('path');
@@ -74,6 +78,31 @@ function addedLines(buf) {
   const out = Buffer.concat(parts);
   // a last line without its newline gets one, as grep prints it
   return out.length && out[out.length - 1] !== 0x0a ? Buffer.concat([out, Buffer.from('\n')]) : out;
+}
+
+/** What the patch changes about the scan itself. `config`: the file GITLEAKS_CONFIG names, relative to the checkout. → one line each */
+function loosened(scanner, patch, config) {
+  const files = scanner === 'gitleaks' ? new Set(['.gitleaks.toml', '.gitleaksignore', ...(config ? [config] : [])]) : new Set();
+  const inline = scanner === 'gitleaks' ? 'gitleaks:allow' : 'trufflehog:ignore';
+  const notes = new Map(); // what → how many lines
+  const add = (what) => notes.set(what, (notes.get(what) || 0) + 1);
+  let file = ''; let inHunk = false;
+  const unquote = (p) => { const t = p.replace(/\t$/, ''); return (t.startsWith('"') ? t.slice(1, -1) : t).replace(/^[ab]\//, ''); };
+  for (const line of patch.toString('utf8').split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; file = ''; continue; }
+    if (line.startsWith('@@')) { inHunk = true; continue; }
+    if (!inHunk) { // a deleted file has only its old name
+      if (/^(?:---|\+\+\+) /.test(line) && !line.endsWith('/dev/null')) {
+        const name = unquote(line.slice(4).replace(/\r$/, ''));
+        if (name !== file) { file = name; if (files.has(file)) notes.set(`${file} is changed by this feature`, 1); }
+      } else if (/^rename from /.test(line) && files.has(unquote(line.slice(12)))) notes.set(`${unquote(line.slice(12))} is renamed by this feature`, 1);
+      continue;
+    }
+    if (!line.startsWith('+')) continue;
+    if (line.includes(inline)) add(`\`${inline}\` is added in ${file}`);
+    if (scanner === 'gitleaks' && line.includes('GITLEAKS_CONFIG')) add(`GITLEAKS_CONFIG is named in ${file}`);
+  }
+  return [...notes].map(([what, n]) => `secret-scan: note — ${what}${n > 1 ? ` (${n} lines)` : ''}: it changes what this scan can find — check that it is meant\n`);
 }
 
 /** Runs the command; returns the exit code. `io`: { cwd, env, out(text), err(text) } — injectable for tests. */
@@ -122,7 +151,10 @@ function main(argv, io = {}) {
   // 2. its added lines
   let stdin;
   try {
-    fs.writeFileSync(added, addedLines(fs.readFileSync(patch)));
+    const text = fs.readFileSync(patch);
+    const config = env.GITLEAKS_CONFIG ? path.relative(top, path.resolve(top, env.GITLEAKS_CONFIG)).split(path.sep).join('/') : '';
+    for (const note of loosened(scanner, text, config)) err(note);
+    fs.writeFileSync(added, addedLines(text));
     stdin = fs.openSync(added, 'r');
   } catch (e) {
     err(`secret-scan: cannot prepare ${PATCH}.added: ${e.code || e.message} — nothing was scanned\n`);
@@ -146,7 +178,7 @@ function main(argv, io = {}) {
   return r.status;
 }
 
-module.exports = { main, addedLines, SCANNERS };
+module.exports = { main, addedLines, loosened, SCANNERS };
 // runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
 // exception is one line. A crash is exit 2: nothing was scanned.
 if (require.main === module) runMain(main, { name: 'secret-scan', crashCode: 2 });
