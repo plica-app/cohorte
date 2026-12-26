@@ -35,6 +35,7 @@ from .preload import Preloads
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 from .executors import Executors
+from .hostapi import HostApi
 
 
 MAX_DEPTH = 6
@@ -244,7 +245,7 @@ class Feeder(object):
 
 
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
-               SelfProtection, RuleChecks, Findings):
+               HostApi, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -633,6 +634,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             # git's dashed form (`git-push`, `/usr/libexec/git-core/git-push`) is `git push`
             argv = [static_word("git"), static_word(name[4:])] + args
             name, args = "git", argv[1:]
+        elif name == "hub":
+            stands, more = self.hub_words(args)
+            if stands:
+                name, args, argv = stands, more, [static_word(stands)] + more
         inv = Inv(name, args, seg)
         inv.prefixes = prefixes
         inv.pre = pre
@@ -670,6 +675,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         self.node_code(inv, state, depth)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
         self.executors(inv, seg, prev, prev_inv, state, depth)
+        self.host_api(inv, seg, state, depth)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:

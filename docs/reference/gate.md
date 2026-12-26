@@ -177,6 +177,11 @@ branch the query names, other than the default one, is free.
 (The company flow's own merge, `cohorte merge`, runs `gh pr merge` from its process after a
 person typed `yes` — it never goes through an agent's Bash.)
 
+**`curl` and `wget` straight to the host's API** are read as the `gh api` call they stand for —
+`api.github.com`, a GitHub Enterprise `/api/v3/` or `/api/graphql`, GitLab's `/api/v4/projects/` —
+with the same answers: `curl -X DELETE …/git/refs/heads/main` is refused, `PUT …/pulls/1/merge` is
+asked, a GET, an issue or a feature branch is free, and so is anything on `localhost`.
+
 **Not covered by this floor:** `git commit` on the default branch (a new project's first commit
 is one) — add it to `ask_on_default_branch` (the generated config does). A plain push of the
 default branch is a project rule too (`ask_on_default_branch: git push`); a force push of it is
@@ -517,6 +522,8 @@ The gate follows indirection when the inner text is static:
   already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
   `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
+- `curl -K <file>`: the options the file holds, judged with the others
+- `hub`, which is `git` for every command that is not its own; `hub api` is read like `gh api`
 - other programs that run code: lua, `Rscript`/`R`, `osascript` (`do shell script "…"` is judged as
   the command it holds), `make --eval` and `make -f -` (their recipes and `$(shell …)`), `at` and
   `batch`. PowerShell (`pwsh -c`) is **unsure**, except plain cmdlets that only print
@@ -900,7 +907,7 @@ agent that runs it directly.
   interpreter can do anything the user can.
 - **Other tools are mostly out of scope.** Beyond `gh pr merge`, `gh api` writes to branch
   protection/rulesets/refs, `gh repo delete|edit|sync`, `gh alias set` and `glab mr merge`, host
-  CLIs (`gh api -X DELETE …` on other endpoints, `curl` straight to the host's API, `hub`, cloud
+  CLIs (`gh api -X DELETE …` on other endpoints, an HTTP client other than `curl` and `wget`, cloud
   CLIs) and inline code that builds its argv at run time
   (`subprocess.run(args)` only gets the generic "starts processes" ask; a literal list —
   `["git", "push", "-f"]` — is read) get past the specific rules.
@@ -911,8 +918,8 @@ agent that runs it directly.
   write itself.
 - **Known families the gate does not read yet** (silent today): a list read from a file on disk
   (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first (`RUBYOPT`, `PERL5OPT`,
-  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (`curl -K`, a language the gate
-  has no reading for, `crontab`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
+  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (a language the gate has no
+  reading for, `crontab`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
   git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
   `revert`, `read-tree`, `apply`, `stash`) — the gate guards against hand edits, not against
   checking out a reviewed revision.

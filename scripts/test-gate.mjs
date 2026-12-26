@@ -3807,6 +3807,21 @@ modes("executor", familyRepo(), [
   ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
 ]);
 
+console.log("gate.py — curl and wget to the host's API, curl -K, hub");
+modes("host API", familyRepo(), [
+  ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/main", "deny"], ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/feat-x", "allow"],
+  ["curl -XPUT https://api.github.com/repos/o/r/pulls/1/merge", "ask"], ["curl -s https://api.github.com/repos/o/r/pulls/1/merge", "allow"],
+  ["curl -X PUT \"$API/repos/o/r/pulls/1/merge\"", "ask"], ["curl -X DELETE \"$BASE/users/1\"", "allow"],
+  ["curl https://api.github.com/graphql -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}'", "ask"], ["curl https://api.github.com/graphql -d @q.json", "ask"],
+  ["curl -X PATCH https://api.github.com/repos/o/r -d '{\"default_branch\":\"x\"}'", "ask"], ["curl https://api.github.com/repos/o/r/issues -d '{\"title\":\"x\"}'", "allow"],
+  ["curl -X DELETE https://ghe.corp/api/v3/repos/o/r/git/refs/heads/main", "deny"], ["curl -X DELETE http://localhost:3000/api/v3/repos/o/r/git/refs/heads/main", "allow"],
+  ["curl -X PUT https://gitlab.com/api/v4/projects/1/merge_requests/2/merge", "ask"],
+  ["wget --method=DELETE https://api.github.com/repos/o/r/git/refs/heads/main", "deny"], ["wget -q https://api.github.com/repos/o/r", "allow"],
+  ["curl -K evil.cfg", "deny"], ["curl -sK - <<< 'output=.claude/settings.json'", "deny"], ["curl -K ok.cfg", "allow"], ["curl -K <(gen) https://x.test", "ask"],
+  ["hub push --force origin main", "deny"], ["hub push origin feat", "allow"], ["hub api -t -X DELETE repos/o/r/git/refs/heads/main", "deny"],
+  ["hub api repos/o/r", "allow"], ["hub delete o/r", "ask"], ["hub browse", "allow"],
+]);
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`
