@@ -169,6 +169,9 @@ try {
   check("a program that is not installed is red, and the report says which", r.status === 1 && /no-such-program-xyz: command not found/.test(r.stderr), r.stderr);
   r = pf(main, [R, "node lines.js 0 | tail -3"]);
   check("`| tail -N` filters what reaches the report", r.status === 0 && read(report) === "\n$ node lines.js 0 | tail -3\nline 98\nline 99\nline 100\n", `${r.status} ${JSON.stringify(read(report))} ${r.stderr}`);
+  r = pf(main, [R, "echo one", "node lines.js 0 | tail -2", "node ok.js", "node lines.js 0 | tail -1"]);
+  check("…and what several checks write one after the other stays in order, nothing overwritten", r.status === 0
+    && read(report) === "\n$ echo one\none\n\n$ node lines.js 0 | tail -2\nline 99\nline 100\n\n$ node ok.js\nok out\nok err\n\n$ node lines.js 0 | tail -1\nline 100\n", `${r.status} ${JSON.stringify(read(report))} ${r.stderr}`);
 
   // ── a line only a shell can run: bash on macOS and Linux, as preflight.sh did ─────────────────────────────────
   if (!WIN) {

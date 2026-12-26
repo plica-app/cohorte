@@ -169,7 +169,7 @@ try {
   section("in a profile — the line that replaces the recipe, run by preflight.cjs without a shell");
   {
     const L = require("./lib/index.cjs");
-    const line = `node ${SCAN.includes(" ") ? JSON.stringify(SCAN) : SCAN} gitleaks --default main`;
+    const line = `node ${JSON.stringify(SCAN)} gitleaks --default main`;
     const shipped = "node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main";
     const p = L.parseCommandLine(shipped, { HOME: "/home/u" });
     check("the profile line is inside the shell-less subset (the old recipe is not)", p.ok && p.steps.length === 1 && p.steps[0].pipeline[0].argv.slice(2).join(" ") === "gitleaks --default main" && /cohorte[\\/]pipeline[\\/]scripts[\\/]secret-scan\.cjs$/.test(p.steps[0].pipeline[0].argv[1])

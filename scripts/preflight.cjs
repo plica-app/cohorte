@@ -130,8 +130,11 @@ async function main(argv, io = {}) {
   let fd;
   try {
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
-    fs.closeSync(fs.openSync(reportPath, 'w')); // truncated even when a command is refused below: no stale report
-    fd = fs.openSync(reportPath, 'a');           // append mode: our headers and the children's output never overlap
+    fd = fs.openSync(reportPath, 'w'); // truncated even when a command is refused below: no stale report
+    // Append mode: our headers and the children's output never overlap. Not on Windows, where Git's tail, grep… cannot
+    // write to a handle that may only append (`pnpm test | tail -40` was red, its output lost): there, everyone writes
+    // through this one handle, whose position they share.
+    if (!WIN) { fs.closeSync(fd); fd = fs.openSync(reportPath, 'a'); }
   } catch (e) {
     err(`preflight: cannot write the report ${report}: ${e.code || e.message} — nothing was verified\n`);
     return 2;
