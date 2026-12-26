@@ -3822,6 +3822,17 @@ modes("host API", familyRepo(), [
   ["hub api repos/o/r", "allow"], ["hub delete o/r", "ask"], ["hub browse", "allow"],
 ]);
 
+console.log("gate.py — a repository or an archive that lands in the gate's folder");
+modes("landing", familyRepo(), [
+  ["git worktree add .claude/hooks", "ask"], ["git worktree add -b x .claude/hooks", "ask"], ["git worktree add -b x .claude/worktrees/x", "allow"], ["git worktree add \".claude/worktrees/$B\" \"$B\"", "allow"],
+  ["git worktree add ../x", "allow"], ["git init .claude/hooks", "ask"], ["cd .claude/hooks && git init", "ask"], ["git init", "allow"],
+  ["git clone https://x.test/y .claude/hooks", "ask"], ["git clone https://x.test/y vendor/y", "allow"],
+  ["git submodule add https://x.test/y .claude/hooks", "ask"], ["git -C .claude submodule add https://x.test/y hooks", "ask"], ["git submodule add https://x.test/y vendor/y", "allow"],
+  ["7za x a.7z -o.claude/hooks", "ask"], ["7za x a.7z -oout", "allow"], ["cd .claude/hooks && pax -r -f a.pax", "ask"], ["pax -r -f a.pax", "allow"],
+  ["pax -rw src .claude/hooks", "ask"], ["find . | cpio -pdm .claude/hooks", "ask"], ["find . | cpio -pdm ../bak", "allow"], ["cpio -id < a.cpio", "allow"],
+  ["tar --transform 's,^,.claude/hooks/,' -xf a.tar", "ask"], ["tar --transform 's,^,x/,' -xf a.tar", "allow"],
+]);
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`

@@ -36,6 +36,7 @@ from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 from .executors import Executors
 from .hostapi import HostApi
+from .landings import Landings
 
 
 MAX_DEPTH = 6
@@ -245,7 +246,7 @@ class Feeder(object):
 
 
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
-               HostApi, SelfProtection, RuleChecks, Findings):
+               HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -676,6 +677,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         self.indirection(inv, seg, prev, prev_inv, state, depth)
         self.executors(inv, seg, prev, prev_inv, state, depth)
         self.host_api(inv, seg, state, depth)
+        self.landings(inv, state)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:

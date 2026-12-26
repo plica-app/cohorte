@@ -914,12 +914,15 @@ agent that runs it directly.
 - **Self-protection covers direct writes, not every way to change a file.** These can revert
   or remove a protected file without being flagged: `git checkout`/`restore`/`reset --hard`/
   `stash` (an uncommitted change to `settings.json`), `git clean -x` (the gitignored stamp or
-  `settings.local.json`), `tar -x`/`unzip`/`patch` into `.claude/`, and a script that does the
-  write itself.
-- **Known families the gate does not read yet** (silent today): a list read from a file on disk
-  (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first (`RUBYOPT`, `PERL5OPT`,
-  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (a language the gate has no
-  reading for, `crontab`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
+  `settings.local.json`), `patch` run from inside `.claude/`, and a script that does the
+  write itself. What fills the folder that holds those files is asked: an archive (`tar -x`,
+  `unzip`, 7-Zip, `pax`, `cpio`), `git clone`, `git init`, `git worktree add` or `git submodule add`
+  into `.claude` or `.claude/hooks` — not into a folder beside them (`.claude/worktrees/x`).
+- **Known families the gate does not read yet** (silent today): a list read from a file on
+  disk (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first
+  (`RUBYOPT`, `ruby -r ./x.rb`, `PERL5OPT`, `LD_PRELOAD`, an `.npmrc`'s `node-options`); a
+  language the gate has no reading for, `crontab`, a shell escape inside a tool
+  (`sqlite3 db '.shell …'`), `wget`'s own configuration. And by design:
   git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
   `revert`, `read-tree`, `apply`, `stash`) — the gate guards against hand edits, not against
   checking out a reviewed revision.
