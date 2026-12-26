@@ -6,6 +6,7 @@
 import { spawn } from 'child_process';
 import type { GitInfo, PullInfo } from '../shared/api';
 import { surveyChecks } from './prchecks';
+import { checkTimes } from './prred';
 
 interface Out { code: number | null; out: string; err: string }
 /** `tail`: past `max`, the END of the output is what is kept (a log's failure is at its end) — never more than `max` in memory. */
@@ -91,7 +92,7 @@ export async function pullRead(root: string, branch: string): Promise<{ ok: true
   return { ok: true, pull: { number: p.number, state: String(p.state), url: String(p.url), title: String(p.title), draft: p.isDraft === true, review: p.reviewDecision ? String(p.reviewDecision) : null,
     checks: !roll.length ? null : bad ? 'failure' : pending ? 'pending' : 'success',
     // what is red, and why (prchecks.ts): only a job that ran to its end and failed is a fix's to repair
-    head: typeof p.headRefOid === 'string' && p.headRefOid ? p.headRefOid : null, survey: surveyChecks(roll) } };
+    head: typeof p.headRefOid === 'string' && p.headRefOid ? p.headRefOid : null, survey: surveyChecks(roll), ...checkTimes(roll) } };
 }
 /**
  * The log of the failed steps of one GitHub Actions job (`gh run view --job <id> --log-failed`), bounded: the last

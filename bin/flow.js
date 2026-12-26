@@ -215,11 +215,12 @@ function jiraOf(root) {
 }
 
 /** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
- *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3). */
+ *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3) — `continue` is still
+ *  taken from `cohorte checkpoint <id> continue`, and does what defer does, but it is not offered: its name does not say it. */
 function cp2Actions(cp) {
   if (cp && cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp && cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
-  if (cp && cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
+  if (cp && cp.cause === 'out-of-reach') return ['defer', 'correct', 'reframe', 'abandon'];
   return ['continue', 'correct', 'reframe', 'abandon'];
 }
 

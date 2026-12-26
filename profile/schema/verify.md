@@ -125,6 +125,16 @@ mobile-first line — `· runtime: mobile`, or bare — once the `mobile` check 
 screenshot shows that the page rendered, not that it is correct, so it is listed as evidence for a
 human. Verify never ticks an untagged item and never unticks one.
 
+### Why a criterion is not proven (1.10)
+
+`specs/reports/<id>.unproven.json` is written by `/cohorte-verify` beside `verify.json`, on every run:
+`{id, ts, unproven: [{item, why, out_of_reach}]}` — one entry per DoD line still open, `item` being that line verbatim, `why`
+one plain sentence, `out_of_reach` (optional) the item no stage could do that it rests on. `cohorte ui` shows it when the
+ticket is ready to ship.
+- It is read only while it is at least as recent as `verify.json`; `verify.json` itself is the script's, never edited.
+- No file (a verify before 1.10, or none configured), or no entry for a line: the screen says what is on record — the
+  note of the check the line names, or what its tag means — else "no reason was recorded". It never makes one up.
+
 ### Ship
 
 | verify.json | ship |

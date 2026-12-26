@@ -60,7 +60,7 @@ describe('the screen', () => {
   it('ships only after y', async () => {
     const t = screen([row('ship', 'Ready one', 'checkpoint', CP3)]);
     await t.tick(); await t.press('a');
-    expect(t.frame()).toContain('Ship "Ready one"?');
+    expect(t.frame()).toContain('Ship it? This pushes the branch and opens the PR.');
     await t.press('n'); expect(t.acts).toHaveLength(0);
     await t.press('\r'); expect(t.acts).toHaveLength(0); // Enter opens the question, never answers it
     await t.press('\r'); expect(t.acts).toHaveLength(0);
@@ -327,6 +327,35 @@ describe('the screen', () => {
     expect(t.acts).toEqual([{ id: 'e', req: { name: 'run', text: undefined } }]);
     const ls = plain().split('\n'); const y = ls.findIndex((l) => l.includes('✓ Customers')); await t.press(`\x1b[<0;${ls[y].indexOf('Customers') + 1};${y + 1}M`);
     expect(plain()).toMatch(/▌ Customers/); expect(plain()).toMatch(/app · feature · First pilot/);
+  });
+
+  it('an epic\'s line says where its run stands — running, paused, stopped, stopped by you — and r starts a stopped one again', async () => {
+    const plainOf = (t: { frame: () => string }) => t.frame().replace(/\x1b\[[0-9;]*m/g, ''); // eslint-disable-line no-control-regex
+    const flat = (t: { frame: () => string }) => plainOf(t).replace(/[│\s]+/g, ' ');
+    const epic = (run: TuiRow['run']) => {
+      const e = row('e', 'First pilot', 'backlog', null); e.ticket!.type = 'epic'; e.run = run;
+      const a = row('a', 'Planning', 'backlog', null); a.ticket!.parent = 'e';
+      const d = row('d', 'Customers', 'done', { phase: 'done', driven: false }); d.ticket!.parent = 'e';
+      return [e, a, d];
+    };
+    const going = screen(epic({ state: 'running', running: true, paused: false, orchestrator: 'running' })); await going.tick();
+    expect(plainOf(going)).toMatch(/▌ First pilot +● running {2}1\/2/); expect(flat(going)).toContain('The epic is running · 1 of 2 tickets merged');
+    expect(flat(going)).toMatch(/p pause the run +s stop the run/);
+    const held = screen(epic({ state: 'waiting', running: true, paused: true, orchestrator: 'running' })); await held.tick();
+    expect(plainOf(held)).toMatch(/▌ First pilot +paused {2}1\/2/); expect(flat(held)).toContain('Its run is paused · 1 of 2 tickets merged');
+    const stopped = screen(epic({ state: 'stopped', running: false, paused: false, orchestrator: 'gone' })); await stopped.tick();
+    expect(plainOf(stopped)).toMatch(/▌ First pilot +○ stopped {2}1\/2/);
+    expect(flat(stopped)).toContain('▌ Its run has stopped: nothing drives it, 1 ticket will not start. Press r to start it again · 1 of 2 tickets merged');
+    expect(flat(stopped)).toContain('r start the run again'); expect(flat(stopped)).not.toContain('run the epic');
+    await stopped.press('\r'); expect(stopped.acts).toHaveLength(0); // Enter never starts a run
+    await stopped.press('r'); expect(flat(stopped)).toContain('Start this run again? Its 1 ticket not started yet starts in order. y yes n no');
+    await stopped.press('y'); expect(stopped.acts).toEqual([{ id: 'e', req: { name: 'run', text: undefined } }]);
+    const cancelled = screen(epic({ state: 'stopped', running: false, paused: true, orchestrator: 'cancelled' })); await cancelled.tick();
+    expect(plainOf(cancelled)).toMatch(/▌ First pilot +you stopped {2}1\/2/);
+    expect(flat(cancelled)).toContain('You stopped its run: 1 ticket will not start. Press r to start it again · 1 of 2 tickets merged');
+    expect(flat(cancelled)).toContain('r start the run again');
+    const never = screen(epic(null)); await never.tick();
+    expect(plainOf(never)).toMatch(/▌ First pilot +1\/2/); expect(flat(never)).toContain('r run the epic');
   });
 
   it('never hides the end of a reason: whole in the banner, or whole at the end of the activity', async () => {

@@ -122,7 +122,14 @@ function logOf(run, worktree) {
 function createHost({ globalDir, version, scope }) {
   const { engine, tracker, history, runsLib } = flowCli.loadEngine();
   const dist = path.join(__dirname, '..', 'engine', 'dist');
-  const { parseReviewReport } = require(path.join(dist, 'src', 'findings.js'));
+  const lib = (n) => require(path.join(dist, 'src', `${n}.js`));
+  const { parseReviewReport } = lib('findings');
+  const { decideFor, decideStamp } = lib('decide');
+  const { redNext, redOfReport } = lib('prred');
+  const { headSha } = lib('basesync');
+  const { changesOf, fileDiff } = lib('changes');
+  const { readProfile } = lib('ops');
+  const { policyOf } = lib('settings');
   const eyes = engine.createEngine({ globalDir, by: 'cli', readOnly: true });
   const known = new Set(registry.load(globalDir).map((p) => p.id));
   for (const p of scope.projects) if (!known.has(p.id)) eyes.flow.remember(p);
@@ -138,6 +145,59 @@ function createHost({ globalDir, version, scope }) {
   };
   const find = (pid) => projectsOf(true).find((p) => p.id === pid);
   const nameOf = (p) => { try { return JSON.parse(fs.readFileSync(path.join(p.root, '.claude', 'profile.json'), 'utf8')).name || path.basename(p.root); } catch { return path.basename(p.root); } };
+
+  // ---- what a ticket that waits shows: what there is to decide, what failed on its PR, what it changed ----
+  // the open PRs, looked at as often as an epic's run does; each failing log is read once (prwatch.ts)
+  const watch = new (lib('prwatch').PrWatch)(lib('gitinfo'), Number(process.env.COHORTE_MERGE_POLL_MS) || 60000);
+  const profileOf = (p) => { try { return readProfile(p.root) || {}; } catch { return {}; } };
+  /** `make()` again only when `stamp` moved: the screen asks every second. */
+  const kept = (cache, key, stamp, make) => { const was = cache.get(key); if (was && was.stamp === stamp) return was.value; const value = make(); cache.set(key, { stamp, value }); return value; };
+  const decided = new Map(); const reports = new Map(); const changed = new Map(); const heads = new Map();
+  /** The worktree's commit, asked again every three seconds. */
+  const headOf = (wt) => kept(heads, wt, Math.floor(Date.now() / 3000), () => headSha(wt));
+  const decideOf = (p, f) => (f.checkpoint && f.checkpoint.kind !== 'cp1'
+    ? kept(decided, `${p.id}/${f.id}`, `${f.updatedAt}|${f.checkpoint.openedAt}|${decideStamp(f)}`, () => decideFor(f, profileOf(p), eyes.flow.constructor.dodOf)) : null);
+  /** The PR as it is now (the record is only as recent as the last verb that looked), and what is red in it. */
+  const pullOf = (p, f) => {
+    const watched = () => { const seen = f.branch && f.pr ? watch.look(p.root, f.branch) : null; return seen && seen.pull.number === f.pr.number ? seen : null; };
+    if (f.phase === 'cp2' && f.checkpoint && f.checkpoint.cause === 'pr-checks' && f.pr) {
+      const at = watched();
+      // green again (a job run again on the forge, a push by hand): the question no longer stands — the flow closes it at
+      // its next look (flow.ts pollPRHeld), the screen already shows the PR it goes back to
+      if (at && at.pull.checks === 'success') return { pr: { ...f.pr, checks: 'success' }, red: null, green: true };
+      const again = !!at && (at.pull.checks === 'pending' || !!(at.pull.survey && at.pull.survey.pending));
+      const file = path.join(f.worktree || '', 'specs', 'reports', `${f.id}.pr-checks.md`);
+      let stamp = null;
+      try { const s = fs.statSync(file); stamp = s.size < 2e6 ? `${s.mtimeMs}:${s.size}` : null; } catch { /* no report: the reason says it */ }
+      const failed = stamp ? kept(reports, `${p.id}/${f.id}`, stamp, () => redOfReport(fs.readFileSync(file, 'utf8'))) : [];
+      return { pr: f.pr, red: { pr: f.pr.number, failed, other: [], passed: null, reading: false, next: 'start', cap: 0, rounds: f.prFix ? f.prFix.rounds : 0, note: again ? 'Its checks are running again: if they turn green, this question closes by itself.' : '' } };
+    }
+    if (f.phase !== 'pr' || !f.pr || f.pr.state !== 'OPEN' || !f.branch) return { pr: f.pr || null, red: null };
+    const seen = watched(); const pull = seen ? seen.pull : null;
+    // a job failed and another still runs: the checks have not ended, and nothing starts before they have
+    const checks = pull ? (pull.checks === 'failure' && pull.survey && pull.survey.pending ? 'pending' : pull.checks) : f.pr.checks;
+    // no check at all, some minutes after the last stage: this repository runs none
+    const last = f.stages[f.stages.length - 1];
+    const noChecks = !!pull && !checks && Date.now() - Date.parse((last && last.endedAt) || f.updatedAt) > 300000;
+    const pr = { ...f.pr, checks, ...(noChecks ? { noChecks } : {}) };
+    if (checks !== 'failure') return { pr, red: null };
+    const cap = policyOf(profileOf(p)).prFixRounds; const rounds = f.prFix ? f.prFix.rounds : 0; const set = eyes.flow.settings.get(p.id);
+    const worktree = !!f.worktree && fs.existsSync(f.worktree);
+    const next = redNext({ survey: pull ? pull.survey : null, cap, rounds, autonomy: set.autonomy, autopilot: set.autopilot, worktree, unpushed: eyes.flow.constructor.unpushed(f),
+      head: worktree ? headOf(f.worktree) : null, pullHead: (pull && pull.head) || null, fixHead: (f.prFix && f.prFix.head) || null });
+    return { pr, red: { pr: pr.number, failed: pull ? seen.failed : [], other: pull && pull.survey ? pull.survey.other : [], passed: pull && pull.passed !== undefined ? pull.passed : null, reading: !pull || seen.reading,
+      next, cap, rounds, note: next === 'elsewhere' ? `These checks are of a commit this worktree does not have (${pull.head.slice(0, 8)}, pushed from elsewhere), and cohorte repairs only what it pushed. Pull it into ${f.worktree}, or fix it where it was pushed.` : '' } };
+  };
+  /** What the ticket changed: git is asked in the background, again when it is older than ten seconds. Null: not known yet. */
+  const changesFor = (p, f) => {
+    const key = `${p.id}/${f.id}`;
+    const x = changed.get(key) || { at: 0, view: null, busy: null }; changed.set(key, x);
+    if (!x.busy && Date.now() - x.at > 10000) {
+      x.busy = changesOf(f.worktree, profileOf(p)).catch((e) => ({ base: '', groups: [], files: 0, more: 0, error: String((e && e.message) || e) }))
+        .then((view) => { x.view = view; x.at = Date.now(); x.busy = null; return view; });
+    }
+    return x;
+  };
 
   const featureOf = (p, f, runs) => {
     const { flow } = eyes;
@@ -159,10 +219,11 @@ function createHost({ globalDir, version, scope }) {
     }
     if (!driven) for (const k of f.questions || []) if (!k.answers) asks.push({ runId: k.runId, requestId: k.requestId, stage: k.stage, questions: k.questions, kept: true, here: true });
     const control = flow.controlRequest(p.id, f.id);
-    return { id: f.id, title: f.title, phase: f.phase, checkpoint: f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
+    const { pr, red, green } = pullOf(p, f);
+    return { id: f.id, title: f.title, phase: green ? 'pr' : f.phase, checkpoint: green ? null : f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
       lastStage: f.stages.length ? f.stages[f.stages.length - 1].stage : null, reviews: f.stages.filter((x) => x.stage === 'review' && x.status !== 'stopped').length,
       stage: stage ? stage.stage : null, model: stage ? stage.model : null, since: stage ? stage.startedAt : null, driven, lost: !!lost, pausing: control ? control.action : null,
-      asks, permission, pr: f.pr || null, pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
+      asks, permission, pr, red, decide: green ? null : decideOf(p, f), pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
   };
 
   /** The detached drive of a verb, as an outcome. */
@@ -209,7 +270,7 @@ function createHost({ globalDir, version, scope }) {
         try { tickets = eyes.flow.tracker(p).list(); } catch (e) { errs.push(`${name}: ${e.message}`); }
         const runs = eyes.runs.forProject(p.id);
         const features = new Map(eyes.flow.features.list(p.id).map((f) => [f.id, f]));
-        const epics = new Map(runsOf(eyes, p, history).filter((r) => r.epic).map((r) => [r.epic.id, { state: r.state, running: r.running, paused: pausedRun(eyes, p, r.key) }]));
+        const epics = new Map(runsOf(eyes, p, history).filter((r) => r.epic).map((r) => [r.epic.id, { state: r.state, running: r.running, paused: pausedRun(eyes, p, r.key), orchestrator: r.orchestrator, parallel: r.parallel }]));
         const add = (id, ticket) => { const f = features.get(id); features.delete(id); rows.push({ projectId: p.id, project: name, id, ticket, feature: f ? featureOf(p, f, runs) : null, run: epics.get(id) || null }); };
         for (const t of tickets) add(t.id, t);
         for (const id of [...features.keys()]) add(id, null);
@@ -243,7 +304,7 @@ function createHost({ globalDir, version, scope }) {
         const said = [...run.events].reverse().find((e) => e.kind === 'text' && !e.sub);
         return { says: said ? String(said.text).trim() : '', log: logOf(run, null), plan: null, worktree: null, stages: [], findings: [], deferred: [], decided: [] };
       }
-      const f = eyes.flow.features.get(pid, id);
+      const p = find(pid); const f = eyes.flow.features.get(pid, id);
       if (!f) return null;
       const lastStage = f.stages[f.stages.length - 1];
       const run = eyes.runs.get(f.currentRunId || '') || (lastStage && eyes.runs.get(lastStage.runId)) || (f.leadRunId && eyes.runs.get(f.leadRunId)) || null;
@@ -257,7 +318,15 @@ function createHost({ globalDir, version, scope }) {
         stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '', startedAt: s.startedAt, endedAt: s.endedAt || null })),
         findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
         decided: f.decisions.filter((d) => d.by !== 'human' && !d.contested).map((d) => ({ question: d.question, chosen: d.chosen })),
+        ...(f.worktree && ((f.checkpoint && f.checkpoint.kind !== 'cp1') || (p && pullOf(p, f).red)) ? { changes: changesFor(p || { id: pid, root: f.worktree }, f).view } : {}),
       };
+    },
+
+    async fileDiff(pid, id, file) {
+      const p = find(pid); const f = p && eyes.flow.features.get(pid, id);
+      if (!f || !f.worktree) return { path: file, state: '', lines: [], note: 'Its worktree is gone.' };
+      const x = changesFor(p, f);
+      return fileDiff(f.worktree, x.view || await x.busy, file);
     },
 
     async act(pid, id, req) {
@@ -298,8 +367,11 @@ function createHost({ globalDir, version, scope }) {
       const cp = f && f.checkpoint ? f.checkpoint.kind : null;
       const asked = f ? null : flow.tracker(p).get(id);
       if (asked && asked.type === 'epic') { // its orchestrator is a background process of its own: `cohorte run`
-        const going = runsOf(eyes, p, history).some((r) => r.epic && r.epic.id === id && r.running);
-        const how = req.name === 'run' || (req.name === 'resume' && !going) ? ['--detach'] : { pause: ['--pause'], cancel: ['--cancel'], resume: ['--resume'] }[req.name];
+        const was = runsOf(eyes, p, history).find((r) => r.epic && r.epic.id === id);
+        const going = !!was && was.running;
+        // started again: the run it was (its --parallel), not a new one with the default
+        const start = ['--detach', ...(was && was.parallel !== 2 ? ['--parallel', String(was.parallel)] : [])];
+        const how = req.name === 'run' || (req.name === 'resume' && !going) ? start : { pause: ['--pause'], cancel: ['--cancel'], resume: ['--resume'] }[req.name];
         if (!how) throw new Error(`${req.name} is not for an epic`);
         const r = await verb(['run', id, ...how], p.root);
         if (r.code !== 0 && r.code !== flowCli.EXIT.waiting) return { ok: false, message: r.text.split('\n').filter((l) => l.trim()).pop() || 'the run did not answer' };
@@ -363,6 +435,8 @@ function createHost({ globalDir, version, scope }) {
           if (f && f.phase === 'pr') return drive(p, id, ['autopilot', id], 'Reading what failed: the fix, or its question, comes up here');
           return drive(p, id, ['autopilot', id], 'Resumed');
         case 'merge':
+          // the CP2 of red checks that are green again closes at a look (flow.ts pollPRHeld): then it merges
+          if (cp === 'cp2' && f.checkpoint.cause === 'pr-checks') await flow.checkPR(p.id, id);
           flow.merge(p.id, id, { defer: true });
           return drive(p, id, ['autopilot', id], 'Merging');
         default: throw new Error(`unknown action ${req.name}`);
