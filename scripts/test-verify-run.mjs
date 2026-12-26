@@ -37,7 +37,7 @@ const check = (name, cond, detail = "") => {
 };
 
 const tmps = [];
-const tmp = (prefix) => { const d = realpathSync(mkdtempSync(join(tmpdir(), prefix))); tmps.push(d); return d; };
+const tmp = (prefix) => { const d = realpathSync.native(mkdtempSync(join(tmpdir(), prefix))); tmps.push(d); return d; };
 // The developer's own ~/.claude/settings.json may allow anything: the gate cases read an empty user settings
 // directory instead.
 const userDir = tmp("verify-user-");
@@ -252,11 +252,12 @@ async function background(d, port, bin = [NODE, PORT]) {
   const recorded = leaders(d);
   child.kill("SIGKILL");
   await child.ended;
-  check("after SIGKILL the server is still up (no handler ran) and a pidfile names it",
-    (await portOpen(port)) && existsSync(pgids(d)));
+  // Windows ends a killed process's children with it: nothing is left to reap, only the list to clear.
+  if (WIN) check("windows: the killed run's server and check went with it, the pidfile is still there", await gone([serverPid(d), checkPid(d), ...recorded]) && existsSync(pgids(d)));
+  else check("after SIGKILL the server is still up (no handler ran) and a pidfile names it", (await portOpen(port)) && existsSync(pgids(d)));
   check("…and the verdict on disk is the crash-safe FAIL", verdict(d).verdict === "FAIL" && /incomplete/.test(verdict(d).reason));
   const r = run(d, ["stop", "x"]);
-  check("`verify-run.cjs stop x` reaps it", r.status === 0 && r.stdout === `verify-run: stopped process group(s) ${recorded.join(" ")}\n`, r.stdout + r.stderr);
+  check("`verify-run.cjs stop x` reaps it", r.status === 0 && r.stdout === (WIN ? "verify-run: nothing recorded for x is running any more\n" : `verify-run: stopped process group(s) ${recorded.join(" ")}\n`), r.stdout + r.stderr);
   await assertStopped(d, port, "sigkill");
   check("sigkill: the in-flight check and both leaders were reaped as well", checkPid(d) > 0 && await gone([checkPid(d), ...recorded]));
   check("a second stop has nothing to do", run(d, ["stop", "x"]).stdout === "verify-run: nothing recorded as running for x\n");

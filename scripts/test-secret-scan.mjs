@@ -15,7 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +37,7 @@ const section = (t) => console.log(`\n${t}`);
 
 const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-secret-scan-")));
 const bin = join(tmp, "bin"); mkdirSync(bin);
+const noConfig = join(tmp, "empty.gitconfig"); writeFileSync(noConfig, ""); // (an empty file, not the null device: git for Windows cannot open `\\.\nul`)
 const seen = join(tmp, "seen");
 
 // The stand-in: `<name> <args…>` writes { name, argv, stdin (base64) } to $SCAN_SEEN, prints one line, and exits
@@ -56,7 +57,7 @@ for (const name of ["gitleaks", "trufflehog"]) {
 }
 const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") || "PATH";
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "CLAUDE_PROJECT_DIR"));
-const ENV = { ...baseEnv, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", SCAN_SEEN: seen, [pathKey]: `${bin}${delimiter}${process.env[pathKey]}` };
+const ENV = { ...baseEnv, GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1", SCAN_SEEN: seen, [pathKey]: `${bin}${delimiter}${process.env[pathKey]}` };
 const git = (d, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...a], { cwd: d, env: ENV, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
 const W = (d, rel, body) => { mkdirSync(dirname(join(d, rel)), { recursive: true }); writeFileSync(join(d, rel), body); };
 

@@ -28,7 +28,7 @@ const check = (name, cond, detail = "") => {
 
 const tmps = [];
 function scratch() {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "kanban-move-")));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "kanban-move-")));
   tmps.push(d);
   return d;
 }

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,12 +25,13 @@ const check = (name, cond, detail = "") => {
 console.log("feature-diff.cjs");
 if (spawnSync("git", ["--version"]).status !== 0) { console.log("  - skipped (git not found)"); process.exit(0); }
 
-const outer = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-fd-")));
+const outer = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-fd-")));
+const noConfig = join(outer, "empty.gitconfig"); writeFileSync(noConfig, ""); // (an empty file, not the null device: git for Windows cannot open `\\.\nul`)
 // A clean environment: no inherited GIT_* (a hook or CI can export GIT_INDEX_FILE / GIT_DIR, which would point
 // every call below at someone else's repo), no user config. And a private temp folder, to see what is left in it.
 const scratch = join(outer, "tmp"); mkdirSync(scratch);
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", TMPDIR: scratch, TEMP: scratch, TMP: scratch });
+Object.assign(env, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1", TMPDIR: scratch, TEMP: scratch, TMP: scratch });
 const gIn = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, env, encoding: "utf8" });
 const fdIn = (cwd, ...a) => spawnSync(process.execPath, [FD, ...a], { cwd, env, encoding: "utf8" });
 const fdRaw = (cwd, ...a) => spawnSync(process.execPath, [FD, ...a], { cwd, env, maxBuffer: 1 << 28 });
@@ -272,7 +273,7 @@ try {
   const io = (cwd) => { const o = { cwd, chunks: [], errText: "" }; o.out = (s) => { o.chunks.push(Buffer.from(s)); }; o.err = (s) => { o.errText += s; }; o.text = () => Buffer.concat(o.chunks).toString("utf8"); return o; };
   const savedEnv = { ...process.env };
   for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
-  Object.assign(process.env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" });
   try {
     const a = io(wt); const b = io(wt); const c = io(wt); const d = io(wt);
     check("main() is callable in process and returns the exit code; the answer goes to io.out",

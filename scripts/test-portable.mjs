@@ -30,9 +30,10 @@ const section = (t) => console.log(`\n${t}`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await wait(50); } return fn(); };
 
-const d = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-portable-")));
+const d = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-portable-")));
+const noConfig = join(d, "empty.gitconfig"); writeFileSync(noConfig, ""); // (an empty file, not the null device: git for Windows cannot open `\\.\nul`)
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-Object.assign(gitEnv, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+Object.assign(gitEnv, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" });
 const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, env: gitEnv, encoding: "utf8" });
 
 try {
@@ -348,7 +349,7 @@ check("a script without a `#!` line is run as bash runs it", ns.status === 0 && 
       const real = join(d, "vault-board.md"); const link = join(d, "link-board.md");
       writeFileSync(real, "old\n"); symlinkSync(real, link);
       L.writeAtomic(link, "through\n", { followSymlink: true });
-      check("followSymlink writes through a symlinked file instead of replacing the link", readFileSync(real, "utf8") === "through\n" && realpathSync(link) === real);
+      check("followSymlink writes through a symlinked file instead of replacing the link", readFileSync(real, "utf8") === "through\n" && realpathSync.native(link) === real);
     }
     const sink = join(d, "state", "metrics.jsonl");
     L.appendLine(sink, '{"a":1}'); L.appendLine(sink, '{"a":2}\n');
@@ -592,7 +593,7 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
     else {
       const saved = { ...process.env };
       for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
-      Object.assign(process.env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+      Object.assign(process.env, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" });
       try {
         const main = join(d, "repo é"); const wt = join(d, "wt");
         mkdirSync(join(main, "src"), { recursive: true });

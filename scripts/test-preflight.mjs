@@ -7,7 +7,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,11 +27,12 @@ const check = (name, cond, detail = "") => {
 console.log("preflight.cjs");
 if (spawnSync("git", ["--version"]).status !== 0) { console.log("  - skipped (git not found)"); process.exit(0); }
 
-const outer = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-pf-")));
+const outer = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-pf-")));
+const noConfig = join(outer, "empty.gitconfig"); writeFileSync(noConfig, ""); // (an empty file, not the null device: git for Windows cannot open `\\.\nul`)
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "CLAUDE_PROJECT_DIR"));
 const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
 env[pathKey] = `${dirname(process.execPath)}${delimiter}${env[pathKey] || ""}`; // the checks below run `node …`
-Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+Object.assign(env, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" });
 const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { cwd, env, encoding: "utf8" });
 const pf = (cwd, args, extra = {}) => spawnSync(process.execPath, [PF, ...args], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
 // A machine without bash: Windows is one whatever is installed; elsewhere a PATH that holds what the script itself needs.
@@ -51,7 +52,8 @@ const repo = (dir) => {
   // the check scripts: files, so that no test depends on how a quote survives a command line
   writeFileSync(join(dir, "ok.js"), "console.log('ok out'); console.error('ok err');\n");
   writeFileSync(join(dir, "fail3.js"), "console.log('about to fail'); console.error('boom'); process.exit(3);\n");
-  writeFileSync(join(dir, "lines.js"), "for (let i = 1; i <= 100; i++) console.log('line ' + i); process.exit(Number(process.argv[2] || 0));\n");
+  // (exitCode, not exit(): on Windows a program that exits at once loses what it wrote to a pipe)
+  writeFileSync(join(dir, "lines.js"), "for (let i = 1; i <= 100; i++) console.log('line ' + i); process.exitCode = Number(process.argv[2] || 0);\n");
   writeFileSync(join(dir, "crlf.js"), "for (let i = 1; i <= 50; i++) process.stdout.write('row ' + i + '\\r\\n'); process.exit(1);\n");
   writeFileSync(join(dir, "touch.js"), "require('fs').writeFileSync(process.argv[2], (process.env.MARK || 'ran') + ' ' + process.cwd() + '\\n');\n");
   writeFileSync(join(dir, ".gitignore"), "ran-*.txt\n");
@@ -154,7 +156,7 @@ try {
   mkdirSync(join(main, "pkg a"), { recursive: true });
   r = pf(main, [R, 'cd "pkg a" && node ../touch.js ../ran-cd.txt', "node touch.js ran-next.txt"]);
   check("`cd <dir> && <cmd>` runs the command there; the next check is back at the start",
-    r.status === 0 && realpathSync((read(join(main, "ran-cd.txt")) || "").trim().slice(4)) === join(main, "pkg a") && realpathSync((read(join(main, "ran-next.txt")) || "").trim().slice(4)) === main, `${r.status} ${r.stderr} ${read(join(main, "ran-cd.txt"))}`);
+    r.status === 0 && realpathSync.native((read(join(main, "ran-cd.txt")) || "").trim().slice(4)) === join(main, "pkg a") && realpathSync.native((read(join(main, "ran-next.txt")) || "").trim().slice(4)) === main, `${r.status} ${r.stderr} ${read(join(main, "ran-cd.txt"))}`);
   r = pf(main, [R, "cd no-such-dir && node ok.js"]);
   check("`cd` to a folder that is not there is red, the reason in the report", r.status === 1 && /cd: no-such-dir: No such file or directory/.test(r.stderr), r.stderr);
   r = pf(main, [R, "echo hello  'two  words'"]);
@@ -166,7 +168,7 @@ try {
   r = pf(main, [R, "no-such-program-xyz --version"]);
   check("a program that is not installed is red, and the report says which", r.status === 1 && /no-such-program-xyz: command not found/.test(r.stderr), r.stderr);
   r = pf(main, [R, "node lines.js 0 | tail -3"]);
-  check("`| tail -N` filters what reaches the report", r.status === 0 && read(report) === "\n$ node lines.js 0 | tail -3\nline 98\nline 99\nline 100\n", JSON.stringify(read(report)));
+  check("`| tail -N` filters what reaches the report", r.status === 0 && read(report) === "\n$ node lines.js 0 | tail -3\nline 98\nline 99\nline 100\n", `${r.status} ${JSON.stringify(read(report))} ${r.stderr}`);
 
   // ── a line only a shell can run: bash on macOS and Linux, as preflight.sh did ─────────────────────────────────
   if (!WIN) {

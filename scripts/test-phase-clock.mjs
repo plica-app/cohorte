@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,9 +25,10 @@ const check = (name, cond, detail = "") => {
 console.log("phase-clock.cjs");
 if (spawnSync("git", ["--version"]).status !== 0) { console.log("  - skipped (git not found)"); process.exit(0); }
 
-const outer = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-pc-")));
+const outer = realpathSync.native(mkdtempSync(join(tmpdir(), "cohorte-pc-")));
+const noConfig = join(outer, "empty.gitconfig"); writeFileSync(noConfig, ""); // (an empty file, not the null device: git for Windows cannot open `\\.\nul`)
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+Object.assign(env, { GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" });
 const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, env, encoding: "utf8" });
 const pc = (cwd, ...a) => spawnSync(process.execPath, [PC, ...a], { cwd, env, encoding: "utf8" });
 const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
