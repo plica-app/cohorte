@@ -10,6 +10,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
+import { featureDiff } from './carry';
 import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
 import type { StageRecord } from '../shared/api';
 
@@ -56,6 +57,9 @@ function flowFor(proj: string, base: string) {
   };
   return { project, flow, started };
 }
+
+/** What the engine keeps when a review ends: the diff it read. */
+const certify = (f: { worktree?: string | null; reviewed?: unknown }): void => { const wt = f.worktree as string; const d = featureDiff(wt, git(wt, 'merge-base', 'origin/main', 'HEAD'))!; f.reviewed = { base: d.base, digest: d.digest }; };
 
 describe('COH-48 — a sibling merged: every open feature takes the new default branch', () => {
   it('clean: main is merged into the open feature (a merge commit, no rebase), the preflight stamp is dropped', () => {
@@ -658,7 +662,7 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       expect(started.map((x) => x.stage)).toEqual(['review']);
       expect(fs.existsSync(path.join(wt, 'specs', 'reports', 's.verdict.json'))).toBe(false);
       rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
-      let h = flow.features.get(project.id, 's')!;
+      let h = flow.features.get(project.id, 's')!; certify(h);
       h.stages[h.stages.length - 1].status = 'done'; h.currentRunId = null; flow.features.save(h);
       await flow.advance(project, h);
       expect(started.map((x) => x.stage)).toEqual(['review', 'verify']); // never ship before verifying the merged tree
@@ -741,7 +745,7 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
       const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `c.${k}.json`), JSON.stringify(v));
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
       rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
-      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true;
+      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true; certify(f);
       f.stages.push({ stage: 'verify', runId: 'v1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
       flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
 
@@ -1201,6 +1205,7 @@ describe('COH-53 — a CP3 approval that merges main first is no integrity breac
       const finish = async (k: string, v: unknown): Promise<void> => {
         rep(k, v);
         const g = flow.features.get(project.id, 'cards')!;
+        if (k === 'verdict') certify(g);
         g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
         expect(seen().integrity ?? null).toBeNull();
         await flow.advance(project, g);
