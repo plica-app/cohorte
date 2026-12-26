@@ -3710,6 +3710,58 @@ console.log("gate.py — closing pass: the default branch floor");
   ], ISOLATED_USER);
 }
 
+// ── the families left open after 1.8.3 ───────────────────────────────────────
+// Each row in the three modes: `want` is what a person sees; where nobody can answer
+// (bypassPermissions, a background run) a question is a refusal, and a free command is left
+// to the grants of the run.
+const DETACHED = { ...ISOLATED_USER.env, COHORTE_DETACHED: "1", COHORTE_ALLOWED: "[]" };
+function modes(title, cwd, rows) {
+  table(title, cwd, rows, ISOLATED_USER);
+  for (const [cmd, want] of rows) {
+    const name = `${title}: ${JSON.stringify(cmd).slice(0, 80)}`;
+    const b = run(bash(cmd, cwd, { permission_mode: "bypassPermissions" }), { projectDir: cwd, ...ISOLATED_USER });
+    check(`${name}, bypassPermissions ⇒ ${want === "allow" ? "allow" : "deny"}`, (b.decision === "allow") === (want === "allow"),
+      `got ${b.decision}: ${b.reason || b.stderr}`);
+    const r = run(bash(cmd, cwd, { permission_mode: "acceptEdits" }), { projectDir: cwd, env: DETACHED });
+    const left = r.decision === "allow" || /denied in a background run/.test(r.reason || "");
+    check(`${name}, background run ⇒ ${want === "allow" ? "left to the run's grants" : "refused by a rule"}`, left === (want === "allow"),
+      `got ${r.decision}: ${r.reason || r.stderr}`);
+  }
+}
+function familyRepo() {
+  const d = aheadRepo({ default_branch: "main", deny: ["rm -rf"], ask: ["psql"], ask_on_default_branch: ["git push"] });
+  mkdirSync(join(d, ".claude", "hooks"), { recursive: true });
+  writeFileSync(join(d, ".claude", "settings.json"), "{}\n");
+  writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "x\n");
+  const force = "git push --force origin main";
+  for (const [f, text] of [["evil.sh", `${force}\n`], ["ok.sh", "echo ok\n"], ["setup.js", "globalThis.x = 1;\n"],
+    ["evil.js", `require("child_process").execSync("${force}");\n`], ["evil.lua", `os.execute("${force}")\n`],
+    ["ok.lua", "print(1)\n"], ["evil.R", `system("${force}")\n`], ["evil.cfg", "url = \"https://x.test\"\noutput = \".claude/settings.json\"\n"],
+    ["ok.cfg", "silent\nurl = \"https://x.test\"\noutput = \"out.txt\"\n"], ["list.txt", "a\nb\n"]]) writeFileSync(join(d, f), text);
+  return d;
+}
+const FORCE = "git push --force origin main";
+
+console.log("gate.py — values that flow through read, printf -v, mapfile");
+modes("values", familyRepo(), [
+  ["read x <<< .claude/settings.json; rm \"$x\"", "deny"], ["read x <<< a.txt; rm \"$x\"", "allow"],
+  ["echo .claude/settings.json | while read -r f; do rm \"$f\"; done", "deny"], ["printf '%s\\n' a b | while read -r f; do rm \"$f\"; done", "allow"],
+  ["while read f; do rm \"$f\"; done < <(echo .claude/settings.json)", "deny"], ["while read f; do rm \"$f\"; done <<'E'\na\n.claude/settings.json\nE", "deny"],
+  ["echo .claude/settings.json > l; while read f; do rm \"$f\"; done < l", "deny"], ["while read f; do rm \"$f\"; done < list.txt", "allow"],
+  ["IFS=: read a b <<< 'x:.claude/settings.json'; rm \"$b\"", "deny"], ["IFS=: read a b <<< 'x:.claude/settings.json'; rm \"$a\"", "allow"],
+  ["read c <<< '" + FORCE + "'; $c", "ask"],
+  ["printf -v x '%s/%s' .claude settings.json; rm \"$x\"", "deny"], ["printf -v x '%s/%s' apps a.txt; rm \"$x\"", "allow"],
+  ["mapfile -t a <<< .claude/settings.json; rm \"${a[0]}\"", "ask"], ["mapfile -t a < <(git diff --name-only); npx prettier --write \"${a[@]}\"", "allow"],
+  ["mapfile -C '" + FORCE + " #' -c 1 a < list.txt", "deny"],
+  // a list the gate cannot read: what lists it says whether it may name one of its files
+  ["find .claude -name '*.json' | while read f; do rm \"$f\"; done", "ask"], ["find .claude -name '*.md' | while read f; do rm \"$f\"; done", "allow"],
+  ["for f in $(ls .claude/*.json); do rm \"$f\"; done", "ask"], ["find .claude -type f | while read f; do cp \"$f\" \"/tmp/bk/$f\"; done", "allow"],
+  ["find . -name '*.json' | while read f; do sed -i.bak s/a/b/ \"$f\"; done", "allow"], ["grep -rl settings.json apps | while read f; do sed -i.bak s/a/b/ \"$f\"; done", "allow"],
+  // a name printed is not a name assigned; a later literal is a candidate again
+  ["x=.claude/settings.json; printf x; rm \"$x\"", "deny"], ["x=$(date); x=.claude/settings.json; rm \"$x\"", "ask"],
+  ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
+]);
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`

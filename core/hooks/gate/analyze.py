@@ -29,6 +29,7 @@ from .rules import RuleChecks
 from .protect import SelfProtection, WRITERS
 from .indirect import Indirection, static_output
 from .defaultbranch import created_branch, DefaultBranch, SEQUENCER_FLAGS
+from .feeds import Feeds
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 
@@ -135,6 +136,11 @@ class State(object):
         self.cwd_written = False      # the call `cd`ed into a folder it made itself
         self.vars = {}                # NAME -> the literal values this call gave it ({(text, is
         #                               a glob)}), or None once one of them is not a literal
+        self.near = {}                # NAME -> the literals it was given after a value the gate cannot
+        #                               read: it may be one of them
+        self.hints = set()            # variables that may hold the name of a file the gate depends on
+        #                               (`find .claude … | while read f`: feeds.py)
+        self.fds = {}                 # descriptor -> what it reads (`exec 3< x`: feeds.py)
         self.funcs = {}               # shell functions the call defined: name -> their segments
         self.aliases = {}             # shell aliases the call defined: name -> text
         self.blocks = []              # the compound commands open around the current one
@@ -148,12 +154,13 @@ class State(object):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
-        self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:]
+        self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
+        self.near, self.hints, self.fds = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -188,6 +195,7 @@ class State(object):
             s.funcs = dict(self.funcs)
             s.aliases = dict(self.aliases)
             s.argv = self.argv
+            s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
         return s
 
     def assign(self, name, words, lost=False):
@@ -196,10 +204,14 @@ class State(object):
         or a branch may run in an order the walk does not follow."""
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
+        self.hints.discard(name)
         if lost or any(w is None or w.dynamic for w in words):
             self.vars[name] = None
+            self.near.pop(name, None)
         elif self.vars.get(name, set()) is not None:
             self.vars.setdefault(name, set()).update((w.value, bool(w.glob)) for w in words)
+        else:
+            self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
@@ -228,7 +240,7 @@ class Feeder(object):
         self.text = seg.text
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -523,7 +535,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             if words[0].value in ("for", "select") and len(words) > 1 and not words[1].dynamic:
                 # `for f in a b c`: `$f` is one of them (no list: the positional parameters)
                 listed = len(words) > 2 and words[2].value == "in" and not words[2].quoted
-                state.assign(words[1].value, words[3:], lost=not listed or seg.subshell)
+                items = self.loop_words(words[3:], state) if listed else None
+                state.assign(words[1].value, items or [], lost=items is None or seg.subshell)
+                if listed and items is None and any(self.word_hinted(w, state) for w in words[3:]):
+                    state.hints.add(words[1].value)
             return None
         if words and words[-1].value == "}" and not words[-1].quoted:
             words.pop()
@@ -563,6 +578,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                     inner.sticky = True
                 self.analyze_text(" ".join(w.value for w in pre.shell), inner, depth + 1)
             return None
+        if not argv and pre.names[-1:] == ["exec"]:
+            self.keep_descriptors(seg, state)
         if pre.lookup or not argv:
             return None
         cmd = argv[0]
@@ -651,7 +668,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
         if path_cmd is not None:
             self.judge_script(path_cmd, state, depth, None, "`%s`" % short(path_cmd.raw, 60))
         self.protect(inv, state, seg_unknown)
-        self.update_state(inv, seg, state, assigns, prev, seg_unknown)
+        self.update_state(inv, seg, state, assigns, prev, seg_unknown, depth)
         if seg.fed is None and not seg.noscan:
             # a file the call writes with text the gate reads to the letter (`cat > x.sh
             # <<'EOF'`, `echo … > x`): run later in the call, it is judged on that text
@@ -903,7 +920,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
                 return
 
     # -- chain state -----------------------------------------------------------------
-    def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False):
+    def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False, depth=0):
         name, args = inv.name, inv.args
         if name in ("cd", "chdir"):
             sep = seg.sep
@@ -965,7 +982,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, SelfProtection
             state.cwd_known = False
             state.sticky = True
             return
-        if name in ("read", "readarray", "mapfile", "getopts", "unset", "printf"):
+        if name in ("read", "readarray", "mapfile", "printf"):
+            self.take_values(inv, seg, state, depth)
+            return
+        if name in ("getopts", "unset"):
             for a in args:            # the names they assign: a value the gate cannot read
                 if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
                     state.assign(a.value, [], lost=True)

@@ -346,7 +346,7 @@ class SelfProtection(object):
         literal (`${x%}`, `${x[0]}`, `${!y}`, `"${f%.json}.json"`): may it name a protected
         file? Judged on the values the variable was given."""
         for n in VAR_USE_RE.findall(w.raw):
-            for val, _g in state.vars.get(n) or ():
+            for val, _g in state.vars.get(n) or state.near.get(n, ()):
                 names = [val] + [v for v, _ in state.vars.get(val) or ()]      # (`${!y}`)
                 for t in names:
                     if PROTECTED_HINT_RE.search(t) or CORE_TEXT_RE.search(t):
@@ -367,7 +367,8 @@ class SelfProtection(object):
         if w.dynamic:
             known = self.known_words(w, state)
             if known is None:
-                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state):
+                if suspicious(w.value.split(DYN)[-1], w.raw) or self.tracked_hint(w, state) or \
+                        self.uses_hint(w, state):
                     return "suspect"
                 return None
             if len(known) > 1:
