@@ -758,6 +758,13 @@ console.log("CRLF, BOM, spaces and accents");
   check("a note outside the checkout that is no Kanban board ⇒ exit 2, untouched", code === 2 && read(note) === before && /no Kanban board/.test(say.join("")), `${code} ${say.join("")}`);
   const b = board(out, { Ideas: ["- [ ] N  #nl"] });
   check("…a real board there is moved", KM.main([b, "nl", "Review"], io) === 0 && columnOf(b, "nl") === "Review", say.join(""));
+  // A plain .md the human's config gives as this project's board (the engine passes that path): moved, as `auto` moves it.
+  mkdirSync(join(out, "P")); const plain = join(out, "P", "Tasks.md"); writeFileSync(plain, "## Ideas\n\n- [ ] P  #pl\n\n## Review\n\n## Mine\n");
+  const conf = { ...io, env: { COHORTE_CONFIG: join(d, "conf.yaml") } };
+  writeFileSync(conf.env.COHORTE_CONFIG, `obsidian:\n  vault_path: ${JSON.stringify(out)}\nkanban:\n  enabled: true\n  boards:\n    demo:\n      board: P/Tasks.md\n`);
+  check("the board the config gives the project needs no `kanban-plugin:` when it is named by its path", KM.main([plain, "pl", "review", "--project", "demo"], conf) === 0 && columnOf(plain, "pl") === "Review", say.join(""));
+  check("…a literal column too", KM.main([plain, "pl", "Mine", "--project", "demo"], conf) === 0 && columnOf(plain, "pl") === "Mine", say.join(""));
+  check("…but not for another project, nor another note", KM.main([plain, "pl", "review", "--project", "other"], conf) === 2 && KM.main([note, "x", "Rules", "--project", "demo"], conf) === 2 && read(note) === before && columnOf(plain, "pl") === "Mine", say.join(""));
   const here = join(d, "notes.md"); writeFileSync(here, "## Rules\n");
   check("…and inside the checkout any note is, as before", KM.main([here, "x", "Rules"], io) === 0, say.join(""));
 }

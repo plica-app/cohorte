@@ -64,7 +64,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   parseArgs, readYamlFile, configPath, yaml, profileBlockText, writeAtomic, isFile, cohorteInstallOf,
-  decodeText, textEncoding, deviceInPath, readText, outsideCheckout,
+  decodeText, textEncoding, deviceInPath, readText, outsideCheckout, sameFile,
   acquireLock, lockPathFor, runMain,
 } = require('./lib/index.cjs');
 
@@ -238,13 +238,18 @@ function main(argv, io = {}) {
 
   const auto = board === 'auto';
   const stage = defaultHeading(col) !== '';
+  // A board named by its path and outside this checkout: a file that says it is a Kanban board, or the one the human's
+  // config gives this project. Any other note with a `## heading` (a CLAUDE.md, a shell-notes.md) would get a line of the caller's.
+  const foreign = !auto && isFile(at(board)) && outsideCheckout(at(board), cwd, io.temp) !== null && !/^---\n(?:(?!---).*\n)*?kanban-plugin:/.test(readText(at(board)) || '');
   let cfg; // undefined: no file · null: not readable YAML · an object
-  if (auto || stage) {
+  if (auto || stage || foreign) {
     if (!project && profile) project = readProjectName(at(profile));
     cfg = isFile(at(CONFIG)) ? readYamlFile(at(CONFIG)) || null : undefined; // null: not a YAML mapping (a list is not a config)
   }
   const kanban = own(cfg, 'kanban');
   const mine = project ? own(own(kanban, 'boards'), project) : undefined;
+  const rel = text(own(mine, 'board'));
+  const vault = text(own(own(cfg, 'obsidian'), 'vault_path'));
 
   // ── resolve the board ────────────────────────────────────────────────────────────────────────────────────────
   if (auto) {
@@ -253,9 +258,7 @@ function main(argv, io = {}) {
     if (text(own(cfg, 'enabled')) === 'false') return off(`cohorte capabilities disabled (enabled: false in ${CONFIG})`);
     if (text(own(kanban, 'enabled')) === 'false') return off(`disabled in ${CONFIG} (kanban.enabled: false)`);
     if (!project) return off(`no project name in ${profile} — cannot resolve a board`);
-    const rel = text(own(mine, 'board'));
     if (!rel) return off(`no board configured for project "${project}" in ${CONFIG}`);
-    const vault = text(own(own(cfg, 'obsidian'), 'vault_path'));
     if (!vault) return off(`obsidian.vault_path not set in ${CONFIG}`);
     board = path.join(vault, rel);
     if (!isFile(at(board))) return off(`board file not found: ${board}`);
@@ -289,10 +292,8 @@ function main(argv, io = {}) {
     return 2;
   }
 
-  // A board named by its path, not by the human's config, and outside this checkout: only a file that says it is a
-  // Kanban board. Any other note with a `## heading` (a CLAUDE.md, a shell-notes.md) would get a line of the caller's.
-  if (!auto && outsideCheckout(file, cwd, io.temp) && !/^---\n(?:(?!---).*\n)*?kanban-plugin:/.test(readText(file) || '')) {
-    err(`error: ${board} is outside this checkout and is no Kanban board (no \`kanban-plugin:\` in its front matter) — nothing was changed\n`);
+  if (foreign && !(rel && vault && sameFile(file, at(path.join(vault, rel))))) {
+    err(`error: ${board} is outside this checkout and is no Kanban board (no \`kanban-plugin:\` in its front matter), nor the one ${CONFIG} gives ${project ? `project "${project}"` : 'this project'} — nothing was changed\n`);
     return 2;
   }
 

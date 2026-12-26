@@ -254,7 +254,7 @@ with every feature ever tracked) into context.
 `brainstorm`, `spec`, `ready`, `building`, `review`, `fix`, `ship`, `shipped`) to that board's
 heading via `boards[name].columns` → `kanban.columns` → the built-in default. An explicit board
 path and a literal heading still work; outside the checkout the file must be a Kanban board (`kanban-plugin:` in its
-front matter).
+front matter), or the one the config gives this project.
 
 When nothing resolves it prints `kanban: <reason>` — naming the missing link — and exits **0**. A
 board that *is* configured but can't be moved is loud instead: exit 2 usage, exit 3 unknown column or an
