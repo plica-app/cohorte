@@ -33,6 +33,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   protects are compared the same way everywhere. Earlier versions have this problem too: update.
 - **Security: a call that changes `HOME`, `PATH` or another variable that decides what runs is no longer approved by itself,**
   however it changes it. The gate saw the usual ways only. Earlier versions have this problem too: update.
+- **A project that ignores `.claude/` as a whole gets its preflight stamp accepted.** The gate said that the code digest could
+  not be computed.
 - **`secret-scan.cjs` reads the text files git takes for binary** (a line of `.gitattributes`, a UTF-16 file): a secret there
   passed as "no leaks found". What is not text, an image for one, is named in one line.
 - **`secret-scan.cjs trufflehog` no longer prints the secret it found** into the preflight report: it gives the kind and the line.

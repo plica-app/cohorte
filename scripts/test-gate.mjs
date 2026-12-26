@@ -1888,6 +1888,35 @@ console.log("gate.py — preflight phase gate");
   r = run(dispatch("cohorte-review", zero), { projectDir: zero });
   check("max_age_minutes 0 is respected (every stamp stale), not silently 30",
     r.decision === "ask" && /max_age_minutes is 0/.test(r.reason || ""), r.reason);
+  // .gitignore names a path the digest leaves out as a whole: `git add` ends with 1 when told to exclude it
+  for (const ignored of [".claude/", ".claude\nspecs/", "/.claude/\n!.claude/keep"]) {
+    const p = scratch({ config: AUDIT_CFG }), what = `.gitignore with ${JSON.stringify(ignored)}`;
+    gitRepo(p, "feat");
+    mkdirSync(join(p, "specs")); mkdirSync(join(p, "apps"));
+    for (const [f, text] of [[".gitignore", `${ignored}\n`], ["specs/s.md", "s\n"], [".claude/keep", "k\n"], ["apps/a.txt", "a\n"], ["new.txt", "v1\n"]]) writeFileSync(join(p, f), text);
+    // the digest by another way: a tree of everything, then the two folders taken out
+    const env = { ...process.env, GIT_INDEX_FILE: join(p, ".git", "digest-idx") };
+    const at2 = (...a) => execFileSync("git", a, { cwd: p, encoding: "utf8", env }).trim();
+    at2("add", "-A"); at2("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".claude", "specs");
+    writeFileSync(join(p, ".claude", "preflight.ok"), `${now()} ${gitOut(p, "rev-parse", "HEAD")} ${at2("write-tree")}\n`);
+    const ask = (cwd = p) => run(dispatch("cohorte-review", cwd), { projectDir: p });
+    r = ask();
+    check(`${what}: a fresh stamp passes`, r.raw === "", r.reason);
+    check("…from a subfolder too", ask(join(p, "apps")).raw === "");
+    writeFileSync(join(p, "specs", "s.md"), "s2\n"); writeFileSync(join(p, ".claude", "keep"), "k2\n");
+    check("…and after a write under specs/ or .claude/", ask().raw === "");
+    for (const f of ["new.txt", "f.txt", "apps/b.txt"]) {
+      const old = existsSync(join(p, f)) ? readFileSync(join(p, f)) : null;
+      writeFileSync(join(p, f), "v2\n"); r = ask();
+      check(`…${f} edited ⇒ ask, code changed`, r.decision === "ask" && /code changed/.test(r.reason || ""), r.reason);
+      if (old) writeFileSync(join(p, f), old); else rmSync(join(p, f));
+    }
+    check("…put back ⇒ passes again", ask().raw === "");
+    execFileSync("git", ["config", "filter.bad.clean", "false"], { cwd: p }); execFileSync("git", ["config", "filter.bad.required", "true"], { cwd: p });
+    writeFileSync(join(p, ".git", "info", "attributes"), "new.txt filter=bad\n"); writeFileSync(join(p, "new.txt"), "v3\n"); r = ask();
+    check("…a file git cannot add ⇒ no digest, ask", r.decision === "ask" && /could not be computed/.test(r.reason || ""), r.reason);
+  }
+
   const off = scratch({ config: { preflight: { enabled: false } } }); gitRepo(off, "feat");
   check("preflight disabled ⇒ never gated", run(dispatch("cohorte-review", off), { projectDir: off }).raw === "");
   const noblock = scratch({ config: { deny: [] } }); gitRepo(noblock, "feat");
