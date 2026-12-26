@@ -9850,12 +9850,19 @@ class Feeder(object):
         self.text = seg.text
 
 
+RECALL_MAX = 3000       # commands
+MATH_WORK = 100000      # characters (and 100 for each text) of variables read as expressions, in one call
+
+
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
                HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
         self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
+        self.math_open = set()      # the variables' texts being read as expressions (math_word)…
+        self.math_work = 0          # …and what that took so far, over the whole call
+        self.recalled = 0           # commands read again for a call of a function or of an alias
 
     def analyze_text(self, text, state, depth):
         if depth > MAX_DEPTH:
@@ -10085,13 +10092,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         and a command in such a text runs."""
         seen = set() if seen is None else seen
         for text in texts:
-            given = [text]
-            for n in sorted(set(re.findall(r"\$([A-Za-z_]\w*)", text))):
-                vals = state.vars.get(n)
-                if vals:
-                    rx = re.compile(r"\$%s(?!\w)" % n)
-                    given = [rx.sub(lambda _m: v, g) for g in given for v, _ in sorted(vals)][:16]
-            for g in given:
+            for g in self.math_given(text, state):
                 for name in sorted(math_sets(g), key=str):
                     self.assign_named(name, state)
                 for n in sorted(set(MATH_NAME_RE.findall(g)) - seen):
@@ -10100,11 +10101,43 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                         if VAR_NAME_RE.match(v) or MATH_VALUE_RE.search(v):
                             self.math_word(v, state, depth, seen)
 
+    def math_given(self, text, state):
+        """The expression `text` with the values the call gave its `$NAME`s: one text for each
+        choice among them, the first 16."""
+        vals = {n: sorted(state.vars[n]) for n in set(re.findall(r"\$([A-Za-z_]\w*)", text)) if state.vars.get(n)}
+        many = 1
+        for n in vals:
+            many = min(many * len(vals[n]), 17)
+        if many > 16 or any(len(v) > 2000 for vs in vals.values() for v, _ in vs):
+            self.assign_named(None, state)      # (what the others assign is not known)
+            vals = {n: [(v[:2000], k) for v, k in vs] for n, vs in vals.items()}
+        out = []
+        for k in range(min(many, 16)):
+            pick = {}
+            for n in sorted(vals):
+                k, i = divmod(k, len(vals[n]))
+                pick[n] = vals[n][i][0]
+            out.append(re.sub(r"\$([A-Za-z_]\w*)", lambda m: pick.get(m.group(1), m.group()), text) if pick else text)
+        return out
+
     def math_word(self, v, state, depth, seen=None):
-        """The text `v` is read as an expression."""
-        if "$(" in v or "`" in v:
-            self.analyze_text(": $((%s))" % v, state.copy(), depth + 1)
-        self.run_math([math_text(v)], state, depth, seen)
+        """The text `v` is read as an expression. One that reads itself is read once (the shell
+        stops there), and all of them together only up to MATH_WORK: a text of a few words can
+        make a shell read millions."""
+        if v in self.math_open:
+            return
+        self.math_work += len(v) + 100
+        if self.math_work > MATH_WORK:
+            self.assign_named(None, state)
+            self.opaque("too many expressions are read from variables", v)
+            return
+        self.math_open.add(v)
+        try:
+            if "$(" in v or "`" in v:
+                self.analyze_text(": $((%s))" % v, state.copy(), depth + 1)
+            self.run_math([math_text(v)], state, depth, seen)
+        finally:
+            self.math_open.discard(v)
 
     @staticmethod
     def tilde_words(seg, state):
@@ -10168,6 +10201,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         if depth > MAX_DEPTH:
             self.opaque("functions call each other too deep", seg.text)
             return
+        if self.recalls(len(state.funcs[name]), seg):
+            return
         keep = {k: v for k, v in state.vars.items() if k.isdigit()}
         keep_argv = state.argv
         state.positionals(argv[1:])
@@ -10176,6 +10211,14 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             del state.vars[k]
         state.vars.update(keep)
         state.argv = keep_argv
+
+    def recalls(self, n, seg):
+        """Has the call run its functions and aliases more than the gate can follow? A few of them
+        that call each other make a shell run millions of commands."""
+        self.recalled += n
+        if self.recalled > RECALL_MAX:
+            self.opaque("functions or aliases call each other too many times", seg.text)
+        return self.recalled > RECALL_MAX
 
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
@@ -10326,6 +10369,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             return None
         if not seg.noscan and not cmd.quoted and cmd.value in state.aliases:
             # an alias defined earlier in the text: the shell rewrites the command with it
+            if self.recalls(1 + len(state.aliases[cmd.value]) // 10, seg):
+                return None
             self.analyze_text(state.aliases[cmd.value] + " " + " ".join(a.raw for a in args),
                               state, depth + 1)
             return None
