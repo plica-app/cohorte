@@ -255,6 +255,29 @@ describe('audit sibling-conflict-overrides-cp2 — a sibling\'s merge never answ
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('waiting for the answer to a question: nothing is merged under it — the default branch is taken once it is answered, and the answer stays for the stage that asked', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 'q', { reason: 'build asks: who may export? — answered only at the terminal' });
+      const g = flow.features.get(project.id, 'q')!; const wt = g.worktree as string;
+      write(path.join(wt, 'specs', 'q.md'), '---\nfeature_id: q\nstatus: frozen\n---\n# q\n');
+      g.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'stopped', costUsd: 0, startedAt: iso(), endedAt: iso() });
+      g.questions = [{ runId: 'b', requestId: 'q1', stage: 'build', at: iso(), questions: [{ question: 'who may export?', header: 'security', multiSelect: false, options: [] }], answers: null, answeredAt: null }] as typeof g.questions;
+      flow.features.save(g);
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      flow.syncSiblings(project, a); flow.followBase(project.id, 'q');
+      expect(g).toMatchObject({ phase: 'cp2', baseStale: { after: 'a' }, checkpoint: { reason: expect.stringMatching(/^build asks: who may export\?/) } });
+      expect(g.checkpoint!.cause).toBeUndefined();
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before); expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      flow.answerKept(project.id, 'q', 'q1', { 'who may export?': 'admins' });
+      flow.checkpoint(project.id, 'q', { action: 'continue' }); await new Promise((res) => setTimeout(res, 50));
+      expect(started.map((x) => x.stage)).toEqual(['fix']); expect(started[0].args).toMatch(/app\.txt/); // the conflict, now
+      expect(g.questions).toHaveLength(1);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
   it('a security CP2 stays one: continue is still refused after the conflict', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);

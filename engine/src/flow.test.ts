@@ -493,12 +493,12 @@ describe('audit PO-REF-LINKS-UNRESOLVED — the PO\'s parent and dependsOn are r
 
 describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an aborted one and its fix is a first review', () => {
   /** The flow's own startStage (the stub of setup() aside), its run recorded instead of spawned: the prompt it sends. */
-  const realStart = (s: ReturnType<typeof setup>, f: Feature, st: string): string => {
+  const realStart = (s: ReturnType<typeof setup>, f: Feature, st: string, note = ''): string => {
     let prompt = '';
     write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
     (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
     (s.flow as unknown as { trustOf: unknown }).trustOf = () => {}; // the folder-trust check reads Claude Code's own user store: not this test's business
-    (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
+    (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, note);
     return prompt;
   };
   const gitWt = (f: Feature): void => {
@@ -513,6 +513,17 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     await (s.flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
       { id: f.currentRunId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'review', featureId: f.id }, events: [] }, f);
   };
+
+  it('the answers kept for a stopped stage pass over the fix of a conflict, to the stage after it', () => {
+    const s = setup();
+    try {
+      const f = s.feature('kept'); gitWt(f);
+      f.questions = [{ runId: 'b', requestId: 'q1', stage: 'build', at: iso(), questions: [{ question: 'who may export?', header: 'security', multiSelect: false, options: [] }], answers: { 'who may export?': 'admins' }, answeredAt: iso() }] as typeof f.questions;
+      expect(realStart(s, f, 'fix', 'resolve conflicts — merge origin/main')).not.toContain('who may export?');
+      expect(realStart(s, f, 'build')).toContain('who may export? → answer: admins');
+      expect(f.questions).toEqual([]);
+    } finally { s.done(); }
+  });
 
   it('the note typed with CP3 approve reaches the ship run as the developer\'s decision, with what it may settle — a relayed one, or none, does not', () => {
     const s = setup();

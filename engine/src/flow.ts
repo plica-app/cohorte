@@ -1542,7 +1542,8 @@ export class Flow {
     }
     if ((stage === 'review' || stage === 'fix') && f.outOfReachOpen?.length) extra += contextBlock(leftOpenLines(f.outOfReachOpen, `specs/reports/${f.id}.${stage === 'fix' ? 'fix' : 'verdict'}.json`));
     // COH-47: what a stopped run of this feature asked — with the person's answer when one was given — reaches this stage
-    const kept = stage !== 'learn' ? (f.questions || []).filter((k) => k.stage !== 'lead') : [];
+    // (a fix that only resolves a conflict with the default branch asked nothing and needs none of it: it stays for the next)
+    const kept = stage !== 'learn' && !(stage === 'fix' && /^resolve conflicts/.test(note)) ? (f.questions || []).filter((k) => k.stage !== 'lead') : [];
     if (kept.length) {
       const lines = ['Questions an earlier run of this feature asked before it was stopped. The developer\'s answers given since apply now — do not ask them again:'];
       for (const k of kept) for (const q of k.questions) {
@@ -2082,6 +2083,9 @@ export class Flow {
       `a second one takes the next number no sibling holds. Cohorte renumbers a clash at the merge anyway.`;
   }
 
+  /** At CP2 on a question a stopped stage asked, still to be answered. */
+  private static asked(f: Feature): boolean { return f.phase === 'cp2' && (f.questions || []).some((k) => k.stage !== 'lead' && !k.answers); }
+
   /**
    * A ticket of the project merged: every other open feature takes the new default branch now — or, with a run in
    * flight in its worktree (or driven by another process), before its next stage (`baseStale`).
@@ -2092,6 +2096,8 @@ export class Flow {
       // COH-62: shipping or merging, its PR is being opened or merged: the default branch is taken before its merge
       if (['shipping', 'merging'].includes(g.phase)) { g.baseStale = { at: now(), after: merged.id }; this.features.save(g); continue; }
       if (!Flow.SYNCED.includes(g.phase)) continue;
+      // it waits for the answer to a question: that stays what is asked. The default branch is taken before its next stage
+      if (Flow.asked(g)) { g.baseStale = { at: now(), after: merged.id }; this.features.save(g); continue; }
       const running = g.currentRunId ? this.runs.get(g.currentRunId)?.status === 'running' : false;
       const busy = running || this.drivenElsewhere(g);
       if (busy || this.handOff || this.leases.acquire(p.id, g.id, this.by)) {
@@ -2119,7 +2125,7 @@ export class Flow {
     this.claim(p.id, id);
     try {
       const f = this.mustFeature(p.id, id);
-      if (!f.baseStale || f.integrity || !['cp2', 'cp3', 'pr'].includes(f.phase) || !f.worktree || !fs.existsSync(f.worktree)) return f;
+      if (!f.baseStale || f.integrity || Flow.asked(f) || !['cp2', 'cp3', 'pr'].includes(f.phase) || !f.worktree || !fs.existsSync(f.worktree)) return f;
       this.syncBase(p, f, `${f.baseStale.after} merged`);
       this.changed(p.id);
       return f;
