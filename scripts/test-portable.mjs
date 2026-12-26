@@ -574,12 +574,6 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
         const d1 = L.treeDigest(wt);
         check("a new untracked file does (HEAD has not moved)", d1 && d1 !== d0 && g(wt, "status", "--porcelain").stdout.includes("??"));
         check("extra leaves a path out (the release note written after the review)", L.treeDigest(wt, { extra: ["src/new é.txt"] }) === d0);
-        const sh = join(root, "scripts", "preflight.sh");
-        if (!WIN && existsSync(sh)) {
-          const r = spawnSync("sh", [sh, join(wt, "specs", "reports", "pf.log"), "true"], { cwd: wt, env: { ...process.env, CLAUDE_PROJECT_DIR: "" }, encoding: "utf8" });
-          const stamp = (L.readText(join(wt, ".claude", "preflight.ok")) || "").trim().split(/\s+/);
-          check("parity: it is the digest preflight.sh stamps for the same tree", r.status === 0 && stamp[2] === d1, `${r.status} ${r.stderr} ${stamp} vs ${d1}`);
-        }
       } finally {
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
         Object.assign(process.env, saved);

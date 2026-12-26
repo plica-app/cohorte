@@ -316,6 +316,9 @@ function spawnTree(cmd, args = [], opts = {}) {
 // the POSIX rules a profile is written in, and each program is spawned directly:
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} (from the env, no
 //   word splitting) · a leading ~/ · `a && b` · `a | b` (pipefail) · `2>&1`
+//   and, in front of the whole command, `set -o pipefail;` — read and dropped: a pipeline here always has it. Cohorte
+//   told projects to write their quiet commands that way (`set -o pipefail; pnpm test 2>&1 | tail -40`), and an agent
+//   that runs one in its own Bash call still needs it there.
 // Everything else a shell would interpret (; || & > < ( ) ` $( … ) unquoted * ? [ , a # comment, and the builtins
 // that only change the shell itself: export, exit, source…) is NOT run:
 // the result says `unsupported` with the reason, and the caller reports it instead of guessing.
@@ -326,15 +329,20 @@ function spawnTree(cmd, args = [], opts = {}) {
 // Words only a shell runs: they change the shell itself (its variables, its options, its exit), and there is none.
 // Spawned as programs they would end as `export: command not found` after the steps before them had run.
 const SHELL_ONLY = new Set(['export', 'unset', 'source', '.', 'exit', 'set', 'eval', 'exec', 'alias', 'trap']);
-const builtinReason = (name) => `\`${name}\` (a shell builtin: it changes the shell itself, and there is none — a variable is set with a \`KEY=value\` prefix on the command)`;
+// The shell's own grammar, where a program's name is expected (`if …`, `for …`, `{ …`, `! grep …`): no program either.
+const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select', 'function', '{', '}', '[[', '!']);
+const PIPEFAIL_PREFIX = /^\s*set -e?o pipefail[ \t]*(?:;|&&)/;
+const builtinReason = (name) => SHELL_KEYWORDS.has(name) ? `\`${name}\` (shell syntax, not a program)` : `\`${name}\` (a shell builtin: it changes the shell itself, and there is none — a variable is set with a \`KEY=value\` prefix on the command)`;
 const LINE_BREAK = 'a line break outside quotes (a shell runs each line as a command of its own — join them with `&&`, or give each line as its own command)';
 const CONTINUATION = 'a `\\` line continuation';
 function parseCommandLine(text, env = process.env) {
   const fail = (reason) => ({ ok: false, reason });
   const steps = [];
-  let pipeline = []; let words = []; let cur = null; let i = 0;
+  let pipeline = []; let words = []; let cur = null;
   let shellOnly = null; let onlyEnv = false;
   const s = String(text);
+  const prefix = PIPEFAIL_PREFIX.exec(s);
+  let i = prefix ? prefix[0].length : 0;
   const push = () => { if (cur !== null) { words.push(cur); cur = null; } };
   const endSegment = () => {
     push();
@@ -348,7 +356,7 @@ function parseCommandLine(text, env = process.env) {
     onlyEnv = !seg.argv.length && Object.keys(seg.env).length > 0;
     words = [];
     if (!seg.argv.length) return false;
-    if (SHELL_ONLY.has(seg.argv[0]) && !seg.quotedName) { shellOnly = seg.argv[0]; return false; }
+    if ((SHELL_ONLY.has(seg.argv[0]) || SHELL_KEYWORDS.has(seg.argv[0])) && !seg.quotedName) { shellOnly = seg.argv[0]; return false; }
     pipeline.push(seg);
     return true;
   };

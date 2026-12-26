@@ -175,6 +175,32 @@ try {
     const leak = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
     r = pre(leak);
     check("a leak ⇒ PREFLIGHT FAIL (exit 1), no stamp, the hit and the kept files named in the tail", r.status === 1 && !existsSync(join(leak, ".claude", "preflight.ok")) && /leak SECRET_TOKEN/.test(r.stderr) && /security-scan\.patch\.added/.test(r.stderr) && left(leak).length === 2, `${r.status} ${r.stderr}`);
+    // A profile written before the scripts lost their shell holds the documented recipe. Word for word, its scan still
+    // runs — as secret-scan.cjs, the one beside preflight.cjs — and the line to write is said; edited, it is refused.
+    const old = (scanner = "gitleaks stdin --redact --no-banner", branch = "main", core = "~/.claude/cohorte/pipeline/scripts") =>
+      `P=specs/reports/security-scan.patch; ${core}/feature-diff.sh --default ${branch} --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; ${scanner} < "$P.added" && rm -f "$P" "$P.added"`;
+    const TH = "trufflehog stdin --fail --no-update --results=verified,unknown";
+    const preOld = (d, cmd) => { rmSync(join(d, ".claude", "preflight.ok"), { force: true }); rmSync(seen, { force: true }); return spawnSync(NODE, [PREFLIGHT, "specs/reports/f.preflight.txt", ": cohorte-security-scans", cmd], { cwd: d, env: ENV, encoding: "utf8" }); };
+    const stamped = (d) => existsSync(join(d, ".claude", "preflight.ok"));
+    const SAY = /secret-scan\.cjs was run in its place\. In PIPELINE\.md, commands\.security, write instead: node ~\/\.claude\/cohorte\/pipeline\/scripts\/secret-scan\.cjs (gitleaks|trufflehog) --default main\n/;
+    for (const [name, flags] of [["gitleaks", undefined], ["trufflehog", TH]]) {
+      const c = repo({ "new.ts": "export const x = 1\n" });
+      r = preOld(c, old(flags));
+      check(`the old ${name} recipe, word for word: the scan RUNS (a clean feature is green, stamped), and the line to write is said on stderr and in the report`,
+        r.status === 0 && stamped(c) && sawWhat() && sawWhat().name === name && SAY.test(r.stderr) && SAY.test(report(c)) && left(c).length === 0, `${r.status} ${r.stderr}`);
+      const l = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+      r = preOld(l, old(flags));
+      check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && /leak SECRET_TOKEN/.test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
+    }
+    const near = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+    for (const [what, cmd] of [["another flag", old("gitleaks stdin --redact")], ["one flag more", old("gitleaks stdin --redact --no-banner --exit-code 0")], ["`|| true` at the end", `${old()} || true`],
+      ["a command added after it", `${old()}; node evil.js`], ["a command added before it", `node evil.js; ${old()}`], ["a branch that is an expansion", old(undefined, "$(node evil.js)")],
+      ["a branch that is an option", old(undefined, "--evil")], ["another script", old().replace("feature-diff.sh", "other.sh")], ["another patch file", old().replace("P=specs/reports/security-scan.patch", "P=/tmp/x")],
+      ["a scanner of its own", old("./gitleaks stdin --redact --no-banner")]]) {
+      r = preOld(near, cmd);
+      if (!(r.status === 2 && !stamped(near) && sawWhat() === null && /not run — it needs a shell/.test(r.stderr))) check(`a recipe with ${what} is refused`, false, `${r.status} ${r.stderr}`);
+    }
+    check("a recipe that is not word for word (a flag, a command around it, a computed branch, another script or file…) is refused: exit 2, nothing scanned, no stamp", !stamped(near));
     check("the kept patch does not move the stamp digest or the feature diff (specs/reports is outside both)", (() => {
       const before = L.treeDigest(leak); rmSync(join(leak, "specs", "reports", "security-scan.patch")); rmSync(join(leak, "specs", "reports", "security-scan.patch.added")); return before !== null && before === L.treeDigest(leak);
     })());

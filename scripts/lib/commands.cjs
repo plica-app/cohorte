@@ -4,7 +4,8 @@
 // Profile commands (`commands.*`, `verify.*`) are run WITHOUT a shell, the same on macOS, Linux and Windows, in the
 // subset lib/proc.cjs parseCommandLine reads:
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} · a leading ~/ ·
-//   `a && b` · `a | b` (pipefail) · `2>&1` · and, alone in a step, `:` `true` `false` `cd <dir>` `echo`
+//   `a && b` · `a | b` (pipefail) · `2>&1` · and, alone in a step, `:` `true` `false` `cd <dir>` `echo` ·
+//   a leading `set -o pipefail;`, dropped: pipelines always have it here
 // Anything else — `;`, `||`, `&`, a redirection, `( )`, `$( )`, backticks, an unquoted glob, a `#` comment, a line
 // break, a shell-only builtin (`export`, `exit`, `source`…) — is refused with a reason and nothing is run.
 //
@@ -13,6 +14,8 @@
 //   profileCommands(profile)        → [{ key, command, list }] — every command a profile declares
 //   refusalText(reason)             → the one sentence every script uses to say "not run, and why"
 //   refusalLines(tool, cmd, reason, opts) → what a script prints when it is handed such a command (with the rewrite)
+//   legacySecretScan(text)          → the secret-scan recipe cohorte documented until its scripts lost their shell:
+//                                     { args, rewrite } — what secret-scan.cjs is run with instead — or null
 //   COMMAND_SUBSET                  → the subset, in one line, for a message or a doc
 //
 // `rewrite` is a suggestion only where it is mechanical: a string (the command to write instead), an array (several
@@ -130,9 +133,26 @@ function split(tokens, at) {
 }
 const significant = (tokens) => tokens.filter((t) => !blank(t));
 
+// The recipe profile/schema/preflight.md documented for `commands.security`, word for word (/cohorte-setup copied it
+// into profiles). Every project with a secret scan holds this line, so preflight.cjs runs secret-scan.cjs for it — the
+// same steps — rather than stop each of their reviews. Matched whole: one word more, one flag less, and it is
+// another command, refused like any other with its rewrite.
+const LEGACY_SECRET_SCAN = /^P=specs\/reports\/security-scan\.patch; (?:(?:sh|bash) )?(\S*\/)feature-diff\.sh --default ([A-Za-z0-9][\w.\/-]*) --patch > "\$P" \|\| exit 2; grep '\^\+' "\$P" > "\$P\.added"; (gitleaks stdin --redact --no-banner|trufflehog stdin --fail --no-update --results=verified,unknown) < "\$P\.added" && rm -f "\$P" "\$P\.added"$/;
+function legacySecretScan(text) {
+  const m = LEGACY_SECRET_SCAN.exec(String(text).trim().replace(/\s+/g, ' '));
+  if (!m) return null;
+  const args = [m[3].split(' ')[0], '--default', m[2]];
+  return { args, rewrite: `node ${m[1]}secret-scan.cjs ${args.join(' ')}` };
+}
+
 // ── one mechanical step at a time ────────────────────────────────────────────────────────────────────────────────
 // Each rule: the tokens → null when it does not apply · { tokens | entries, note } when it does.
 const RULES = [
+  function pipefail(tokens) { // `set -o pipefail; …` in front of a command that needs a rewrite for another reason
+    const text = tokens.map((t) => t.text).join('');
+    const m = /^\s*set -[eu]*o pipefail[ \t]*(?:;|&&)/.exec(text);
+    return m && { tokens: tokenize(text.slice(m[0].length)), note: '`set -o pipefail` is dropped: pipelines are always run with it here' };
+  },
   // The secret-scan recipe profile/schema/preflight.md documented until the scripts lost their shell: one known line,
   // one known replacement (scripts/secret-scan.cjs, beside the feature-diff script the recipe names).
   function secretScanRecipe(tokens) {
@@ -306,4 +326,4 @@ function checkProfileCommands(profile) {
   return out;
 }
 
-module.exports = { checkCommand, checkProfileCommands, profileCommands, refusalText, refusalLines, COMMAND_SUBSET, tokenize };
+module.exports = { legacySecretScan, checkCommand, checkProfileCommands, profileCommands, refusalText, refusalLines, COMMAND_SUBSET, tokenize };

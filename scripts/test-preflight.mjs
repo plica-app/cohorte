@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// Behavioural tests for scripts/preflight.cjs — the deterministic phase gate of /cohorte-review, the Node port of
-// preflight.sh. preflight.sh has no suite of its own: its cases live in test-e2e.mjs (§4 red / red through
-// `| tail` / green), test-gate.mjs (the stamp the gate accepts, the worktree, the commands.security recipe),
-// test-ship-check.mjs (the stamp as a fixture) and test-portable.mjs (the digest). They are replayed here against
-// the port, then the two are run side by side while the .sh still exists.
+// Behavioural tests for scripts/preflight.cjs — the deterministic phase gate of /cohorte-review: what it runs and
+// refuses, the report, the stamp and the gate that reads it.
 //
 //   node scripts/test-preflight.mjs
 
@@ -16,7 +13,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PF = join(root, "scripts", "preflight.cjs");
-const SH = join(root, "scripts", "preflight.sh");
 const GATE = join(root, "core", "hooks", "gate.py");
 const require = createRequire(import.meta.url);
 const L = require("./lib/index.cjs");
@@ -170,8 +166,9 @@ try {
   r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe]);
   check("a command that needs a shell (`;`, `>`, `||`, `<`) is refused: exit 2, the reason and the command on stderr",
     r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /profile commands are run without one, the same on every OS/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
-  r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact --no-banner")]);
-  check("…the documented gitleaks recipe is refused WITH the line to write instead (secret-scan.cjs)", r.status === 2 && r.stderr.includes("preflight: write instead: node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main\n"), r.stderr);
+  // (the documented recipe itself, word for word, is run as secret-scan.cjs: scripts/test-secret-scan.mjs)
+  r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact")]);
+  check("…a gitleaks recipe somebody edited is refused WITH the line to write instead (secret-scan.cjs)", r.status === 2 && r.stderr.includes("preflight: write instead: node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main\n"), r.stderr);
   r = pf(main, [R, "node ok.js; node ok.js"]);
   check("…a mechanical rewrite is offered (`a; b` → two commands), what cannot be rewritten gets what to do", r.status === 2 && /preflight: write instead, as 2 commands: node ok\.js {2}· {2}node ok\.js\n/.test(r.stderr)
     && /already goes to its report/.test(pf(main, [R, "node ok.js > out.txt"]).stderr), r.stderr);
@@ -301,47 +298,6 @@ try {
     rmSync(join(main, "tree.js"));
   } else console.log("  - the SIGTERM case skipped on Windows (the checks share the console and get Ctrl-C themselves)");
 
-  // ── side by side with the .sh, while it exists (the switch-over removes it, and this block with it) ───────────
-  if (!WIN && existsSync(SH) && spawnSync("sh", ["-c", "true"]).status === 0) {
-    const sh = (cwd, args) => spawnSync("sh", [SH, ...args], { cwd, env, encoding: "utf8" });
-    const cases = [
-      ["no command", main, [R]],
-      ["every command empty", main, [R, "", ""]],
-      ["green", main, [R, "node ok.js"]],
-      ["green, several, an empty one between", main, [R, "node ok.js 2>&1", "", "node lines.js 0 2>&1 | tail -3"]],
-      ["the security marker", main, [R, "true", ": cohorte-security-scans", "node ok.js 2>&1"]],
-      ["red", main, [R, "node fail3.js 2>&1"]],
-      ["red through | tail", main, [R, "node fail3.js 2>&1 | tail -5"]],
-      ["red after a green one", main, [R, "node ok.js 2>&1", "node fail3.js 2>&1", "node touch.js ran-x.txt"]],
-      ["red with more than 40 lines", main, [R, "node lines.js 1"]],
-      ["false", main, [R, "false"]],
-      ["cd && cmd", main, [R, 'cd "pkg a" && node ../ok.js 2>&1']],
-      ["KEY=value and $NAME", main, [R, 'MARK="from env" node touch.js "ran-$HOME_X.txt"']],
-      ["a report in folders to create", main, ["out dir/é/r.txt", "node ok.js 2>&1"]],
-      ["in a worktree", wt, [R, "node ok.js 2>&1"]],
-      ["outside a repository", plain, ["r.txt", "node ok.js 2>&1"]],
-    ];
-    const diffs = [];
-    for (const [name, cwd, args] of cases) {
-      const reportAt = join(cwd, ...args[0].split("/"));
-      const dirs = [cwd, main];
-      unstamp(...dirs); rmSync(reportAt, { force: true });
-      const y = sh(cwd, args); const yRep = read(reportAt); const yStamp = dirs.map(stampOf);
-      unstamp(...dirs); rmSync(reportAt, { force: true });
-      const x = pf(cwd, args); const xRep = read(reportAt); const xStamp = dirs.map(stampOf);
-      const noEpoch = (s) => (s === null ? null : s.replace(/^\d+ /, "T "));
-      if (x.status !== y.status || x.stdout !== y.stdout || x.stderr !== y.stderr || xRep !== yRep || JSON.stringify(xStamp.map(noEpoch)) !== JSON.stringify(yStamp.map(noEpoch))) {
-        diffs.push(`${name}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} report ${JSON.stringify(xRep)} stamp ${JSON.stringify(xStamp)} / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)} report ${JSON.stringify(yRep)} stamp ${JSON.stringify(yStamp)}`);
-      }
-    }
-    check(`parity with preflight.sh: same exit code, stdout, stderr, report file and stamp (but its epoch) on ${cases.length} runs`, diffs.length === 0, `\n      ${diffs.join("\n      ")}`);
-    unstamp(main);
-    const viaSh = sh(main, [R, "true"]);
-    const shStamp = stampOf(main);
-    unstamp(main);
-    pf(main, [R, "true"]);
-    check("the stamp of the .sh and of the port are the same line for the same tree", viaSh.status === 0 && shStamp !== null && shStamp.replace(/^\d+/, "") === (stampOf(main) || "").replace(/^\d+/, ""), `${shStamp} / ${stampOf(main)}`);
-  } else console.log("  - parity with preflight.sh skipped (no POSIX sh, or the .sh is gone)");
 } finally {
   rmSync(outer, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

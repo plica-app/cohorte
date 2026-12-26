@@ -40,10 +40,11 @@
 //     refused BEFORE anything runs: exit 2, the reason and — when it is mechanical — the line to write instead
 //     (lib/commands.cjs), nothing verified, no stamp. Exit 2 and not 1: 1 says "a check ran and is red, fix the
 //     code"; here no check ran and the fix is in the profile. verify-run says it the same way. The .sh handed the
-//     command to bash. The documented gitleaks / trufflehog recipe is such a command: scripts/secret-scan.cjs
-//     replaces it. `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and
-//     the `: cohorte-security-scans` marker rely on — are run by the shared runner (lib/proc.cjs runSteps), the same
-//     on every OS and the same as in verify-run.
+//     command to bash.
+//   - One such command is still accepted: the gitleaks / trufflehog recipe cohorte documented, word for word —
+//     secret-scan.cjs, which does the same steps, is run in its place, and a note says what to write.
+//   - `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and the `: cohorte-security-scans` marker
+//     rely on — are run by the shared runner (lib/proc.cjs runSteps), the same on every OS and as in verify-run.
 //   - A command of several lines (a line break outside quotes) is refused the same way: the .sh ran each line.
 //   - No report file argument ⇒ exit 2 with the usage (bash-as-sh exited 1, dash 2).
 //   - A report that cannot be written ⇒ exit 2 with the reason, nothing run (the .sh died on the redirection, 1).
@@ -61,7 +62,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   parseCommandLine, runSteps, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, helpAsked, runMain,
+  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, helpAsked, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -141,8 +142,19 @@ async function main(argv, io = {}) {
 
     // Read every command before running any: one that needs a shell is a setup problem (exit 2), and finding
     // it after ten minutes of green tests would be the expensive way to say so.
+    const notes = new Map();
     const parsed = [];
     for (const cmd of cmds) {
+      const old = legacySecretScan(cmd);
+      if (old) {
+        // The documented recipe, word for word: the script that replaced it does the same steps (and is the one beside
+        // this file, whatever folder the recipe names). Said on stderr and in the report: the profile still has to change.
+        const note = `preflight: note — this secret scan is written the old way (it needed a shell); secret-scan.cjs was run in its place. In PIPELINE.md, commands.security, write instead: ${old.rewrite}\n`;
+        err(note);
+        notes.set(parsed.length, note);
+        parsed.push([{ pipeline: [{ argv: [process.execPath, path.join(__dirname, 'secret-scan.cjs'), ...old.args], env: {}, mergeStderr: false }] }]);
+        continue;
+      }
       const p = parseCommandLine(cmd, env); // a line break outside quotes is refused there, like `;`
       if (!p.ok) {
         const why = `${refusalLines('preflight', cmd, p.reason, { list: true })}preflight: nothing was run, nothing was verified — fix the command in the profile\n`;
@@ -158,7 +170,7 @@ async function main(argv, io = {}) {
     const restore = abortOn([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(WIN ? [['SIGBREAK', 130]] : [])], controller, interrupted);
     try {
       for (let k = 0; k < cmds.length; k++) {
-        fs.writeSync(fd, `\n$ ${cmds[k]}\n`);
+        fs.writeSync(fd, `\n$ ${cmds[k]}\n${notes.get(k) || ''}`);
         const r = await runSteps(parsed[k], { cwd, fullEnv: env, out: fd, signal: controller.signal });
         if (r.aborted) return interrupted.code || 130; // no stamp: the checks did not all run
         if (r.status !== 0) {
