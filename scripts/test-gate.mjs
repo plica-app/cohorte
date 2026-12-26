@@ -1860,6 +1860,11 @@ console.log("gate.py — the pipeline scripts, called with node");
     [`node ${c}/verify-run.cjs run x --check "e2e=rm -rf /tmp/e2e"`, "deny"], [`node ${c}/verify-run.cjs run x --check "smoke=node evil.js" --confirmed`, "ask"],
     [`node ${c}/preflight.cjs .claude/gate-config.json "npm test"`, "deny"], [`node ${c}/verify-run.cjs run x --out .claude/gate-config.json`, "deny"],
     [`node ${c}/kanban-move.cjs .claude/settings.json x ready`, "deny"],
+    // only what a caller may ask of verify-run: its own `__leader` would run anything on the strength of the script's name
+    ...["__leader verify-run:x 0 line 'git push --force origin main'", "__leader verify-run:x 0 line 'npm test'", "__leader verify-run:x", "'__leader' x", "exec 'node evil.js'"].map((a) => [`node ${c}/verify-run.cjs ${a}`, "deny"]),
+    [`echo '{}' | node ${c}/verify-run.cjs __leader verify-run:x`, "deny"], [`node ${c}/verify-run.cjs __leader verify-run:x 3< order.json`, "deny"], [`sh -c 'node ${c}/verify-run.cjs __leader x'`, "deny"],
+    [`V=__leader; node ${c}/verify-run.cjs "$V" x 0 line "node evil.js"`, "deny"], [`node ${c}/verify-run.cjs "$V" x 0 line "node evil.js"`, "ask"],
+    [`node ${c}/verify-run.cjs stop x`, "allow!"], [`node ${c}/verify-run.cjs rollback-check specs/x.md`, "allow!"], [`node ${c}/verify-run.cjs --help`, "allow!"],
     ...["node", "node --", "node --no-warnings", "node --stack-size 2000", "node -r ./x.cjs", "nodejs", "/usr/local/bin/node", "bun", "NODE_OPTIONS=--no-warnings node", "env A=1 node", "command node", "timeout 60 node"].flatMap((n) => [
       [`${n} ${c}/preflight.cjs specs/reports/x.txt "npm test" "git push --force origin main"`, "deny"],
       [`${n} ${c}/verify-run.cjs run x --check "smoke=node evil.js"`, "ask"],

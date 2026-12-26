@@ -9,9 +9,10 @@
 //   treeDigest(cwd, opts)    the content digest preflight stamps and the gate and ship-check compare
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { run } = require('./proc.cjs');
-const { tempDir } = require('./files.cjs');
+const { tempDir, isInside, canonical } = require('./files.cjs');
 
 /**
  * Run git. Its messages are kept in English (LC_ALL=C) and it takes no optional lock (a status never blocks a commit).
@@ -40,6 +41,18 @@ function mainCheckout(cwd = process.cwd(), opts = {}) {
   const common = gitCommonDir(cwd);
   if (opts.strict) return common && path.basename(common) === '.git' ? path.dirname(common) : repoTop(cwd) || path.resolve(cwd);
   return common ? path.dirname(common) : path.resolve(cwd);
+}
+
+/**
+ * The scripts run unprompted and write where they are told (a report, a report folder): only in a place an agent
+ * works in — this checkout, its main checkout, the temp folder — and never in a git folder (its hooks are run).
+ * Through symlinks: where the path really leads. → null when `file` may be written · why not
+ */
+function outsideCheckout(file, cwd = process.cwd(), temp = [os.tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])]) {
+  const real = canonical(file);
+  if (real.split(path.sep).some((x) => x.toLowerCase() === '.git')) return 'is inside a git folder — refusing to write there';
+  const roots = [repoTop(cwd) || cwd, mainCheckout(cwd), ...temp];
+  return roots.some((r) => isInside(real, r)) ? null : 'is outside this checkout — refusing to write there';
 }
 
 const DIGEST_EXCLUDES = ['.claude', 'specs'];
@@ -77,4 +90,4 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
   }
 }
 
-module.exports = { git, repoTop, gitCommonDir, mainCheckout, treeDigest, DIGEST_EXCLUDES };
+module.exports = { git, repoTop, gitCommonDir, mainCheckout, outsideCheckout, treeDigest, DIGEST_EXCLUDES };

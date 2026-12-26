@@ -17,9 +17,9 @@
 //   node scripts/test-verify-run.mjs
 
 import { spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, copyFileSync, symlinkSync, readdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, openSync, closeSync, utimesSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, copyFileSync, symlinkSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { createServer, connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -105,6 +105,7 @@ const verdict = (d, phase = "verify") => JSON.parse(readFileSync(join(d, "specs/
 const status = (v, name) => (v.checks.find((c) => c.name === name) || {}).status;
 const note = (v, name) => (v.checks.find((c) => c.name === name) || {}).note || "";
 const pgids = (d) => join(d, "specs/reports/x.verify/pgids");
+const listed = (d) => (existsSync(pgids(d)) ? readFileSync(pgids(d), "utf8") : "");
 const leaders = (d) => existsSync(pgids(d)) ? readFileSync(pgids(d), "utf8").trim().split("\n").map((l) => Number(l.split(" ")[0])) : [];
 const gone = async (pids) => { for (let i = 0; i < 50 && pids.some(alive); i++) await pause(100); return !pids.some(alive); };
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);
@@ -245,7 +246,7 @@ async function background(d, port, bin = [NODE, PORT]) {
     (await portOpen(port)) && existsSync(pgids(d)));
   check("…and the verdict on disk is the crash-safe FAIL", verdict(d).verdict === "FAIL" && /incomplete/.test(verdict(d).reason));
   const r = run(d, ["stop", "x"]);
-  check("`verify-run.cjs stop x` reaps it", r.status === 0 && r.stdout === `verify-run: stopped process group(s) ${recorded.join(" ")} \n`, r.stdout + r.stderr);
+  check("`verify-run.cjs stop x` reaps it", r.status === 0 && r.stdout === `verify-run: stopped process group(s) ${recorded.join(" ")}\n`, r.stdout + r.stderr);
   await assertStopped(d, port, "sigkill");
   check("sigkill: the in-flight check and both leaders were reaped as well", checkPid(d) > 0 && await gone([checkPid(d), ...recorded]));
   check("a second stop has nothing to do", run(d, ["stop", "x"]).stdout === "verify-run: nothing recorded as running for x\n");
@@ -291,7 +292,8 @@ async function background(d, port, bin = [NODE, PORT]) {
   writeFileSync(pgids(d),
     [`${victim.pid}`, `${victim.pid} ${fake}`, `${marked.pid} ${fake}`, `${marked.pid} ${other}x`, `-1 ${fake}`, `0 ${fake}`, `1 ${fake}`, `${process.pid} ${fake}`, "$(touch pwned) x", `${victim.pid}; node -e "require('fs').writeFileSync('pwned','')" ${fake}`, ...(inGroup ? [`${inGroup.pid} ${fake}`] : [])].join("\n") + "\n");
   const r = run(d, ["stop", "x"]);
-  check("stop exits 0 and says it refused", r.status === 0 && /refused/.test(r.stderr), r.stdout + r.stderr);
+  check("stop exits 1 and says it refused — never that it stopped them", r.status === 1 && /refused/.test(r.stderr) && !/verify-run: stopped/.test(r.stdout) && r.stdout.includes(`still running, NOT stopped: ${victim.pid}`), r.stdout + r.stderr);
+  check("…what is alive stays in the list, what cannot be a process of a run does not", listed(d).includes(`${victim.pid} ${fake}\n`) && !/^(-1|0|1) |pwned/m.test(listed(d)), listed(d));
   check("…naming the pid it would not stop", r.stderr.includes(`verify-run: not stopping ${victim.pid} — not a process group this script started (refused)\n`), r.stderr);
   check("a process this script did not start is left alone", alive(victim.pid) && alive(marked.pid) && alive(process.pid));
   check("nothing in the file is evaluated", !existsSync(join(d, "pwned")));
@@ -303,7 +305,57 @@ async function background(d, port, bin = [NODE, PORT]) {
   writeFileSync(pgids(d), `${victim.pid} ${fake}\n`);
   run(d, ["run", "x", "--check", `smoke=${OK}`]);
   check("…nor by the reap at the start of the next run", alive(victim.pid));
+  check("…which keeps it in the list", listed(d) === `${victim.pid} ${fake}\n`);
+  writeFileSync(pgids(d), `${victim.pid} ${fake}\n`);
+  utimesSync(pgids(d), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
+  const late = run(d, ["stop", "x"]);
+  check("a pid given to a process younger than the list is not what was recorded: dropped, left alone", late.status === 0 && !existsSync(pgids(d)) && alive(victim.pid), late.stdout + late.stderr);
   victim.kill("SIGKILL"); marked.kill("SIGKILL");
+}
+
+// ── 6c'. a server left by the shell version, before cohorte was updated ──
+if (!WIN) {
+  console.log("a server left by verify-run.sh");
+  for (const how of ["stop", "the next run"]) {
+    const d = repo(); const port = await freePort(); const token = "00112233445566778899aabb";
+    // exactly what its spawn() ran
+    const old = spawn("bash", ["-o", "pipefail", "-c", `node server.js ${port}\nexit $?`, `verify-run:${token}`], { cwd: d, stdio: "ignore", detached: true });
+    for (let i = 0; i < 100 && !(await portOpen(port)); i++) await pause(50);
+    mkdirSync(join(d, "specs/reports/x.verify"), { recursive: true });
+    writeFileSync(pgids(d), `${old.pid} ${token}\n`);
+    if (how === "stop") {
+      const wrong = "ffffffffffffffffffffffff";
+      writeFileSync(pgids(d), `${old.pid} ${wrong}\n`);
+      const no = run(d, ["stop", "x"]);
+      check("another token ⇒ not stopped, not reported stopped, still in the list", no.status === 1 && !/verify-run: stopped/.test(no.stdout) && await portOpen(port) && listed(d) === `${old.pid} ${wrong}\n`, no.stdout + no.stderr);
+      writeFileSync(pgids(d), `${old.pid} ${token}\n`);
+    }
+    const r = how === "stop" ? run(d, ["stop", "x"]) : run(d, ["run", "x", "--dev", `node dev.js ${port}`, "--ready", `http://127.0.0.1:${port}/`, "--check", `smoke=${OK}`]);
+    check(`${how}: \`bash … verify-run:<token>\` is recognised and really stopped`, r.status === 0 && (how !== "stop" || r.stdout === `verify-run: stopped process group(s) ${old.pid}\n`) && await gone([old.pid, serverPid(d)]) && !(await portOpen(port)) && !existsSync(pgids(d)), r.stdout + r.stderr);
+  }
+}
+
+// ── 6c''. `__leader` is no way to run a command: this script is allowlisted, its arguments must not be executed ──
+{
+  console.log("__leader without a run");
+  const d = repo();
+  const line = "node touch.js pwned"; const argv = JSON.stringify([["node", "touch.js", "pwned"]]);
+  const order = JSON.stringify({ token: "x", seconds: 0, steps: [{ pipeline: [{ argv: ["node", "touch.js", "pwned"], env: {}, mergeStderr: false }] }] });
+  const at = join(d, "order.json"); writeFileSync(at, `${order}\n`);
+  for (const [what, args, opts] of [["a line", ["__leader", "verify-run:x", "0", "line", line], {}], ["argv", ["__leader", "verify-run:x", "0", "argv", argv], {}],
+    ["the order as an argument", ["__leader", "verify-run:x", order], {}], ["the order on stdin", ["__leader", "verify-run:x"], { input: `${order}\n` }], ["nothing", ["__leader"], {}]]) {
+    const r = run(d, args, opts);
+    check(`${what} ⇒ exit 2, nothing run`, r.status === 2 && /nothing was run/.test(r.stderr) && !existsSync(join(d, "pwned")), `${r.status} ${r.stderr}`);
+  }
+  const fd = openSync(at, "r");
+  const r3 = run(d, ["__leader", "verify-run:x"], { stdio: ["ignore", "pipe", "pipe", fd] }); closeSync(fd);
+  check("the order on descriptor 3 ⇒ the same (a shell can open one; not the channel a run opens)", r3.status === 2 && !existsSync(join(d, "pwned")), `${r3.status} ${r3.stderr}`);
+  // --env reaches every program unjudged: not the variables that make one load something else
+  for (const v of ["NODE_OPTIONS=--require=./touch.js", "PATH=.", "BASH_ENV=x.sh", "LD_PRELOAD=x.so", "DYLD_INSERT_LIBRARIES=x", "PYTHONPATH=.", "GIT_EXEC_PATH=.", "HOME=/x", "CLAUDE_CONFIG_DIR=/x", "npm_config_script_shell=./x"]) {
+    const r = run(d, ["run", "x", "--env", v, "--check", `smoke=${OK}`]);
+    check(`--env ${v.split("=")[0]} ⇒ exit 2, nothing run`, r.status === 2 && /write it in front of the command itself/.test(r.stderr) && !existsSync(join(d, "specs/reports/x.verify.json")), `${r.status} ${r.stderr}`);
+  }
+  check("…an ordinary one is passed on", run(d, ["run", "x", "--env", "E2E_MODE=ci", "--check", "smoke=node -e 'process.exit(process.env.E2E_MODE===\"ci\"?0:1)'"]).status === 0);
 }
 
 // ── 6d. --out and the id never reach the machine-wide install ───────────────────
@@ -321,6 +373,8 @@ async function background(d, port, bin = [NODE, PORT]) {
     ["--out in the core", ["run", "x", "--out", join(cfg, "cohorte", "lib"), "--check", `smoke=${OK}`]],
     ["--out is the core itself", ["run", "x", "--out", join(cfg, "cohorte"), "--check", `smoke=${OK}`]],
     ["--out in a global cohorte-* command folder", ["run", "x", "--out", join(cfg, "commands", "cohorte-x"), "--check", `smoke=${OK}`]],
+    ["--out outside the checkout", ["run", "x", "--out", join(parse(d).root, "cohorte-no-such-folder"), "--check", `smoke=${OK}`]],
+    ["--out in the git folder", ["run", "x", "--out", ".git/x", "--check", `smoke=${OK}`]],
     ["--out with ..", ["run", "x", "--out", "specs/../../x", "--check", `smoke=${OK}`]],
     ["an id with a slash", ["run", "../../x", "--check", `smoke=${OK}`]],
     ["an id starting with a dot", ["run", ".x", "--check", `smoke=${OK}`]],
@@ -331,7 +385,7 @@ async function background(d, port, bin = [NODE, PORT]) {
   if (existsSync(join(cfg, "COHORTE"))) cases.push(["--out in the core, spelled in another case", ["run", "x", "--out", join(cfg, "COHORTE", "lib"), "--check", `smoke=${OK}`]]);
   for (const [label, args] of cases) {
     const r = run(d, args, e);
-    check(`${label} ⇒ refused (exit 2)`, r.status === 2 && /install|id must|\.\./.test(r.stderr), `${r.status} ${r.stderr}`);
+    check(`${label} ⇒ refused (exit 2)`, r.status === 2 && /install|id must|\.\.|outside this checkout|git folder/.test(r.stderr), `${r.status} ${r.stderr}`);
   }
   // HOME and USERPROFILE can name two folders (Git Bash): the install under either is refused.
   const homeA = tmp("verify-homeA-"); const homeB = tmp("verify-homeB-");
@@ -729,7 +783,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
     "--check", `and=node ok.js && node -e "require('fs').writeFileSync('and.txt', process.argv[1])" 'two words'`,
     "--check", "stops=node fail3.js && node -e \"require('fs').writeFileSync('never.txt', '')\"",
     "--check", `prefix=FOO=bar node -e "process.exit(process.env.FOO === 'bar' ? 0 : 1)"`,
-    "--check", "var=node eq.js \"$GIVEN\" 'a b' && node eq.js ${GIVEN} 'a b'",
+    "--check", "var=node eq.js \"$GIVEN\" 'a b' && node eq.js \"${GIVEN}\" 'a b'",
     "--check", "missing=no-such-program-xyz --flag",
     "--check", `quotednl=node -e "process.exit(process.argv[1] === 'a' + String.fromCharCode(10) + 'b' ? 0 : 1)" 'a\nb'`,
     "--check", "trailing=node ok.js\r\n",

@@ -6204,7 +6204,22 @@ class Indirection(object):
     VERIFY_CMD_FLAGS = {"--dev": False, "--ready": False, "--migrate": False,
                         "--migrate-down": False, "--check": True}
 
+    # What a caller may ask of it. Anything else (its own `__leader`, a mode of another version) is
+    # not: the call would be approved without a prompt on the strength of the script's name.
+    VERIFY_VERBS = ("run", "stop", "rollback-check", "-h", "--help")
+
     def verify_args(self, script, args, state, depth):
+        verb = args[0] if args else None
+        if verb is not None and (verb.dynamic or verb.glob):
+            known = self.known_text(verb, state)
+            if known is None:
+                self.ask("%s is handed a first argument built at run time (`%s`), so the gate can't "
+                         "tell what it would do — confirm" % (script, short(verb.raw)))
+            verb = None if known is None else static_word(known)
+        if verb is not None and verb.value not in self.VERIFY_VERBS:
+            self.deny("%s takes `run`, `stop` or `rollback-check` — `%s` is not for a caller, and "
+                      "nothing would judge what it runs" % (script, short(verb.value)))
+            return
         self.verify_outputs(script, args, state)
         k = 0
         while k < len(args):

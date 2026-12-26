@@ -18,7 +18,10 @@
 //                              with the e2e PASS and every route captured at 360 px, a `mobile` check PASS (COH-52)
 //   --port-from <n>            COH-52: the first free port from <n> becomes {port} in every command, URL and --env value
 //   --env "<KEY>=<value>"      COH-52, repeatable: given to the dev server and the checks; {port} and {log} (the
-//                              dev server's log, <evidence>/dev.log, absolute) substituted — e.g. the e2e's mail log
+//                              dev server's log, <evidence>/dev.log, absolute) substituted — e.g. the e2e's mail log.
+//                              Not a variable that makes a program load or run something else (PATH, NODE_OPTIONS,
+//                              BASH_ENV, LD_PRELOAD, GIT_*…): no gate rule reads --env, so it is refused — in front
+//                              of the command itself (`NODE_OPTIONS=… pnpm e2e`) the gate judges it
 //   --migrate "<cmd>"          apply migrations before the app starts
 //   --migrate-down "<cmd>"     down, then --migrate again (check `rollback`)
 //   --db local|shared          required with any migration flag (profile verify.db)
@@ -26,7 +29,7 @@
 //   --slots <path>             the isolation slot registry (profile isolation.registry, .worktrees/slots.tsv)
 //   --skip "<name>=<reason>"   record a check as SKIPPED without running anything
 //   --digest-base <sha>        record feature-diff --digest of the verified tree (ship compares it)
-//   --out <dir>                default specs/reports
+//   --out <dir>                default specs/reports; inside the checkout or the temp folder
 //   --ready-timeout <s>  (90)  --check-timeout <s> (600)  --deadline <s> (540, whole run)
 //   --confirmed                the human approved, in this session, the commands the gate would ask for
 //
@@ -44,6 +47,7 @@
 // and asks the human (denies, when unattended) for any it would not approve. The gate stays the authority; this
 // script never widens what it allows.
 //
+// (`stop`: 0 nothing recorded is running any more · 1 something is, and it is not ours to stop.)
 // Exit: 0 PASS · 1 FAIL · 3 SKIPPED (nothing verified) · 4 needs the human's confirmation · 2 usage, or a command
 // that needs a shell (nothing was started; the report says FAIL) · 130 / 143 / 129 interrupted (INT / TERM / HUP).
 // Never touches git state: no checkout, commit, push or merge — it reads HEAD and diffs, that's all.
@@ -51,8 +55,10 @@
 // ── process trees ─────────────────────────────────────────────────────────────────────────────────────────────
 // `pnpm dev` is a tree (pnpm → node → watchers). Killing one pid orphans the server on its port, so every command
 // is run by a LEADER: this file again, started as the root of its own tree (`node verify-run.cjs __leader
-// verify-run:<token> <timeout> line "<cmd>"`). The leader reads the command without a shell and starts its programs
-// inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses
+// verify-run:<token>`). WHAT it runs is not on that command line: this script is allowlisted, so an argument that is
+// executed would be a way around the gate for whoever can type one. The run hands it over on an IPC channel that only
+// the two processes hold (a shell command cannot open one), and `__leader` without it runs nothing. The leader starts
+// the programs inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses
 // too); stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its tree (Windows). Every
 // live leader is listed in <evidence>/pgids, one `<pid> <token>` per line: the end of the run
 // stops them all, and a run that was killed outright (SIGKILL, TerminateProcess: no handler runs) is reaped by
@@ -61,7 +67,10 @@
 // That list sits in the worktree, where an agent can write, and `stop` runs unprompted: a pid read from it is never
 // trusted as such. Before a recorded leader is stopped, the process must be alive, lead its own group (POSIX) and
 // show `__leader verify-run:<token>` in its command line, with the token recorded beside it — a random token of
-// the run that started it. The pid of anything else (the flow engine, a detached drive, a reused pid) is refused.
+// the run that started it. (For this version also `bash … verify-run:<token>`: the leader of a run started by the .sh,
+// before cohorte was updated.) The pid of anything else (the flow engine, a detached drive) is refused: said, KEPT in
+// the list while it lives, never reported as stopped — `stop` then exits 1. A pid that was given to a newer process
+// since the list was written is dropped.
 //
 // Differences from the .sh, on purpose:
 //   - A command is read WITHOUT a shell (lib/proc.cjs parseCommandLine): words, quotes, `\`, KEY=value prefixes,
@@ -115,7 +124,7 @@ const crypto = require('crypto');
 const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, parseCommandLine, pidAlive, sleep,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
-  git, repoTop, mainCheckout, runMain,
+  git, repoTop, mainCheckout, outsideCheckout, procStart, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -146,6 +155,8 @@ function safeOut(out, id, base, env, die) {
   if (deviceInPath(out)) die(`--out ${out} — ${deviceInPath(out)}`);
   const install = cohorteInstallOf(path.resolve(base, out), env);
   if (install) die(`--out ${out} is inside the cohorte install (${install.dir}) — refusing to write there`);
+  const outside = outsideCheckout(path.resolve(base, out), base);
+  if (outside) die(`--out ${out} ${outside}`);
 }
 
 // ── rollback-check ────────────────────────────────────────────────────────────────────────────────────────────
@@ -211,8 +222,9 @@ function ours(pidText, token) {
   const info = procInfo(pid);
   if (!info || !info.leads) return false;
   const marker = `verify-run:${token}`;
-  if (info.args) return info.args.some((a, i) => a === '__leader' && info.args[i + 1] === marker);
-  return new RegExp(`(^|[ "])__leader"? "?${marker}([ "]|$)`).test(info.line);
+  if (info.args) return info.args.some((a, i) => a === '__leader' && info.args[i + 1] === marker) || (path.basename(info.args[0]) === 'bash' && info.args.includes(marker));
+  return new RegExp(`(^|[ "])__leader"? "?${marker}([ "]|$)`).test(info.line)
+    || (!WIN && new RegExp(`^(?:\\S*/)?bash .*\\s${marker}(?:\\s|$)`, 's').test(info.line)); // started by verify-run.sh, before the update
 }
 const signal0 = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 function looksAlive(pidText) {
@@ -220,35 +232,56 @@ function looksAlive(pidText) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   return pidAlive(pid) || (!WIN && pid > 1 && signal0(-pid));
 }
-/** Stop every leader a run recorded, once it is proven ours; then the list is gone. */
+/** The number was given to another process after the list was last written: what was recorded is long gone. */
+function recycled(pidText, file) {
+  const start = procStart(Number(pidText));
+  try { return typeof start === 'number' && start > fs.statSync(file).mtimeMs / 1000 + 3; } catch { return false; }
+}
+/**
+ * Stop every leader a run recorded, once it is proven ours. What is alive and not proven ours is left running AND in
+ * the list; the list goes when nothing is left in it. → { stopped: pids, kept: pids }
+ */
 async function reapAll(file, err) {
-  if (!isFile(file)) return;
+  const stopped = []; const kept = []; const lines = [];
+  if (!isFile(file)) return { stopped, kept };
   for (const line of readLines(file)) {
     const [g = '', t = ''] = line.trim().split(/[ \t]+/);
-    if (!g) continue;
-    if (ours(g, t)) await killTree(Number(g), { graceMs: 5000 });
-    else if (/^\d+$/.test(g) && looksAlive(g)) err(`verify-run: not stopping ${g} — not a process group this script started (refused)\n`);
+    if (!/^\d+$/.test(g) || Number(g) <= 1) continue; // no process a run could have recorded
+    if (ours(g, t)) {
+      await killTree(Number(g), { graceMs: 5000 });
+      for (let i = 0; i < 20 && ours(g, t); i++) await sleep(100); // SIGKILL was sent: it is a matter of milliseconds
+      if (!ours(g, t)) { stopped.push(g); continue; }
+      err(`verify-run: could not stop ${g}\n`);
+    } else if (!looksAlive(g) || recycled(g, file)) continue;
+    else err(`verify-run: not stopping ${g} — not a process group this script started (refused)\n`);
+    if (!kept.includes(g)) kept.push(g);
+    lines.push(line);
   }
-  fs.rmSync(file, { force: true });
+  if (lines.length) fs.writeFileSync(file, `${lines.join('\n')}\n`); else fs.rmSync(file, { force: true });
+  return { stopped, kept };
 }
 const recordedPids = (file) => readLines(file).map((l) => `${l.trim().split(/[ \t]+/)[0]} `).join('');
 
 // ── the leader: one command, read without a shell, its programs in the leader's own group ─────────────────────
 const say2 = (text) => { try { fs.writeSync(2, text); } catch { /* the log is gone */ } };
 
-/** __leader <marker> <timeout s> line "<cmd>" | argv '<json: [[program, arg…], …]>' (run in order, `&&`). */
+/** What the run that started this process hands over · null without an IPC channel to it, or when it ended first. */
+const handedOver = () => new Promise((resolve) => {
+  if (!process.channel || !process.connected) { resolve(null); return; }
+  process.once('message', resolve);
+  process.once('disconnect', () => resolve(null));
+});
+
+/** __leader verify-run:<token>, and over the channel: { token, seconds, steps (parseCommandLine's) }. */
 async function leaderMain(args) {
-  const [, timeoutText = '0', mode = '', payload = ''] = args;
-  let steps;
-  if (mode === 'argv') {
-    try { steps = JSON.parse(payload).map((argv) => ({ pipeline: [{ argv, env: {}, mergeStderr: false }] })); } catch { say2('verify-run: bad leader arguments\n'); return 2; }
-  } else if (mode === 'line') {
-    const p = parseCommandLine(payload, process.env);
-    if (!p.ok) { say2(`verify-run: not run — ${refusalText(p.reason)}\n`); return 126; }
-    steps = p.steps;
-  } else { say2('verify-run: bad leader arguments\n'); return 2; }
+  const order = await handedOver();
+  if (process.connected) process.disconnect(); // the programs get no part of it, and it does not keep us alive
+  if (!order || !Array.isArray(order.steps) || args[0] !== `verify-run:${order.token}`) {
+    say2('verify-run: __leader is started by a run, which hands it what to do — nothing was run\n');
+    return 2;
+  }
+  const { steps, seconds: t } = order;
   // Backstop: the run that started us enforces the timeout. Were it killed outright, nobody would: we end ourselves.
-  const t = Number(timeoutText);
   if (t > 0) {
     setTimeout(() => {
       if (WIN) { killTreeSync(process.pid, { graceMs: 0 }); process.exit(124); }
@@ -297,6 +330,10 @@ const VALUE_FLAGS = {
 };
 const LIST_FLAGS = { '--check': 'checks', '--screenshot': 'shots', '--skip': 'skips', '--env': 'envs' };
 
+// Variables that make a program run or load something other than what its command line says, or read other settings
+// (the gate's own python3 and git included).
+const STEERS = /^(?:PATH|PATHEXT|COMSPEC|HOME|USERPROFILE|SHELL|IFS|CDPATH|ENV|ZDOTDIR|PWD|OLDPWD|BASH.*|SHELLOPTS|PROMPT_COMMAND|NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_.*|BUN_.*|DENO_.*|TSX_.*|TS_NODE_.*|NPM_CONFIG_.*|PNPM_HOME|YARN_.*|COREPACK_.*|PYTHON.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|PHP.*|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|MAVEN_OPTS|GRADLE_OPTS|RUSTC.*|CARGO_.*|GOFLAGS|LD_.*|DYLD_.*|GIT_.*|CLAUDE_.*|COHORTE_.*|EDITOR|VISUAL|PAGER|BROWSER)$/i;
+
 async function runCmd(args, io) {
   const { out, err, cwd, die } = io;
   const env = { ...io.env };
@@ -315,7 +352,9 @@ async function runCmd(args, io) {
     const v = args[++i];
     if (a === '--env') {
       if (!/^[A-Za-z_][^=]*=/s.test(v)) die(`--env takes KEY=value (got: ${v})`);
-      if (/[^A-Za-z0-9_]/.test(cut(v)[0])) die(`--env: not a variable name: ${cut(v)[0]}`);
+      const name = cut(v)[0];
+      if (/[^A-Za-z0-9_]/.test(name)) die(`--env: not a variable name: ${name}`);
+      if (STEERS.test(name)) die(`--env ${name}=…: this variable changes which code the programs load or run, and nothing checks an --env value — write it in front of the command itself (\`${name}=… <command>\`), where the project gate reads it`);
     }
     if (a === '--port-from' && !/^[0-9]+$/.test(v)) die('--port-from takes a port number');
     if (a === '--screenshot') nshots++;
@@ -400,19 +439,21 @@ async function runCmd(args, io) {
   // check: it is said now — exit 2, the report FAIL so that an older PASS does not survive — and nothing is started,
   // not the migration, not the app, not the checks that could have run (a half-run verify proves nothing).
   const refused = [];
-  const readCmd = (name, cmd, always) => {
+  // what the app and the checks see besides (a migration does not): set before they start
+  const appEnv = { VERIFY_ARTIFACTS: abs(evdir), ...(isUrl(ready) ? { VERIFY_BASE_URL: (/^https?:\/\/[^/]+/.exec(ready) || [ready])[0] } : {}) };
+  const readCmd = (name, cmd, always, more = appEnv) => {
     if (!cmd && !always) return;
-    const p = parseCommandLine(cmd, env);
+    const p = parseCommandLine(cmd, { ...env, ...more }, { cwd: top });
     if (!p.ok) refused.push([name, cmd, p.reason]);
   };
-  readCmd('migrate', migrate);
-  readCmd('migrate-down', down);
+  readCmd('migrate', migrate, false, {});
+  readCmd('migrate-down', down, false, {});
   readCmd('dev', dev);
   if (ready && !isUrl(ready)) readCmd('ready', ready);
   for (const [name, cmd] of checks) readCmd(name, cmd, true); // `--check name=`: an empty command verifies nothing
   if (refused.length) {
     for (const [name, cmd, reason] of refused) {
-      err(refusalLines('verify-run', cmd, reason, { name }));
+      err(refusalLines('verify-run', cmd, reason, { name, env, cwd: top }));
       addCheck(name, 'FAIL', '', 0, cmd, '', `not run — ${refusalText(reason)}`);
     }
     writeReport('FAIL', `${refused.length === 1 ? 'a command needs' : `${refused.length} commands need`} a shell — nothing was started`);
@@ -425,7 +466,7 @@ async function runCmd(args, io) {
   if (!isFile(gate)) gate = path.join(mainCheckout(top), '.claude', 'hooks', 'cohorte-gate.py');
   const gateVerdict = (cmd) => { // allow|ask|deny — only exit 0 is an allow; 3 (defer) is an ask, python3 missing too
     if (!isFile(gate)) return 'allow';
-    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: env, stdout: 'ignore', stderr: 'ignore', timeout: 60000 });
+    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: io.env, stdout: 'ignore', stderr: 'ignore', timeout: 60000 });
     return r.status === 0 ? 'allow' : r.status === 2 ? 'deny' : 'ask';
   };
   const denied = new Set(); let asks = '';
@@ -454,9 +495,9 @@ async function runCmd(args, io) {
     const left = readLines(registry).filter((l) => l !== `${pid} ${token}`);
     if (left.length) fs.writeFileSync(registry, `${left.join('\n')}\n`); else fs.rmSync(registry, { force: true });
   };
-  const startLeader = (seconds, logFd, mode, payload) => {
-    const h = spawnTree(process.execPath, [SELF, '__leader', `verify-run:${token}`, String(seconds), mode, payload],
-      { cwd: top, fullEnv: env, stdout: logFd, stderr: logFd, timeoutMs: seconds > 0 ? seconds * 1000 : 0, graceMs: 5000 });
+  const startLeader = (seconds, logFd, steps) => {
+    const h = spawnTree(process.execPath, [SELF, '__leader', `verify-run:${token}`],
+      { message: { token, seconds, steps }, cwd: top, fullEnv: env, stdout: logFd, stderr: logFd, timeoutMs: seconds > 0 ? seconds * 1000 : 0, graceMs: 5000 });
     if (h.pid) remember(h.pid);
     return h;
   };
@@ -469,16 +510,18 @@ async function runCmd(args, io) {
     await killTree(pid, { graceMs }); forget(pid);
   };
 
-  /** Run under a timeout as the root of its own tree → { status (124 = timeout, 126 = needs a shell), unsupported } */
-  const timed = async (seconds, log, mode, payload) => {
+  /** Run `what` — a command, or steps — under a timeout as the root of its own tree → { status (124 = timeout, 126 = needs a shell), unsupported } */
+  const timed = async (seconds, log, what) => {
     const t = seconds > 0 ? seconds : 1;
     const fd = fs.openSync(abs(log), 'w');
     try {
-      if (mode === 'line') {
-        const p = parseCommandLine(payload, env);
+      let steps = what;
+      if (typeof what === 'string') {
+        const p = parseCommandLine(what, env, { cwd: top }); // read once already, before anything ran
         if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${refusalText(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
+        steps = p.steps;
       }
-      const h = startLeader(t, fd, mode, payload);
+      const h = startLeader(t, fd, steps);
       state.current = h;
       const r = await h.done;
       if (h.pid) {
@@ -535,7 +578,7 @@ async function runCmd(args, io) {
     const tmo = timeout < left ? timeout : left;
     const log = `${evdir}/${fileSafe(name)}.log`;
     const t0 = nowS();
-    const r = await timed(tmo, log, 'line', cmd);
+    const r = await timed(tmo, log, cmd);
     const dt = nowS() - t0;
     if (r.status === 0) { addCheck(name, 'PASS', 0, dt, cmd, log, ''); return true; }
     if (r.unsupported) addCheck(name, 'FAIL', r.status, dt, cmd, log, `not run — ${refusalText(r.unsupported)}`);
@@ -577,9 +620,9 @@ async function runCmd(args, io) {
         else {
           const t0 = nowS();
           const rlog = `${evdir}/rollback.log`; const reup = `${evdir}/rollback.reup.log`;
-          const s1 = (await timed(remaining(), rlog, 'line', down)).status;
+          const s1 = (await timed(remaining(), rlog, down)).status;
           if (s1 === 0) {
-            const s2 = (await timed(remaining(), reup, 'line', migrate)).status;
+            const s2 = (await timed(remaining(), reup, migrate)).status;
             try { fs.appendFileSync(abs(rlog), fs.readFileSync(abs(reup))); } catch { /* no second log */ }
             try { fs.rmSync(abs(reup), { force: true }); } catch { /* still held open (Windows): it stays beside the log */ }
             if (s2 === 0) addCheck('rollback', 'PASS', 0, nowS() - t0, `${down} && ${migrate}`, rlog, 'down then up again');
@@ -595,12 +638,11 @@ async function runCmd(args, io) {
       }
     }
 
-    env.VERIFY_ARTIFACTS = abs(evdir);
-    if (isUrl(ready)) env.VERIFY_BASE_URL = /^https?:\/\/[^/]+/.exec(ready)[0];
+    Object.assign(env, appEnv);
 
     const probe = async () => {
       if (isUrl(ready)) { const ok = await httpOk(ready); guard(); return ok; }
-      return (await timed(10, `${evdir}/.probe.log`, 'line', ready)).status === 0;
+      return (await timed(10, `${evdir}/.probe.log`, ready)).status === 0;
     };
 
     if (dev) {
@@ -619,7 +661,7 @@ async function runCmd(args, io) {
       }
       const devLog = `${evdir}/dev.log`;
       const fd = fs.openSync(devLogAbs, 'w');
-      try { server = startLeader(0, fd, 'line', dev); } finally { fs.closeSync(fd); }
+      try { server = startLeader(0, fd, parseCommandLine(dev, env, { cwd: top }).steps); } finally { fs.closeSync(fd); }
       let exited = null;
       server.done.then((r) => { exited = r; });
       addEvidence(devLog);
@@ -657,9 +699,10 @@ async function runCmd(args, io) {
         const f = `${evdir}/${fileSafe(sname)}`;
         const slog = `${f}.screenshot.log`;
         // COH-52: 360 px (the narrowest phone a mobile-first layout must hold) and desktop
-        const r = await timed(60, slog, 'argv', JSON.stringify([
+        const r = await timed(60, slog, [
           [pw, 'screenshot', '--viewport-size=360,800', surl, `${f}.mobile.png`],
-          [pw, 'screenshot', '--viewport-size=1280,800', surl, `${f}.desktop.png`]]));
+          [pw, 'screenshot', '--viewport-size=1280,800', surl, `${f}.desktop.png`],
+        ].map((argv) => ({ pipeline: [{ argv, env: {}, mergeStderr: false }] })));
         if (r.status === 0) {
           shotsOk++;
           addCheck(`screenshot:${sname}`, 'PASS', 0, 0, surl, `${f}.mobile.png`, '360 px and desktop — it proves the page rendered, not that it is right');
@@ -719,10 +762,10 @@ async function stopCmd(args, io) {
   safeOut(dir, id, top, io.env, die);
   const reg = path.join(path.resolve(top, dir), `${id}.${PHASE}`, 'pgids');
   if (!isFile(reg)) { out(`verify-run: nothing recorded as running for ${id}\n`); return 0; }
-  const gs = recordedPids(reg);
-  await reapAll(reg, err);
-  out(`verify-run: stopped process group(s) ${gs}\n`);
-  return 0;
+  const { stopped, kept } = await reapAll(reg, err);
+  if (stopped.length || !kept.length) out(stopped.length ? `verify-run: stopped process group(s) ${stopped.join(' ')}\n` : `verify-run: nothing recorded for ${id} is running any more\n`);
+  if (kept.length) out(`verify-run: still running, NOT stopped: ${kept.join(' ')} — kept in ${dir}/${id}.${PHASE}/pgids\n`);
+  return kept.length ? 1 : 0;
 }
 
 /** Runs the command; resolves to the exit code. `io`: { cwd, env, out(text), err(text) } — injectable for tests. */

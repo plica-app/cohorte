@@ -87,6 +87,21 @@ try {
       cmd.file === "C:\\Windows\\System32\\cmd.exe" && cmd.args.slice(0, 3).join(" ") === "/d /s /c" && cmd.options.windowsVerbatimArguments === true
       && cmd.args[3] === '"C:\\nodejs\\npm.cmd ^"run^" ^"a^ b^""', cmd);
     check("win32: an argument with a line break is refused for a batch file, not mangled", !!L.spawnPlan("npm", ["a\nb"], w).error);
+    // Batch files outside node_modules/.bin: how often cmd reads their arguments again is not known, so what could
+    // leave its quotes there is refused; the exact line of everything else.
+    {
+      const files = ["C:\\Program Files\\nodejs\\npm.cmd", "C:\\n\\pnpm.cmd", "C:\\n\\playwright.cmd", "C:\\r\\node_modules\\.bin\\pw.cmd"];
+      const at = (file, args) => L.spawnPlan(file, args, { platform: "win32", env: { PATHEXT: ".COM;.EXE;.BAT;.CMD", ComSpec: "C:\\W\\cmd.exe" }, cwd: "C:\\r", exists: (p) => files.includes(p) });
+      const escapes = ['a" & calc & "', 'x"|more', '"<in', '">out', '"^', '"%PATH%"', '")', 'a"&b'];
+      const open = files.slice(0, 3).flatMap((f) => escapes.filter((a) => !at(f, ["run", a]).error).map((a) => `${f} ${a}`));
+      check(`win32: a quote with a character cmd reads is refused for npm.cmd, pnpm.cmd, a global playwright.cmd (${escapes.length} arguments)`, open.length === 0, open);
+      check("…the refusal names the file and what to do", /double quote.*npm\.cmd.*node_modules\/\.bin/.test((at(files[0], ['a"&b']).error || {}).message), at(files[0], ['a"&b']).error);
+      check("…and a line break always is", files.every((f) => at(f, ["a\nb"]).error && at(f, ["a\rb"]).error));
+      const lineOf = (f, ...a) => { const p = at(f, a); return p.error ? p.error.message : p.args.join(" "); };
+      check("…without a quote they stay inside theirs: the exact line", lineOf(files[0], "run", "a&b", "50%", "c d") === '/d /s /c "C:\\Program^ Files\\nodejs\\npm.cmd ^"run^" ^"a^&b^" ^"50^%^" ^"c^ d^""', lineOf(files[0], "run", "a&b", "50%", "c d"));
+      check("…a quote alone is escaped, not refused: the exact line", lineOf(files[1], 'say "hi"', "e\\") === '/d /s /c "C:\\n\\pnpm.cmd ^"say^ \\^"hi\\^"^" ^"e\\\\^""', lineOf(files[1], 'say "hi"', "e\\"));
+      check("…a node_modules/.bin shim is known to read them twice: escaped twice, not refused", lineOf(files[3], 'a"&b') === '/d /s /c "C:\\r\\node_modules\\.bin\\pw.cmd ^^^"a\\^^^"^^^&b^^^""', lineOf(files[3], 'a"&b'));
+    }
     check("posix: the command is spawned as given", L.spawnPlan("npm", ["x"], { platform: "linux" }).file === "npm");
     const line = (...a) => L.winCommandLine("C:\\t\\x.cmd", a);
     check("cmd line: quotes inside an argument are backslash-escaped, then every cmd metacharacter gets a caret", line('say "hi"') === '"C:\\t\\x.cmd ^"say^ \\^"hi\\^"^""', line('say "hi"'));
@@ -199,7 +214,7 @@ setInterval(()=>{},1000);\n`);
     check("pipefail: a failing program before a pipe fails the line (a `| tail` cannot hide a red test run)", r.status === 5, r);
     r = await L.runCommandLine(`${js("for(let i=1;i<=30;i++)console.log('l'+i);console.error('oops')")} 2>&1 | tail -3`, { fullEnv: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH")), PATH: join(d, "empty-path") } });
     check("`2>&1 | tail -3` works where there is no tail program at all", r.status === 0 && r.output.trim().split(/\r?\n/).length === 3 && /oops|l30/.test(r.output), r);
-    r = await L.runCommandLine(`COHORTE_X=from-prefix ${js("process.stdout.write(process.env.COHORTE_X+' '+process.argv[1])")} $COHORTE_Y`, { env: { COHORTE_Y: "from env" } });
+    r = await L.runCommandLine(`COHORTE_X=from-prefix ${js("process.stdout.write(process.env.COHORTE_X+' '+process.argv[1])")} "$COHORTE_Y"`, { env: { COHORTE_Y: "from env" } });
     check("env prefixes and $NAME reach the program", r.output === "from-prefix from env", r);
     r = await L.runCommandLine(`${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)} ; echo done`);
     check("an unsupported line runs NOTHING and says why", r.status === null && typeof r.unsupported === "string" && !existsSync(marker), r);
@@ -211,6 +226,30 @@ setInterval(()=>{},1000);\n`);
     const t0 = Date.now();
     r = await L.runCommandLine(`${js("setInterval(()=>{},1000)")}`, { timeoutMs: 800, graceMs: 500 });
     check("timeoutMs: 124, and the line does not outlive it", r.status === 124 && r.timedOut === true && Date.now() - t0 < 8000, r);
+
+    // What a step left running is there for the next one (a server a script started), and is stopped once, at the end.
+    if (!WIN) {
+      const pidFile = join(d, "left.pid");
+      const starter = join(d, "starter.js"); const user = join(d, "user.js");
+      writeFileSync(starter, `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: process.argv[3] || "ignore" }); c.unref(); require("fs").writeFileSync(process.argv[2], String(c.pid)); process.exit(0);`);
+      writeFileSync(user, `try { process.kill(Number(require("fs").readFileSync(process.argv[2], "utf8")), 0); console.log("still there"); } catch { console.log("gone"); process.exit(9); }`);
+      const f = JSON.stringify(pidFile);
+      for (const [what, line, opts, status] of [["ignoring its output", `${q} ${JSON.stringify(starter)} ${f} && cd . && ${q} ${JSON.stringify(user)} ${f}`, {}, 0],
+        ["holding the pipe its output is read from", `${q} ${JSON.stringify(starter)} ${f} inherit && ${q} ${JSON.stringify(user)} ${f}`, {}, 0],
+        ["when the line fails after it", `${q} ${JSON.stringify(starter)} ${f} && ${q} ${JSON.stringify(user)} ${f} && false`, {}, 1],
+        ["when the line times out after it", `${q} ${JSON.stringify(starter)} ${f} && ${q} ${JSON.stringify(user)} ${f} && ${js("setInterval(()=>{},1000)")}`, { timeoutMs: 1500, graceMs: 300 }, 124]]) {
+        rmSync(pidFile, { force: true });
+        const got = await L.runCommandLine(line, opts);
+        const pid = Number(readFileSync(pidFile, "utf8"));
+        for (let i = 0; i < 40 && L.pidAlive(pid); i++) await L.sleep(50); // ended, but init has not collected it yet
+        check(`\`a && b\`: what \`a\` left running is up while \`b\` runs, gone after the line (${what})`, got.status === status && /still there/.test(got.output) && !L.pidAlive(pid), { got, alive: L.pidAlive(pid) });
+      }
+      const script = join(d, "no-shebang"); writeFileSync(script, "echo hi\n"); chmodSync(script, 0o755);
+      const ns = await L.runCommandLine(`${JSON.stringify(script)}`);
+      check("a script without a `#!` line is not run by whichever shell the OS picks: 126, and it says so", ns.status === 126 && /without a `#!` line/.test(ns.output) && !/^hi/m.test(ns.output), ns);
+    }
+    r = await L.runCommandLine(`echo -n a b && echo c | ${js("process.stdin.pipe(process.stdout)")} && true | false`);
+    check("echo, true and false are the same alone and in a pipeline, on every OS", r.status === 1 && r.output === "a bc\n", r);
 
     // `2>&1 |`: one real pipe carries both streams, so the reader sees them in the order they were written
     const mixed = js("const fs=require('fs');for(let i=0;i<200;i++){fs.writeSync(1,'o'+i+'\\n');fs.writeSync(2,'e'+i+'\\n')}");
@@ -550,6 +589,11 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
         g(main, "add", "-A"); g(main, "commit", "-qm", "init");
         g(main, "worktree", "add", "-q", "-b", "feat/x", wt);
         check("git() returns trimmed output and a status", L.git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: wt }).stdout === "feat/x" && L.git(["rev-parse", "nope"], { cwd: wt }).status !== 0);
+        const none = [];
+        check("outsideCheckout: a report goes in this checkout, its main checkout or the temp folder — not elsewhere, not in a git folder, not through a link that leads out",
+          L.outsideCheckout(join(main, "specs", "r.txt"), main, none) === null && L.outsideCheckout(join(main, "specs", "r.txt"), wt, none) === null && L.outsideCheckout(join(tmpdir(), "r.txt"), main) === null
+          && /outside this checkout/.test(L.outsideCheckout(join(tmpdir(), "r.txt"), main, none) || "") && /outside this checkout/.test(L.outsideCheckout(join(main, "..", "r.txt"), main, none) || "")
+          && /git folder/.test(L.outsideCheckout(join(main, ".git", "hooks", "pre-commit"), main) || ""), L.outsideCheckout(join(main, "..", "r.txt"), main, none));
         check("repoTop: the checkout's top from a subfolder, null outside a repository", L.sameFile(L.repoTop(join(main, "src")), main) && L.repoTop(tmpdir()) === null, L.repoTop(join(main, "src")));
         check("mainCheckout: the main checkout from a worktree, the folder itself outside git", L.sameFile(L.mainCheckout(wt), main) && L.sameFile(L.mainCheckout(join(main, "src")), main) && L.sameFile(L.mainCheckout(d), d), L.mainCheckout(wt));
         // strict: only a shared git folder named `.git` has a checkout above it (ship-check.sh's rule)

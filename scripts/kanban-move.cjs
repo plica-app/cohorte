@@ -64,7 +64,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   parseArgs, readYamlFile, configPath, yaml, profileBlockText, writeAtomic, isFile, cohorteInstallOf,
-  decodeText, textEncoding, deviceInPath,
+  decodeText, textEncoding, deviceInPath, readText, outsideCheckout,
   acquireLock, lockPathFor, runMain,
 } = require('./lib/index.cjs');
 
@@ -204,7 +204,7 @@ function moveCard(lines, { id, col, pr, title, fold = foldUnicode, dash = ' — 
 
 /**
  * Runs the command; returns the exit code.
- * `io`: { cwd, env, out(text), err(text), lockTimeoutMs } — injectable for tests.
+ * `io`: { cwd, env, out(text), err(text), lockTimeoutMs, temp (the temp folders) } — injectable for tests.
  */
 function main(argv, io = {}) {
   const cwd = io.cwd || process.cwd();
@@ -286,6 +286,13 @@ function main(argv, io = {}) {
     err(install.core
       ? `error: refusing to move a card in ${board} — it is inside the cohorte install (${install.dir})\n`
       : `error: refusing to move a card in ${board} — it is a cohorte install file\n`);
+    return 2;
+  }
+
+  // A board named by its path, not by the human's config, and outside this checkout: only a file that says it is a
+  // Kanban board. Any other note with a `## heading` (a CLAUDE.md, a shell-notes.md) would get a line of the caller's.
+  if (!auto && outsideCheckout(file, cwd, io.temp) && !/^---\n(?:(?!---).*\n)*?kanban-plugin:/.test(readText(file) || '')) {
+    err(`error: ${board} is outside this checkout and is no Kanban board (no \`kanban-plugin:\` in its front matter) — nothing was changed\n`);
     return 2;
   }
 

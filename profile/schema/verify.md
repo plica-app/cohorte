@@ -26,7 +26,7 @@ command as an argument, exactly as the profile spells it, and handles the proces
 - It **always stops the server**, on every exit path (stale groups from a SIGKILLed run are
   reaped by `verify-run.cjs stop <id>` or by the next run — only groups the script itself started:
   each recorded group leader carries a per-run marker it checks before signalling, so a pid
-  written into the list by anyone else is refused).
+  written into the list by anyone else is refused, kept in the list, and never reported as stopped: `stop` exits 1).
 - It refuses when the ready probe already answers before the start, because that is someone
   else's server.
 - It never touches git: no checkout, commit, push or merge.
@@ -84,7 +84,8 @@ local_env:
   `--env` value (the engine gives each ticket its own starting point, so parallel verifies never meet).
 - `--env KEY=value` is exported to the dev server and the checks; `{log}` is the dev server's log
   (`specs/reports/<id>.verify/dev.log`, absolute) — where a `MAIL_TRANSPORT=log` server writes the e-mails an e2e
-  reads.
+  reads. A variable that changes which code a program loads (`PATH`, `NODE_OPTIONS`, `BASH_ENV`, `GIT_*`…) is
+  refused there: put it in front of the command in the profile.
 - `local_env`: the files a dev server needs and nobody commits. The engine writes each one where it is missing —
   the main checkout from the template (`{random}` is a fresh 32-byte secret), each worktree a copy of the main
   checkout's — and keeps it out of git (`.git/info/exclude`). A file that exists is never rewritten.

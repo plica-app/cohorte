@@ -17,7 +17,7 @@ your context already.
 > - Never touch git (no checkout, commit, push or merge).
 > - Never point an `.env` at another database.
 > - A server left behind is stopped with `node <core>/pipeline/scripts/verify-run.cjs stop $ARGUMENTS`,
->   not with `kill`.
+>   not with `kill`. Exit 1: something is still running and is not the script's to stop — tell the human which pid.
 
 ## 0. Configured?
 

@@ -83,8 +83,20 @@ function winEscapeArg(arg, twice) {
   if (twice) a = a.replace(CMD_META, '^$1');
   return a;
 }
-// A node_modules/.bin shim re-expands %* through cmd a second time.
+// A node_modules/.bin shim re-expands %* through cmd a second time: its arguments are escaped twice.
 const BIN_SHIM = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i;
+// Any other batch file (npm.cmd, pnpm.cmd, a global playwright.cmd, a project's own .cmd) hands its arguments on in a
+// way nobody can know from here — `%*`, `%1`, through `call`, inside a `( … )` block — so how often cmd reads them
+// again is unknown. Escaped once, an argument is safe there as long as it stays inside its quotes; one that holds a
+// `"` leaves them on the second reading, and what follows (`& del …`) would be a command. Refused, never guessed.
+const BATCH_BREAKOUT = /[&|<>^%()]/;
+/** Why `arg` cannot be handed to batch file `file` · null when it can. */
+function winBatchRefusal(file, arg) {
+  const a = String(arg); const name = path.win32.basename(file);
+  if (/[\r\n]/.test(a)) return `an argument with a line break cannot be passed to ${name} (a batch file)`;
+  if (!BIN_SHIM.test(file) && a.includes('"') && BATCH_BREAKOUT.test(a)) return `an argument with a double quote and one of & | < > ^ % ( ) cannot be passed safely to ${name} (a batch file: cmd.exe would read what follows the quote as a command) — run the program with \`node <its script>\`, or from node_modules/.bin, or put the command in a script`;
+  return null;
+}
 /** The text after `cmd.exe /d /s /c` that runs batch file `file` with `args`, each argument arriving intact. */
 function winCommandLine(file, args) {
   const twice = BIN_SHIM.test(file);
@@ -99,8 +111,10 @@ function spawnPlan(cmd, args, opts = {}) {
   const resolved = resolveCommand(cmd, { ...opts, platform, env });
   if (!resolved) return { file: cmd, args, options: { windowsHide: true } }; // spawn reports ENOENT itself
   if (/\.(cmd|bat)$/i.test(resolved)) {
-    const bad = args.find((a) => /[\r\n]/.test(String(a)));
-    if (bad !== undefined) return { error: Object.assign(new Error(`an argument with a line break cannot be passed to ${path.win32.basename(resolved)} (a batch file)`), { code: 'EINVAL' }) };
+    for (const a of args) {
+      const why = winBatchRefusal(resolved, a);
+      if (why) return { error: Object.assign(new Error(why), { code: 'EINVAL' }) };
+    }
     return {
       file: envGet(env, 'ComSpec') || 'cmd.exe',
       args: ['/d', '/s', '/c', winCommandLine(resolved, args)],
@@ -276,7 +290,9 @@ function killTreeSync(pid, opts = {}) {
  * Start a command in the background as the root of its own tree (its own process group on POSIX), so that
  * killTree stops all of it.
  *   opts: cwd · env / fullEnv · stdin, stdout, stderr: 'ignore' (default) | 'pipe' | a file descriptor ·
- *         timeoutMs (then the tree is killed and the result says timedOut, status 124) · graceMs (5000)
+ *         timeoutMs (then the tree is killed and the result says timedOut, status 124) · graceMs (5000) ·
+ *         message: handed to a Node child over an IPC channel only this process and the child hold (never on its
+ *         command line, where anyone could write one)
  * → { pid, child, start, done: Promise<{ status, signal, timedOut, error }>, kill(graceMs) }
  *   `done` never rejects; status follows run(). `start` is the epoch second it started, to record with the pid.
  */
@@ -290,9 +306,10 @@ function spawnTree(cmd, args = [], opts = {}) {
   try {
     child = spawn(plan.file, plan.args, {
       cwd: opts.cwd, env, detached: !WIN,
-      stdio: [opts.stdin === undefined ? 'ignore' : opts.stdin, opts.stdout === undefined ? 'ignore' : opts.stdout, opts.stderr === undefined ? 'ignore' : opts.stderr],
+      stdio: [opts.stdin === undefined ? 'ignore' : opts.stdin, opts.stdout === undefined ? 'ignore' : opts.stdout, opts.stderr === undefined ? 'ignore' : opts.stderr, ...(opts.message === undefined ? [] : ['ipc'])],
       ...plan.options,
     });
+    if (opts.message !== undefined && child.pid) child.send(opts.message, () => { /* it ended first: its status tells */ });
   } catch (e) { return failed(e, e.code === 'ENOENT' ? 127 : 126); }
   let timedOut = false; let timer = null;
   const pid = child.pid || null;
@@ -314,72 +331,169 @@ function spawnTree(cmd, args = [], opts = {}) {
 // ── a command written as ONE string (the profile's `commands.*`, a verify check) ────────────────────────────────
 // The .sh ran these through `bash -o pipefail -c`. There is no bash on Windows, so the string is read here, with
 // the POSIX rules a profile is written in, and each program is spawned directly:
-//   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} (from the env, no
-//   word splitting) · a leading ~/ · `a && b` · `a | b` (pipefail) · `2>&1`
+//   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} (from the env) ·
+//   a leading ~/ · `a && b` · `a | b` (pipefail) · `2>&1` · the builtins of COMMAND_BUILTINS
 //   and, in front of the whole command, `set -o pipefail;` — read and dropped: a pipeline here always has it. Cohorte
 //   told projects to write their quiet commands that way (`set -o pipefail; pnpm test 2>&1 | tail -40`), and an agent
 //   that runs one in its own Bash call still needs it there.
-// Everything else a shell would interpret (; || & > < ( ) ` $( … ) unquoted * ? [ , a # comment, and the builtins
-// that only change the shell itself: export, exit, source…) is NOT run:
-// the result says `unsupported` with the reason, and the caller reports it instead of guessing.
-// So is a line break outside quotes: a shell ends a command there (`a⏎b` runs a, then b) and `\`⏎ joins two lines;
-// read as a blank it would run `a` with `b` as its arguments — another command than the one written, and a red
-// second line reported green. Line breaks around the command (a value copied with its CRLF) are no separator, and
-// one inside quotes is part of the argument.
-// Words only a shell runs: they change the shell itself (its variables, its options, its exit), and there is none.
-// Spawned as programs they would end as `export: command not found` after the steps before them had run.
-const SHELL_ONLY = new Set(['export', 'unset', 'source', '.', 'exit', 'set', 'eval', 'exec', 'alias', 'trap']);
+//
+// THE RULE: a line is run exactly as `bash -o pipefail -c` would run it — the same programs, arguments, environment,
+// folder, exit code and output — or it is NOT run: the result says `unsupported` with the reason, and the caller
+// reports it (exit 2, with the line to write). Never "nearly": `git diff --check -- src/{a,b}` with the braces left
+// as they are checks two folders that do not exist, and is green. scripts/test-reader-fuzz.mjs holds the two against
+// each other on generated lines. Refused, besides the operators (; || & > < ( ) ` $( … ) and globs:
+//   - a brace expansion ({a,b}, {1..3}); braces that expand to nothing else are text ({port}, {log}, {}, @{u})
+//   - an unquoted $NAME whose VALUE holds a blank or a glob character: bash makes several words, or file names, of it
+//   - a variable of the shell itself ($UID, $RANDOM, $PPID, $SHLVL…: SHELL_VARS), one bash gives a default when the
+//     environment has none (SHELL_DEFAULTS)
+//   - a ~ anywhere bash expands it other than a leading ~/ (~user, KEY=~/x, KEY=a:~/x)
+//   - every other builtin, quoted or not (`"exit" 0` is the builtin too), and the shell's grammar
+// What stays different, on purpose: the variables that describe the shell process (`SHLVL`, `_`) are not set for the
+// programs; and a line break or a CR around the command (a value copied with its CRLF) is no part of it.
+// A line break inside, outside quotes, is refused: a shell ends a command there (`a⏎b` runs a, then b) and `\`⏎ joins
+// two lines; read as a blank it would run `a` with `b` as its arguments, and a red second line would be green.
+
+// bash's builtins other than those run here (COMMAND_BUILTINS): they act on the shell itself, and there is none.
+const SHELL_ONLY = new Set(('. [ alias bg bind break builtin caller command compgen complete compopt continue declare dirs disown enable eval exec '
+  + 'exit export fc fg getopts hash help history jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return set shift '
+  + 'shopt source suspend test times trap type typeset ulimit umask unalias unset wait').split(' '));
+// Those that are also the name of a program, which is not the same (its options, what it prints).
+const TWINS = new Set(['[', 'kill', 'printf', 'pwd', 'test']);
 // The shell's own grammar, where a program's name is expected (`if …`, `for …`, `{ …`, `! grep …`): no program either.
-const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select', 'function', '{', '}', '[[', '!']);
-const PIPEFAIL_PREFIX = /^\s*set -e?o pipefail[ \t]*(?:;|&&)/;
-const builtinReason = (name) => SHELL_KEYWORDS.has(name) ? `\`${name}\` (shell syntax, not a program)` : `\`${name}\` (a shell builtin: it changes the shell itself, and there is none — a variable is set with a \`KEY=value\` prefix on the command)`;
+const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select', 'function', 'time', 'coproc', '{', '}', '[[', ']]', '!']);
+// Variables bash keeps itself, whatever the environment says. OLDPWD, PS4…: its own values too.
+const SHELL_VARS = /^(?:_|BASH|BASHOPTS|BASHPID|BASH_\w+|COMP_(?:CWORD|KEY|LINE|POINT|TYPE|WORDBREAKS|WORDS)|DIRSTACK|EPOCHREALTIME|EPOCHSECONDS|EUID|FUNCNAME|GROUPS|HISTCMD|IFS|LINENO|OLDPWD|OPTARG|OPTERR|OPTIND|PIPESTATUS|PPID|PS[0-4]|RANDOM|SECONDS|SHELLOPTS|SHLVL|SRANDOM|UID)$/;
+// …and those it fills in when the environment has none.
+const SHELL_DEFAULTS = new Set(['HOSTNAME', 'HOSTTYPE', 'MACHTYPE', 'MAILCHECK', 'OSTYPE', 'PATH', 'SHELL', 'TERM', 'COLUMNS', 'LINES']);
+const PIPEFAIL_PREFIX = /^[ \t\r\n]*set -e?o pipefail[ \t]*(?:;|&&)/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const builtinReason = (name) => SHELL_KEYWORDS.has(name) ? `\`${name}\` (shell syntax, not a program)`
+  : TWINS.has(name) ? `\`${name}\` (a shell builtin: the program of that name, where there is one, is not the same)`
+    : `\`${name}\` (a shell builtin: it changes the shell itself, and there is none — a variable is set with a \`KEY=value\` prefix on the command)`;
 const LINE_BREAK = 'a line break outside quotes (a shell runs each line as a command of its own — join them with `&&`, or give each line as its own command)';
 const CONTINUATION = 'a `\\` line continuation';
-function parseCommandLine(text, env = process.env) {
+const BRACES = 'a brace expansion (a shell writes several words from `{a,b}` or `{1..3}` — write each word out, or quote it when it is literal)';
+const ONLY_ENV = 'a `KEY=value` with no command after it (it would only set a variable of a shell, and there is none)';
+
+/** The folder a shell started in `cwd` would call $PWD: the environment's name for it when that is the same folder (a path through a symlink), else its real path. */
+function shellCwd(cwd, env = process.env) {
+  const at = path.resolve(cwd || process.cwd());
+  if (WIN) return at;
+  const said = env.PWD;
+  try {
+    if (said && path.isAbsolute(said) && !said.split('/').some((x) => x === '.' || x === '..')) {
+      const a = fs.statSync(said); const b = fs.statSync(at);
+      if (a.dev === b.dev && a.ino === b.ino) return said;
+    }
+    return fs.realpathSync(at);
+  } catch { return at; }
+}
+/** What `~` stands for: HOME as the environment gives it, else the account's home folder. */
+function shellHome(env) {
+  const h = envGet(env, 'HOME') ?? (WIN ? envGet(env, 'USERPROFILE') : undefined);
+  if (h !== undefined) return h;
+  try { return os.userInfo().homedir; } catch { return os.homedir(); }
+}
+
+/**
+ * Read a command. → { ok: true, steps: [{ pipeline: [{ argv, env, mergeStderr }] }] } · { ok: false, reason }.
+ * `env` and `opts.cwd` are those the command will run with: whether a line can be run may depend on a value.
+ */
+function parseCommandLine(text, env = process.env, opts = {}) {
   const fail = (reason) => ({ ok: false, reason });
   const steps = [];
   let pipeline = []; let words = []; let cur = null;
-  let shellOnly = null; let onlyEnv = false;
+  let refusal = null; // why the segment just ended cannot be run
+  let pwd = null; const here = () => (pwd === null ? (pwd = shellCwd(opts.cwd, env)) : pwd); // $PWD, followed through `cd`
   const s = String(text);
+  if (s.includes('\0')) return fail('a NUL character');
   const prefix = PIPEFAIL_PREFIX.exec(s);
   let i = prefix ? prefix[0].length : 0;
+  const isMerge = (w) => !w.quoted && w.text === '2>&1';
+  const isAssignment = (w) => !w.gone && ASSIGNMENT.test(w.head); // the name and the `=` unquoted; the value quoted or not
+  /** No program's name yet: only assignments (and `2>&1`) so far. */
+  const beforeProgram = () => words.every((w) => isMerge(w) || isAssignment(w));
+  /** Is the word being read a `KEY=…` in front of the program? Its value is one word whatever it holds. */
+  const inAssignment = () => cur !== null && ASSIGNMENT.test(cur.head) && beforeProgram();
   const push = () => { if (cur !== null) { words.push(cur); cur = null; } };
   const endSegment = () => {
-    push();
+    push(); refusal = null;
     const seg = { argv: [], env: {}, mergeStderr: false };
+    let name = null; let gone = false;
     for (const w of words) {
-      if (!w.quoted && w.text === '2>&1') { seg.mergeStderr = true; continue; }
-      // KEY=value before the program: the name and the `=` unquoted, the value quoted or not (FOO="a b" cmd)
-      const m = !seg.argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.head) ? /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w.text) : null;
-      if (m) seg.env[m[1]] = m[2]; else { if (!seg.argv.length) seg.quotedName = w.quoted; seg.argv.push(w.text); }
+      if (isMerge(w)) { seg.mergeStderr = true; continue; }
+      if (w.gone) { gone = true; continue; } // an unset $NAME: no word, but what follows is no longer an assignment, nor a keyword
+      if (!seg.argv.length && !gone && isAssignment(w)) {
+        const cut = w.text.indexOf('=');
+        const key = w.text.slice(0, cut);
+        if (SHELL_VARS.test(key)) { refusal = `\`${key}=\` (a variable the shell keeps itself, and there is none)`; return false; }
+        seg.env[key] = w.text.slice(cut + 1);
+        continue;
+      }
+      if (!seg.argv.length) {
+        name = w.text;
+        if (/^[A-Za-z_][A-Za-z0-9_]*\+=/.test(w.head)) { refusal = '`KEY+=value` (it appends to a variable of the shell, and there is none — write the whole value)'; return false; }
+        if (SHELL_KEYWORDS.has(name) && !w.quoted && !gone && !Object.keys(seg.env).length) { refusal = builtinReason(name); return false; }
+      }
+      seg.argv.push(w.text);
     }
-    onlyEnv = !seg.argv.length && Object.keys(seg.env).length > 0;
+    const any = words.length > 0;
     words = [];
-    if (!seg.argv.length) return false;
-    if ((SHELL_ONLY.has(seg.argv[0]) || SHELL_KEYWORDS.has(seg.argv[0])) && !seg.quotedName) { shellOnly = seg.argv[0]; return false; }
+    if (!seg.argv.length) { refusal = Object.keys(seg.env).length ? ONLY_ENV : any ? 'a command that is empty once its variables are read' : null; return false; }
+    if (SHELL_ONLY.has(name)) { refusal = builtinReason(name); return false; }
+    if (env[`BASH_FUNC_${name}%%`] !== undefined) { refusal = `\`${name}\` (a function of your shell, and there is none here)`; return false; }
+    if (name === 'echo' && echoOptions(seg.argv.slice(1)).escapes) { refusal = '`echo -e` / `echo -E` (an option of the shell\'s own echo — use `node -e` or a script)'; return false; }
+    if (name === 'cd') { refusal = cdRefusal(seg, env); if (refusal) return false; }
     pipeline.push(seg);
     return true;
   };
+  const endStep = () => {
+    if (pipeline.some((g) => g.argv[0] === 'cd')) {
+      if (pipeline.length > 1) return '`cd` in a pipeline (a shell runs it in a process of its own: it changes nothing) — write `cd <dir> && …`';
+      pwd = cdTarget(pipeline[0].argv, here(), env); // when it does not exist the line ends there
+    }
+    steps.push({ pipeline }); pipeline = [];
+    return null;
+  };
   const add = (t, quoted) => {
-    if (cur === null) cur = { text: '', head: '', quoted: false };
+    if (cur === null) cur = { text: '', head: '', quoted: false, brace: 0, dot: false };
     if (quoted) cur.quoted = true; else if (!cur.quoted) cur.head += t;
+    cur.dot = false;
     cur.text += t;
   };
-  const variable = (quoted) => { // s[i] === '$'
-    const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(s.slice(i));
-    if (!m) return false;
-    const v = envGet(env, m[1] || m[2]);
-    const t = v === undefined ? '' : String(v);
-    if (t !== '' || quoted || cur !== null) add(t, true); // an unset $NAME alone is no word at all, as in a shell
-    i += m[0].length;
-    return true;
+  /** The value of $NAME here → { value } · { refuse } */
+  const lookup = (name) => {
+    if (name === 'PWD') return { value: here() };
+    if (SHELL_VARS.test(name)) return { refuse: `\`$${name}\` (a variable of the shell itself, and there is none)` };
+    // `A=1 B=$A cmd`: which A B gets depends on the shell's version and on whether the environment has one
+    if (inAssignment() && words.some((w) => isAssignment(w) && w.text.startsWith(`${name}=`))) return { refuse: `\`$${name}\` right after \`${name}=…\` in front of the same command (write its value again)` };
+    const v = WIN ? envGet(env, name) : env[name]; // names are case-sensitive, except on Windows
+    if (v === undefined && SHELL_DEFAULTS.has(name)) return { refuse: `\`$${name}\` (not in the environment: a shell gives it a value of its own)` };
+    return { value: v === undefined ? '' : String(v) };
   };
+  /** Reads the $… at s[i]. → null, or the reason it cannot be read. */
+  const variable = (quoted) => {
+    const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(s.slice(i));
+    if (!m) return 'a `$` expansion other than $NAME / ${NAME}';
+    const name = m[1] || m[2];
+    const { value: t, refuse } = lookup(name);
+    if (refuse) return refuse;
+    if (!quoted && !inAssignment() && /[ \t\n*?[]/.test(t)) return `an unquoted \`$${name}\` whose value holds a blank or a glob character (a shell makes several words, or file names, of it — write \`"$${name}"\` when it is one argument)`;
+    if (!quoted && cur !== null && cur.home) return 'a `~/…` that also holds an unquoted variable, while your home folder\'s name holds a blank (write `"$HOME/…"`)';
+    if (t !== '' || quoted || cur !== null) add(t, true);
+    else if (i + m[0].length >= s.length || /[ \t\r\n&|]/.test(s[i + m[0].length])) words.push({ text: '', head: '', quoted: true, gone: true }); // an unset $NAME alone is no word at all
+    i += m[0].length;
+    return null;
+  };
+  const begin = i;
+  /** Nothing of this word was read yet — not even an empty $NAME, after which `~`, `#` and `2>&1` are ordinary text. */
+  const atWordStart = () => cur === null && (i === begin || /[ \t\r\n&|]/.test(s[i - 1]));
   while (i < s.length) {
     const c = s[i];
     if (c === ' ' || c === '\t') { push(); i++; continue; }
     if (c === '\n' || c === '\r') {
       const leading = cur === null && !words.length && !pipeline.length && !steps.length;
-      if (leading || /^\s*$/.test(s.slice(i))) { push(); i++; continue; }
+      if (leading || /^[ \t\r\n]*$/.test(s.slice(i))) { push(); i++; continue; }
       return fail(LINE_BREAK);
     }
     if (c === "'") {
@@ -396,7 +510,7 @@ function parseCommandLine(text, env = process.env) {
         if (d === '\\' && (s[i + 1] === '\n' || s[i + 1] === '\r')) return fail(CONTINUATION);
         if (d === '\\' && i + 1 < s.length && '"\\$`'.includes(s[i + 1])) { add(s[i + 1], true); i += 2; continue; }
         if (d === '`') return fail('a command substitution (`…`)');
-        if (d === '$') { if (!variable(true)) return fail('a `$` expansion other than $NAME / ${NAME}'); continue; }
+        if (d === '$') { const why = variable(true); if (why) return fail(why); continue; }
         add(d, true); i++;
       }
       continue;
@@ -404,27 +518,44 @@ function parseCommandLine(text, env = process.env) {
     if (c === '\\') {
       if (i + 1 >= s.length) return fail('a trailing backslash');
       if (s[i + 1] === '\n' || s[i + 1] === '\r') return fail(CONTINUATION);
-      add(s[i + 1], true); i += 2; continue;
+      const ch = String.fromCodePoint(s.codePointAt(i + 1));
+      add(ch, true); i += 1 + ch.length; continue;
     }
-    if (c === '$') { if (!variable(false)) return fail('a `$` expansion other than $NAME / ${NAME}'); continue; }
+    if (c === '$') { const why = variable(false); if (why) return fail(why); continue; }
     if (c === '&' && s[i + 1] === '&') {
-      if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : onlyEnv ? 'a `KEY=value` with no command after it (it would only set a variable of a shell, and there is none)' : '`&&` with no command before it');
-      steps.push({ pipeline }); pipeline = []; i += 2; continue;
+      if (!endSegment()) return fail(refusal || '`&&` with no command before it');
+      const why = endStep(); if (why) return fail(why);
+      i += 2; continue;
     }
     if (c === '|' && s[i + 1] !== '|') {
-      if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : '`|` with no command before it');
+      if (!endSegment()) return fail(refusal || '`|` with no command before it');
+      i++; if (s[i] === '&') return fail('`|&` (write `2>&1 |`)');
+      continue;
+    }
+    if (c === '2' && atWordStart() && s.startsWith('2>&1', i) && (i + 4 === s.length || /[ \t\r\n|&]/.test(s[i + 4]))) { add('2>&1', false); i += 4; continue; }
+    if (c === '~' && atWordStart()) {
+      if (i + 1 < s.length && !/[ \t\r\n/|&]/.test(s[i + 1])) return fail('a `~` that is not `~/…` (a shell reads `~user`, `~+` as other folders — write the path, or quote it)');
+      const home = shellHome(env);
+      add(home, true); cur.home = /[ \t\n*?[]/.test(home); // (bash 3.2 splits it when the word holds a variable too)
       i++; continue;
     }
-    if (c === '2' && cur === null && s.startsWith('2>&1', i) && (i + 4 === s.length || /[\s|&]/.test(s[i + 4]))) { add('2>&1', false); i += 4; continue; }
-    if (c === '~' && cur === null && (i + 1 === s.length || /[\s/]/.test(s[i + 1]))) { add(os.homedir(), false); i++; continue; }
-    if (c === '#' && cur === null) return fail('a `#` comment');
+    if (c === '~' && cur !== null && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(cur.head) && (s[i - 1] === '=' || s[i - 1] === ':')) return fail('a `~` inside `KEY=…` (a shell expands it there — write `KEY="$HOME/…"`)');
+    if (c === '#' && atWordStart()) return fail('a `#` comment');
     if (c === '|') return fail('`||`');
     if (';&<>()`'.includes(c)) return fail(`\`${c}\` (a shell operator)`);
     if ('*?['.includes(c)) return fail(`an unquoted \`${c}\` (a glob — quote it when it is literal)`);
+    const dots = c === '.' && cur !== null && cur.dot;
+    const literalBraces = inAssignment(); // `KEY={a,b} cmd`: a value is not expanded
     add(c, false); i++;
+    cur.dot = c === '.';
+    if (!literalBraces) {
+      if (c === '{' && !cur.brace) cur.brace = 1;
+      else if ((c === ',' || dots) && cur.brace) cur.brace = 2;
+      else if (c === '}' && cur.brace === 2) return fail(BRACES);
+    }
   }
-  if (!endSegment()) return fail(shellOnly ? builtinReason(shellOnly) : onlyEnv ? 'a `KEY=value` with no command after it (it would only set a variable of a shell, and there is none)' : pipeline.length || steps.length ? 'an operator with no command after it' : 'an empty command');
-  steps.push({ pipeline });
+  if (!endSegment()) return fail(refusal || (pipeline.length || steps.length ? 'an operator with no command after it' : 'an empty command'));
+  const why = endStep(); if (why) return fail(why);
   return { ok: true, steps };
 }
 
@@ -440,10 +571,54 @@ function builtinFilter(argv) {
   return [process.execPath, '-e', FILTER_JS, argv[0], String(n)];
 }
 
-// Words that are no program anywhere (`:`, `cd`) or only on POSIX (`true`, `false`, `echo`): run here when they
-// stand alone in a step (not inside a pipeline), the same on every OS. `: cohorte-security-scans` is the marker
-// every review with security scans passes; `cd pkg && pnpm test` is how a profile enters a package.
+// The builtins run here, the same on every OS: `: cohorte-security-scans` is the marker every review with security
+// scans passes; `cd pkg && pnpm test` is how a profile enters a package. Alone in a step they need no process; in a
+// pipeline (not `cd`, which parseCommandLine refuses there) a small Node program stands in for them.
 const COMMAND_BUILTINS = new Set([':', 'true', 'false', 'cd', 'echo']);
+/** bash's echo: leading words made of `-` and n, e, E are options; `-` and `--` are text. */
+function echoOptions(args) {
+  let k = 0; let escapes = false;
+  while (k < args.length && /^-[neE]+$/.test(args[k])) { if (/[eE]/.test(args[k])) escapes = true; k++; }
+  return { escapes, text: args.slice(k).join(' ') + (k ? '' : '\n') };
+}
+const BUILTIN_JS = 'let[n,...a]=process.argv.slice(1);if(n==="echo"){let e="\\n";while(/^-n+$/.test(a[0]||"")){e="";a.shift()}process.stdout.on("error",()=>process.exit(141)).write(a.join(" ")+e)}process.exitCode=n==="false"?1:0';
+
+/** Why this `cd` cannot be run as bash would (its options, CDPATH, a missing HOME) · null when it can. */
+function cdRefusal(seg, env) {
+  const rest = seg.argv.slice(1);
+  if (Object.keys(seg.env).length) return '`KEY=value` in front of `cd`';
+  if (!rest.length) return envGet(env, 'HOME') ? null : '`cd` without a folder, and no HOME';
+  if (rest.length > 1 || rest[0] === '' || rest[0].startsWith('-') || rest[0].startsWith('//')) return '`cd` with anything but one folder';
+  if (env.CDPATH && !/^(?:\/|\.\.?(?:\/|$))/.test(rest[0])) return `\`cd ${rest[0]}\` while CDPATH is set (a shell may enter another folder) — write \`cd ./${rest[0]}\``;
+  return null;
+}
+/** Where `cd` leads from `from`, by the names as written (a symlink is not resolved: `cd link/..` stays here). */
+const cdTarget = (argv, from, env) => path.resolve(from, argv.length > 1 ? argv[1] : envGet(env, 'HOME'));
+/** Can a shell enter it? By the path as written: `cd gone/..` fails, although its text leads here. */
+function canEnter(argv, from, env) {
+  const to = argv.length > 1 ? argv[1] : envGet(env, 'HOME');
+  const raw = path.isAbsolute(to) ? to : `${from}/${to}`;
+  if (!isDir(raw) || !isDir(cdTarget(argv, from, env))) return false;
+  if (WIN) return true;
+  try { fs.accessSync(raw, fs.constants.X_OK); return true; } catch { return false; }
+}
+
+/**
+ * Is `file` a script without a `#!` line? bash runs one itself, exec hands it to /bin/sh, Windows does nothing with
+ * it: three answers for one line. (A program has a NUL before its first line break: that is how bash tells, too.)
+ */
+function noInterpreter(file) {
+  if (WIN) return false;
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return false; } // executable but not readable: the OS decides
+  try {
+    const b = Buffer.alloc(128);
+    const line = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0));
+    if (line[0] === 0x23 && line[1] === 0x21) return false;
+    const nul = line.indexOf(0); const nl = line.indexOf(0x0a);
+    return nul === -1 || (nl !== -1 && nl < nul);
+  } catch { return false; } finally { fs.closeSync(fd); }
+}
 
 /**
  * Start ONE pipeline (`a | b | c`), without a shell. The programs are started from the right, each one handed the
@@ -464,11 +639,15 @@ function startPipeline(segs, o) {
     const seg = segs[k];
     const env = { ...o.env, ...seg.env };
     let argv = seg.argv;
-    if (k > 0 && !resolveCommand(argv[0], { env, cwd: o.cwd })) argv = builtinFilter(argv) || argv;
+    const file = COMMAND_BUILTINS.has(argv[0]) ? null : resolveCommand(argv[0], { env, cwd: o.cwd });
+    if (COMMAND_BUILTINS.has(argv[0])) argv = [process.execPath, '-e', BUILTIN_JS, '--', ...argv];
+    else if (k > 0 && !file) argv = builtinFilter(argv) || argv;
     const last = k === n - 1;
     const sink = last ? o.stdout : downstream || 'ignore';
     const errSink = seg.mergeStderr ? (last && o.stdout === 'pipe' ? 'pipe' : sink) : o.stderr;
-    const plan = spawnPlan(argv[0], argv.slice(1).map(String), { env, cwd: o.cwd });
+    const plan = file && noInterpreter(file)
+      ? { error: new Error('a script without a `#!` line (a shell would guess the interpreter; there is none here) — add one, e.g. `#!/usr/bin/env bash`') }
+      : spawnPlan(argv[0], argv.slice(1).map(String), { env, cwd: o.cwd });
     let child = null;
     if (plan.error) o.say(`${argv[0]}: ${plan.error.message}\n`);
     else {
@@ -481,8 +660,9 @@ function startPipeline(segs, o) {
     if (!child) { done[k] = Promise.resolve(126); continue; }
     done[k] = new Promise((resolve) => {
       child.once('error', (e) => {
-        o.say(e.code === 'ENOENT' ? `${argv[0]}: command not found\n` : `${argv[0]}: ${e.message}\n`);
-        resolve(e.code === 'ENOENT' ? 127 : 126);
+        const missing = e.code === 'ENOENT' && !file; // ENOENT on a file that is there: the interpreter its `#!` names is not
+        o.say(missing ? `${argv[0]}: command not found\n` : `${argv[0]}: ${e.message}\n`);
+        resolve(missing ? 127 : 126);
       });
       child.once('exit', (code, sig) => resolve(code === null ? 128 + signalNumber(sig) : code));
     });
@@ -509,6 +689,15 @@ function startPipeline(segs, o) {
   return { pids: children.map((c) => c.pid), done: status, kill, flushed: Promise.all(flushed) };
 }
 
+/** Stop what is left in process group `g`, whose leader has ended. (While a member lives, no new process gets that pid.) */
+async function reapGroup(g, graceMs = 2000) {
+  if (WIN || !signal(-g, 0) || running(g)) return; // empty by now; or its number belongs to somebody else's process
+  for (const [sig, ms] of [['SIGTERM', graceMs], ['SIGKILL', 1000]]) {
+    signal(-g, sig);
+    for (const end = Date.now() + ms; Date.now() < end && signal(-g, 0);) await sleep(20);
+  }
+}
+
 /**
  * Run parsed steps (parseCommandLine's `steps`) in order — `a && b`: the first failing step ends the line.
  *   opts: cwd · env (added to process.env) / fullEnv (replaces it) ·
@@ -517,12 +706,13 @@ function startPipeline(segs, o) {
  *         timeoutMs (the whole line; then everything started is killed, status 124) · graceMs (5000) ·
  *         signal: an AbortSignal — on abort everything started is stopped (taskkill /T /F of each tree on Windows)
  *              and the result says `aborted` ·
- *         detached (default true): every program is the root of its own tree, and what a finished program left
- *              running in its group is reaped after each step. false: the programs stay in THIS process's group (a
- *              caller that is itself the root of a tree — verify-run's leader).
+ *         detached (default true): every program is the root of its own tree, and what the programs left running in
+ *              their groups is reaped once, at the END of the line — `./start-db.sh && pnpm test` needs what the
+ *              first one started. false: the programs stay in THIS process's group (a caller that is itself the root
+ *              of a tree — verify-run's leader).
  * → Promise<{ status, timedOut, aborted, unsupported: null, output }>
  *   status: the first failing step's; in a pipeline the rightmost non-zero one (pipefail). null when aborted.
- * `:`, `true`, `false`, `cd <dir>` (for the steps after it) and `echo` standing alone in a step are run here.
+ * The programs get PWD (and OLDPWD after a `cd`) as a shell would set them.
  */
 async function runSteps(steps, opts = {}) {
   const base = mergedEnv(opts);
@@ -534,45 +724,56 @@ async function runSteps(steps, opts = {}) {
   const deadline = opts.timeoutMs > 0 ? Date.now() + opts.timeoutMs : null;
   let output = '';
   const write = (fd, text) => { if (capture) output += text; else { try { fs.writeSync(fd, text); } catch { /* the log is gone */ } } };
-  const result = (status, extra = {}) => ({ status, timedOut: false, aborted: false, unsupported: null, output, ...extra });
-  let dir = opts.cwd;
-  for (const step of steps) {
-    if (opts.signal && opts.signal.aborted) return result(null, { aborted: true });
-    const left = deadline === null ? 0 : deadline - Date.now();
-    if (deadline !== null && left <= 0) return result(124, { timedOut: true });
-    const first = step.pipeline[0].argv;
-    if (step.pipeline.length === 1 && COMMAND_BUILTINS.has(first[0])) {
-      const [name, ...args] = first;
-      if (name === 'false') return result(1);
-      if (name === 'echo') { const bare = args[0] === '-n'; write(sinkOut, (bare ? args.slice(1) : args).join(' ') + (bare ? '' : '\n')); }
-      if (name === 'cd') {
-        const to = path.resolve(dir || process.cwd(), args.length ? args[0] : os.homedir());
-        if (!isDir(to)) { write(sinkErr, `cd: ${args[0]}: No such file or directory\n`); return result(1); }
-        dir = to;
+  const result = (status, extra = {}) => ({ status, timedOut: false, aborted: false, ...extra });
+  let dir = shellCwd(opts.cwd, base);
+  if (!WIN || envGet(base, 'PWD') !== undefined) base.PWD = dir;
+  const left = []; // the process groups in which a finished program left something running
+  const streams = [];
+
+  const go = async () => {
+    for (const step of steps) {
+      if (opts.signal && opts.signal.aborted) return result(null, { aborted: true });
+      const remaining = deadline === null ? 0 : deadline - Date.now();
+      if (deadline !== null && remaining <= 0) return result(124, { timedOut: true });
+      const { argv: first, mergeStderr } = step.pipeline[0];
+      if (step.pipeline.length === 1 && COMMAND_BUILTINS.has(first[0])) {
+        if (first[0] === 'false') return result(1);
+        if (first[0] === 'echo') write(sinkOut, echoOptions(first.slice(1)).text);
+        if (first[0] === 'cd') {
+          if (!canEnter(first, dir, base)) { write(mergeStderr ? sinkOut : sinkErr, `cd: ${first[1]}: No such file or directory\n`); return result(1); }
+          const to = cdTarget(first, dir, base);
+          if (base.PWD !== undefined) { base.OLDPWD = dir; base.PWD = to; }
+          dir = to;
+        }
+        continue;
       }
-      continue;
+      const p = startPipeline(step.pipeline, {
+        cwd: dir, env: base, detached, stdout: sinkOut, stderr: sinkErr,
+        onData: capture ? (c) => { output += c; } : null, say: (text) => write(sinkErr, text),
+      });
+      let timedOut = false; let aborted = false;
+      const timer = deadline === null ? null : setTimeout(() => { timedOut = true; p.kill(grace); }, remaining);
+      const onAbort = () => { aborted = true; p.kill(Math.min(grace, 2000)); };
+      if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
+      const status = await p.done;
+      if (timer) clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      // Not on Windows: a tree is found through its (gone) root.
+      const kept = detached && !WIN ? p.pids.filter((pid) => signal(-pid, 0)) : [];
+      left.push(...kept);
+      // A program can exit before the last of what it wrote was read here. (Bounded: something it left running may
+      // hold the pipe open; then the rest is read at the end.)
+      if (capture) { streams.push(p.flushed); await Promise.race([p.flushed, sleep(kept.length ? 100 : 1000)]); }
+      if (aborted) return result(null, { aborted: true });
+      if (timedOut) return result(124, { timedOut: true });
+      if (status !== 0) return result(status);
     }
-    const p = startPipeline(step.pipeline, {
-      cwd: dir, env: base, detached, stdout: sinkOut, stderr: sinkErr,
-      onData: capture ? (c) => { output += c; } : null, say: (text) => write(sinkErr, text),
-    });
-    let timedOut = false; let aborted = false;
-    const timer = deadline === null ? null : setTimeout(() => { timedOut = true; p.kill(grace); }, left);
-    const onAbort = () => { aborted = true; p.kill(Math.min(grace, 2000)); };
-    if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
-    const status = await p.done;
-    if (timer) clearTimeout(timer);
-    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
-    // What a finished program left running in its group. Not on Windows: a tree is found through its (gone) root.
-    if (detached && !WIN) for (const pid of p.pids) await killTree(pid, { graceMs: 2000 });
-    // A program can exit before the last of what it wrote was read here. (Bounded: on Windows something it left
-    // running may hold the pipe open.)
-    if (capture) await Promise.race([p.flushed, sleep(1000)]);
-    if (aborted) return result(null, { aborted: true });
-    if (timedOut) return result(124, { timedOut: true });
-    if (status !== 0) return result(status);
-  }
-  return result(0);
+    return result(0);
+  };
+  const r = await go();
+  await Promise.all(left.map((g) => reapGroup(g)));
+  if (capture && left.length) await Promise.race([Promise.all(streams), sleep(1000)]);
+  return { ...r, unsupported: null, output };
 }
 
 /**
@@ -581,12 +782,12 @@ async function runSteps(steps, opts = {}) {
  *   unsupported: the reason the line is outside what parseCommandLine reads — NOTHING was run, status is null.
  */
 async function runCommandLine(text, opts = {}) {
-  const parsed = parseCommandLine(text, mergedEnv(opts));
+  const parsed = parseCommandLine(text, mergedEnv(opts), { cwd: opts.cwd });
   if (!parsed.ok) return { status: null, timedOut: false, aborted: false, unsupported: parsed.reason, output: '' };
   return runSteps(parsed.steps, opts);
 }
 
 module.exports = {
-  WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg,
+  WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
   parseCommandLine, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
 };
