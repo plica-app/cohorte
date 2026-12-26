@@ -159,7 +159,7 @@ try {
     r = says({ "a.ts": "ok\n" }, 0, "", log("info-0", "error count: 0") + log("info-2", "x"));
     check("…an information line is no error", r.status === 0 && r.stdout === "trufflehog: no secret found\n" && r.stderr === "", `${r.status} ${r.stdout} ${r.stderr}`);
     // The log quotes a value in other forms than the result's
-    const pem = ["-----BEGIN INVENTED KEY-----", "bm90LWEta2V5LWludmVudGVk", "Zm9yLWEtdGVzdC1vbmx5", "-----END INVENTED KEY-----"];
+    const pem = ["-----BEGIN INVENTED TEXT-----", "bm90LWEta2V5LWludmVudGVk", "Zm9yLWEtdGVzdC1vbmx5", "-----END INVENTED TEXT-----"];
     r = says({ "k.pem": `${pem.join("\n")}\n`, "u.ts": "u = 'db://bob:inv%40ented%2Fpw@h.invalid/x'\n" }, 183,
       dead(pem.join("\n"), { Verified: true }) + dead("db://bob:inv@ented/pw@h.invalid", { VerificationError: "x" }),
       log("error", `bad line ${pem[1]} here`) + log("error", `cannot dial inv%40ented%2Fpw`) + log("error", "cannot dial inv@ented/pw!") + log("error", `at ${pem[2].slice(3, 15)}… stop`) + "panic: Zm9yLWEtdGVzdC1vbmx5\n");
