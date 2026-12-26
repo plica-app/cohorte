@@ -1,10 +1,7 @@
 #!/usr/bin/env node
-// Behavioural tests for scripts/kanban-move.cjs — the board mirror's only writer, the Node port of kanban-move.sh.
-//
-// Every case of test-kanban.mjs (which runs the .sh), here on the port and on every OS; then what the port fixes
-// (a board key with a space or quotes, a symlinked board, a twice-named column), what Windows changes (CRLF, a
-// BOM, a path with spaces and accents, the lock without flock/python/kill -0); then the two side by side while
-// the .sh still exists.
+// Behavioural tests for scripts/kanban-move.cjs — the board mirror's only writer. After the moves themselves: a
+// board key with a space or quotes, a symlinked board, a twice-named column, and what Windows changes (CRLF, a
+// BOM, a path with spaces and accents, one lock on every OS).
 //
 //   node scripts/test-kanban-move.mjs
 
@@ -17,7 +14,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = join(root, "scripts", "kanban-move.cjs");
-const SH = join(root, "scripts", "kanban-move.sh");
 const require = createRequire(import.meta.url);
 const L = require("./lib/index.cjs");
 const KM = require("./kanban-move.cjs");
@@ -580,11 +576,6 @@ console.log("kanban-move.cjs — never writes into the cohorte install");
 
 // ── what the port fixes ─────────────────────────────────────────────────────
 console.log("fixed in the port");
-const hasSh = process.platform !== "win32" && spawnSync("sh", ["-c", "exit 0"]).status === 0 && existsSync(SH);
-const sh = (args, { cwd, config: cfg, env } = {}) => {
-  const r = spawnSync("sh", [SH, ...args], { cwd, encoding: "utf8", env: envWith(cfg, env) });
-  return { status: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
-};
 {
   // The engine (engine/src/tracker.ts) resolves the board as yaml.parse(config).kanban.boards[name].board.
   for (const [label, key, name, profileName] of [
@@ -725,11 +716,6 @@ console.log("CRLF, BOM, spaces and accents");
   const r = run([b, "l1", "done", "--pr", "5", "--title", "é"], { config: join(d, "nope.yaml") });
   const want = Buffer.concat([Buffer.from("## Id\xE9es\n\n- [ ] Autre \xE7a  #l2\n\n## DONE\n- [ ] T\xE2che \xE0 faire  #l1", "latin1"), Buffer.from(" — PR #5\n", "utf8"), Buffer.from("  - not\xE9e\n", "latin1")]);
   check("a board that is not UTF-8 is moved byte for byte (no accent becomes U+FFFD)", r.status === 0 && readFileSync(b).equals(want) && r.out === "moved #l1 -> Done (PR #5)", `${r.status} ${r.out} ${r.err} ${JSON.stringify(readFileSync(b).toString("latin1"))}`);
-  if (hasSh) {
-    writeFileSync(b, latin);
-    const old = spawnSync("sh", [SH, b, "l1", "done", "--pr", "5"], { encoding: "utf8", env: envWith(join(d, "nope.yaml"), { LC_ALL: "C" }) });
-    check("…the bytes the .sh wrote", old.status === 0 && readFileSync(b).equals(want), `${old.status} ${old.stderr}`);
-  }
   const m = run([b, "né", "Done", "--title", "Été"]);
   check("…and a card created on it carries its UTF-8 title and id", m.status === 0 && readFileSync(b).includes(Buffer.from("- [ ] Été  #né\n", "utf8")) && readFileSync(b).includes(Buffer.from("T\xE2che \xE0 faire", "latin1")), `${m.status} ${m.err}`);
 }
@@ -769,99 +755,6 @@ console.log("CRLF, BOM, spaces and accents");
   const bad = join(notDir, "tmp");
   const r = run([b, "nl", "Review"], { env: { TMPDIR: bad, TEMP: bad, TMP: bad } });
   check("a temp folder that cannot hold the lock: exit 1 with one line, the board untouched", r.status === 1 && r.err.startsWith(`error: cannot lock the board ${b} (`) && r.err.split("\n").length === 1 && read(b) === before, `${r.status} ${r.err}`);
-}
-
-// ── side by side with the .sh, while it exists ──────────────────────────────
-console.log("side by side with kanban-move.sh");
-if (!hasSh) console.log("  - skipped (no sh, or the .sh is gone)");
-else {
-  const sameCase = (label, setup, args, opts = {}) => {
-    // one fixture, run twice from the same bytes: the paths in the messages are then the same
-    const fx = setup();
-    const snapshot = fx.files.map((f) => [f, read(f)]);
-    const a = sh(args(fx), { ...opts, cwd: fx.cwd, config: fx.cfg });
-    const afterSh = fx.files.map((f) => read(f));
-    for (const [f, t] of snapshot) writeFileSync(f, t);
-    const b = raw(args(fx), { ...opts, cwd: fx.cwd, config: fx.cfg });
-    const afterNode = fx.files.map((f) => read(f));
-    const norm = (s) => s.replaceAll("kanban-move.sh", "kanban-move.cjs");
-    check(`same exit code, stdout, stderr and board: ${label}`,
-      a.status === b.status && a.stdout === b.stdout && norm(a.stderr) === b.stderr && JSON.stringify(afterSh) === JSON.stringify(afterNode),
-      `sh ${a.status} ${JSON.stringify(a.stdout)} ${JSON.stringify(a.stderr)} · node ${b.status} ${JSON.stringify(b.stdout)} ${JSON.stringify(b.stderr)}${JSON.stringify(afterSh) === JSON.stringify(afterNode) ? "" : `\n--- sh\n${afterSh[0]}\n--- node\n${afterNode[0]}`}`);
-  };
-  const plain = (cards, text) => () => {
-    const d = scratch();
-    const b = text === undefined ? board(d, cards) : (writeFileSync(join(d, "Tasks.md"), text), join(d, "Tasks.md"));
-    return { cwd: d, cfg: join(d, "nope.yaml"), files: [b], b };
-  };
-  const withConfig = (cards, cfgOpts = {}, profileName = "demo") => () => {
-    const { d, vault, b } = vaultWithBoard(cards);
-    const cfg = config(d, { vault, ...cfgOpts });
-    const repo = scratch();
-    if (profileName) profile(repo, profileName);
-    return { cwd: repo, cfg, files: [b], b };
-  };
-  const busy = { Ideas: ["- [ ] One  #one", "  - note a", "\t- note b", "- [x] Two  #two — PR #3", "- [ ] One again  #one", "  - lost note"], Building: ["- [ ] Three  #three"], Shipped: ["- [ ] Four  #four"] };
-
-  sameCase("a move to a literal heading with --pr", plain(busy), (f) => [f.b, "one", "Shipped", "--pr", "42"]);
-  sameCase("a move inside the same column", plain(busy), (f) => [f.b, "three", "Building"]);
-  sameCase("a card created with --title", plain(busy), (f) => [f.b, "new-1", "Spec", "--title", "A [[link|title]] & more"]);
-  sameCase("a card created without a title", plain(busy), (f) => [f.b, "new-2", "review"]);
-  sameCase("a card that already has a PR", plain(busy), (f) => [f.b, "two", "ship", "--pr", "9"]);
-  sameCase("a heading in another case", plain(busy), (f) => [f.b, "four", "READY TO BUILD"]);
-  sameCase("the last column, before the settings block", plain(busy), (f) => [f.b, "one", "shipped"]);
-  sameCase("an unknown column (exit 3)", plain(busy), (f) => [f.b, "one", "Nowhere"]);
-  sameCase("a stage no heading matches (exit 3)", plain(undefined, "## Somewhere\n\n- [ ] One  #one\n"), (f) => [f.b, "one", "building"]);
-  sameCase("a missing explicit board (exit 3)", plain(busy), (f) => [join(f.cwd, "Gone.md"), "one", "Ideas"]);
-  sameCase("a board that is not Markdown (exit 2)", () => { const d = scratch(); const b = join(d, "x.txt"); writeFileSync(b, "## Ideas\n"); return { cwd: d, cfg: join(d, "nope.yaml"), files: [b], b }; }, (f) => [f.b, "one", "Ideas"]);
-  sameCase("a CRLF board", plain(undefined, boardText(busy).replace(/\n/g, "\r\n")), (f) => [f.b, "one", "fix"]);
-  sameCase("a board without a final newline, the target column last", plain(undefined, "## Ideas\n- [ ] One  #one\n## Done"), (f) => [f.b, "one", "Done"]);
-  sameCase("a board with runs of blank lines", plain(undefined, "## Ideas\n\n\n\n- [ ] One  #one\n\n\n## Done\n\n\n\ntext\n"), (f) => [f.b, "one", "Done"]);
-  sameCase("an empty board (exit 3)", plain(undefined, ""), (f) => [f.b, "one", "Done"]);
-  sameCase("a relative board path", plain(busy), () => ["Tasks.md", "two", "Fix"]);
-  sameCase("a company board, every stage in turn", plain(undefined, companyText), (f) => [f.b, "co", "checkpoint"]);
-  for (const stage of Object.keys(KM.DEFAULT_HEADINGS)) {
-    sameCase(`stage ${stage} on a pipeline board`, plain(busy), (f) => [f.b, "one", stage]);
-    sameCase(`stage ${stage} on a company board`, plain(undefined, companyText), (f) => [f.b, "one", stage]);
-  }
-  sameCase("auto: resolved from the config", withConfig(busy), () => ["auto", "one", "shipped", "--pr", "7"]);
-  sameCase("auto: a per-board column the board lacks falls back", withConfig(busy, { boardColumns: 'ready: "Prêt"' }), () => ["auto", "one", "ready"]);
-  sameCase("auto: the global columns mapping", withConfig(busy, { columns: { ready: "building" } }), () => ["auto", "one", "ready"]);
-  sameCase("auto: --project", withConfig(busy, {}, null), () => ["auto", "one", "fix", "--project", "demo"]);
-  sameCase("auto: no config", () => { const d = scratch(); profile(d, "demo"); return { cwd: d, cfg: join(d, "nope.yaml"), files: [] }; }, () => ["auto", "one", "fix"]);
-  sameCase("auto: enabled: false", withConfig(busy, { enabled: false }), () => ["auto", "one", "fix"]);
-  sameCase("auto: kanban.enabled: false", withConfig(busy, { kanbanEnabled: false }), () => ["auto", "one", "fix"]);
-  sameCase("auto: no profile", withConfig(busy, {}, null), () => ["auto", "one", "fix"]);
-  sameCase("auto: project not in boards", withConfig(busy, { project: "other" }), () => ["auto", "one", "fix"]);
-  sameCase("auto: board file gone", withConfig(busy, { boardRel: "Demo/Gone.md" }), () => ["auto", "one", "fix"]);
-  sameCase("--check, resolved", withConfig(busy), () => ["--check"]);
-  sameCase("--check, nothing resolves", withConfig(busy, {}, null), () => ["--check"]);
-  sameCase("--check --project", withConfig(busy, {}, null), () => ["--check", "--project", "demo"]);
-  sameCase("usage: too few arguments", plain(busy), () => ["auto", "x"]);
-  sameCase("usage: no argument", plain(busy), () => []);
-  sameCase("usage: unknown flag", plain(busy), (f) => [f.b, "one", "Ideas", "--bogus", "1"]);
-  sameCase("usage: a stray word", plain(busy), (f) => [f.b, "one", "Ideas", "stray"]);
-  sameCase("usage: --pr without its value", plain(busy), (f) => [f.b, "one", "Ideas", "--pr"]);
-  sameCase("usage: --title without its value, after a valid flag", plain(busy), (f) => [f.b, "one", "Ideas", "--pr", "4", "--title"]);
-  {
-    const cfgDir = scratch();
-    mkdirSync(join(cfgDir, "cohorte", "templates"), { recursive: true }); mkdirSync(join(cfgDir, "agents"));
-    const inCore = board(join(cfgDir, "cohorte", "templates"), busy);
-    const agent = board(join(cfgDir, "agents"), busy, "cohorte-review.md");
-    const fx = (b) => () => ({ cwd: cfgDir, cfg: join(cfgDir, "nope.yaml"), files: [b], b });
-    sameCase("refused: inside the install", fx(inCore), (f) => [f.b, "one", "Fix"], { env: { CLAUDE_CONFIG_DIR: cfgDir } });
-    sameCase("refused: a cohorte-* agent", fx(agent), (f) => [f.b, "one", "Fix"], { env: { CLAUDE_CONFIG_DIR: cfgDir } });
-  }
-  {
-    // A board the .sh moved, then the port, then the .sh again: one format, either way round.
-    const d = scratch();
-    const b = board(d, busy);
-    const copy = join(d, "Copy.md");
-    copyFileSync(b, copy);
-    sh([b, "one", "Building"]); raw([b, "one", "Review"]); sh([b, "one", "Ideas"]);
-    raw([copy, "one", "Building"]); raw([copy, "one", "Review"]); raw([copy, "one", "Ideas"]);
-    check("a board moved by the .sh and the port in turn equals one moved by the port alone", read(b) === read(copy), `${read(b)}\n---\n${read(copy)}`);
-  }
 }
 
 for (const d of tmps) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

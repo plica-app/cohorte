@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Behavioural tests for scripts/phase-clock.cjs — a phase's start epoch and its metrics line, one plain command
-// each. The Node port of phase-clock.sh: the checks test-workflows.mjs runs on the .sh, here on every OS, then the
-// two side by side while the .sh still exists.
+// each.
 //
 //   node scripts/test-phase-clock.mjs
 
@@ -15,7 +14,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PC = join(root, "scripts", "phase-clock.cjs");
-const SH = join(root, "scripts", "phase-clock.sh");
 const require = createRequire(import.meta.url);
 
 let failures = 0;
@@ -120,23 +118,6 @@ try {
   check("seconds = now − start, whole seconds; ts is UTC to the second", run(["metrics", "feat-t", "build", '{"a":"ok"}'], b) === 0
     && b.text === '{"ts":"2027-01-15T08:01:23Z","feature":"feat-t","phase":"build","seconds":83,"surfaces":{"a":"ok"}}\n', b.text);
 
-  // side by side with the .sh, while it exists (the switch-over removes it, and this block with it)
-  if (process.platform !== "win32" && existsSync(SH)) {
-    const sh = (cwd, ...a2) => spawnSync("sh", [SH, ...a2], { cwd, env, encoding: "utf8" });
-    const norm = (s) => s.replace(/"ts":"[^"]+"/, '"ts":"T"').replace(/"seconds":\d+/, '"seconds":N').replace(/^\d+\n$/, "EPOCH\n");
-    const cases = [["start", "par-1", "build"], ["metrics", "par-1", "build", '{"backend":"ok","web":"error"}'], ["metrics", "par-1", "review", '{"backend":"SHIP:0"}'],
-      ["start", "../x", "fix"], ["start", "par-1", "Bad"], ["start", "", "fix"], ["metrics", "par-1", "build", "ok"], ["metrics", "par-1", "build"],
-      ["fingerprint"], ["fingerprint", ""], ["fingerprint", "b", "a"], ["fingerprint", ...items], ["fingerprint", "x\ny", "a b", "-h"], ["fingerprint", "a", "a"]];
-    const diffs = [];
-    for (const c of cases) {
-      const x = pc(wt, ...c); const y = sh(wt, ...c);
-      if (x.status !== y.status || norm(x.stdout) !== norm(y.stdout) || x.stderr !== y.stderr) diffs.push(`${JSON.stringify(c)}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)}`);
-    }
-    check(`parity with phase-clock.sh: same exit code, stdout and stderr on ${cases.length} calls`, diffs.length === 0, diffs.join("\n      "));
-    const shStart = sh(wt, "start", "par-2", "fix");
-    const viaNode = pc(wt, "metrics", "par-2", "fix", "{}");
-    check("a start written by the .sh is read by the port (a phase begun before the switch-over ends after it)", shStart.status === 0 && Number.isInteger(JSON.parse(viaNode.stdout).seconds), viaNode.stdout);
-  } else console.log("  - parity with phase-clock.sh skipped (no POSIX sh, or the .sh is gone)");
 } finally {
   rmSync(outer, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

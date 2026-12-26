@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// Behavioural tests for scripts/verify-run.cjs — the Node port of verify-run.sh, /cohorte-verify's process manager.
+// Behavioural tests for scripts/verify-run.cjs — /cohorte-verify's process manager.
 //
-// Every case of scripts/test-verify.mjs is here, one for one, pointed at the port. The fixtures are Node programs
-// only (no sh, curl, test, true, grep, touch), so the file has nothing to skip on Windows; what the port refuses
-// by design (a command that needs a shell: `;`, `>`) is replaced by a wrapper script and tested as a refusal.
+// The fixtures are Node programs only (no sh, curl, test, true, grep, touch), so the file has nothing to skip on
+// Windows; what is refused by design (a command that needs a shell: `;`, `>`) is replaced by a wrapper script and tested as a refusal.
 //
 // The failure that matters is not a red check, it is a server left running: a stray dev server holds its port, the
 // NEXT verify's ready probe answers against the stale build, and a feature is "verified" by code that is no longer
@@ -11,10 +10,9 @@
 // asserts the server's pid is gone and its port refuses connections. The dev command is always a WRAPPER
 // (`node dev.js` → node server.js), so a port that killed only the process it started would leave the grandchild.
 //
-// Added to the .sh's cases: an option without its value (the .sh hung), commands that need a shell, CRLF and BOM
-// inputs, a path with spaces and non-ASCII letters, a stale process list (dead pids, a killed run met by the next
-// run), a report that stays valid JSON, main() used as a library — and, while verify-run.sh exists and there is a
-// bash, the two run on the same fixtures and compared: exit code, stdout, stderr, verify.json, verify.md.
+// Also: an option without its value, commands that need a shell, CRLF and BOM inputs, a path with spaces and
+// non-ASCII letters, a stale process list (dead pids, a killed run met by the next run), a report that stays valid
+// JSON, main() used as a library.
 //
 //   node scripts/test-verify-run.mjs
 
@@ -28,7 +26,6 @@ import { createRequire } from "node:module";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PORT = join(root, "scripts", "verify-run.cjs");
-const SH = join(root, "scripts", "verify-run.sh");
 const WIN = process.platform === "win32";
 const NODE = process.execPath;
 
@@ -47,7 +44,6 @@ const userDir = tmp("verify-user-");
 const iso = { env: { ...process.env, CLAUDE_CONFIG_DIR: userDir } };
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
 const hasPython = spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], { stdio: "ignore" }).status === 0;
-const hasBash = !WIN && existsSync(SH) && spawnSync("bash", ["-c", "exit 0"], { stdio: "ignore" }).status === 0;
 
 const SERVER = `
 const http = require("http"), fs = require("fs");
@@ -847,97 +843,6 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   const pid = serverPid(d);
   check("spaces: the server is gone and no pidfile is left", pid > 0 && await gone([pid]) && !(await portOpen(port)) && !existsSync(join(at, "x.verify", "pgids")));
   check("stop finds the same folder", run(d, ["stop", "x", "--out", "spécs out/rép"]).stdout === "verify-run: nothing recorded as running for x\n");
-}
-
-// ── side by side with verify-run.sh, while it exists (goes away with it) ──────
-if (!hasBash) console.log("side by side — skipped: no verify-run.sh or no bash here");
-else {
-  console.log("side by side with verify-run.sh");
-  const sh = (d, args, opts = {}) => spawnSync("bash", [SH, ...args], { cwd: d, encoding: "utf8", timeout: 120000, ...opts });
-  const read = (d, f) => existsSync(join(d, "specs/reports", f)) ? readFileSync(join(d, "specs/reports", f), "utf8") : null;
-  const blur = (t) => t === null ? t : t.replace(/"ts":"[^"]+"/, '"ts":"T"').replace(/"seconds":\d+/g, '"seconds":N').replace(/`\d{4}-\d\d-\d\dT[0-9:]+Z`/, "`T`");
-  const reset = (d) => { for (const f of ["specs", "db.log", "server.pid", "check.pid", "leaked.txt"]) rmSync(join(d, f), { recursive: true, force: true }); };
-  /** The same arguments to both, in the same checkout, from the same state: everything observable must be equal. */
-  const same = (label, d, args, opts = {}) => {
-    reset(d); const a = sh(d, args, opts); const aj = blur(read(d, "x.verify.json")); const am = blur(read(d, "x.verify.md")); const adb = existsSync(join(d, "db.log")) ? readFileSync(join(d, "db.log"), "utf8") : null;
-    reset(d); const b = run(d, args, opts); const bj = blur(read(d, "x.verify.json")); const bm = blur(read(d, "x.verify.md")); const bdb = existsSync(join(d, "db.log")) ? readFileSync(join(d, "db.log"), "utf8") : null;
-    // on purpose: the usage line starts with `usage:` in every port (the .sh: `verify-run: usage: …`)
-    // …and bash's own noise is not the script's text: under load `set -m` sometimes prints "child setpgid (N to N):
-    // Operation not permitted" (a race in bash between the fork and the child's exec), on the .sh side only.
-    const name = (s) => s.replace(/^.*: child setpgid \(\d+ to \d+\): .*\n/gm, "").replaceAll("verify-run.sh", "verify-run.cjs").replace(/^verify-run: usage: /, "usage: ");
-    check(`${label}: same exit code (${a.status})`, a.status === b.status, `${a.status} vs ${b.status}\n${b.stderr}`);
-    check(`${label}: same stdout`, a.stdout === b.stdout, `\n--- sh\n${a.stdout}--- cjs\n${b.stdout}`);
-    check(`${label}: same stderr`, name(a.stderr) === b.stderr, `\n--- sh\n${a.stderr}--- cjs\n${b.stderr}`);
-    check(`${label}: same verify.json${aj === null ? " (none)" : ""}`, aj === bj, `\n--- sh\n${aj}--- cjs\n${bj}`);
-    check(`${label}: same verify.md${am === null ? " (none)" : ""}`, am === bm, `\n--- sh\n${am}--- cjs\n${bm}`);
-    if (adb !== null || bdb !== null) check(`${label}: the same migrations ran`, adb === bdb, `${adb} vs ${bdb}`);
-  };
-  const d = repo();
-  const cfg = tmp("verify-cfg2-"); mkdirSync(join(cfg, "cohorte", "lib"), { recursive: true });
-  const e = { env: { ...process.env, CLAUDE_CONFIG_DIR: cfg } };
-  const base = git(d, "rev-parse", "HEAD").stdout.trim();
-  const port = await freePort();
-  same("no command", d, []);
-  same("an unknown command", d, ["frobnicate"]);
-  same("--dev without --ready", d, ["run", "x", "--dev", "node dev.js 1"]);
-  same("a migration without --db", d, ["run", "x", "--migrate", "node migrate.js up"]);
-  same("--migrate-down alone", d, ["run", "x", "--migrate-down", "node migrate.js down", "--db", "local"]);
-  same("--env without a value", d, ["run", "x", "--env", "novalue"]);
-  same("--env with a bad name", d, ["run", "x", "--env", "A-B=1"]);
-  same("--port-from not a number", d, ["run", "x", "--port-from", "80a"]);
-  same("an id with a slash", d, ["run", "../../x", "--check", `smoke=${OK}`]);
-  same("--out with ..", d, ["run", "x", "--out", "specs/../../x"]);
-  same("--out in the core", d, ["run", "x", "--out", join(cfg, "cohorte", "lib")], e);
-  same("stop with --out in the core", d, ["stop", "x", "--out", join(cfg, "cohorte")], e);
-  same("stop with nothing recorded", d, ["stop", "x"]);
-  same("stop with an unknown option", d, ["stop", "x", "--bogus"]);
-  same("one passing check", d, ["run", "x", "--check", `smoke=${OK}`]);
-  same("passing, failing and skipped checks", d, ["run", "x", "--skip", "e2e=no commands.e2e", "--check", `smoke=${OK}`, "--check", "unit=node fail3.js", "--check", "smoke:web=node fail3.js 2>&1 | tail -1"]);
-  same("only skips", d, ["run", "x", "--skip", "e2e=no commands.e2e", "--skip", "smoke=nothing to smoke"]);
-  same("a check that times out", d, ["run", "x", "--check", "e2e=node spawner.js", "--check-timeout", "2"]);
-  same("migrate, rollback, a check", d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-down", "node migrate.js down", "--db", "local", "--check", `smoke=${OK}`]);
-  same("a failing migration", d, ["run", "x", "--migrate", "node migrate.js up fail", "--db", "local", "--check", `smoke=${OK}`]);
-  same("a failing down migration", d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-down", "node migrate.js down fail", "--db", "local"]);
-  same("a failing re-apply", d, ["run", "x", "--migrate", "node -e \"const fs=require('fs');const n=fs.existsSync('db.log')?1:0;fs.appendFileSync('db.log','up\\n');process.exit(n?5:0)\"", "--migrate-down", `${OK}`, "--db", "local"]);
-  same("a shared database", d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-down", "node migrate.js down", "--db", "shared", "--db-per-worktree", "true", "--dev", "node dev.js 1", "--ready", OK]);
-  same("the digest of the verified tree", d, ["run", "x", "--digest-base", base, "--check", `smoke=${OK}`]);
-  same("a check that leaks a file into the diff", d, ["run", "x", "--digest-base", base, "--check", `smoke=node -e "require('fs').writeFileSync('leaked.txt', 'x')"`]);
-  same("a dev server, a URL probe, checks", d, ["run", "x", "--dev", `node dev.js ${port} 300`, "--ready", `http://127.0.0.1:${port}/`, "--check", `smoke=node get.js http://127.0.0.1:${port}/`, "--check", `e2e=node get.js http://127.0.0.1:${port}/broken`, "--ready-timeout", "20"]);
-  same("a dev server that dies", d, ["run", "x", "--dev", `node server.js ${port} die`, "--ready", `http://127.0.0.1:${port}/`, "--ready-timeout", "20"]);
-  same("a dev server that never answers", d, ["run", "x", "--dev", `node dev.js ${await freePort()}`, "--ready", `http://127.0.0.1:${port}/`, "--ready-timeout", "2"]);
-  same("{port}, {log}, --env, a screenshot without Playwright", d, ["run", "x", "--dev", "node dev.js {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(port),
-    "--env", "P={port}", "--check", `e2e=node eq.js "$P" "$VERIFY_PORT"`, "--screenshot", "home=http://127.0.0.1:{port}/", "--screenshot", "file=file:///etc/passwd", "--ready-timeout", "20"]);
-  fakePlaywright(d);
-  same("screenshots with a local Playwright, the mobile check", d, ["run", "x", "--dev", `node dev.js ${port}`, "--ready", `http://127.0.0.1:${port}/`, "--check", `e2e=${OK}`, "--screenshot", `web/home=http://127.0.0.1:${port}/`, "--ready-timeout", "20"]);
-  rmSync(join(d, "node_modules"), { recursive: true, force: true });
-  if (hasPython) {
-    mkdirSync(join(d, ".claude/hooks"), { recursive: true });
-    copyFileSync(join(root, "core/hooks/gate.py"), join(d, ".claude/hooks/cohorte-gate.py"));
-    writeFileSync(join(d, ".claude/gate-config.json"), JSON.stringify({ deny: ["node migrate.js down"], ask: ["node migrate.js up"], ask_on_default_branch: [], default_branch: "main" }));
-    const args = ["run", "x", "--migrate", "node migrate.js up", "--migrate-down", "node migrate.js down", "--db", "local", "--check", "smoke=node migrate.js smoke"];
-    same("the gate asks", d, args, iso);
-    same("the gate asks, --confirmed, one command denied", d, [...args, "--confirmed"], iso);
-    rmSync(join(d, ".claude"), { recursive: true, force: true });
-  }
-  for (const [label, text] of SPECS) {
-    writeFileSync(join(d, "s.md"), text);
-    same(`rollback-check, ${label}`, d, ["rollback-check", "s.md"]);
-  }
-  same("rollback-check, no such spec", d, ["rollback-check", "nope.md"]);
-
-  // a server the .sh left behind is not the port's to stop, and the other way round: each proves its own leaders
-  const d2 = repo(); const p2 = await freePort();
-  const child = await background(d2, p2, ["bash", SH]);
-  child.kill("SIGKILL");
-  await child.ended;
-  const left = serverPid(d2);
-  // Only the groups THIS run recorded are cleaned up below: other verify runs on the machine are not ours to kill.
-  const mine = readFileSync(pgids(d2), "utf8").trim().split("\n").map((l) => Number(l.split(" ")[0])).filter((g) => g > 1);
-  const r = run(d2, ["stop", "x"]);
-  check("a run of the .sh killed outright: the port's `stop` refuses its groups (bash leaders, not ours)", r.status === 0 && /refused/.test(r.stderr) && alive(left), r.stdout + r.stderr);
-  check("…and they were recorded", mine.length > 0, String(mine));
-  for (const g of mine) { try { process.kill(-g, "SIGKILL"); } catch { /* gone */ } }
-  check("…cleaned up by the test", await gone([left, checkPid(d2)]));
 }
 
 for (const t of tmps) rmSync(t, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -1,48 +1,66 @@
 #!/usr/bin/env node
-// Tests for scripts/ship-check.sh — /cohorte-ship's conditions, checked from files — and for the gate
-// check that rests on its stamp (a `git push` / `gh pr create` of a branch with a spec).
+// Tests for scripts/ship-check.cjs — /cohorte-ship's conditions, checked from files — and for the gate check that
+// rests on its stamp (a `git push` / `gh pr create` of a branch with a spec).
 //
-// Every case builds a throwaway repo (os.tmpdir()) with a feature that passed review: spec with its
-// review stamp, verdict.json, readiness.json, a green preflight stamp. Then one fact is broken at a
-// time. Nothing is ever pushed: the gate is asked in hook mode (a payload on stdin), git never runs it.
+// Nothing in a fixture needs a POSIX shell: the review digest and the preflight stamp are computed by the scripts'
+// own code, so the file runs on Windows. Nothing is ever pushed: the gate is asked in hook mode, git never runs it.
+//
+// ship-check takes no lock and keeps no child process: there is no stale lock to recover and no tree to kill here.
 //
 //   node scripts/test-ship-check.mjs
 
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync, cpSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { loadSchema, validate } from "./ci/json-schema-lite.mjs";
-import { createRequire } from "node:module";
-const yaml = createRequire(import.meta.url)("../lib/yaml.js");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const SHIP = join(root, "scripts", "ship-check.sh");
-const FDIFF = join(root, "scripts", "feature-diff.sh");
-const PREFLIGHT = join(root, "scripts", "preflight.sh");
+const SHIP = join(root, "scripts", "ship-check.cjs");
+const LIB = join(root, "scripts", "lib", "index.cjs");
+const FDIFF = join(root, "scripts", "feature-diff.cjs");
+const VERIFY = join(root, "scripts", "verify-run.cjs");
 const GATE = join(root, "core", "hooks", "gate.py");
+const NODE = process.execPath;
 
-if (process.platform === "win32") { console.log("test-ship-check: skipped on Windows (POSIX shell)"); process.exit(0); }
 const python = ["python3", "python"].find((c) => { try { return spawnSync(c, ["--version"], { stdio: "ignore" }).status === 0; } catch { return false; } });
 
-let failures = 0;
+let failures = 0; let total = 0;
 const check = (name, cond, detail = "") => {
+  total++;
   if (cond) console.log(`  ✓ ${name}`);
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
 
 // A hermetic environment: our own HOME, no CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR of the caller's.
 const tmps = [];
-const home = realpathSync(mkdtempSync(join(tmpdir(), "ship-home-"))); tmps.push(home);
-const ENV = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PYTHONDONTWRITEBYTECODE: "1" };
+// The physical path, long names included: on Windows %TEMP% is often an 8.3 name (RUNNER~1) that git spells out.
+const real = (p) => realpathSync.native(p);
+const tmp = (prefix) => { const d = real(mkdtempSync(join(tmpdir(), prefix))); tmps.push(d); return d; };
+const home = tmp("shipn-home-");
+const ENV = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), PYTHONDONTWRITEBYTECODE: "1" };
 delete ENV.CLAUDE_CONFIG_DIR; delete ENV.CLAUDE_PROJECT_DIR; delete ENV.COHORTE_RUN_ID;
 ENV.CLAUDE_CONFIG_DIR = join(home, ".claude");
-writeFileSync(join(home, ".gitconfig"), "[user]\n\temail = t@t.t\n\tname = t\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n");
+writeFileSync(join(home, ".gitconfig"), "[user]\n\temail = t@t.t\n\tname = t\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n");
 
 const git = (d, ...a) => execFileSync("git", a, { cwd: d, env: ENV, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
-const W = (d, rel, body) => { mkdirSync(join(d, rel, ".."), { recursive: true }); writeFileSync(join(d, rel), body); };
+const W = (d, rel, body) => { mkdirSync(dirname(join(d, rel)), { recursive: true }); writeFileSync(join(d, rel), body); };
 const J = (d, rel, obj) => W(d, rel, JSON.stringify(obj, null, 2));
+const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
+/** Run a snippet with the port's modules, in the hermetic environment. `m` is ship-check.cjs, `lib` the helpers. */
+const evalIn = (d, body, ...args) => {
+  const r = spawnSync(NODE, ["-e", `const m = require(${JSON.stringify(SHIP)}); const lib = require(${JSON.stringify(LIB)}); const args = process.argv.slice(1);\n${body}`, ...args], { cwd: d, env: ENV, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`evalIn failed (${r.status}): ${r.stderr}`);
+  return r.stdout;
+};
+// The feature digest, asked of feature-diff.cjs in process — the way ship-check.cjs asks it. → JSON { status, stdout, stderr }
+const featureDigest = (d, base, ...pathspec) => evalIn(d, `let stdout = '', stderr = '';
+const status = require(${JSON.stringify(FDIFF)}).main(['--base', args[0], '--digest', ...(args.length > 1 ? ['--', ...args.slice(1)] : [])], { cwd: process.cwd(), out: (t) => { stdout += t; }, err: (t) => { stderr += t; } });
+process.stdout.write(JSON.stringify({ status, stdout, stderr: stderr.replace(/\\n$/, '') }));`, base, ...pathspec);
+const rollbackCheck = (d, specPath) => JSON.parse(evalIn(d, `process.stdout.write(JSON.stringify(require(${JSON.stringify(VERIFY)}).rollbackCheck(args[0])));`, specPath));
+const treeDigest = (d) => evalIn(d, "process.stdout.write(String(lib.treeDigest(process.cwd())));");
 
 const ID = "orders";
 const BRANCH = `feature/${ID}`;
@@ -51,15 +69,20 @@ const PROFILE = { vcs: { host: "github", default_branch: "main", feature_branch_
 const SHIP_VERDICT = { id: ID, phase: "review", ts: "2026-12-07T10:00:00Z", verdict: "SHIP", findings: 1, blocking: 0, security: 0, deferred: 0,
   unreviewed: [], severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 1 }, surfaces: {}, blocking_items: [], fingerprint: "" };
 
-function spec(d, fm = {}, dod = "- [x] orders are listed\n- [x] tests pass\n", extra = "") {
+const specText = (fm = {}, dod = "- [x] orders are listed\n- [x] tests pass\n", extra = "") => {
   const front = { status: "in-review", ...fm };
   const lines = Object.entries(front).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${v}`);
-  W(d, `specs/${ID}.md`, `---\n${lines.join("\n")}\n---\n# Orders\n\n## Acceptance criteria / DoD\n\n${dod}\n${extra}`);
-}
+  return `---\n${lines.join("\n")}\n---\n# Orders\n\n## Acceptance criteria / DoD\n\n${dod}\n${extra}`;
+};
+const spec = (d, fm, dod, extra) => W(d, `specs/${ID}.md`, specText(fm, dod, extra));
+/** The green preflight stamp for the tree as it is: what preflight writes, `<epoch> <HEAD sha> <tree digest>`. */
+const preflightStamp = (d) => W(d, ".claude/preflight.ok", `${Math.floor(Date.now() / 1000)} ${git(d, "rev-parse", "HEAD")} ${treeDigest(d)}\n`);
 
-// A feature that passed review, preflight and readiness — every condition green.
-function fixture({ profile = PROFILE, gateCfg = { default_branch: "main", preflight: { enabled: true } } } = {}) {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-"))); tmps.push(d);
+// A feature that passed review, preflight and readiness — every condition green. `under`: folders to nest the
+// checkout in (a path with spaces and accents) · `files`: more feature files, written before the review digest.
+function fixture({ profile = PROFILE, gateCfg = { default_branch: "main", preflight: { enabled: true } }, under = "", files = {} } = {}) {
+  let d = tmp("shipn-");
+  if (under) { d = join(d, under); mkdirSync(d, { recursive: true }); }
   git(d, "init", "-q"); W(d, "README.md", "x\n"); W(d, ".gitignore", ".claude/preflight.ok\n.claude/ship.ok\nspecs/reports/\n");
   git(d, "add", "-A"); git(d, "commit", "-qm", "init"); git(d, "branch", "-M", "main");
   git(d, "remote", "add", "origin", join(d, "..", "no-such-remote.git"));
@@ -69,18 +92,23 @@ function fixture({ profile = PROFILE, gateCfg = { default_branch: "main", prefli
   if (profile) J(d, ".claude/profile.json", profile);
   if (gateCfg) J(d, ".claude/gate-config.json", gateCfg);
   W(d, "src/orders.js", "export const list = () => [];\n");          // the feature: untracked, as until ship
+  for (const [rel, body] of Object.entries(files)) W(d, rel, body);
   const base = git(d, "rev-parse", "HEAD");
-  const digest = execFileSync("sh", [FDIFF, "--base", base, "--digest"], { cwd: d, env: ENV, encoding: "utf8" }).trim();
+  const digest = JSON.parse(featureDigest(d, base)).stdout.trim();
+  if (!/^[0-9a-f]{16}$/.test(digest)) throw new Error(`no review digest in the fixture: ${digest}`);
   spec(d, { reviewed_base: base, reviewed_digest: digest });
   J(d, `specs/reports/${ID}.verdict.json`, SHIP_VERDICT);
   J(d, `specs/reports/${ID}.readiness.json`, { id: ID, phase: "readiness", ts: "x", verdict: "READY", gaps: [], surfaces: ["backend"] });
-  const pf = spawnSync("sh", [PREFLIGHT, `specs/reports/${ID}.preflight.txt`, "true"], { cwd: d, env: ENV, encoding: "utf8" });
-  if (pf.status !== 0) throw new Error(`preflight.sh failed in the fixture: ${pf.stderr}`);
+  preflightStamp(d);
   return { d, base, digest };
 }
 
-function ship(d, ...args) {
-  const r = spawnSync("sh", [SHIP, ...args], { cwd: d, env: ENV, encoding: "utf8" });
+// ── running it ───────────────────────────────────────────────────────────────
+const stampOf = (d) => read(join(d, ".claude", "ship.ok"));
+
+function runPort(cwd, args, script = SHIP) { return spawnSync(NODE, [script, ...args], { cwd, env: ENV, encoding: "utf8" }); }
+function ship(cwd, ...args) {
+  const r = runPort(cwd, args);
   let json = null;
   if (args.includes("--json")) {
     try { json = JSON.parse(r.stdout); } catch { /* reported by the caller */ }
@@ -90,11 +118,17 @@ function ship(d, ...args) {
   return { status: r.status, out: r.stdout, err: r.stderr, json };
 }
 const statusOf = (r, name) => r.json && (r.json.checks.find((c) => c.name === name) || {}).status;
+const detailOf = (r, name) => (r.json && (r.json.checks.find((c) => c.name === name) || {}).detail) || "";
 
 // ── green ────────────────────────────────────────────────────────────────────
-console.log("ship-check.sh — every condition holds");
+console.log("ship-check.cjs — every condition holds");
 {
-  const { d } = fixture();
+  const { d, base, digest } = fixture();
+  // Known answers: what the first, shell versions of feature-diff and preflight printed for exactly this fixture
+  // (file contents only; autocrlf is off).
+  check("the review digest of the fixture is the known one (15c120471c86b9c1)", digest === "15c120471c86b9c1", digest);
+  check("the tree digest of the fixture is the known one (6e8252c4…)", treeDigest(d) === "6e8252c49fd48a834e6691690bb4b88933068e2c", treeDigest(d));
+  const indexBefore = createHash("sha256").update(readFileSync(join(d, ".git", "index"))).digest("hex");
   const r = ship(d, ID, "--json");
   check("exit 0", r.status === 0, `${r.status}: ${r.out}${r.err}`);
   check("--json carries schema cohorte.ship-check/1", r.json && r.json.schema === "cohorte.ship-check/1", r.out.slice(0, 200));
@@ -102,21 +136,24 @@ console.log("ship-check.sh — every condition holds");
   for (const name of ["spec", "branch", "conflicts", "verdict", "stamp", "freshness", "readiness", "preflight", "rollback", "dod"])
     check(`check ${name} ⇒ pass`, statusOf(r, name) === "pass", JSON.stringify(r.json && r.json.checks.find((c) => c.name === name)));
   check("verify ⇒ skip (runtime gate not configured)", statusOf(r, "verify") === "skip");
-  const stamp = existsSync(join(d, ".claude", "ship.ok")) ? readFileSync(join(d, ".claude", "ship.ok"), "utf8").trim().split(/\s+/) : [];
+  const raw = stampOf(d) || "";
+  const stamp = raw.trim().split(/\s+/);
   check("it wrote .claude/ship.ok: <epoch> <id> <branch> <digest>", stamp.length === 4 && stamp[1] === ID && stamp[2] === BRANCH && /^[0-9a-f]{40}/.test(stamp[3]), stamp.join(" "));
-  check("the stamp digest is the preflight stamp's (same tree digest)",
-    readFileSync(join(d, ".claude", "preflight.ok"), "utf8").trim().split(/\s+/)[2] === stamp[3]);
+  check("the stamp is one LF-ended line, and --json names its path and digest", /^[^\r\n]+\n$/.test(raw) && r.json && r.json.stamp && r.json.stamp.digest === stamp[3] && real(r.json.stamp.path) === real(join(d, ".claude", "ship.ok")), JSON.stringify(raw));
+  check("the stamp digest is the preflight stamp's (same tree digest)", read(join(d, ".claude", "preflight.ok")).trim().split(/\s+/)[2] === stamp[3]);
+  check("the checkout's own index is not touched", createHash("sha256").update(readFileSync(join(d, ".git", "index"))).digest("hex") === indexBefore && git(d, "diff", "--cached", "--name-only") === "");
+  check("no temp file is left beside the stamp", readdirSync(join(d, ".claude")).every((n) => !n.endsWith(".tmp")), readdirSync(join(d, ".claude")).join(" "));
   const t = ship(d, ID);
   check("text mode: one line per check and `ship-check: OK`", t.status === 0 && /ship-check: OK/.test(t.out) && /✓ verdict/.test(t.out), t.out);
-  const sub = spawnSync("sh", [SHIP, ID], { cwd: join(d, "src"), env: ENV, encoding: "utf8" });
-  check("from a subfolder of the checkout ⇒ exit 0", sub.status === 0, sub.stdout + sub.stderr);
+  const sub = ship(join(d, "src"), ID);
+  check("from a subfolder of the checkout ⇒ exit 0", sub.status === 0, sub.out + sub.err);
   const ns = fixture(); const n = ship(ns.d, ID, "--no-stamp");
   check("--no-stamp ⇒ exit 0, no stamp written", n.status === 0 && !existsSync(join(ns.d, ".claude", "ship.ok")), n.out);
   // the release note, written after the review, does not make the verdict stale
   const rn = fixture({ profile: { ...PROFILE, release_notes: { enabled: true, dir: ".changeset", filename: "<feature_id>.md" } } });
   W(rn.d, `.changeset/${ID}.md`, "---\n\"app\": minor\n---\nOrders.\n");
   const rr = ship(rn.d, ID, "--json");
-  check("a release note written after the review ⇒ still fresh", rr.status === 0 && statusOf(rr, "freshness") === "pass", JSON.stringify(rr.json && rr.json.missing));
+  check("a release note written after the review ⇒ still fresh", rr.status === 0 && statusOf(rr, "freshness") === "pass" && /release note aside/.test(detailOf(rr, "preflight")), JSON.stringify(rr.json && rr.json.missing));
   const pa = fixture(); git(pa.d, "branch", "-m", `fix/${ID}`); spec(pa.d, { kind: "patch", reviewed_base: pa.base, reviewed_digest: pa.digest });
   check("kind: patch on fix/<id> ⇒ exit 0", ship(pa.d, ID).status === 0);
   const off = fixture({ gateCfg: { default_branch: "main", preflight: { enabled: false } } }); rmSync(join(off.d, ".claude", "preflight.ok"));
@@ -125,7 +162,7 @@ console.log("ship-check.sh — every condition holds");
 }
 
 // ── red: one broken fact at a time ───────────────────────────────────────────
-console.log("ship-check.sh — a failing condition is named, exit 1");
+console.log("ship-check.cjs — a failing condition is named, exit 1");
 {
   const red = [
     ["verdict REVISE", "verdict", (f) => J(f.d, `specs/reports/${ID}.verdict.json`, { ...SHIP_VERDICT, verdict: "REVISE", blocking: 1 })],
@@ -140,6 +177,7 @@ console.log("ship-check.sh — a failing condition is named, exit 1");
     ["no reviewed_digest in the spec", "stamp", (f) => spec(f.d, { reviewed_base: f.base })],
     ["code edited after the review", "freshness", (f) => W(f.d, "src/orders.js", "export const list = () => [1];\n")],
     ["a new file after the review", "freshness", (f) => W(f.d, "src/extra.js", "x\n")],
+    ["a reviewed_base that is no commit", "freshness", (f) => spec(f.d, { reviewed_base: "0".repeat(40), reviewed_digest: f.digest })],
     ["readiness NOT-READY", "readiness", (f) => J(f.d, `specs/reports/${ID}.readiness.json`, { id: ID, verdict: "NOT-READY", gaps: ["contract|x|y"] })],
     ["readiness absent", "readiness", (f) => rmSync(join(f.d, "specs", "reports", `${ID}.readiness.json`))],
     ["no preflight stamp", "preflight", (f) => rmSync(join(f.d, ".claude", "preflight.ok"))],
@@ -153,10 +191,12 @@ console.log("ship-check.sh — a failing condition is named, exit 1");
     ["no spec", "spec", (f) => rmSync(join(f.d, "specs", `${ID}.md`))],
     // COH-53: a follow-main merge that left conflict markers (an autostash pop) or a merge still in progress never ships
     ["conflict markers in a feature file", "conflicts", (f) => W(f.d, "src/orders.js", "<<<<<<< HEAD\nexport const list = () => [];\n=======\nexport const list = () => [1];\n>>>>>>> origin/main\n")],
-    // audit ship-check-quoted-paths-skip-marker-scan: git C-quotes such a name unless asked not to — staged (no longer unmerged) or untracked
-    ["conflict markers in a staged file with a non-ASCII name", "conflicts", (f) => { W(f.d, "docs/résumé.md", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> origin/main\n"); git(f.d, "add", "-A"); }],
-    ["conflict markers in an untracked file with a quote and a space in its name", "conflicts", (f) => W(f.d, 'src/my "orders".js', "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> origin/main\n")],
     ["a merge still in progress", "conflicts", (f) => W(f.d, ".git/MERGE_HEAD", `${f.base}\n`)],
+    ["a real merge conflict (unmerged file, MERGE_HEAD)", "conflicts", (f) => {
+      git(f.d, "checkout", "-q", "main"); W(f.d, "README.md", "main side\n"); git(f.d, "commit", "-qam", "main moves"); git(f.d, "checkout", "-q", BRANCH);
+      W(f.d, "README.md", "feature side\n"); git(f.d, "commit", "-qam", "feature edits");
+      try { git(f.d, "merge", "main"); } catch { /* the conflict is the point */ }
+    }],
     ["verify FAIL", "verify", (f) => { J(f.d, ".claude/profile.json", { ...PROFILE, commands: { smoke: "curl -sf http://x" } });
       J(f.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "FAIL", digest: f.digest, checks: [{ name: "smoke", status: "FAIL" }] }); }],
   ];
@@ -173,16 +213,32 @@ console.log("ship-check.sh — a failing condition is named, exit 1");
   const many = fixture(); rmSync(join(many.d, "specs", "reports", `${ID}.verdict.json`)); rmSync(join(many.d, ".claude", "preflight.ok"));
   const m = ship(many.d, ID);
   check("text mode names every failing check", m.status === 1 && /FAIL — verdict, preflight/.test(m.out), m.out);
+  // An unmerged file that holds NO marker (main deleted it, the feature edited it): only the index says so.
+  const md = fixture();
+  git(md.d, "checkout", "-q", "main"); git(md.d, "rm", "-q", "README.md"); git(md.d, "commit", "-qm", "main drops it"); git(md.d, "checkout", "-q", BRANCH);
+  W(md.d, "README.md", "feature side\n"); git(md.d, "commit", "-qam", "feature edits it");
+  try { git(md.d, "merge", "main"); } catch { /* the conflict is the point */ }
+  check("…the fixture: README.md is unmerged and holds no marker", git(md.d, "diff", "--name-only", "--diff-filter=U") === "README.md" && read(join(md.d, "README.md")) === "feature side\n");
+  const mdr = ship(md.d, ID, "--json");
+  check("an unmerged file without a marker ⇒ conflicts fails, naming it", statusOf(mdr, "conflicts") === "fail" && /a merge is still in progress — conflict markers or unmerged files in README\.md:/.test(detailOf(mdr, "conflicts")), detailOf(mdr, "conflicts"));
+  // The stamp cannot be written (here: a folder sits where the file goes): a failed check, said in words.
+  const sw = fixture(); mkdirSync(join(sw.d, ".claude", "ship.ok"));
+  const swr = ship(sw.d, ID, "--json");
+  check("a stamp that cannot be written ⇒ exit 1, `stamp-write` fails, ok: false, stamp: null — no stack trace",
+    swr.status === 1 && statusOf(swr, "stamp-write") === "fail" && /could not be written/.test(detailOf(swr, "stamp-write")) && swr.json.ok === false && swr.json.stamp === null && swr.err === "", `${swr.status} ${swr.out}${swr.err}`);
+  check("…and every other check had passed", swr.json && swr.json.missing.length === 1, JSON.stringify(swr.json && swr.json.missing));
 }
 
 // ── questions for the human: exit 3, then --confirmed ────────────────────────
-console.log("ship-check.sh — what only the human can waive");
+console.log("ship-check.cjs — what only the human can waive");
 {
   const verifyOn = { ...PROFILE, commands: { smoke: "curl -sf http://localhost:3000/health" } };
   const v = fixture({ profile: verifyOn });
   const r = ship(v.d, ID, "--json");
   check("runtime gate configured, no verify.json ⇒ exit 3, verify: confirm", r.status === 3 && statusOf(r, "verify") === "confirm", `${r.status} ${r.out}`);
   check("…and no stamp", !existsSync(join(v.d, ".claude", "ship.ok")));
+  const txt = ship(v.d, ID);
+  check("text mode: `ship-check: CONFIRM`, naming the flag to re-run with", txt.status === 3 && /ship-check: CONFIRM — ask the human about: verify; on a yes, re-run with --confirmed verify\n$/.test(txt.out), txt.out);
   const c = ship(v.d, ID, "--json", "--confirmed", "verify");
   check("--confirmed verify ⇒ exit 0 and a stamp", c.status === 0 && existsSync(join(v.d, ".claude", "ship.ok")), c.out);
   J(v.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "PASS", digest: v.digest, checks: [] });
@@ -191,12 +247,15 @@ console.log("ship-check.sh — what only the human can waive");
   check("verify PASS on other code ⇒ exit 3", ship(v.d, ID).status === 3);
   J(v.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "SKIPPED", checks: [] });
   check("verify SKIPPED ⇒ exit 3", ship(v.d, ID).status === 3);
+  W(v.d, `specs/reports/${ID}.verify.json`, "{ nope");
+  check("verify.json unreadable ⇒ exit 3", ship(v.d, ID).status === 3);
   J(v.d, `specs/reports/${ID}.verify.json`, { id: ID, verdict: "FAIL", digest: v.digest, checks: [{ name: "smoke", status: "FAIL" }] });
   check("verify FAIL ⇒ exit 1 even with --confirmed verify", ship(v.d, ID, "--confirmed=verify").status === 1);
   const dod = fixture(); spec(dod.d, { reviewed_base: dod.base, reviewed_digest: dod.digest }, "- [x] orders are listed\n- [ ] mobile layout · runtime\n");
   const dr = ship(dod.d, ID, "--json");
   check("an open DoD item ⇒ exit 3, dod: confirm, naming it", dr.status === 3 && statusOf(dr, "dod") === "confirm" && /mobile layout/.test(JSON.stringify(dr.json)), dr.out);
   check("--confirmed dod ⇒ exit 0", ship(dod.d, ID, "--confirmed", "dod").status === 0);
+  check("--confirmed verify,dod (a list, with spaces) ⇒ exit 0", ship(dod.d, ID, "--confirmed", " verify , dod ").status === 0);
   // COH-43: a forward-only database (no commands.migrate_down) — the rollback DoD item is N/A, not an open item
   const fo = fixture(); spec(fo.d, { reviewed_base: fo.base, reviewed_digest: fo.digest }, "- [x] orders are listed\n- [ ] Migrations apply and roll back on the dev DB · runtime: rollback\n");
   const fr = ship(fo.d, ID, "--json");
@@ -207,23 +266,262 @@ console.log("ship-check.sh — what only the human can waive");
   const both = fixture(); J(both.d, `specs/reports/${ID}.verdict.json`, { ...SHIP_VERDICT, verdict: "REVISE" });
   spec(both.d, { reviewed_base: both.base, reviewed_digest: both.digest }, "- [ ] x\n");
   check("a failure and a question ⇒ exit 1 (the failure wins)", ship(both.d, ID, "--confirmed", "dod").status === 1);
+  const np = fixture({ profile: null });
+  const npr = ship(np.d, ID, "--json");
+  check("no .claude/profile.json ⇒ still checked: verify skipped, the branch must name the id", npr.status === 0 && /no \.claude\/profile\.json/.test(detailOf(npr, "verify")), npr.out);
+  const mig = fixture(); spec(mig.d, { reviewed_base: mig.base, reviewed_digest: mig.digest, migrations: "true" }, undefined, "## Rollback\n\n- **Revert:** `npm run db:down`\n");
+  const migr = ship(mig.d, ID, "--json");
+  check("migrations: true with a filled ## Rollback ⇒ rollback passes, saying how many lines", migr.status === 0 && detailOf(migr, "rollback") === "rollback: filled (1 line(s))", detailOf(migr, "rollback"));
 }
 
 // ── usage ────────────────────────────────────────────────────────────────────
-console.log("ship-check.sh — usage");
+console.log("ship-check.cjs — usage");
 {
   const { d } = fixture();
-  check("no id ⇒ exit 2", ship(d).status === 2);
+  const none = ship(d);
+  check("an id Windows cannot hold as a file name (nul, CON.x, aux, lpt1) ⇒ exit 2 on every OS, with the reason", ["nul", "CON.x", "aux", "lpt1"].every((bad) => { const r = ship(d, bad); return r.status === 2 && r.err.startsWith(`ship-check: not a feature id: ${bad} — `) && /device name on Windows/.test(r.err); }) && ship(d, "console").status !== 2);
+  check("no id ⇒ exit 2, the usage line names ship-check.cjs", none.status === 2 && none.out === "" && none.err === "usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n", none.err);
   check("an unknown flag ⇒ exit 2", ship(d, ID, "--force").status === 2);
   check("--confirmed of something else ⇒ exit 2", ship(d, ID, "--confirmed", "verdict").status === 2);
   check("an id with a slash ⇒ exit 2", ship(d, "../x").status === 2);
-  const out = realpathSync(mkdtempSync(join(tmpdir(), "ship-nogit-"))); tmps.push(out);
-  check("outside a git checkout ⇒ exit 2", ship(out, ID).status === 2);
+  const last = ship(d, ID, "--confirmed");
+  check("--confirmed as the last argument (no value) ⇒ exit 2, said in words, nothing checked", last.status === 2 && /^ship-check: --confirmed needs a list \(verify,dod\)\nusage: /.test(last.err) && last.out === "", last.err);
+  check("--confirmed= (an empty value) ⇒ exit 2", ship(d, ID, "--confirmed=").status === 2);
+  check("a second id ⇒ exit 2", /unexpected argument other/.test(ship(d, ID, "other").err));
+  check("-h ⇒ the usage, exit 2", ship(d, "-h").status === 2);
+  check("a usage error writes no stamp", !existsSync(join(d, ".claude", "ship.ok")));
+  const out = tmp("shipn-nogit-");
+  const og = ship(out, ID);
+  check("outside a git checkout ⇒ exit 2", og.status === 2 && og.err === "ship-check: not inside a git work tree\n", og.err);
+}
+
+// ── what the port fixes, and what Windows changes ────────────────────────────
+console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path with spaces and accents");
+{
+  // A feature file whose NAME is not ASCII: git lists it quoted ("caf\303\251 …") unless asked with -z.
+  const NAME = "src/café été.js";
+  const MARKED = "<<<<<<< HEAD\nconst a = 1;\n=======\nconst a = 2;\n>>>>>>> origin/main\n";
+  const f = fixture({ under: "ship é dir/repo ü", files: { [NAME]: "const a = 1;\n" } });
+  const g = ship(f.d, ID, "--json");
+  check("a checkout whose path holds spaces and accents, a feature file with an accented name ⇒ exit 0", g.status === 0, `${g.status} ${JSON.stringify(g.json && g.json.missing)}${g.err}`);
+  W(f.d, NAME, MARKED);
+  const untracked = ship(f.d, ID, "--json");
+  check("conflict markers in an untracked file with an accented name ⇒ conflicts fails, naming it", statusOf(untracked, "conflicts") === "fail" && detailOf(untracked, "conflicts").includes(NAME), detailOf(untracked, "conflicts"));
+  // …and tracked, or staged and no longer unmerged: a C-quoted name read as a path is a file that does not exist.
+  W(f.d, NAME, "const a = 1;\n"); git(f.d, "add", "-A", "--", "src"); git(f.d, "commit", "-qm", "feat: the feature, committed");
+  W(f.d, NAME, MARKED);
+  const tracked = ship(f.d, ID, "--json");
+  check("conflict markers in a TRACKED file with an accented name ⇒ conflicts fails, naming it",
+    tracked.status === 1 && statusOf(tracked, "conflicts") === "fail" && detailOf(tracked, "conflicts").includes(NAME), detailOf(tracked, "conflicts"));
+  const st = fixture();
+  W(st.d, "docs/résumé.md", MARKED); git(st.d, "add", "-A");
+  const staged = ship(st.d, ID, "--json");
+  check("conflict markers in a STAGED file with an accented name (a merge resolved by `git add`) ⇒ conflicts fails, naming it", statusOf(staged, "conflicts") === "fail" && detailOf(staged, "conflicts").includes("docs/résumé.md"), detailOf(staged, "conflicts"));
+
+  const cr = fixture();
+  W(cr.d, "src/orders.js", "export const list = () => [];\r\n>>>>>>>\r\n");
+  const crr = ship(cr.d, ID, "--json");
+  check("a marker alone on a CRLF line ⇒ conflicts fails (as with the .sh)", statusOf(crr, "conflicts") === "fail", detailOf(crr, "conflicts"));
+  const bm = fixture(); W(bm.d, "src/orders.js", "\uFEFF<<<<<<< HEAD\nx\n");
+  check("a marker on the first line of a file saved with a BOM ⇒ conflicts fails", statusOf(ship(bm.d, ID, "--json"), "conflicts") === "fail");
+  if (process.platform !== "win32") {                                            // names NTFS refuses
+    const odd = fixture(); const names = ["src/ lead.js", "src/q\"uote.js", "src/new\nline.js"];
+    for (const nme of names) W(odd.d, nme, ">>>>>>> theirs\n");
+    const oddr = ship(odd.d, ID, "--json");
+    check("markers in files whose names hold a leading space, a quote, a newline ⇒ each is scanned and named", names.every((nme) => detailOf(oddr, "conflicts").includes(nme)), detailOf(oddr, "conflicts"));
+  }
+  const notMarker = fixture(); W(notMarker.d, "src/notes.md", "<<<<<<<<< nine of them\n  >>>>>>> indented\n=======\n");
+  check("a line that only looks like a marker (longer, indented, a `=======` rule) is not one", statusOf(ship(notMarker.d, ID, "--json"), "conflicts") === "pass");
+
+  // Text written by a Windows editor: CRLF everywhere, a BOM in front.
+  const w = fixture({ profile: { ...PROFILE, commands: { smoke: "curl -sf http://x" } } });
+  const crlf = (s) => s.replace(/\n/g, "\r\n");
+  W(w.d, `specs/${ID}.md`, crlf(specText({ reviewed_base: w.base, reviewed_digest: w.digest, migrations: "true" }, "- [x] orders are listed\n- [ ] mobile layout · runtime\n", "## Rollback\n\n- **Revert:** `npm run db:down`\n")));
+  W(w.d, `specs/reports/${ID}.verdict.json`, crlf(JSON.stringify(SHIP_VERDICT, null, 2)));
+  W(w.d, `specs/reports/${ID}.readiness.json`, crlf(JSON.stringify({ id: ID, verdict: "RESERVATIONS", gaps: ["a"] }, null, 2)));
+  W(w.d, `specs/reports/${ID}.verify.json`, crlf(JSON.stringify({ id: ID, verdict: "PASS", digest: w.digest, checks: [] }, null, 2)));
+  W(w.d, ".claude/preflight.ok", read(join(w.d, ".claude", "preflight.ok")).replace(/\n/g, "\r\n"));
+  const wr = ship(w.d, ID, "--json");
+  check("CRLF in the spec, the reports and the preflight stamp ⇒ read the same (exit 3: only the open DoD item)", wr.status === 3 && wr.json.missing.length === 1 && statusOf(wr, "dod") === "confirm"
+    && statusOf(wr, "verify") === "pass" && detailOf(wr, "rollback") === "rollback: filled (1 line(s))" && detailOf(wr, "readiness") === "RESERVATIONS (1 reservation(s))", JSON.stringify(wr.json && wr.json.missing));
+  check("…no \\r reaches the output", wr.out.indexOf("\r") === -1);
+  const BOM = "\uFEFF";
+  for (const rel of [`specs/${ID}.md`, `specs/reports/${ID}.verdict.json`, `specs/reports/${ID}.readiness.json`, `specs/reports/${ID}.verify.json`, ".claude/profile.json", ".claude/gate-config.json"])
+    W(w.d, rel, BOM + read(join(w.d, rel)));
+  const br = ship(w.d, ID, "--json", "--confirmed", "dod");
+  check("a BOM in front of the spec, the reports, the profile and the gate config ⇒ exit 0", br.status === 0, JSON.stringify(br.json && br.json.missing));
+
+  // The digest is taken over the patch as BYTES: a file that is not valid UTF-8, a binary one, an accented name.
+  const b = fixture({ files: { "src/latin1.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), "src/blob.bin": Buffer.from([0, 1, 2, 255, 254, 0, 10, 13]), "src/naïve file.txt": "x\n" } });
+  check("a feature with non-UTF-8 and binary files ⇒ exit 0", ship(b.d, ID).status === 0);
+  const mine = (...ps) => { const r = JSON.parse(featureDigest(b.d, b.base, ...ps)); return { ...r, stderr: r.stderr.trim() }; };
+  const asCmd = (...ps) => { const r = spawnSync(NODE, [FDIFF, "--base", b.base, "--digest", ...(ps.length ? ["--", ...ps] : [])], { cwd: b.d, env: ENV, encoding: "utf8" }); return { status: r.status, stdout: r.stdout, stderr: r.stderr.trim() }; };
+  const same = (x, y) => x.status === y.status && x.stdout === y.stdout && x.stderr === y.stderr;
+  const whole = mine();
+  check("the digest ship-check computes in process = `feature-diff.cjs --digest`, on that tree", same(whole, asCmd()) && /^[0-9a-f]{16}\n$/.test(whole.stdout), JSON.stringify(whole));
+  check("…and with a pathspec that leaves a file out", same(mine(".", ":(exclude)src/blob.bin"), asCmd(".", ":(exclude)src/blob.bin")) && mine(".", ":(exclude)src/blob.bin").stdout !== whole.stdout);
+  git(b.d, "add", "src/latin1.txt");                                           // something the human staged
+  check("…and with a file staged in the real index: the same digest", mine().stdout === whole.stdout && same(mine(), asCmd()));
+  const bad = JSON.parse(featureDigest(b.d, "nope"));
+  check("…and a base that is no commit: exit 3, the message names the base", bad.status === 3 && bad.stdout === "" && bad.stderr.trim() === "feature-diff: base nope is not a commit in this repo", JSON.stringify(bad));
+  const fresh = tmp("shipn-empty-"); git(fresh, "init", "-q"); W(fresh, "a.txt", "a\n"); git(fresh, "add", "-A"); git(fresh, "commit", "-qm", "one");
+  const withIdx = JSON.parse(featureDigest(fresh, "HEAD"));
+  rmSync(join(fresh, ".git", "index"));
+  const noIdx = JSON.parse(featureDigest(fresh, "HEAD"));
+  check("…and a checkout with no index file: the same digest as with one", noIdx.status === 0 && noIdx.stdout === withIdx.stdout, `${JSON.stringify(noIdx)} / ${withIdx.stdout}`);
+
+  // rollback-check, asked of verify-run.cjs in process (its exported rollbackCheck).
+  const rb = tmp("shipn-rb-");
+  const specs = {
+    "none.md": "# no front-matter\n\n## Rollback\n\nstep\n",
+    "false.md": "---\nmigrations: false\n---\n## Rollback\n",
+    "filled.md": "---\nstatus: x\nmigrations: true\n---\n# T\n\n## Rollback\n\n> a note\n<!-- a comment -->\n- **Revert:** `npm run db:down`\n* drop the column\n\n## Next\n\n- not counted\n",
+    "stub.md": "---\nmigrations: true\n---\n## Rollback\n\n- **Revert:** …\n- **Data:** <how>\n- ...\n- none\n- `none`\n- **Label**\n   \n",
+    "comment.md": "---\nmigrations: true # yes\n---\n## Rollback\n\n- step <!-- why -->\n- <!-- only a comment -->\n",
+    "truely.md": "---\nmigrations: truely\n---\n## Rollback\n",
+    "tab.md": "---\nmigrations:\ttrue\t\n---\n## Rollback   \n\n\tindented step\n",
+    "after.md": "---\nstatus: x\n---\nmigrations: true\n## Rollback\n",
+    "open.md": "---\nmigrations: true\n## Rollback\n\nstep\n",
+    "sub.md": "---\nmigrations: true\n---\n## Rollback\n\n### a sub-heading counts\n",
+    "other.md": "---\nmigrations: true\n---\n## Rollback plan\n\nstep\n",
+    "empty.md": "",
+    "crlf.md": "---\r\nmigrations: true\r\n---\r\n## Rollback\r\n\r\n- **Revert:** …\r\n- run the down migration\r\n",
+  };
+  const answers = {};
+  for (const [name, body] of Object.entries(specs)) {
+    W(rb, name, body);
+    answers[name] = rollbackCheck(rb, join(rb, name));
+  }
+  check("rollback-check: filled, a stub, no migrations — each told apart", answers["filled.md"].stdout === "rollback: filled (2 line(s))\n" && answers["stub.md"].status === 1
+    && answers["none.md"].stdout === "rollback: spec declares no migrations — nothing to check\n" && answers["crlf.md"].stdout === "rollback: filled (1 line(s))\n" && answers["truely.md"].status === 0,
+  JSON.stringify(answers));
+  // the exit code of each, as the shell version answered it (compared side by side until the scripts moved to Node)
+  const EXPECTED = { "none.md": 0, "false.md": 0, "filled.md": 0, "stub.md": 1, "comment.md": 0, "truely.md": 0, "tab.md": 0, "after.md": 0, "open.md": 0, "sub.md": 0, "other.md": 1, "empty.md": 0, "crlf.md": 0 };
+  const off = Object.keys(specs).filter((name) => answers[name].status !== EXPECTED[name]).map((name) => `${name}: ${JSON.stringify(answers[name])}`);
+  check(`rollback-check: the known answer on ${Object.keys(specs).length} specs`, off.length === 0, off.join("\n      "));
+  const gone = rollbackCheck(rb, join(rb, "gone.md"));
+  check("rollback-check: a spec that is not there is no pass", gone.status !== 0 && /gone\.md/.test(gone.stderr), JSON.stringify(gone));
+}
+
+// ── a linked worktree: the state that outlives it is read from the main checkout ─────
+console.log("ship-check.cjs — from a linked worktree");
+{
+  const f = fixture({ profile: { ...PROFILE, commands: { smoke: "curl -sf http://x" } } });
+  const wt = join(tmp("shipn-wt-"), "feature wt");
+  git(f.d, "worktree", "add", "-q", "-b", "feature/second", wt);
+  const base = git(wt, "rev-parse", "HEAD");
+  W(wt, "src/second.js", "export const two = 2;\n");
+  const digest = JSON.parse(featureDigest(wt, base)).stdout.trim();
+  W(wt, "specs/second.md", `---\nstatus: in-review\nreviewed_base: ${base}\nreviewed_digest: ${digest}\n---\n# Second\n\n## DoD\n\n- [x] done\n`);
+  J(wt, "specs/reports/second.verdict.json", { ...SHIP_VERDICT, id: "second" });
+  J(wt, "specs/reports/second.readiness.json", { id: "second", verdict: "READY", gaps: [] });
+  const noStamp = ship(wt, "second", "--json");
+  check("the profile and the gate config come from the main checkout (verify is asked, the preflight stamp is checked)",
+    noStamp.status === 1 && statusOf(noStamp, "verify") === "confirm" && statusOf(noStamp, "preflight") === "fail" && statusOf(noStamp, "branch") === "pass", JSON.stringify(noStamp.json && noStamp.json.missing));
+  W(f.d, ".claude/preflight.ok", `${Math.floor(Date.now() / 1000)} ${base} ${treeDigest(wt)}\n`);
+  const ok = ship(wt, "second", "--json", "--confirmed", "verify");
+  check("a preflight stamp in the MAIN checkout for the worktree's tree ⇒ exit 0", ok.status === 0, JSON.stringify(ok.json && ok.json.missing));
+  check("ship.ok is written in the worktree, not in the main checkout", existsSync(join(wt, ".claude", "ship.ok")) && !existsSync(join(f.d, ".claude", "ship.ok")));
+  // Both checkouts have a profile and a gate config: the main checkout's win.
+  J(wt, ".claude/profile.json", PROFILE);                                        // no smoke command: verify would be skipped
+  const mainWins = ship(wt, "second", "--json");
+  check("a profile.json in the worktree too ⇒ the main checkout's is the one read (verify is still asked)", mainWins.status === 3 && statusOf(mainWins, "verify") === "confirm", JSON.stringify(mainWins.json && mainWins.json.checks.find((c) => c.name === "verify")));
+  J(f.d, ".claude/gate-config.json", { default_branch: "main", preflight: { enabled: false } });
+  J(wt, ".claude/gate-config.json", { default_branch: "main", preflight: { enabled: true } });
+  rmSync(join(f.d, ".claude", "preflight.ok"));
+  const cfgMain = ship(wt, "second", "--json", "--confirmed", "verify");
+  check("the gate config of the main checkout wins too (preflight off there ⇒ skipped, exit 0)", cfgMain.status === 0 && statusOf(cfgMain, "preflight") === "skip", JSON.stringify(cfgMain.json && cfgMain.json.missing));
+  rmSync(join(f.d, ".claude", "gate-config.json"));
+  const cfgWt = ship(wt, "second", "--json", "--confirmed", "verify");
+  check("…and with none there, the worktree's is read (preflight on ⇒ the missing stamp fails)", cfgWt.status === 1 && statusOf(cfgWt, "preflight") === "fail", JSON.stringify(cfgWt.json && cfgWt.json.missing));
+}
+
+// ── in process, and installed ────────────────────────────────────────────────
+console.log("ship-check.cjs — main(argv, io), the installed layout, the ports beside it");
+{
+  const f = fixture();
+  const inProc = (d, argv, nowMs) => JSON.parse(evalIn(d, "let out = '', err = ''; const code = m.main(JSON.parse(args[0]), { cwd: process.cwd(), out: (s) => { out += s; }, err: (s) => { err += s; }, now: () => Number(args[1]) }); process.stdout.write(JSON.stringify({ code, out, err }));", JSON.stringify(argv), String(nowMs)));
+  const a = inProc(f.d, [ID], 1_800_000_000_999);
+  check("main(argv, io) returns the exit code and writes through io", a.code === 0 && /ship-check: OK — orders may ship \(stamp \.claude\/ship\.ok\)\n$/.test(a.out) && a.err === "", JSON.stringify(a));
+  check("the stamp's epoch is io.now(), in whole seconds", (stampOf(f.d) || "").startsWith(`1800000000 ${ID} ${BRANCH} `), stampOf(f.d));
+  const u = inProc(f.d, ["--nope"], 0);
+  check("a usage error is returned (2), never process.exit()", u.code === 2 && u.out === "" && /^ship-check: unknown flag --nope\nusage: /.test(u.err), JSON.stringify(u));
+
+  // <core>/pipeline/scripts/ under a package.json that says "type": "module": .cjs stays CommonJS.
+  const core = tmp("shipn-core-");
+  writeFileSync(join(core, "package.json"), '{ "type": "module" }\n');
+  const dir = join(core, "cohorte core", "pipeline", "scripts"); mkdirSync(dir, { recursive: true });
+  for (const n of ["ship-check.cjs", "feature-diff.cjs", "verify-run.cjs"]) cpSync(join(root, "scripts", n), join(dir, n));
+  cpSync(join(root, "scripts", "lib"), join(dir, "lib"), { recursive: true });
+  const installed = join(dir, "ship-check.cjs");
+  const g = runPort(f.d, [ID, "--json"], installed);
+  check("installed under a \"type\": \"module\" package, in a folder with a space, with the two ports it asks ⇒ exit 0", g.status === 0 && JSON.parse(g.stdout).ok === true, `${g.status} ${g.stderr}`);
+
+  // ONE implementation each: the digest and the rollback check are asked of feature-diff.cjs and verify-run.cjs,
+  // in process. Stand-ins beside the port record what they are asked and answer what the test tells them to.
+  const stubDir = join(core, "stubs", "pipeline", "scripts"); mkdirSync(stubDir, { recursive: true });
+  cpSync(SHIP, join(stubDir, "ship-check.cjs")); cpSync(join(root, "scripts", "lib"), join(stubDir, "lib"), { recursive: true });
+  const stubbed = join(stubDir, "ship-check.cjs");
+  const prelude = `'use strict';
+const fs = require('fs'); const path = require('path');
+const called = (name, argv, cwd) => { fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ name, argv, cwd, pid: process.pid }) + '\\n'); return JSON.parse(fs.readFileSync(path.join(__dirname, 'answers.json'), 'utf8'))[name]; };
+`;
+  writeFileSync(join(stubDir, "feature-diff.cjs"), `${prelude}module.exports = { main: (argv, io) => { const a = called('feature-diff', argv, io.cwd); io.out(a.stdout); io.err(a.stderr); return a.status; } };\n`);
+  writeFileSync(join(stubDir, "verify-run.cjs"), `${prelude}module.exports = { rollbackCheck: (spec, io) => called('verify-run', ['rollback-check', spec], io.cwd) };\n`);
+  const answers = (o) => { writeFileSync(join(stubDir, "answers.json"), JSON.stringify(o)); rmSync(join(stubDir, "calls.jsonl"), { force: true }); };
+  const calls = () => (read(join(stubDir, "calls.jsonl")) || "").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const rn = fixture({ profile: { ...PROFILE, release_notes: { enabled: true, dir: "notes\\out", filename: "<feature_id>.md" } } });
+  answers({ "feature-diff": { status: 0, stdout: `${rn.digest}\n`, stderr: "" }, "verify-run": { status: 0, stdout: "rollback: filled (7 line(s))\n", stderr: "" } });
+  const s1 = JSON.parse(runPort(join(rn.d, "src"), [ID, "--json"], stubbed).stdout);
+  const c1 = calls();
+  const fdCall = c1.find((c) => c.name === "feature-diff"); const vrCall = c1.find((c) => c.name === "verify-run");
+  check("feature-diff.cjs is asked: --base <reviewed_base> --digest -- . and the release note left out, at the top of the checkout",
+    fdCall && JSON.stringify(fdCall.argv) === JSON.stringify(["--base", rn.base, "--digest", "--", ".", `:(exclude)notes/out/${ID}.md`]) && real(fdCall.cwd) === real(rn.d), JSON.stringify(fdCall));
+  check("verify-run.cjs is asked: rollback-check <the spec>, and its last line is the detail",
+    vrCall && vrCall.argv[0] === "rollback-check" && real(vrCall.argv[1]) === real(join(rn.d, "specs", `${ID}.md`)) && s1.checks.find((c) => c.name === "rollback").detail === "rollback: filled (7 line(s))", JSON.stringify(vrCall));
+  check("…both in ship-check's own process: nothing is spawned, nothing goes through a shell", c1.length === 2 && fdCall.pid === vrCall.pid, JSON.stringify(c1));
+  check("…exit 0 on their answers", s1.ok === true && s1.exit === 0, JSON.stringify(s1.missing));
+  answers({ "feature-diff": { status: 3, stdout: "", stderr: "noise\nfeature-diff: base x is not a commit in this repo\n" }, "verify-run": { status: 1, stdout: "", stderr: "rollback: EMPTY — nothing\n" } });
+  const s2 = JSON.parse(runPort(rn.d, [ID, "--json"], stubbed).stdout);
+  check("feature-diff.cjs failing ⇒ freshness fails with its exit code and its last stderr line",
+    s2.checks.find((c) => c.name === "freshness").detail === "feature-diff could not recompute the digest (exit 3): feature-diff: base x is not a commit in this repo", JSON.stringify(s2.checks.find((c) => c.name === "freshness")));
+  check("verify-run.cjs answering 1 ⇒ rollback fails, quoting it", s2.exit === 1 && /\(rollback: EMPTY — nothing\)$/.test(s2.checks.find((c) => c.name === "rollback").detail));
+  answers({ "feature-diff": { status: 0, stdout: "0000000000000000\n", stderr: "" }, "verify-run": { status: 0, stdout: "", stderr: "" } });
+  const s3 = JSON.parse(runPort(rn.d, [ID, "--json"], stubbed).stdout);
+  check("another digest ⇒ the verdict is stale; an empty rollback answer reads `ok`", /the code changed since the review \(digest 0000000000000000, reviewed /.test(s3.checks.find((c) => c.name === "freshness").detail) && s3.checks.find((c) => c.name === "rollback").detail === "ok");
+
+  // No second implementation is left in ship-check.cjs, and no fallback: without the two files it does not guess.
+  const src = read(SHIP);
+  check("ship-check.cjs keeps no digest or rollback code of its own (no git diff, no sha256, no `## Rollback` parsing, no fallback export)",
+    !/createHash|'diff', '--cached'|## Rollback\[|GIT_INDEX_FILE/.test(src) && JSON.parse(evalIn(f.d, "process.stdout.write(JSON.stringify(Object.keys(m)));")).join() === "main", Object.keys(src).length);
+  const lone = join(core, "alone", "pipeline", "scripts"); mkdirSync(lone, { recursive: true });
+  cpSync(SHIP, join(lone, "ship-check.cjs")); cpSync(join(root, "scripts", "lib"), join(lone, "lib"), { recursive: true });
+  W(rn.d, ".claude/ship.ok", "1 orders feature/orders stale\n");
+  const broken = runPort(rn.d, [ID, "--json"], join(lone, "ship-check.cjs"));
+  const bj = JSON.parse(broken.stdout || "{}");
+  const bd = (n) => ((bj.checks || []).find((c) => c.name === n) || {});
+  check("an install without feature-diff.cjs / verify-run.cjs: freshness and rollback FAIL and say which file is missing — never a digest from somewhere else",
+    broken.status === 1 && bd("freshness").status === "fail" && /feature-diff\.cjs is not beside ship-check\.cjs/.test(bd("freshness").detail) && bd("rollback").status === "fail" && /verify-run\.cjs is not beside/.test(bd("rollback").detail), `${broken.status} ${broken.stdout} ${broken.stderr}`);
+  check("…and an older ship stamp does not survive it", stampOf(rn.d) === null, stampOf(rn.d));
+
+  // The same bytes on every path: feature-diff.cjs as a command, feature-diff.cjs in process
+  // (ship-check), and what verify-run.cjs records in verify.json for ship-check to compare.
+  const p = fixture({ files: { "src/latin1.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), "src/blob.bin": Buffer.from([0, 1, 2, 255, 254, 0, 10, 13]), "src/naïve file.txt": "x\r\ny\r\n", "src/sub/deep.txt": "d\n" } });
+  const asCommand = spawnSync(NODE, [FDIFF, "--base", p.base, "--digest"], { cwd: p.d, env: ENV, encoding: "utf8" });
+  const inProcess = JSON.parse(featureDigest(p.d, p.base));
+  const vr = spawnSync(NODE, [VERIFY, "run", ID, "--digest-base", p.base, "--check", `noop=${JSON.stringify(NODE)} -e 0`], { cwd: p.d, env: ENV, encoding: "utf8" });
+  const recorded = JSON.parse(read(join(p.d, "specs", "reports", `${ID}.verify.json`)) || "{}");
+  check("one digest, byte for byte: feature-diff.cjs as a command = in process (ship-check) = recorded by verify-run.cjs",
+    asCommand.status === 0 && /^[0-9a-f]{16}\n$/.test(asCommand.stdout) && inProcess.stdout === asCommand.stdout && p.digest === asCommand.stdout.trim()
+    && vr.status === 0 && recorded.digest === p.digest && recorded.digest_after === p.digest, `${asCommand.stdout}/${inProcess.stdout}/${recorded.digest} ${vr.status} ${vr.stderr}`);
+  J(p.d, ".claude/profile.json", { ...PROFILE, commands: { smoke: "node smoke.js" } });
+  const withVerify = ship(p.d, ID, "--json");
+  check("ship-check accepts that verify.json as a PASS on the reviewed code (verify: pass, freshness: pass)", statusOf(withVerify, "verify") === "pass" && statusOf(withVerify, "freshness") === "pass" && detailOf(withVerify, "verify") === "PASS on the reviewed code", JSON.stringify(withVerify.json && withVerify.json.checks));
 }
 
 // ── the gate: a feature branch is pushed only once ship-check passed on its code ─────
-console.log("gate.py — git push / gh pr create of a branch with a spec needs ship-check");
-if (!python) check("python found for the gate", false, "no python3 on PATH");
+console.log("gate.py — git push / gh pr create of a branch with a spec needs ship-check (the stamp the port writes)");
+if (!python) console.log("  - skipped: no python on PATH for the gate");
 else {
   const hook = (d, command, extra = {}) => {
     const r = spawnSync(python, ["-B", GATE], { cwd: d, encoding: "utf8", env: { ...ENV, CLAUDE_PROJECT_DIR: d },
@@ -242,7 +540,7 @@ else {
   const commitAll = (d, msg = "feat: orders") => { git(d, "add", "-A"); git(d, "commit", "-qm", msg); };
 
   let r = is("no ship-check yet", f.d, `git push -u origin ${BRANCH}`, "ask");
-  check("…the reason names ship-check.sh and the spec", /ship-check has not passed/.test(r.reason) && /ship-check\.sh orders/.test(r.reason), r.reason);
+  check("…the reason names ship-check and the spec", /ship-check has not passed/.test(r.reason) && /ship-check\.(sh|cjs) orders/.test(r.reason), r.reason);
   is("no ship-check yet, unattended", f.d, `git push -u origin ${BRANCH}`, "deny", { permission_mode: "bypassPermissions" });
   is("no ship-check yet", f.d, `gh pr create --base main --head ${BRANCH} --fill`, "ask");
   check("ship-check passes", ship(f.d, ID).status === 0);
@@ -275,218 +573,15 @@ else {
   const wrongId = fixture(); ship(wrongId.d, ID); commitAll(wrongId.d);
   W(wrongId.d, ".claude/ship.ok", readFileSync(join(wrongId.d, ".claude", "ship.ok"), "utf8").replace(` ${ID} `, " other "));
   is("a stamp for another feature", wrongId.d, `git push -u origin ${BRANCH}`, "ask");
+  // the port's stamp after a real commit, in a checkout whose path has spaces and accents
+  const sp = fixture({ under: "ship é dir/repo ü" });
+  check("ship-check passes in a path with spaces and accents", ship(sp.d, ID).status === 0);
+  commitAll(sp.d);
+  is("…its stamp is the one the gate recomputes for the commit", sp.d, `git push -u origin ${BRANCH}`, "allow");
 }
 
-// ── the scanner-recipes check runs the table of preflight.md, not a copy (audit CI-SCANNER-RECIPES-COPY) ──
-// The check itself needs the real scanners and the network (.github/workflows/scanners.yml). What is
-// pinned here, with neither: the commands it runs are the ones the table holds — an edit to the table
-// reaches it, a row it cannot read is a failure — and under CI a scanner that is missing is red.
-console.log("check-scanner-recipes.sh — its commands come from profile/schema/preflight.md");
-{
-  const RECIPES = join(root, "scripts", "ci", "check-scanner-recipes.sh");
-  const table = readFileSync(join(root, "profile", "schema", "preflight.md"), "utf8");
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-recipes-"))); tmps.push(d);
-  const recipes = (text, env = {}) => {
-    W(d, "preflight.md", text);
-    return spawnSync("bash", [RECIPES, "--recipes"], { cwd: d, env: { ...ENV, COHORTE_PREFLIGHT_MD: join(d, "preflight.md"), ...env }, encoding: "utf8", timeout: 30000 });
-  };
-  const real = recipes(table);
-  const line = (r, name) => (r.stdout.split("\n").find((l) => l.startsWith(`${name}: `)) || "").slice(name.length + 2);
-  check("--recipes ⇒ exit 0, one command per row of the table, nothing run", real.status === 0 && real.stdout.trim().split("\n").length === 9, real.stdout + real.stderr);
-  for (const [name, cell] of [["npm", "`npm audit "], ["pnpm", "`pnpm audit "], ["yarn (Yarn ≥ 2)", "`yarn npm audit "], ["yarn (Yarn 1)", "`yarn audit "],
-    ["pip-audit", "`pip-audit -r "], ["govulncheck", "`govulncheck "], ["cargo audit", "`cargo audit`"]]) {
-    const cmd = line(real, name);
-    check(`${name}: the command is the table's, verbatim`, cmd.length > 0 && table.includes("`" + cmd + "`") && ("`" + cmd + "`").startsWith(cell), cmd);
-  }
-  const gl = line(real, "gitleaks"), th = line(real, "trufflehog");
-  check("gitleaks: the whole secret-scan line, on this checkout's feature-diff.sh and `main`",
-    gl.startsWith(`P=specs/reports/security-scan.patch; "${FDIFF}" --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin `) && gl.endsWith(` < "$P.added" && rm -f "$P" "$P.added"`), gl);
-  check("trufflehog: the same line with the trufflehog command in place of gitleaks",
-    th.includes(`|| exit 2; grep '^+' "$P" > "$P.added"; trufflehog stdin --fail `) && !th.includes("gitleaks") && th.endsWith(` < "$P.added" && rm -f "$P" "$P.added"`), th);
-  const edited = recipes(table.replace("npm audit --omit=dev --audit-level=high", "npm audit --omit=dev --audit-level=EDITED").replace("gitleaks stdin --redact", "gitleaks stdin --EDITED"));
-  check("an edit to the table reaches the commands the check runs", line(edited, "npm").endsWith("--audit-level=EDITED") && line(edited, "gitleaks").includes("gitleaks stdin --EDITED "), edited.stdout);
-  const gone = recipes(table.split("\n").filter((l) => !l.startsWith("| `pnpm-lock.yaml`")).join("\n"));
-  check("a row that is gone from the table ⇒ exit 1, named", gone.status === 1 && /pnpm: no recipe read from the table/.test(gone.stdout), gone.stdout + gone.stderr);
-  // No scanner on PATH (only what the script itself needs): a SKIP on a developer's machine, red under CI.
-  const bin = join(d, "bin"); mkdirSync(bin);
-  for (const tool of ["bash", "sh", "dirname", "mktemp", "awk", "rm"]) {
-    const at = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
-    writeFileSync(join(bin, tool), `#!/bin/sh\nexec "${at}" "$@"\n`, { mode: 0o755 });
-  }
-  W(d, "preflight.md", table);
-  const bare = (ci) => { const env = { ...ENV, PATH: bin, COHORTE_PREFLIGHT_MD: join(d, "preflight.md") }; delete env.CI; if (ci) env.CI = "true";
-    return spawnSync(join(bin, "bash"), [RECIPES], { cwd: d, env, encoding: "utf8", timeout: 30000 }); };
-  const dev = bare(false), ci = bare(true);
-  check("no scanner installed, not in CI ⇒ SKIP lines, exit 0", dev.status === 0 && /SKIP gitleaks/.test(dev.stdout) && /SKIP npm/.test(dev.stdout), dev.stdout + dev.stderr);
-  check("no scanner installed, CI=true ⇒ exit 1: nothing checked the recipes", ci.status === 1 && /gitleaks is not installed — its recipe was not checked/.test(ci.stdout) && !/SKIP/.test(ci.stdout), ci.stdout + ci.stderr);
-}
 
-// ── what the npm tarball carries (audit PKG-BUILD-TOOLING-SHIPPED) ──────────────────────────
-console.log("check-package-files.sh — scripts/ ships what an installed package runs, nothing else");
-{
-  const PKG = join(root, "scripts", "ci", "check-package-files.sh");
-  const pkgCheck = (...args) => spawnSync("bash", [PKG, ...args], { cwd: root, env: ENV, encoding: "utf8", timeout: 120000 });
-  const now = pkgCheck();
-  check("this checkout's tarball passes (package.json `files`)", now.status === 0 && /package contents: OK/.test(now.stdout), now.stdout + now.stderr);
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-pkg-"))); tmps.push(d);
-  const good = ["bin/cli.js", "lib/project.js", "lib/doctor.js", "core/hooks/gate.py", "engine/dist/src/engine.js", "engine/dist/tui.mjs", "engine/dist/tui-licenses.txt",
-    "scripts/ship-check.sh", "scripts/new-feature.sh.template", "scripts/metrics/collect.mjs", "scripts/metrics/prices.json"];
-  const listed = (extra, drop = []) => { W(d, "files.txt", [...good.filter((f) => !drop.includes(f)), ...extra].join("\n") + "\n"); return pkgCheck("--list", join(d, "files.txt")); };
-  check("a list of only what ships ⇒ exit 0", listed([]).status === 0);
-  for (const [label, file] of [["a builder", "scripts/build-engine.mjs"], ["a script nobody listed yet", "scripts/release-notes.mjs"], ["a test suite", "scripts/test-lib.mjs"],
-    ["a CI script", "scripts/ci/llm-e2e.sh"], ["the demo", "scripts/demo/run.sh"], ["this repo's rendered isolation script", "scripts/new-feature.sh"],
-    ["the engine's sources", "engine/src/flow.ts"], ["the gate's modules", "core/hooks/gate/rules.py"], ["Python bytecode", "core/hooks/__pycache__/gate.cpython-313.pyc"]]) {
-    const r = listed([file]);
-    check(`${label} in the tarball ⇒ exit 1, named`, r.status === 1 && r.stdout.includes(file), `${r.status} ${r.stdout}`);
-  }
-  const noEngine = listed([], ["engine/dist/tui.mjs"]);
-  check("the built engine missing ⇒ exit 1", noEngine.status === 1 && /lacks engine\/dist\/tui\.mjs/.test(noEngine.stdout), noEngine.stdout);
-  const ciYml = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
-  check("ci.yml's Package contents job runs it", /^\s+bash scripts\/ci\/check-package-files\.sh$/m.test(ciYml));
-}
-
-// ── the workflows that publish: who holds what (audits CI-DOCS-PR-PERMS, …) ──────────────────
-// A workflow cannot run here. What is pinned is its shape, read with the repository's own YAML reader:
-// a job that runs a pull request's code holds no permission to publish.
-const workflow = (name) => yaml.parse(readFileSync(join(root, ".github", "workflows", `${name}.yml`), "utf8"));
-const canPublish = (perms) => Object.entries(perms || {}).filter(([k, v]) => v === "write" && ["pages", "id-token", "contents", "packages"].includes(k)).map(([k]) => k);
-console.log("docs.yml — the pull-request build cannot deploy");
-{
-  const docs = workflow("docs");
-  check("workflow-level permissions only read", canPublish(docs.permissions).length === 0 && docs.permissions.contents === "read", JSON.stringify(docs.permissions));
-  check("the build job (runs on pull_request) asks for nothing more", docs.jobs.build.permissions === undefined, JSON.stringify(docs.jobs.build.permissions));
-  check("the deploy job alone holds pages: write and id-token: write", JSON.stringify(canPublish(docs.jobs.deploy.permissions).sort()) === '["id-token","pages"]', JSON.stringify(docs.jobs.deploy.permissions));
-  check("the deploy job runs neither on a pull request nor off main", /github\.event_name != 'pull_request'/.test(docs.jobs.deploy.if) && /github\.ref == 'refs\/heads\/main'/.test(docs.jobs.deploy.if), docs.jobs.deploy.if);
-}
-
-// ── publish.yml: a manual run publishes only a commit whose CI succeeded (audit PUB-DISPATCH-SKIPS-CI) ──
-console.log("publish.yml — a manual run needs CI green on the commit");
-{
-  const GREEN = join(root, "scripts", "ci", "require-green-ci.sh");
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-ci-"))); tmps.push(d);
-  // a stand-in `gh`: records its arguments, answers what the case says
-  W(d, "bin/gh", '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\n[ -z "${GH_FAIL:-}" ] || { echo "HTTP 403" >&2; exit 1; }\nprintf \'%s\\n\' "$GH_ANSWER"\n');
-  spawnSync("chmod", ["+x", join(d, "bin", "gh")]);
-  const SHA = "a".repeat(40);
-  const green = (answer, { fail = false, sha = SHA, repo = "o/r" } = {}) => spawnSync("bash", [GREEN, sha],
-    { cwd: d, encoding: "utf8", env: { ...ENV, PATH: `${join(d, "bin")}:${ENV.PATH}`, GH_LOG: join(d, "gh.log"), GH_ANSWER: answer, GITHUB_REPOSITORY: repo, ...(fail ? { GH_FAIL: "1" } : {}) } });
-  const ok = green("1");
-  check("a successful CI run on the commit ⇒ exit 0", ok.status === 0, ok.stdout + ok.stderr);
-  const asked = readFileSync(join(d, "gh.log"), "utf8");
-  check("it asks for the CI workflow's successful push runs of exactly that commit, on main",
-    asked.includes(`repos/o/r/actions/workflows/ci.yml/runs?head_sha=${SHA}&`) && /event=push/.test(asked) && /branch=main/.test(asked) && /status=success/.test(asked), asked);
-  const red = green("0");
-  check("no successful run (red, cancelled, still running) ⇒ exit 1, says why", red.status === 1 && /no successful run on a{40}/.test(red.stdout), red.stdout + red.stderr);
-  check("the API cannot be read ⇒ exit 1, never a publish on an unknown state", green("", { fail: true }).status === 1 && green("", {}).status === 1 && green("null").status === 1);
-  check("not a full commit sha ⇒ usage (exit 2)", green("1", { sha: "main" }).status === 2 && green("1", { sha: "abc123" }).status === 2);
-
-  const pub = workflow("publish");
-  const steps = pub.jobs.check.steps;
-  const gate = steps.findIndex((s) => /require-green-ci\.sh "\$GITHUB_SHA"/.test(s.run || ""));
-  check("the check job runs it on workflow_dispatch, before anything is built", gate > 0 && steps[gate].if === "github.event_name == 'workflow_dispatch'"
-    && steps.findIndex((s) => /npm (run|ci|pack|install)/.test(s.run || "")) > gate, JSON.stringify(steps[gate]));
-  check("…with a token that may read the Actions runs, and nothing it can write with", pub.jobs.check.permissions.actions === "read" && canPublish(pub.jobs.check.permissions).length === 0, JSON.stringify(pub.jobs.check.permissions));
-  check("the publish job still waits for the check job", pub.jobs.publish.needs === "check");
-  check("publish.yml checks the tarball with CI's own script", steps.some((s) => /check-package-files\.sh/.test(s.run || "")));
-}
-
-// ── publish.yml: the job that can publish builds nothing; the tarball is packed, checked and run before (audit PUB-BUILD-IN-OIDC-JOB) ──
-console.log("publish.yml — the tested tarball is the published one");
-{
-  const pub = workflow("publish");
-  const runs = (job) => pub.jobs[job].steps.map((s) => s.run || "").join("\n");
-  const uses = (job, action) => pub.jobs[job].steps.find((s) => (s.uses || "").startsWith(`actions/${action}@`));
-  check("the publish job is the one holding id-token: write and contents: write", JSON.stringify(canPublish(pub.jobs.publish.permissions).sort()) === '["contents","id-token"]');
-  const offending = runs("publish").split("\n").filter((l) => /\bnpm (ci|run|pack|test|exec)\b|\bnpx\b.*build|build[:-]engine|node scripts\//.test(l));
-  check("it runs no build, no `npm ci`, no repository script", offending.length === 0, offending.join(" | "));
-  const publishLines = runs("publish").split("\n").filter((l) => /\bnpm publish\b/.test(l));
-  check("`npm publish` is given the packed .tgz, with --ignore-scripts", publishLines.length === 1 && /npm publish "\$RUNNER_TEMP\/pkg\/plica-cohorte-\$VERSION\.tgz" --ignore-scripts /.test(publishLines[0]), publishLines.join(" | "));
-  check("every `npm install` in that job ignores scripts", runs("publish").split("\n").filter((l) => /\bnpm (install|i)\b/.test(l)).every((l) => l.includes("--ignore-scripts")));
-  const up = uses("check", "upload-artifact"), down = uses("publish", "download-artifact");
-  check("the tarball goes from the check job to the publish job as one artifact", !!up && !!down && up.with.name === down.with.name && up.with["if-no-files-found"] === "error", JSON.stringify([up, down]));
-  const pack = pub.jobs.check.steps.find((s) => /npm pack --ignore-scripts --pack-destination/.test(s.run || ""));
-  const steps = pub.jobs.check.steps;
-  check("the check job packs it after the suites ran, without a second build, then checks and runs that file",
-    !!pack && steps.indexOf(pack) > steps.findIndex((s) => /node scripts\/test-all\.mjs/.test(s.run || ""))
-    && /check-package-files\.sh --tarball "\$tgz"/.test(pack.run) && /smoke-tarball\.sh "\$tgz"/.test(pack.run) && steps.indexOf(up) > steps.indexOf(pack), pack && pack.run);
-
-  // the smoke test itself, on a tarball packed from this checkout (as the check job packs it)
-  const SMOKE = join(root, "scripts", "ci", "smoke-tarball.sh");
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-tgz-"))); tmps.push(d);
-  const packed = spawnSync("npm", ["pack", "--ignore-scripts", "--pack-destination", d], { cwd: root, env: ENV, encoding: "utf8", timeout: 120000 });
-  const tgz = join(d, (packed.stdout || "").trim().split("\n").pop() || "none.tgz");
-  const smoke = (file) => spawnSync("bash", [SMOKE, file], { cwd: d, env: ENV, encoding: "utf8", timeout: 180000 });
-  const good = smoke(tgz);
-  check("smoke-tarball.sh: this checkout's tarball installs, reports its version and loads the engine", good.status === 0 && /engine loaded/.test(good.stdout), `${packed.stderr}${good.stdout}${good.stderr}`);
-  const viaTar = spawnSync("bash", [join(root, "scripts", "ci", "check-package-files.sh"), "--tarball", tgz], { cwd: d, env: ENV, encoding: "utf8" });
-  check("check-package-files.sh --tarball reads the packed file", viaTar.status === 0 && /package contents: OK/.test(viaTar.stdout), viaTar.stdout + viaTar.stderr);
-  // a tarball whose engine does not load: `cohorte install` alone would never notice
-  mkdirSync(join(d, "x"));
-  execFileSync("tar", ["-xzf", tgz, "-C", join(d, "x")]);
-  rmSync(join(d, "x", "package", "engine", "dist", "src", "tracker.js"));
-  execFileSync("tar", ["-czf", join(d, "broken.tgz"), "-C", join(d, "x"), "package"]);
-  const broken = smoke(join(d, "broken.tgz"));
-  check("smoke-tarball.sh: a tarball whose engine does not load ⇒ exit 1, before anything is published", broken.status === 1 && /the engine in the tarball does not load/.test(broken.stdout), `${broken.status} ${broken.stdout.slice(-300)}`);
-  check("smoke-tarball.sh: no tarball ⇒ usage (exit 2)", smoke(join(d, "nope.tgz")).status === 2);
-}
-
-// ── discord-releases.yml: the notice follows what was PUBLISHED (audit REL-DISCORD-WRONG-BASE) ──
-// The two scripts of the workflow are run as they are written in it, with a stand-in `gh` and `curl`.
-console.log("discord-releases.yml — a published version is announced, an unpublished one is not");
-{
-  const wf = workflow("discord-releases");
-  const steps = wf.jobs.notify.steps;
-  const step = (name) => steps.find((s) => s.name === name) || {};
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-discord-"))); tmps.push(d);
-  W(d, "bin/gh", '#!/bin/sh\ncat "$GH_JSON"\n');
-  W(d, "bin/curl", '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$CURL_LOG"; echo >> "$CURL_LOG" ;; esac; done\n');
-  spawnSync("chmod", ["+x", join(d, "bin", "gh"), join(d, "bin", "curl")]);
-  const env = { ...ENV, PATH: `${join(d, "bin")}:${ENV.PATH}`, GITHUB_REPOSITORY: "o/r", RUN_ID: "7", GITHUB_STEP_SUMMARY: join(d, "summary.md"), CURL_LOG: join(d, "curl.log") };
-  const hasJq = spawnSync("jq", ["--version"], { stdio: "ignore" }).status === 0;
-  if (!hasJq) console.log("  - skipped: the workflow's scripts need jq, which is not on PATH here");
-  else {
-    // which version did the Publish run publish? — the jobs of that run, as the API lists them
-    const published = (jobs) => {
-      J(d, "jobs.json", { total_count: jobs.length, jobs: jobs.map(([name, conclusion]) => ({ name, conclusion })) });
-      const r = spawnSync("bash", ["-c", step("Published version").run], { cwd: d, encoding: "utf8", env: { ...env, GH_JSON: join(d, "jobs.json"), GITHUB_OUTPUT: join(d, "out.txt") } });
-      const out = existsSync(join(d, "out.txt")) ? readFileSync(join(d, "out.txt"), "utf8") : ""; rmSync(join(d, "out.txt"), { force: true });
-      return r.status === 0 ? (/^version=(.*)$/m.exec(out) || [, "?"])[1] : `exit ${r.status} ${r.stderr}`;
-    };
-    check("the publish job succeeded ⇒ its version", published([["Sanity check", "success"], ["Publish v1.7.1", "success"]]) === "1.7.1");
-    check("a pre-release that was published ⇒ its version", published([["Sanity check", "success"], ["Publish v2.0.0-rc.1", "success"]]) === "2.0.0-rc.1");
-    check("the publish job was skipped (a -dev version, or one already on the registry) ⇒ nothing published",
-      published([["Sanity check", "success"], ["Publish v1.8.0-dev.1", "skipped"]]) === "" && published([["Sanity check", "success"], ["Publish v${{ needs.check.outputs.version }}", "skipped"]]) === "");
-    check("the publish job failed ⇒ nothing published", published([["Sanity check", "success"], ["Publish v1.7.1", "failure"]]) === "");
-    check("publish.yml still names that job `Publish v<version>`", workflow("publish").jobs.publish.name === "Publish v${{ needs.check.outputs.version }}");
-
-    // the notice: a release commit whose PARENT already carried the version (the bump's own publish run
-    // had failed; this commit fixed it) — the case the parent comparison never announced
-    const repo = join(d, "repo"); mkdirSync(repo); git(repo, "init", "-q");
-    W(repo, "package.json", '{ "name": "@o/app", "version": "1.2.3" }\n'); W(repo, "CHANGELOG.md", "# Changelog\n\n## 1.2.3 — 2026-12-01\n\n- the orders page\n\n## 1.2.2 — 2026-11-01\n\n- older\n");
-    git(repo, "add", "-A"); git(repo, "commit", "-qm", "release 1.2.3 (its publish run failed)");
-    W(repo, "README.md", "fixed\n"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "fix the release");
-    const notify = (vars) => {
-      rmSync(join(d, "curl.log"), { force: true });
-      const r = spawnSync("bash", ["-c", step("Notify Discord").run], { cwd: repo, encoding: "utf8",
-        env: { ...env, PACKAGES: ".\n", DISCORD_FORUM_WEBHOOK: "https://discord.invalid/api/webhooks/1/t", DISCORD_THREAD_ID: "42", DISCORD_THREAD_MAP: "", REPO_NAME: "app", FORCE: "false", PUBLISHED_VERSION: "", ...vars } });
-      return { status: r.status, out: r.stdout + r.stderr, sent: existsSync(join(d, "curl.log")) ? readFileSync(join(d, "curl.log"), "utf8") : "" };
-    };
-    const a = notify({ PUBLISHED_VERSION: "1.2.3" });
-    check("published 1.2.3, the parent commit already said 1.2.3 ⇒ announced, with its changelog section", a.status === 0 && /"title": ?"app v1\.2\.3"/.test(a.sent) && /the orders page/.test(a.sent) && !/older/.test(a.sent), a.out + a.sent);
-    const none = notify({ PUBLISHED_VERSION: "" });
-    check("nothing published by the run ⇒ no notice", none.status === 0 && none.sent === "" && /rien publié/.test(none.out), none.out + none.sent);
-    const other = notify({ PUBLISHED_VERSION: "1.2.4" });
-    check("the checkout is not the published version ⇒ no notice, a warning", other.status === 0 && other.sent === "" && /::warning::/.test(other.out), other.out + other.sent);
-    const forced = notify({ FORCE: "true" });
-    check("a manual run still announces the current version", forced.status === 0 && /"title": ?"app v1\.2\.3"/.test(forced.sent), forced.out + forced.sent);
-  }
-  const gated = "github.event_name == 'workflow_dispatch' || steps.published.outputs.version != ''";
-  check("the checkout and the notice run only for a manual run or a published version", step("Checkout").if === gated && step("Notify Discord").if === gated && steps.indexOf(step("Published version")) === 0);
-  check("the checkout is the published tag, not a commit guessed from the run", /format\('refs\/tags\/v\{0\}', steps\.published\.outputs\.version\)/.test(step("Checkout").with.ref) && !/head_sha/.test(JSON.stringify(steps)));
-  check("the workflow may read the Publish run's jobs, and write nothing", wf.permissions.actions === "read" && canPublish(wf.permissions).length === 0, JSON.stringify(wf.permissions));
-}
-
-for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+for (const d of tmps) { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ } }
 console.log("");
-if (failures) { console.error(`test-ship-check: ${failures} failure(s)`); process.exit(1); }
-console.log("test-ship-check: OK");
+if (failures) { console.error(`test-ship-check-node: ${failures} of ${total} check(s) failed`); process.exit(1); }
+console.log(`test-ship-check-node: all ${total} checks passed`);

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Behavioural tests for scripts/feature-diff.cjs — the diff every review, self-diff and freshness stamp reads.
-// The Node port of feature-diff.sh: the checks test-workflows.mjs and test-e2e.mjs run on the .sh, here on every
-// OS, then what the port fixes and what Windows changes, then the two side by side while the .sh still exists.
+// Then what Windows changes (CRLF, accents, another spelling of a path).
 //
 //   node scripts/test-feature-diff.mjs
 
@@ -15,7 +14,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const FD = join(root, "scripts", "feature-diff.cjs");
-const SH = join(root, "scripts", "feature-diff.sh");
 const require = createRequire(import.meta.url);
 
 let failures = 0;
@@ -287,70 +285,6 @@ try {
     Object.assign(process.env, savedEnv);
   }
 
-  // ── side by side with the .sh, while it exists (the switch-over removes it, and this block with it) ───────────
-  if (process.platform !== "win32" && existsSync(SH) && spawnSync("sh", ["-c", "exit 0"]).status === 0) {
-    const shRaw = (cwd, ...a) => spawnSync("sh", [SH, ...a], { cwd, env, maxBuffer: 1 << 28 });
-    const norm = (s) => s.toString("latin1").replace(/feature-diff\.sh/g, "feature-diff.cjs");
-    g("switch", "-q", "feat/x");
-    put("apps/api/big.txt", Array.from({ length: 60000 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n") + "\n"); // > 2 MB: more than a pipe holds
-    g("mv", "README", "LISEZMOI"); // a rename: --patch shows it as one, --numstat and --digest do not
-    const head = g("rev-parse", "HEAD").stdout.trim();
-    const cases = [
-      ["--default", "main", "--numstat"], ["--default", "main", "--name-only"], ["--default", "main", "--patch"], ["--default", "main", "--digest"],
-      ["--default", "main", "--base-only"], ["--base", head, "--numstat"], ["--base", head, "--patch"], ["--base", head, "--digest"], ["--base", "HEAD~1", "--base-only"],
-      ["--default", "main", "--numstat", "--", "apps/api"], ["--default", "main", "--patch", "--", "apps/web", "apps/api/new.ts"], ["--default", "main", "--digest", "--", "apps/web"],
-      ["--default", "main", "--numstat", "--", "apps/none"], ["--default", "main", "--digest", "--", "apps/none"],
-      ["--default", "main", "--name-only", "--", "apps/web/été à la plage"], ["--default", "main", "--patch", "--", "apps/web/crlf.txt", "apps/web/latin1.txt", "apps/web/blob.bin", "apps/web/bom.ts"],
-      ["--default", "main", "--digest", "--", ".", ":(exclude)apps/web"], ["--default", "origin/main", "--base-only"],
-      ["--numstat"], ["--default", "main"], ["--default"], ["--default", "main", "--numstat", "--base"], ["--default", "main", "--numstat", "--out"],
-      ["--default", "main", "--numstat", "--patch"], ["--default", "main", "--base", head, "--numstat"], ["--default", "main", "--stat"], ["main", "--numstat"],
-      ["--default", "", "--numstat"], [],
-      ["--default", "no-such-branch", "--numstat"], ["--default", "no-such-branch", "--base-only"], ["--default", "main", "--numstat", "--", ":(nosuchmagic)x"],
-      ["--default", "main", "--numstat", "--out", "x.txt"], ["--default", "main", "--numstat", "--out", "specs/reports/../../x.txt"], ["--default", "main", "--numstat", "--out", join(outer, "x.txt")],
-      ["--default", "main", "--numstat", "--out", "specs/reports/"], ["--default", "main", "--numstat", "--out", "specs/reports"], ["--default", "main", "--numstat", "--out", "Specs/reports/x.txt"],
-      ...(links ? [["--default", "main", "--numstat", "--out", "specs/reports/link.txt"], ["--default", "main", "--numstat", "--out", "specs/reports/away/x.txt"]] : []),
-    ];
-    const diffs = [];
-    for (const c of cases) {
-      const x = fdRaw(dir, ...c); const y = shRaw(dir, ...c);
-      if (x.status !== y.status || !Buffer.from(norm(x.stdout), "latin1").equals(Buffer.from(norm(y.stdout), "latin1")) || norm(x.stderr) !== norm(y.stderr)) {
-        diffs.push(`${JSON.stringify(c)}: node ${x.status} ${JSON.stringify(norm(x.stdout).slice(0, 200) + norm(x.stderr))} / sh ${y.status} ${JSON.stringify(norm(y.stdout).slice(0, 200) + norm(y.stderr))}`);
-      }
-    }
-    check(`parity with feature-diff.sh: same exit code, stdout bytes and stderr on ${cases.length} calls`, diffs.length === 0, diffs.join("\n      "));
-
-    const outCases = [["--default", "main", "--numstat"], ["--default", "main", "--patch"], ["--default", "main", "--digest"], ["--default", "main", "--base-only"],
-      ["--default", "main", "--patch", "--", "apps/web"], ["--default", "no-such-branch", "--numstat"], ["--default", "main", "--name-only", "--", "apps/none"]];
-    const outDiffs = [];
-    for (const c of outCases) {
-      const at = c.indexOf("--") < 0 ? c.length : c.indexOf("--");
-      const withOut = (name) => [...c.slice(0, at), "--out", `specs/reports/par/${name}`, ...c.slice(at)];
-      const x = fdRaw(dir, ...withOut("p.out")); const y = shRaw(dir, ...withOut("p.out.sh"));
-      const fx = readFileSync(join(dir, "specs/reports/par/p.out")); const fy = readFileSync(join(dir, "specs/reports/par/p.out.sh"));
-      if (x.status !== y.status || x.stdout.toString() !== y.stdout.toString().replace("p.out.sh", "p.out") || norm(x.stderr) !== norm(y.stderr) || !fx.equals(fy)) {
-        outDiffs.push(`${JSON.stringify(c)}: node ${x.status} ${JSON.stringify(x.stdout + x.stderr)} ${fx.length}b / sh ${y.status} ${JSON.stringify(y.stdout + y.stderr)} ${fy.length}b`);
-      }
-    }
-    check(`parity with --out: same exit code, same line on stdout, the same file byte for byte on ${outCases.length} calls`, outDiffs.length === 0, outDiffs.join("\n      "));
-    const absOut = [fdRaw(dir, "--default", "main", "--numstat", "--out", join(dir, "specs/reports/par/abs")), shRaw(dir, "--default", "main", "--numstat", "--out", join(dir, "specs/reports/par/abs"))];
-    check("parity: --out as an absolute path of this checkout", absOut[0].status === 0 && absOut[0].stdout.equals(absOut[1].stdout), `${absOut[0].stdout} / ${absOut[1].stdout}`);
-    const wtPar = [fdRaw(wt, "--default", "main", "--digest"), shRaw(wt, "--default", "main", "--digest")];
-    check("parity in a linked worktree: the same digest", wtPar[0].status === 0 && wtPar[0].stdout.equals(wtPar[1].stdout), `${wtPar[0].stdout} / ${wtPar[1].stdout}`);
-    const off = [fdRaw(notRepo, "--default", "main", "--numstat"), shRaw(notRepo, "--default", "main", "--numstat")];
-    check("parity outside a work tree", off[0].status === off[1].status && off[0].stderr.equals(off[1].stderr));
-    const noIdx = [fdRaw(bare, "--default", "main", "--patch"), shRaw(bare, "--default", "main", "--patch")];
-    check("parity with no index file", noIdx[0].status === 0 && noIdx[0].stdout.equals(noIdx[1].stdout));
-
-    // where the two differ ON PURPOSE — the .sh's side is asserted too, so that this block fails if the .sh changes
-    const shDigest = shRaw(dir, "--default", "main", "--digest", "--", ":(nosuchmagic)x");
-    check("the .sh bug the port fixes is real: a failed git diff gives exit 0 and the digest of nothing", shDigest.status === 0 && shDigest.stdout.toString() === `${sha16(Buffer.alloc(0))}\n`, JSON.stringify([shDigest.status, shDigest.stdout.toString()]));
-    const shBase = shRaw(dir, "--base", "deadbeefdeadbeef", "--numstat");
-    check("the .sh's message for a bad --base has lost the name", shBase.status === 3 && shBase.stderr.toString() === "feature-diff: base  is not a commit in this repo\n", shBase.stderr.toString());
-    if (links) {
-      const shLink = shRaw(dir, "--default", "main", "--numstat", "--out", join(outer, "alias", "specs", "reports", "via.txt"));
-      check("the .sh refuses --out through a link to the checkout (string comparison)", shLink.status === 2);
-    }
-  } else console.log("  - parity with feature-diff.sh skipped (no POSIX sh, or the .sh is gone)");
 
   check("nothing is left in the temp folder at the end either", readdirSync(scratch).filter((n) => n.startsWith("cohorte-")).length === 0, readdirSync(scratch).join(" "));
 } finally {
