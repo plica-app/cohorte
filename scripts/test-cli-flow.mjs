@@ -549,6 +549,14 @@ try {
     const pipe = cli(["autopilot", W, "--json"], "1\ncontinue\n");
     const untouched = (await call(`${P}/features/${W}`)).json;
     check("…a pipe answers neither it nor the CP2", pipe.code === 2 && untouched.phase === "cp2" && !untouched.questions[0]?.answers, `${pipe.code} ${JSON.stringify(untouched.questions)}`);
+    // the checkpoint's own words, typed at that question, are not an answer to it: nothing is recorded, nothing learned
+    const answered = async () => { const f = (await call(`${P}/features/${W}`)).json; return f.decisions.some((x) => x.question === sq?.question) || !(f.questions || []).some((k) => !k.answers); };
+    const lt = term(["autopilot", W], "later\n");
+    check("'later' leaves the question open and shows the checkpoint", /left open/.test(lt.out) && lt.out.includes("continue | correct | reframe | abandon") && !(await answered()), lt.out.slice(-700));
+    const rf = term(["autopilot", W], "Reframe\n");
+    check("'reframe' alone is the checkpoint's: asked for there, with its note — never recorded as the answer", rf.out.includes("continue | correct | reframe | abandon") && !(await answered()) && (await call(`${P}/features/${W}`)).json.phase === "cp2", rf.out.slice(-700));
+    const fl = term(["autopilot", W, "--follow"], "abandon\n");
+    check("…nor by --follow, which says where it is answered", new RegExp(`cohorte checkpoint ${W} abandon`).test(fl.out) && !(await answered()) && (await call(`${P}/features/${W}`)).json.phase === "cp2", fl.out.slice(-700));
     const tty = term(["autopilot", W], "2\ncontinue\n");
     const qAt = tty.out.indexOf(sq?.question); const cpAt = tty.out.indexOf("continue | correct | reframe | abandon");
     check("cohorte autopilot at a terminal asks it, with its options, before the CP2 prompt", qAt >= 0 && cpAt > qAt && tty.out.slice(qAt, cpAt).includes(`2) ${sq.options[1].label}`), tty.out.slice(0, 1200));

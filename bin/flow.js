@@ -216,6 +216,8 @@ function jiraOf(root) {
 
 /** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
  *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3). */
+/** Every action a CP2 may take: which ones it does depends on why it is open. */
+const CP2_ACTIONS = ['continue', 'correct', 'defer', 'reframe', 'abandon'];
 function cp2Actions(cp) {
   if (cp && cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp && cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
@@ -398,7 +400,7 @@ function asker(reader, out, interactive, flow, p) {
   return {
     interactive,
     /** A parked question or permission ask, asked here. {cancelled} when `cancel` resolves first (answered elsewhere). */
-    async pending(r, x, cancel, memo = null) {
+    async pending(r, x, cancel, memo = null, words = []) {
       if (x.kind === 'permission') {
         prompt(`\n? ${r.meta.stage || r.meta.role} asks to run ${x.tool}: ${x.summary || ''}${x.reason ? `\n  (${x.reason})` : ''}\n  allow? [y/N] `);
         const l = await reader.next(cancel);
@@ -428,6 +430,9 @@ function asker(reader, out, interactive, flow, p) {
           const l = await reader.next(cancel);
           if (l === null) return null;
           if (typeof l === 'object') return l;
+          // a word that is not an answer (the checkpoint's action, `later`) — unless the question offers it
+          const w = l.trim().toLowerCase();
+          if (words.includes(w) && !q.options.some((o) => o.label.trim().toLowerCase() === w)) return { word: w };
           picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
             .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
           if (picks.length) break;
@@ -441,17 +446,23 @@ function asker(reader, out, interactive, flow, p) {
     },
     /**
      * The questions a stopped stage left on the feature, asked here with their options; each answer is recorded and
-     * applied when the stage resumes. Returns false when the terminal ends first. Only a person at a terminal gets here.
+     * applied when the stage resumes. Only a person at a terminal gets here. `later` leaves one open. An action of the
+     * checkpoint typed alone is the checkpoint's, never an answer the decider learns from: {action}, the questions stay
+     * open (`lead`: no checkpoint follows here, so where it is given is said). False: the terminal ended first.
      */
     async kept(id, { lead = false } = {}) {
       const left = () => ((flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers && (lead || k.stage !== 'lead'));
+      const atCp2 = ((flow.features.get(p.id, id) || {}).checkpoint || {}).kind === 'cp2';
       for (const k of left()) {
         let over = false;
         const elsewhere = (async () => { while (!over) { if (!left().some((y) => y.requestId === k.requestId)) return 'changed'; await sleep(300); } return null; })();
-        const a = await this.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions }, elsewhere);
+        const a = await this.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions }, elsewhere, null, ['later', ...(atCp2 ? CP2_ACTIONS : [])]);
         over = true;
         if (!a) return false;
         if (a.cancelled) { out.line('  (answered elsewhere)'); continue; }
+        if (a.word === 'later') { out.line('  left open — asked again next time'); continue; }
+        if (a.word && lead) { out.line(`  "${a.word}" is the checkpoint's, not an answer: cohorte checkpoint ${id} ${a.word} — the question stays open`); return true; }
+        if (a.word) return { action: a.word };
         flow.answerKept(p.id, id, k.requestId, Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])));
         out.line('  recorded — applied when the stage resumes');
       }
@@ -462,7 +473,8 @@ function asker(reader, out, interactive, flow, p) {
       const cp = f.checkpoint;
       // what the stopped stage asked comes first: the checkpoint is only there because nobody could answer it, and
       // `continue` typed over it sent the stage on without the answer
-      if (cp.kind === 'cp2' && !(await this.kept(f.id))) return null;
+      const kept = cp.kind !== 'cp2' || (await this.kept(f.id));
+      if (!kept) return null;
       const actions = cp.kind === 'cp1' ? ['approve', 'correct', 'abandon'] : cp.kind === 'cp2' ? cp2Actions(cp) : ['approve', 'correct', 'abandon'];
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
       if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
@@ -494,6 +506,8 @@ function asker(reader, out, interactive, flow, p) {
           if (rr && rr.deferred.length) lines.push(`  deferred by the review (${rr.deferred.length}) — turn one into a ticket with cohorte ticket create --type tech --title …:`, ...rr.deferred.slice(0, 10).map((d) => `    ${d.severity} ${d.file ? `${d.file}${d.line ? `:${d.line}` : ''} ` : ''}${d.problem}`));
         } catch { /* no report: nothing deferred to show */ }
       }
+      const typed = kept.action && actions.includes(kept.action) ? kept.action : null; // at the question's prompt
+      if (kept.action) lines.push(typed ? `  you typed ${typed} at the question, which stays open — Enter takes it, or type an action:` : `  ${kept.action} is not offered here; the question stays open`);
       lines.push(`  ${actions.join(' | ')} [note]: `);
       prompt(lines.join('\n'));
       const stamp = `${cp.kind}|${cp.openedAt}`;
@@ -511,12 +525,12 @@ function asker(reader, out, interactive, flow, p) {
         if (l === null) { stop = true; return null; }
         if (typeof l === 'object') { stop = true; return l; }
         const m = l.trim().match(/^(\S+)\s*([\s\S]*)$/);
-        let action = m && m[1].toLowerCase();
+        let action = m ? m[1].toLowerCase() : typed;
         if (action && !actions.includes(action)) { prompt(`  one of: ${actions.join(', ')} — `); continue; }
         if (!action) { prompt(`  one of: ${actions.join(', ')} — `); continue; }
         if (cp.kind === 'cp1' && action === 'correct') action = 'reply';
         stop = true;
-        return { action, text: m[2] || '' };
+        return { action, text: (m && m[2]) || '' };
       }
     },
   };

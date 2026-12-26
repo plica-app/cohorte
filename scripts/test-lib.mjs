@@ -593,6 +593,33 @@ console.log("self.js — the installed package changed under a process that stay
   check("it looks at most every pollMs: a tick in between costs nothing and says nothing new", slow.changed() === null);
 }
 
+// ── a stopped stage's question, asked before the CP2 it opened (bin/flow.js asker) ──────────────────────────────
+{
+  const { asker } = require(join(root, "bin/flow.js"));
+  const asked = async (typed, { options = ["Dialog", "Page"], cause } = {}) => {
+    const taught = []; const said = []; const lines = [...typed];
+    const f = { id: "x", checkpoint: { kind: "cp2", reason: "r", openedAt: "t", cause }, questions: [{ requestId: "q1", stage: "fix", questions: [{ question: "Which?", options: options.map((label) => ({ label })) }] }] };
+    const flow = { features: { get: () => f }, answerKept: (_p, _i, _r, answers) => { taught.push(answers); f.questions = []; } };
+    const out = { prompt: (t) => said.push(t), line: (t) => said.push(t) };
+    const got = await asker({ next: async () => (lines.length ? lines.shift() : null) }, out, true, flow, { id: "p" }).checkpoint(f);
+    return { got, taught, said: said.join("\n") };
+  };
+  for (const w of ["abandon", "reframe", "correct", "continue", "Abandon "]) {
+    const r = await asked([w, ""]);
+    check(`"${w}" typed at the question is the checkpoint's action, taken on Enter, taught to nobody`, r.got?.action === w.trim().toLowerCase() && !r.taught.length, JSON.stringify(r));
+  }
+  const other = await asked(["abandon", "correct use the page"]);
+  check("…or another action instead", other.got?.action === "correct" && other.got.text === "use the page" && !other.taught.length, JSON.stringify(other));
+  const defer = await asked(["defer", "", "continue"]);
+  check("one this checkpoint does not take is said, and nothing is taken for it", /defer is not offered here/.test(defer.said) && defer.got?.action === "continue" && !defer.taught.length, JSON.stringify(defer));
+  check("…where it is offered, it is taken", (await asked(["defer", ""], { cause: "not-converging" })).got?.action === "defer");
+  const later = await asked(["later", "continue"]);
+  check("later leaves the question open", later.got?.action === "continue" && !later.taught.length && /left open/.test(later.said), JSON.stringify(later));
+  const own = await asked(["later", "continue"], { options: ["Now", "Later"] });
+  check("a word the question itself offers is its answer; so is a sentence that starts with one", own.taught[0]?.["Which?"] === "later"
+    && (await asked(["abandon the dialog, use a page", "continue"])).taught[0]?.["Which?"] === "abandon the dialog, use a page", JSON.stringify(own));
+}
+
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
 console.log("");
 if (failures) { console.error(`test-lib: ${failures} failure(s)`); process.exit(1); }
