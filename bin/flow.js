@@ -707,7 +707,7 @@ async function run(argv, globalDir) {
       if (stopping) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); }
       stopping = true;
       try { out.line('\n(stopping — Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ }
-      flow.park(p.id, id, 'stopped from the terminal — continue to resume').then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
+      flow.park(p.id, id, 'stopped from the terminal — continue to resume', { cause: 'interrupted' }).then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
     };
     // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
     // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
@@ -744,7 +744,7 @@ async function run(argv, globalDir) {
       const human = [ts.length ? ts.map((t) => ticketLine(t, flow.features.get(p.id, t.id))).join('\n') : `no tickets (${tr.info.kind === 'local' ? tr.info.dir : tr.info.board})`];
       if (wrongProfile) human.push('', wrongProfile);
       else if (adoptable.length) human.push('', 'Started in a Claude Code session (no feature here yet — cohorte adopt <id>):', ...adoptable.map((a) => `  ${a.id.padEnd(30)} ${String(a.status).padEnd(8)} ${a.title}${a.worktree ? '' : '  (main checkout)'}`));
-      out.result('ticket-list', { project: p.root, tracker: tr.info, provider: providerKind(p.root), ...jiraOf(p.root), tickets: ts.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable }, human.join('\n'));
+      out.result('ticket-list', { project: p.root, tracker: tr.info, provider: providerKind(p.root), ...jiraOf(p.root), tickets: ts.map((t) => ({ ...t, feature: flow.features.get(p.id, t.id) })), adoptable, talks: flow.talkViews(p.id) }, human.join('\n'));
       return finish(EXIT.ok);
     }
     if (sub === 'show') {
@@ -1122,7 +1122,8 @@ function snapshotOf(flow, p, io = null) {
   const runs = new Map();
   // the orchestrator's runs (cohorte run), from their files under the data dir
   if (io) for (const r of require('./flow-run.js').runsOf(io.eng, p, io.history)) runs.set(r.key, r);
-  return { features, stages, tickets, waiting, runs };
+  const talks = new Map(flow.talkViews(p.id).map((t) => [t.runId, t]));
+  return { features, stages, tickets, waiting, runs, talks };
 }
 
 function* changes(prev, cur, project) {
@@ -1139,10 +1140,12 @@ function* changes(prev, cur, project) {
   for (const [id, t] of cur.tickets) { const b = prev.tickets.get(id); if (!b || b.status !== t.status || b.title !== t.title) yield { type: 'ticket', project, ticket: t, previous: b ? b.status : null }; }
   for (const [k, w] of cur.waiting) if (!prev.waiting.has(k)) yield { type: 'waiting', project, state: 'added', item: w };
   for (const [k, w] of prev.waiting) if (!cur.waiting.has(k)) yield { type: 'waiting', project, state: 'resolved', item: w };
+  for (const [k, t] of cur.talks) { const b = prev.talks.get(k); if (!b || !same(b, t)) yield { type: 'talk', project, talk: t, previous: b ? b.state : null }; }
+  for (const [k, b] of prev.talks) if (!cur.talks.has(k)) yield { type: 'talk', project, talk: { ...b, state: 'dropped' }, previous: b.state };
   for (const [k, r] of cur.runs || []) { const b = (prev.runs || new Map()).get(k); if (!b || JSON.stringify(b) !== JSON.stringify(r)) yield { type: 'run', project, run: r }; }
 }
 
-const EMPTY = { features: new Map(), stages: new Map(), tickets: new Map(), waiting: new Map(), runs: new Map() };
+const EMPTY = { features: new Map(), stages: new Map(), tickets: new Map(), waiting: new Map(), runs: new Map(), talks: new Map() };
 
 /** Emits `hello` (the whole state), then one event per change, every --interval ms (default 1000), until stopped. */
 async function watch({ o, eng, out, projects, json }) {
@@ -1159,6 +1162,7 @@ async function watch({ o, eng, out, projects, json }) {
           : ev.type === 'stage' ? `${ev.feature} ${ev.stage} ${ev.status} (${ev.model})`
             : ev.type === 'ticket' ? `ticket ${ev.ticket.id} ${ev.previous || 'new'} → ${ev.ticket.status}`
               : ev.type === 'run' ? `run ${ev.run.key} ${ev.run.state} · ${ev.run.tickets.map((t) => `${t.id} ${t.state || '-'}`).join(', ')}`
+              : ev.type === 'talk' ? `product owner ${ev.talk.runId} ${ev.previous || 'new'} → ${ev.talk.state} · ${ev.talk.need.replace(/\s+/g, ' ').slice(0, 60)}`
               : ev.type === 'waiting' ? `${ev.state === 'added' ? 'waiting on you' : 'no longer waiting'}: ${ev.item.kind} ${ev.item.title} — ${ev.item.detail}`
                 : ev.type === 'hello' ? `watching ${ev.projects.map((x) => x.root).join(', ') || 'no project'}`
                   : ev.message || ev.type;
@@ -1178,7 +1182,7 @@ async function watch({ o, eng, out, projects, json }) {
   };
   tick(true);
   const all = (k) => [...last.entries()].flatMap(([pid, s]) => [...s[k].values()].map((v) => ({ project: refs.find((r) => r.id === pid), ...v })));
-  emit({ type: 'hello', projects: refs, features: all('features'), tickets: all('tickets'), waiting: all('waiting'), runs: all('runs'), interval });
+  emit({ type: 'hello', projects: refs, features: all('features'), tickets: all('tickets'), waiting: all('waiting'), runs: all('runs'), talks: all('talks'), interval });
   if (o.once) return EXIT.ok;
   let stop = false;
   const bye = () => { stop = true; };

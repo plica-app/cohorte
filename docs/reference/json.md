@@ -48,13 +48,29 @@ as optional: a field may be missing, and in a ticket built before 1.10 it always
 | `specs/reports/<id>.readiness.json` | `needs[]` (`gap`: that line of `gaps`, `needs`: what would settle it) |
 | `specs/reports/<id>.unproven.json` | `unproven[]` (`item`: the criterion still open, `why`: the reason it is not proven) |
 
+## Conversations with the product owner
+
+`cohorte ticket list --json` has them in `talks[]`, newest first, without the dropped ones (since 1.12). A tool shows
+them from there and keeps no copy: they survive its restart, and one started in a terminal shows too.
+
+| Field | What it is |
+|---|---|
+| `runId`, `need`, `at` | the conversation, the person's first words, when it began |
+| `state` | `writing` a turn runs · `asks` it asks `questions` · `waits` its turn ended with neither a question nor a ticket: read `message` · `filed` it wrote `tickets` · `failed` · `lost` the process that ran its turn died |
+| `since` | when that state began |
+| `questions[]` | `requestId`, `at`, `questions[]` (`question`, and `header`, `multiSelect`, `options[]` when it gave them) — only while it `asks` |
+| `message` | the product owner's last words without the ticket blocks: the last 8,000 characters, or null |
+| `error`, `tickets[]`, `costUsd` | why a turn failed · the ids of the tickets it filed · what its last turn cost |
+
+Reply with `cohorte ticket ask --to <runId> --note "…" --detach --json`, in any state but `writing`.
+
 ## Verbs that change the state
 
 | Command | Schema |
 |---|---|
 | `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json`, `cohorte ticket push <id> --json` | `cohorte.ticket/1` |
 | `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
-| `cohorte ticket ask … --json` | `cohorte.talk/1` (with `--detach`: `cohorte.detached/1`) |
+| `cohorte ticket ask … --json` | `cohorte.talk/1` (with `--detach`: `cohorte.detached/1`, whose `talk` is the conversation's `runId`) |
 | `cohorte take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` `--json` — and `autopilot <id> --follow --json` | `cohorte.flow-step/1` |
 | any of the driving verbs with `--detach --json` | `cohorte.detached/1` |
 | `cohorte take-over <id> --json` | `cohorte.take-over/1` |
@@ -87,13 +103,14 @@ and prints one JSON line per change, flushed as it goes:
 
 | `type` | When | Fields |
 |---|---|---|
-| `hello` | first line: the whole state | `projects[]`, `features[]`, `tickets[]`, `waiting[]`, `runs[]`, `interval` |
+| `hello` | first line: the whole state | `projects[]`, `features[]`, `tickets[]`, `waiting[]`, `runs[]`, `talks[]`, `interval` |
 | `feature` | a feature appears, changes phase or stage, gets a PR, loses its driver (`phase: removed` when it disappears) | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`, `lost`, `control`), `previous` |
 | `checkpoint` | a checkpoint opens or closes | `feature` (its id), `state`: `opened` \| `closed`, `checkpoint` (`kind`, `reason`, `openedAt`) |
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
 | `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
 | `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR, a lost driver) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
 | `run` | a `cohorte run` starts, one of its tickets changes state, or its orchestrator comes or goes | `run` (`key`, `epic`, `state`, `running`, `orchestrator`: `running` \| `done` \| `cancelled` \| `interrupted` \| `rested` \| `gone` — as in `cohorte.run/1` —, `parallel`, `order`, `tickets[]`: `id`, `state`, `phase`) |
+| `talk` | a conversation with the product owner starts or changes; one that is dropped is sent once, `state: dropped` | `talk` (as in `talks[]`, below), `previous`: its state before, or null |
 | `error` | a project could not be read this tick (the watch goes on) | `message` |
 
 Every line has `schema`, `type`, `at` and (but `hello`) `project` (`id`, `root`). `--project PATH` watches one
@@ -165,7 +182,7 @@ The schema files are the reference; in short:
   without a terminal: it ended by design) | `gone` (it stayed, and is no longer there though nobody asked: killed, a
   crash, a reboot, its terminal closed); `left`: the tickets it has not started yet; `restart`: the command that starts
   it again, or null; `auto`: a decision on one of its tickets starts it again — `gone`, not paused, `left` > 0); a `checkpoint` may carry `cause`
-  (`security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do, `pr-checks`: a job of the open PR failed — `continue` or
+  (`paused` | `cancelled` | `interrupted` — 1.12: a person or a closed process stopped it, it asks nothing about the work —, `security` | `not-converging` | `environment` | `not-ready` | `conflict` — 1.5.6 —, `out-of-reach`: an item no stage can do, `pr-checks`: a job of the open PR failed — `continue` or
   `correct` starts the fix round that is pushed to the same PR);
   plus `detached` (`pid`, `log`) on `--detach`, `exit` on a run that ended, `action` and `applied[]` on `--pause|--cancel|--resume`. The file behind it is
   `<data>/orchestrations/<project>/<key>.json` — read it through `--status`.

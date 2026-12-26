@@ -198,6 +198,12 @@
           "ticket"
         ]
       }
+    },
+    "talks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/talk"
+      }
     }
   },
   "required": [
@@ -209,6 +215,122 @@
     "adoptable"
   ],
   "$defs": {
+    "talk": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "need": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "writing",
+            "asks",
+            "waits",
+            "filed",
+            "failed",
+            "lost"
+          ]
+        },
+        "since": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "question": {
+                      "type": "string"
+                    },
+                    "header": {
+                      "type": "string"
+                    },
+                    "multiSelect": {
+                      "type": "boolean"
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "label"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "question"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "requestId",
+              "at",
+              "questions"
+            ]
+          }
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tickets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "costUsd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "runId",
+        "need",
+        "at",
+        "state",
+        "since",
+        "questions",
+        "message",
+        "error",
+        "tickets",
+        "costUsd"
+      ]
+    },
     "feature": {
       "type": "object",
       "properties": {
@@ -280,6 +402,9 @@
             },
             "cause": {
               "enum": [
+                "paused",
+                "cancelled",
+                "interrupted",
                 "security",
                 "not-converging",
                 "environment",

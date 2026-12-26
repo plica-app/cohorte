@@ -16,6 +16,7 @@
         "ticket",
         "waiting",
         "run",
+        "talk",
         "error"
       ]
     },
@@ -189,6 +190,43 @@
       "items": {
         "type": "object"
       }
+    },
+    "talks": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "talk": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "need": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "writing",
+            "asks",
+            "waits",
+            "filed",
+            "failed",
+            "lost",
+            "dropped"
+          ]
+        },
+        "since": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "need",
+        "state",
+        "since"
+      ]
     },
     "run": {
       "type": "object",

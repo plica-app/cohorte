@@ -204,6 +204,9 @@
             },
             "cause": {
               "enum": [
+                "paused",
+                "cancelled",
+                "interrupted",
                 "security",
                 "not-converging",
                 "environment",
