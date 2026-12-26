@@ -128,6 +128,8 @@ export interface StageRecord {
   retrySame?: boolean;
   /** A fix round's starting tree (git write-tree of the worktree): what the next review diffs against (COH-37). */
   tree?: string;
+  /** A fix round that left the code (and what the spec asks) exactly as the last review read it: that review stands. */
+  unchanged?: boolean;
   /** COH-53: a build that stopped at its readiness check (NOT-READY): it built nothing — never counted as a done build. */
   notReady?: boolean;
 }

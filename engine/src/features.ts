@@ -23,6 +23,8 @@ export type Feature = FeatureView & {
   /** Items no stage can do (outofreach.ts): the ones the open CP2 names, and the ones the person left open, with their
    *  ids. `outOfReachAck`: how many were left open, in a record written before the items themselves were kept. */
   outOfReachNamed?: OutOfReach[]; outOfReachOpen?: OutOfReach[]; outOfReachAck?: number;
+  /** What the spec asked when that review read it (carry.ts specDigest). */
+  reviewedSpec?: string | null;
   /** What the reviews of this feature classed (classed.ts), the tree they read, and what the last one raised with nothing new. */
   classed?: Classed[]; classedTree?: string | null; raised?: Raised[];
   /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */

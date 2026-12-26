@@ -47,7 +47,7 @@ import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
-import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff } from './carry';
+import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
 import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
@@ -1503,6 +1503,10 @@ export class Flow {
         if (t.ticked.length) { fs.writeFileSync(file, t.text); if (rec) rec.note = `ticked: ${t.ticked.map((x) => x.slice(0, 40)).join(' · ')}`.slice(0, 200); }
       } catch { /* the spec is the lead's: an unreadable one is left alone */ }
     }
+    if (stage === 'fix' && r.status === 'done' && rec && f.worktree && f.reviewed && this.asReviewed(f)) {
+      rec.unchanged = true;
+      rec.note = `${rec.note ? `${rec.note} — ` : ''}no code changed: the last review stands`;
+    }
     if (stage === 'review' && r.status === 'done' && f.worktree) {
       const v = reportsOf(f.worktree, f.id).verdict;
       if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
@@ -1510,6 +1514,7 @@ export class Flow {
       const base = v && !rec?.aborted ? mergeBase(f.worktree, this.defaultBranch(p)) : null;
       const d = base ? featureDiff(f.worktree, base) : null;
       f.reviewed = d ? { base: d.base, digest: d.digest } : null; // what this verdict is about (carry.ts)
+      f.reviewedSpec = specDigest(path.join(f.worktree, 'specs', `${f.id}.md`));
       f.raised = [];
       if (v && !rec?.aborted) {
         const c = classify(f.classed || [], parseReviewReport(readText(path.join(f.worktree, 'specs', 'reports', `${f.id}.md`))), f.worktree);
@@ -1524,6 +1529,13 @@ export class Flow {
     }
     if (r.meta.stage === 'reconcile') return;
     if (f.phase === 'autopilot') await this.advance(p, f);
+  }
+
+  /** The worktree is what the last review read: the same feature diff, and a spec that asks the same thing. */
+  private asReviewed(f: Feature): boolean {
+    if (!f.worktree || !f.reviewed) return false;
+    if (f.reviewedSpec && specDigest(path.join(f.worktree, 'specs', `${f.id}.md`)) !== f.reviewedSpec) return false;
+    return featureDiff(f.worktree, f.reviewed.base)?.digest === f.reviewed.digest;
   }
 
   private async onShipEnd(p: Project, f: Feature, r: Run): Promise<void> {

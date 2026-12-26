@@ -4,17 +4,18 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { checkCommands, contentTree, featureDiff, restamp, stampOf } from './carry';
+import { checkCommands, contentTree, featureDiff, restamp, stampOf, specDigest } from './carry';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const write = (f: string, s: string): void => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 const read = (f: string): string => fs.readFileSync(f, 'utf8');
+vi.setConfig({ testTimeout: 30000 }); // real git repositories: slow on a loaded machine
 const iso = (): string => new Date().toISOString();
 const SCRIPTS = path.join(__dirname, '..', '..', 'scripts');
 /** A shipped script, whatever its form (a shell script, or a Node one). */
@@ -218,5 +219,55 @@ describe('the digest and the checks are the pipeline\'s own', () => {
     expect(checkCommands({ commands: { typecheck: 'tsc', lint: 'eslint .', lint_quiet: 'eslint --quiet .', test: 'vitest', test_quiet: '<none>', security: ['gitleaks', ''] } }))
       .toEqual(['tsc', 'eslint --quiet .', 'vitest', ': cohorte-security-scans', 'gitleaks']);
     expect(checkCommands({})).toEqual([]);
+  });
+});
+
+describe('a fix round after the review', () => {
+  /** The fix the person's correction starts at CP3, ended after `change` touched the worktree. */
+  const corrected = async (change: (t: ReturnType<typeof reviewed>) => void) => {
+    const t = reviewed();
+    const f = t.get();
+    f.reviewed = { base: git(t.wt, 'rev-parse', 'HEAD'), digest: t.digest };
+    f.reviewedSpec = specDigest(path.join(t.wt, 'specs', 'f.md'));
+    t.flow.features.save(f);
+    t.flow.checkpoint(t.project.id, 'f', { action: 'correct', text: 'is this the right wording?' });
+    change(t);
+    const rec = t.get().stages.at(-1)!;
+    await (t.flow as unknown as { onStageEnd: (r: unknown, f: unknown) => Promise<void> }).onStageEnd(
+      { id: rec.runId, projectId: t.project.id, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'fix', featureId: 'f' }, events: [] }, t.get());
+    await t.rest();
+    return t;
+  };
+
+  it('no code changed (the spec only got its Remediation log): the review stands, and the round says so', async () => {
+    const t = await corrected((x) => {
+      const spec = path.join(x.wt, 'specs', 'f.md');
+      write(spec, `${read(spec).replace('status: frozen', 'status: in-review')}\n## Remediation\n\n- [x] MEDIUM · the wording is the spec's\n`);
+    });
+    try {
+      expect(t.started).toEqual(['fix']);
+      expect(t.get().stages.at(-1)).toMatchObject({ stage: 'fix', unchanged: true, note: expect.stringMatching(/no code changed: the last review stands$/) });
+      expect(t.get()).toMatchObject({ phase: 'cp3' });
+    } finally { t.done(); }
+  });
+  it('code changed, or what the spec asks: reviewed again', async () => {
+    for (const change of [(x: { wt: string }) => write(path.join(x.wt, 'mine.txt'), 'another\n'),
+      (x: { wt: string }) => { const s = path.join(x.wt, 'specs', 'f.md'); write(s, `${read(s)}\n## 9. Acceptance criteria / DoD\n- [ ] C9 a new one\n`); }]) {
+      const t = await corrected(change);
+      try { expect(t.started).toEqual(['fix', 'review']); } finally { t.done(); }
+    }
+  });
+});
+
+describe('specDigest', () => {
+  it('is what the spec asks: the front matter, ticks and the Remediation log aside', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-spec-')); const file = path.join(dir, 's.md');
+    const of = (t: string): string | null => { write(file, t); return specDigest(file); };
+    const a = of('---\nstatus: frozen\n---\n# S\n\n- [ ] C1\n\n## Remediation\n');
+    expect(of('---\nstatus: in-review\nx: 1\n---\n# S\n\n- [x] C1\n\n## Remediation\n\n### round 1\n- [x] done\n')).toBe(a);
+    expect(of('---\nstatus: frozen\n---\n# S\n\n- [ ] C2\n\n## Remediation\n')).not.toBe(a);
+    expect(of('---\nstatus: frozen\n---\n# S\n\n- [ ] C1\n\n## Remediation\n\n## Annex\nmore\n')).not.toBe(a);
+    expect(specDigest(path.join(dir, 'none.md'))).toBeNull();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

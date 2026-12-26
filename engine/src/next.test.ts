@@ -61,6 +61,26 @@ describe('"the review is not converging" says what is still open — never "0 bl
   });
 });
 
+describe('a fix round that changed no code — the last review stands', () => {
+  const same = (...more: StageRecord[]): Partial<Memory> => ({ rounds: 1, stages: [st('build'), st('review'), st('verify'), { ...st('fix'), unchanged: true }, ...more] });
+  it('a failed verify runs again without a review; failing again, a person looks — no second fix, no bigger model', () => {
+    const fail = { ...sig(ship(0)), verify: 'FAIL' };
+    expect(nextStep('f', fail, mem(same()), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(nextStep('f', fail, mem(same(st('verify'))), DEFAULTS)).toMatchObject({ kind: 'checkpoint', cp: 'cp2', cause: 'not-converging',
+      reason: 'the review is not converging (the runtime verification still fails, and the last fix round changed no code) — defer the rest and go to CP3, or abandon' });
+  });
+  it('findings still open: CP2, not the same review again', () => {
+    const revise = { verdict: 'REVISE', blocking: 1, high: 0, medium: 0, aborted: null };
+    expect(nextStep('f', sig(revise, 'cohorte-fix'), mem(same()), DEFAULTS)).toMatchObject({ cp: 'cp2', cause: 'not-converging', reason: expect.stringMatching(/1 blocking finding still open, and the last fix round changed no code/) });
+    expect(nextStep('f', sig({ ...revise, verdict: 'BLOCK' }, 'cohorte-fix'), mem(same()), DEFAULTS)).toMatchObject({ cause: 'security' });
+  });
+  it('a clean feature goes on to CP3; with no usable verdict, it is reviewed', () => {
+    expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS' }, mem(same()), DEFAULTS)).toMatchObject({ cp: 'cp3' });
+    expect(nextStep('f', sig(null, 'cohorte-review'), mem(same()), DEFAULTS)).toMatchObject({ stage: 'review', note: 'after a fix round' });
+    expect(nextStep('f', sig({ verdict: 'BLOCK', blocking: 0, high: 0, medium: 0, aborted: 'preflight' }, 'cohorte-fix'), mem(same()), DEFAULTS)).toMatchObject({ stage: 'review' });
+  });
+});
+
 describe('an item no stage can do — CP2 at the first occurrence, never a fix round', () => {
   const figma = { item: 'compare the Cohorte screen with the Figma frames', why: 'no run of this project can open Figma', needs: 'a Figma server the runs can open (claude mcp login figma)' };
   const oor = (fix: typeof figma[], review: typeof figma[] = []) => ({ fix, review });

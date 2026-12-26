@@ -143,3 +143,14 @@ export function preflightScript(globalDir: string): { file: string; args: string
   for (const n of ['preflight.cjs', 'preflight.js', 'preflight.mjs']) if (fs.existsSync(path.join(dir, n))) return { file: process.execPath, args: [path.join(dir, n)] };
   return fs.existsSync(path.join(dir, 'preflight.sh')) ? { file: 'sh', args: [path.join(dir, 'preflight.sh')] } : null;
 }
+
+/**
+ * What a spec ASKS, as a digest: its text without what the stages write in it — the front matter, the boxes they tick,
+ * the ## Remediation log. Null: no spec to read.
+ */
+export function specDigest(file: string): string | null {
+  let t: string;
+  try { t = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return null; }
+  t = t.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^## Remediation\b[^\n]*\n[\s\S]*?(?=^## |$(?![\s\S]))/m, '').replace(/^(\s*[-*] )\[[xX]\]/gm, '$1[ ]');
+  return crypto.createHash('sha256').update(t.trim()).digest('hex').slice(0, 16);
+}

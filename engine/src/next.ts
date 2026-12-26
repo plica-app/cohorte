@@ -137,7 +137,8 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     // the fix run said an item cannot be done here: a review would only find it open again, and send it to another fix
     const stop = outOfReach(sig.outOfReach?.fix || []);
     if (stop) return stop;
-    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
+    // it changed no code: a review of the same digest would only say the same again. Its verdict stands, and routes below
+    if (!lastDone.unchanged || !sig.verdict || sig.verdict.aborted) return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
   }
   // COH-53: a build that stopped at its readiness check built nothing — it is not a done build
   const builtDone = (x: StageRecord): boolean => x.stage === 'build' && x.status === 'done' && !x.notReady;
@@ -195,6 +196,10 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     const open = stillOpen(sig, t);
     const after = `after ${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'}`;
     if (mem.rounds >= s.maxRounds) return notConverging(`${open}, ${after}`);
+    // a fix round that found nothing to change will not find more on a second try, nor on a bigger model
+    const fixes = mem.stages.filter((x) => x.status === 'done' && (x.stage === 'fix' || x.stage === 'review'));
+    if (lastDone?.unchanged || (sig.verify === 'FAIL' && lastDone?.stage === 'verify' && fixes[fixes.length - 1]?.unchanged))
+      return notConverging(`${open}, and the last fix round changed no code`);
     const cost = loopCost(mem.stages);
     if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget; ${open}`);
     const blocking = fixLoad(sig.verdict, policy);

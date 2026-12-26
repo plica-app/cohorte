@@ -85,6 +85,10 @@ with what is still open, in the review's own words (`1 HIGH finding still open �
 rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a
 security BLOCK, `continue` is not offered: it would only open the same CP2 again — correct the finding, or abandon.
 
+A fix round that changes no code (it found nothing to change, or the correction was a question) starts no new review:
+the last verdict stands and the round's line says so. What is next runs — the verify again when it was the verify that
+failed, CP3 when all is clean — and what was still open goes to CP2 instead of a second fix round on the same code.
+
 **A finding keeps its class.** Each review is a fresh agent, and the same line of code could be MEDIUM for one and HIGH
 for the next, which paid for another fix round. The next review now gets the list of what earlier ones classed in code
 that has not changed since (`specs/reports/<id>.classed.md`): a finding it meets again keeps its class, unless it
