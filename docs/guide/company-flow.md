@@ -57,7 +57,11 @@ readiness check again instead of re-reading the old verdict, and a NOT-READY ver
 by itself. A build that stopped at its readiness check is not a done build, a CP1 approval starts the autopilot's
 memory afresh, and a review that finds an empty diff right after a build builds again. A CP2 `conflict` lists the
 files a merge of the default branch left conflicting: `correct` starts a fix stage that resolves the markers,
-`continue` goes on once you resolved them yourself.
+`continue` goes on once you resolved them yourself. Before the first build, both lead to the build: nothing is reviewed,
+verified or offered to ship until a build of the approved plan has ended (yours counts, when it wrote its build report).
+Two tickets that each added a line at the same place of `specs/_decisions.md` or `specs/refactor-backlog.md` are no
+conflict: both lines are kept, main's first. A ticket that waits for your answer to a question takes main only once you
+have answered.
 
 **Background stages ask nothing (1.5.6, COH-51).** A detached ship and closing run without a permission prompt:
 work files (the commit message, the PR body) go under the worktree's `specs/reports/`, never `/tmp`; the main
@@ -75,6 +79,11 @@ server's log, and the screenshots cover the routes the ticket touched at 360 px 
 every route rendered, the engine ticks the main-flow and mobile-first DoD items itself — CP3 no longer asks "ship
 anyway?" for them. A declared e2e always runs; a failing one is a verify FAIL.
 
+A PASS speaks for what ran. When a check was skipped (no Playwright for the screenshots, a command the gate refuses),
+when a ticket with design files got no screenshot, or when a criterion only a running app proves is still open, CP3 does
+not say "clean": it lists what was **not checked**, in plain words. That list stops nothing — a tool missing on this
+machine is no defect of the ticket — it is there for you to decide with.
+
 **The review converges (1.5).** After a fix round, the review reads that round's diff first and checks each
 earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From
 the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to
@@ -85,6 +94,25 @@ with what is still open, in the review's own words (`1 HIGH finding still open �
 rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a
 security BLOCK, `continue` is not offered: it would only open the same CP2 again — correct the finding, or abandon.
 
+A verification counts only for the code it ran on. After a fix, or a change you made by hand, it is set aside
+(`specs/reports/<id>.verify.stale.json`) and the app is verified again before CP3, whichever answer (`defer`,
+`continue`, `correct`, a resumed drive) brought the ticket there. Code that changes again while it is verified is not
+verified for ever: CP3 says that the code moved, and a verification still due after three in a row is a CP2. A change you
+make by hand after the review is verified, not reviewed: CP3 says so.
+
+An approval already given covers only code that is both reviewed and verified as it is now. When `main` was merged in
+after your approval and the new verification was skipped, or the code moved since, CP3 opens again instead of the ship.
+
+A fix round that changes no code (it found nothing to change, or the correction was a question) starts no new review:
+the last verdict stands and the round's line says so. What is next runs — the verify again when it was the verify that
+failed, CP3 when all is clean — and what was still open goes to CP2 instead of a second fix round on the same code.
+
+**A finding keeps its class.** Each review is a fresh agent, and the same line of code could be MEDIUM for one and HIGH
+for the next, which paid for another fix round. The next review now gets the list of what earlier ones classed in code
+that has not changed since (`specs/reports/<id>.classed.md`): a finding it meets again keeps its class, unless it
+states new evidence. One raised without any does not start a fix round; when nothing else blocks, a short review run
+puts it back among the deferred ones. Security findings, and anything raised to CRITICAL, are never held back.
+
 **An item no stage can do stops at once.** A finding, or a correction you gave, may need something the runs do
 not have: a design file no run can open, an access, a credential, a device, something only you can do. A fix
 round cannot close it, so it is never sent round the fix loop: the fix stage names it in
@@ -93,7 +121,9 @@ count), and the autopilot opens CP2 the first time it is named — *no stage can
 it needs \<what\> — give what is missing, then correct; or defer it to CP3*. `correct --note "…"` once you gave
 it: one fix run tries again (and says so again if it still cannot). `defer` leaves it open: the
 rest goes on, and CP3 names it beside "ready to ship" (`cohorte checkpoint <id> continue` is accepted and does the
-same, but no screen offers it). No model is escalated for it, no second round is paid.
+same, but no screen offers it). The item gets an id (`OOR-1`) that the next fix and review carry back, so it is
+recognised however a review words it (a report that drops the id *and* changes the words is asked about once more); only another item opens CP2 again, and names that one alone. No model is
+escalated for it, no second round is paid.
 
 **Model escalation is capped (1.5).** A failed stage is retried once, at most `autopilot.max_escalation` models
 above the stage's own (default 1); a fix round that makes no progress climbs the same way. A failure of the
@@ -114,7 +144,11 @@ irreversible`. The stage asks them through `AskUserQuestion`, and the decider ta
 - its confidence is the **agreement of independent votes** (3 by default, each a one-turn, tool-less
   call that costs a fraction of a cent). Unanimous ⇒ settled. Split ⇒ the same question goes one model
   up. Still split, or no source ⇒ it is yours, with the decider's reading pre-selected;
-- it **never** settles `behavior`, `contract`, `cost`, `security` or `irreversible` — whatever the votes;
+- it **never** settles `contract`, `cost`, `security` or `irreversible` — whatever the votes;
+- a `behavior` question is yours, unless you have **already written the answer**. It is settled only when every vote, on
+  the light model and again on the bigger one, picks the same option, quotes words that really are in the plan, the
+  spec (not what the stages wrote in it since: its Remediation, their findings and notes), the design brief, a standing decision or a past answer, and sees nothing against it. Two sources that disagree,
+  a case the text does not cover, or a reason to depart from it: the question waits for you. `prudent` always asks;
 - a `reversible` choice nothing written settles takes the asking agent's own recommendation (except at
   the `prudent` level).
 
@@ -124,7 +158,7 @@ precedent in the code, 2 votes out of 3).
 
 At CP3 every decision taken on your behalf is listed with its source. Shipping **confirms** them;
 **"I would not have done that"** contests one. Both are remembered: the decider reads your answers,
-confirmations and contests the next time — the more features go through, the fewer questions reach you.
+confirmations and contests the next time, wherever you typed them (the TUI, a terminal, `--follow`) — the more features go through, the fewer questions reach you.
 
 ## Learning
 
@@ -183,12 +217,16 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 | Take it | `cohorte take <id>` (the lead frames it here, CP1 at the end) | `/cohorte-plan <id>` — takes it with `--no-lead`: the session is the lead |
 | Reply to the lead | `cohorte lead <id> --note …` | the session itself |
 | CP1 Approve | `cohorte checkpoint <id> approve [--detach]` — the spec freezes, the autopilot runs | `/cohorte-plan` relays your "approved": `cohorte checkpoint <id> approve --detach --note "<your words>"` |
-| CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note` |
+| CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note`; typed without it, correct and reframe ask for your words |
 | Watch the autopilot, answer its questions | `cohorte autopilot <id>` (in the foreground), or `--follow` a detached one, `--status` | — |
 | CP3 Ship / Correct | `cohorte checkpoint <id> approve` (you type `yes`) / `correct --note …` | — |
 | Merge | `cohorte merge <id>` (you type `yes`); a PR behind main takes main first (1.6.5) — see below | — |
 | A spec written outside the flow → **Adopt** | `cohorte adopt <id>` (also listed by `cohorte ticket list`) | `/cohorte-spec <ticket id>` reuses the ticket id and adopts the spec once frozen |
 | A feature stuck on a vanished driver | `cohorte take-over <id>` (you type `yes`) | — |
+
+**What you write with `approve` counts.** The note reaches the ship run as your decision: the open criteria, or the
+missing or older verification, that it settles are not asked again. It never waives a security finding, a failed ship
+check or the gate.
 
 **A ship outlives its terminal** (1.5.1). Once CP3 is approved the approval stands: if the process running ship
 dies (the terminal closed, a crash), the next `cohorte autopilot <id>` resumes ship directly — no CP2, no second
@@ -224,7 +262,7 @@ with its reason and the run goes on without it (listed as denied in the backgrou
 from a Claude Code session.
 A decision you type with `--detach` (CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
 in your terminal and what it starts runs in the background drive; a question a stopped drive left unanswered
-is kept and asked by `cohorte autopilot <id> --follow`, then applied when the stage resumes.
+is kept and asked, before the CP2 prompt, by `cohorte autopilot <id>` in a terminal (or `--follow`), then applied when the stage resumes. There, `later` leaves it open, and an action of the checkpoint typed alone (`abandon`, `reframe`, `defer`…) is taken as that, never as your answer.
 
 **Who drives.** While a run of a feature is in flight, the process that started it holds the feature's lease (a lock file naming that process by pid and start time); any other
 refuses to move it (it says which process has it) until the run ends. Between runs, at a checkpoint or
@@ -285,8 +323,8 @@ again, unless you cancelled, paused or stopped it yourself ([commands](/referenc
 ## What stays a human's
 
 Merging (cohorte opens the PR; you merge on the host, or with `cohorte merge <id>`), every
-permission the project's gate asks, every `behavior`/`contract`/`security`/`cost`/`irreversible`
-decision, and every rule that enters `PIPELINE.md`.
+permission the project's gate asks, every `contract`/`security`/`cost`/`irreversible` decision, every
+`behavior` one whose answer you have not written yet, and every rule that enters `PIPELINE.md`.
 
 **A PR behind main is never merged as it is (1.6.5).** `cohorte merge` takes main into the branch first: clean, it
 is pushed and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the
@@ -332,10 +370,18 @@ diff first), the verify, and **the commit is pushed to the same PR** — no seco
 
 **No second CP3, while it stays the repair you already approved.** You approved shipping this feature; what you must
 not lose is seeing a materially different change go out. So the push happens on that approval only when all of this
-holds: the review says SHIP and the verify passes with nothing left open; the round started from exactly what the PR
+holds: the review says SHIP and the verify passes with nothing left open, both on the code as it is now (a verify that
+was skipped, or a change made after either, is yours to look at); the round started from exactly what the PR
 had; nobody steered it (no `correct` note, no finding deferred on the way); it touched only files the approved PR
 already changed; and it changed at most 80 lines. Anything else opens CP3 with the reason — *the fix touched a file
 the approved PR did not: …* — and `approve` there pushes to the same PR. Merging stays yours in every case.
+
+**After a push, what the forge still says of the commit before it does not count.** The PR's checks read `pending`
+until the forge shows the pushed commit, and an epic's run left in the background keeps the record up to date from its
+own reads. `cohorte merge` asks the forge again before it refuses on red checks; when the forge cannot be read it
+refuses and says the state is an old one, and while the forge does not show the last push it refuses too: a merge then
+would merge the commit before it. Once the checks were red, only a green lets it merge: while they run again it refuses.
+After ten minutes the forge is taken at its word, whatever commit it shows.
 
 **The cap.** At most `autopilot.pr_fix_rounds` rounds (profile, default 2) are pushed to a PR; still red after
 that — or when a round pushed nothing new and the same commit is red — CP2 says it stops and why. `continue` there

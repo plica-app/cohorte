@@ -270,6 +270,15 @@ async function assertStopped(d, port, label) {
   r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--db", "local", "--dev", "sh dev.sh 1", "--ready", "true"]);
   check("failing up ⇒ FAIL, app never started", r.status === 1 && status(verdict(d), "migrate") === "FAIL" && !existsSync(join(d, "server.pid")));
 
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--migrate-optional", "--db", "local", "--dev", "sh dev.sh 1", "--ready", "true", "--check", "smoke=false"]);
+  v = verdict(d);
+  check("--migrate-optional: a failing up ⇒ SKIPPED with its reason, nothing fails on that database, app never started", r.status === 3 && v.verdict === "SKIPPED" && status(v, "migrate") === "SKIPPED"
+    && /exit \d+/.test(v.checks.find((c) => c.name === "migrate").note) && !v.checks.some((c) => c.status === "FAIL") && !existsSync(join(d, "server.pid")), JSON.stringify(v));
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-optional", "--db", "local", "--check", "smoke=true"]);
+  check("…a working one is a PASS like any other", r.status === 0 && status(verdict(d), "migrate") === "PASS", r.stdout + r.stderr);
+
   check("a migration flag without --db is a usage error", run(repo(), ["run", "x", "--migrate", "node migrate.js up"]).status === 2);
 }
 
@@ -366,6 +375,7 @@ async function assertStopped(d, port, label) {
   const base = ["run", "x", "--dev", `sh dev.sh ${port}`, "--ready", `http://127.0.0.1:${port}/`, "--screenshot", `home=http://127.0.0.1:${port}/`];
   let r = run(d, base);
   let v = verdict(d);
+  check("a PASS says what it did not check, in its line and in the reports", /PASS \(not checked: screenshot:home, mobile\)/.test(r.stdout) && v.reason === "not checked: screenshot:home, mobile", r.stdout);
   check("no local Playwright ⇒ screenshot SKIPPED, verdict still PASS", r.status === 0 && status(v, "screenshot:home") === "SKIPPED", JSON.stringify(v.checks));
   mkdirSync(join(d, "node_modules/.bin"), { recursive: true });
   // Stub CLI: `playwright screenshot --viewport-size=W,H <url> <file>` writes <file>.

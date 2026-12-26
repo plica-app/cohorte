@@ -100,6 +100,7 @@ function usage() {
         CP2 continue | correct | reframe | abandon  (+ defer when the review is not converging, or on an item no stage
             can do; no continue on a security BLOCK)
         CP3 approve (ships: opens the PR) | correct | abandon
+        correct and reframe need your words: --note, or asked for at a terminal
   cohorte autopilot <ticket>                  run build → review → fix → verify here, ask CP2/CP3 and questions here
   cohorte autopilot <ticket> --follow         attach to a detached drive: its log, and its questions asked here
   cohorte autopilot <ticket> --status         where it stands, what it waits for, the drive's last lines
@@ -214,6 +215,8 @@ function jiraOf(root) {
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
 }
 
+/** Every action a CP2 may take: which ones it does depends on why it is open (cp2Actions). */
+const CP2_ACTIONS = ['continue', 'correct', 'defer', 'reframe', 'abandon'];
 /** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
  *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3) — `continue` is still
  *  taken from `cohorte checkpoint <id> continue`, and does what defer does, but it is not offered: its name does not say it. */
@@ -231,6 +234,7 @@ function restOf(f, flow) {
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
   // a merge decided in a terminal that detached, never started: said, as the approved ship above (not a silent `merging`)
   if (f.pending && f.phase === 'merging' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the merge was decided and did not start — cohorte autopilot ${f.id} starts it` };
+  if (f.pending && f.phase === 'framing' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the lead was not asked to re-frame yet — cohorte autopilot ${f.id} asks it` };
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
@@ -399,7 +403,7 @@ function asker(reader, out, interactive, flow, p) {
   return {
     interactive,
     /** A parked question or permission ask, asked here. {cancelled} when `cancel` resolves first (answered elsewhere). */
-    async pending(r, x, cancel, memo = null) {
+    async pending(r, x, cancel, memo = null, words = []) {
       if (x.kind === 'permission') {
         prompt(`\n? ${r.meta.stage || r.meta.role} asks to run ${x.tool}: ${x.summary || ''}${x.reason ? `\n  (${x.reason})` : ''}\n  allow? [y/N] `);
         const l = await reader.next(cancel);
@@ -429,6 +433,9 @@ function asker(reader, out, interactive, flow, p) {
           const l = await reader.next(cancel);
           if (l === null) return null;
           if (typeof l === 'object') return l;
+          // a word that is not an answer (the checkpoint's action, `later`) — unless the question offers it
+          const w = l.trim().toLowerCase();
+          if (words.includes(w) && !q.options.some((o) => o.label.trim().toLowerCase() === w)) return { word: w };
           picks = l.split(q.multiSelect ? ',' : /$^/).map((s) => s.trim()).filter(Boolean)
             .map((s) => (/^\d+$/.test(s) && q.options[Number(s) - 1] ? q.options[Number(s) - 1].label : s));
           if (picks.length) break;
@@ -440,9 +447,37 @@ function asker(reader, out, interactive, flow, p) {
       }
       return { behavior: 'allow', answers };
     },
+    /**
+     * The questions a stopped stage left on the feature, asked here with their options; each answer is recorded and
+     * applied when the stage resumes. Only a person at a terminal gets here. `later` leaves one open. An action of the
+     * checkpoint typed alone is the checkpoint's, never an answer the decider learns from: {action}, the questions stay
+     * open (`lead`: no checkpoint follows here, so where it is given is said). False: the terminal ended first.
+     */
+    async kept(id, { lead = false } = {}) {
+      const left = () => ((flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers && (lead || k.stage !== 'lead'));
+      const atCp2 = ((flow.features.get(p.id, id) || {}).checkpoint || {}).kind === 'cp2';
+      for (const k of left()) {
+        let over = false;
+        const elsewhere = (async () => { while (!over) { if (!left().some((y) => y.requestId === k.requestId)) return 'changed'; await sleep(300); } return null; })();
+        const a = await this.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions }, elsewhere, null, ['later', ...(atCp2 ? CP2_ACTIONS : [])]);
+        over = true;
+        if (!a) return false;
+        if (a.cancelled) { out.line('  (answered elsewhere)'); continue; }
+        if (a.word === 'later') { out.line('  left open — asked again next time'); continue; }
+        if (a.word && lead) { out.line(`  "${a.word}" is the checkpoint's, not an answer: cohorte checkpoint ${id} ${a.word} — the question stays open`); return true; }
+        if (a.word) return { action: a.word };
+        flow.answerKept(p.id, id, k.requestId, Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])));
+        out.line('  recorded — applied when the stage resumes');
+      }
+      return true;
+    },
     /** The open checkpoint, asked here; resolves {cancelled} when it is answered elsewhere meanwhile. */
     async checkpoint(f) {
       const cp = f.checkpoint;
+      // what the stopped stage asked comes first: the checkpoint is only there because nobody could answer it, and
+      // `continue` typed over it sent the stage on without the answer
+      const kept = cp.kind !== 'cp2' || (await this.kept(f.id));
+      if (!kept) return null;
       const actions = cp.kind === 'cp1' ? ['approve', 'correct', 'abandon'] : cp.kind === 'cp2' ? cp2Actions(cp) : ['approve', 'correct', 'abandon'];
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
       if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
@@ -474,6 +509,8 @@ function asker(reader, out, interactive, flow, p) {
           if (rr && rr.deferred.length) lines.push(`  deferred by the review (${rr.deferred.length}) — turn one into a ticket with cohorte ticket create --type tech --title …:`, ...rr.deferred.slice(0, 10).map((d) => `    ${d.severity} ${d.file ? `${d.file}${d.line ? `:${d.line}` : ''} ` : ''}${d.problem}`));
         } catch { /* no report: nothing deferred to show */ }
       }
+      const typed = kept.action && actions.includes(kept.action) ? kept.action : null; // at the question's prompt
+      if (kept.action) lines.push(typed ? `  you typed ${typed} at the question, which stays open — Enter takes it, or type an action:` : `  ${kept.action} is not offered here; the question stays open`);
       lines.push(`  ${actions.join(' | ')} [note]: `);
       prompt(lines.join('\n'));
       const stamp = `${cp.kind}|${cp.openedAt}`;
@@ -491,12 +528,12 @@ function asker(reader, out, interactive, flow, p) {
         if (l === null) { stop = true; return null; }
         if (typeof l === 'object') { stop = true; return l; }
         const m = l.trim().match(/^(\S+)\s*([\s\S]*)$/);
-        let action = m && m[1].toLowerCase();
+        let action = m ? m[1].toLowerCase() : typed;
         if (action && !actions.includes(action)) { prompt(`  one of: ${actions.join(', ')} — `); continue; }
         if (!action) { prompt(`  one of: ${actions.join(', ')} — `); continue; }
         if (cp.kind === 'cp1' && action === 'correct') action = 'reply';
         stop = true;
-        return { action, text: m[2] || '' };
+        return { action, text: (m && m[2]) || '' };
       }
     },
   };
@@ -587,6 +624,13 @@ async function run(argv, globalDir) {
     const l = await reader.next();
     if (!l || l.trim().toLowerCase() !== 'yes') throw new PersonError('not confirmed — nothing was done');
   };
+  /** The words an action needs, asked at the terminal when --note did not bring them — before the `yes`, if it takes one. */
+  const words = async (question) => {
+    out.prompt(`${question} `);
+    const l = await reader.next();
+    if (!l || !l.trim()) throw new PersonError('nothing typed — nothing was changed');
+    return l.trim();
+  };
   if (verb === 'watch' && o.all) return watch({ o, eng, out, projects: registry.load(globalDir), json });
   const root = repoOf(path.resolve(o.project || process.cwd()));
   // idempotent; refuses a repo without cohorte. A read does not register the project: it reads it as it is
@@ -667,7 +711,8 @@ async function run(argv, globalDir) {
     };
     // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
     // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
-    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+    // (twice, often: the terminal app signals it, then the kernel as the terminal goes — only a Ctrl-C or a SIGTERM quits at once)
+    const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); if (!stopping) onInt(); };
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onInt);
     process.on('SIGHUP', onHup);
@@ -826,6 +871,9 @@ async function run(argv, globalDir) {
     const cp = f.checkpoint?.kind || (f.sessionLead && ['framing', 'cp1'].includes(f.phase) ? 'cp1' : null);
     const act = cp === 'cp1' && pos[0] === 'correct' ? 'reply' : pos[0];
     const relayable = (cp === 'cp1' && ['approve', 'reply'].includes(act)) || (cp === 'cp2' && ['continue', 'correct'].includes(act));
+    const needs = { cp1: { reply: 'What do you answer the lead?' }, cp2: { reframe: 'What should the lead change?', correct: 'What should be corrected?' }, cp3: { correct: 'What should be corrected?' } };
+    const question = cp && needs[cp][act];
+    if (question && interactive && !(o.note && String(o.note).trim())) o.note = await words(question);
     if (!relayable) { await confirm(act === 'abandon' ? `Abandon ${id}` : cp === 'cp3' && act === 'approve' ? `CP3 — ship ${id} (opens the PR)` : `${String(cp || f.phase).toUpperCase()} ${act} on ${id}`); confirmed = true; }
     else if (!tty) {
       if (!o.note || !String(o.note).trim()) throw new UsageError(`not typed at a terminal: --note "<the developer's own words>" is required — it is recorded with the ${String(cp).toUpperCase()} answer`);
@@ -844,13 +892,13 @@ async function run(argv, globalDir) {
   // audit detach-eq-true-spawn-chain: the background half (`--driven`) never detaches again, however --detach reached it
   if (o.detach && !driven && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
-    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
+    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer/reframe) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
     // terminal (which may close: the stage would die with it, and a question it asks would be lost)
     const background = async (args) => { const c = await detach({ args, id, p, eng, out, drives, history }); await revived(id); return c; };
     const cpNow = verb === 'checkpoint' ? flow.features.get(p.id, id)?.checkpoint?.kind : null;
     const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
-      || (cpNow === 'cp2' && ['continue', 'correct', 'defer'].includes(pos[0])));
+      || (cpNow === 'cp2' && ['continue', 'correct', 'defer', 'reframe'].includes(pos[0])));
     if (deferrable) {
       flow.checkpoint(p.id, id, { action: pos[0], text: o.note, defer: true });
       out.line(`${cpNow.toUpperCase()} · ${pos[0]} — recorded; what it starts runs in the background`);
@@ -1018,15 +1066,8 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
     // COH-47: what a stage asked before its drive stopped or died is kept on the feature — answered here, applied
     // when the stage resumes (never dropped)
     const kept = ((eng.flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers);
-    for (const k of kept) {
-      if (!ask.interactive) { out.line(`? kept from a stopped ${k.stage}: ${k.questions.map((q) => q.question).join(' / ')} — answer it at a terminal: cohorte autopilot ${id} --follow`); continue; }
-      const a = await ask.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions },
-        until(() => !((eng.flow.features.get(p.id, id) || {}).questions || []).some((y) => y.requestId === k.requestId && !y.answers)));
-      if (!a || a.cancelled || a.behavior !== 'allow') break;
-      const flat = Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)]));
-      eng.flow.answerKept(p.id, id, k.requestId, flat);
-      out.line('  recorded — applied when the stage resumes');
-    }
+    if (ask.interactive) await ask.kept(id, { lead: true });
+    else for (const k of kept) out.line(`? kept from a stopped ${k.stage}: ${k.questions.map((q) => q.question).join(' / ')} — answer it at a terminal: cohorte autopilot ${id} --follow`);
   }
   const told = new Set();
   while (live()) {
@@ -1045,7 +1086,7 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
         if (a && !a.cancelled && a !== null) { try { fs.rmSync(memoFile, { force: true }); } catch { /* gone */ } }
         if (a && a.cancelled) out.line('  (answered elsewhere)');
         else if (a === null) break;
-        else eng.runs.respond(r, x.requestId, a.behavior, a.answers); // another process's run: through the store, recorded as remote
+        else eng.flow.answerRun(r, x.requestId, a.behavior, a.answers); // another process's run: through the store, recorded as remote
       } else if (!told.has(x.requestId)) { told.add(x.requestId); out.line(`? waiting for an answer: ${whatOf(x)}`); }
     }
     await sleep(300);

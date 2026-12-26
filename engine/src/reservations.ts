@@ -15,6 +15,14 @@ import fs from 'fs';
 /** `checked`: the spec declares migrations, so its `## Rollback` was really read — `ok` with `checked: false` is "nothing to check". */
 export interface RollbackResult { ok: boolean; detail: string; checked: boolean }
 
+/** Whether the spec's front matter says `migrations: true` — never what its body quotes. */
+export function declaresMigrations(text: string): boolean {
+  const L = text.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (L[0] !== '---') return false;
+  for (let i = 1; i < L.length && L[i] !== '---'; i++) if (/^migrations:[ \t]*true([ \t]|#|$)/.test(L[i])) return true;
+  return false;
+}
+
 /**
  * `verify-run.sh rollback-check`, in the engine (no shell, the same on Windows): a spec whose front-matter says
  * `migrations: true` needs at least one real line in `## Rollback` — not blank, not a `>` note or a comment, not a
@@ -22,11 +30,7 @@ export interface RollbackResult { ok: boolean; detail: string; checked: boolean 
  */
 export function rollbackCheck(text: string): RollbackResult {
   const L = text.split('\n').map((l) => l.replace(/\r$/, ''));
-  let migrations = false;
-  if (L[0] === '---') {
-    for (let i = 1; i < L.length && L[i] !== '---'; i++) if (/^migrations:[ \t]*true([ \t]|#|$)/.test(L[i])) { migrations = true; break; }
-  }
-  if (!migrations) return { ok: true, checked: false, detail: 'the spec declares no migrations — nothing to check' };
+  if (!declaresMigrations(text)) return { ok: true, checked: false, detail: 'the spec declares no migrations — nothing to check' };
   let inside = false; let n = 0;
   for (const line of L) {
     if (/^## /.test(line)) { inside = /^## Rollback[ \t]*$/.test(line); continue; }

@@ -72,7 +72,9 @@ Detect the mode from the input:
    `· runtime: <check>` (see the template's §9 note), and drop the template's runtime lines that
    do not apply: `rollback` without `migrations: true` (with it but no `commands.migrate_down` — a
    forward-only database — keep it: it is N/A, never an open item), and `e2e` when the profile has no
-   `commands.e2e` (retag it `smoke`, or bare `· runtime` for a human check).
+   `commands.e2e` (retag it `smoke`, or bare `· runtime` for a human check). A criterion nothing can prove before the PR
+   is tagged `· pr-checks` (its CI proves it) or `· post-merge` (the deployed app does): ship lists it in the PR and
+   asks nothing. Only for those — a criterion that is merely long to check is not one.
 5. When the human validates, **freeze**: write `specs/<id>.md` (`status: frozen`, front-matter filled).
    Create the file — do not ask the human to. **Postcondition:** `grep -q '^status: frozen' specs/<id>.md`
    — if it fails the freeze didn't land; fix it before pointing the human at `/cohorte-build`.

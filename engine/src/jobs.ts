@@ -31,6 +31,12 @@ export interface Job {
   lines: string[]; dropped: number; stopping: boolean; child: ChildProcess | null;
 }
 
+/** Resolves once the job is over, whatever its end. */
+export const ended = (job: Job): Promise<void> => new Promise((res) => {
+  if (!job.child || job.endedAt) return res();
+  job.child.once('close', () => res()); job.child.once('error', () => res());
+});
+
 export class Jobs {
   jobs = new Map<string, Job>();
   onChange: (job: Job) => void = () => {};

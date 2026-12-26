@@ -12,6 +12,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
+import { featureDiff } from './carry';
 import { policyOf, POLICY } from './settings';
 import { EXCERPT_CHARS, EXCERPT_LINES, excerpt, firstError, fixable, redReason, reportText, secondLook, surveyChecks, type ChecksReport } from './prchecks';
 import type { StageRecord } from '../shared/api';
@@ -188,7 +189,11 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
     const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `x.${k}.json`), JSON.stringify(v));
     rep('readiness', { verdict: 'READY' }); rep('build', { id: 'x', surfaces: { api: 'ok' }, dead: [] });
     const clean = (): void => { rep('verdict', { verdict: 'SHIP', blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] }); };
-    clean(); rep('verify', { verdict: 'PASS' });
+    const now = () => featureDiff(wt, git(wt, 'merge-base', 'origin/main', 'HEAD'))!;
+    /** The review read the code as it is now (what the engine keeps when a review ends); the verify ran on it. */
+    const reviewed = (): void => { clean(); const d = now(); get().reviewed = { base: d.base, digest: d.digest }; };
+    const verified = (o: Record<string, unknown> = {}): void => { const d = now(); rep('verify', { verdict: 'PASS', digest: d.digest, digest_base: d.base, ...o }); };
+    clean(); verified();
     const globalDir = path.join(base, 'claude'); fs.mkdirSync(globalDir, { recursive: true });
     const { project } = registry.add(globalDir, proj);
     const flow = new Flow({ globalDir, runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(base, 'data'), by: 'cli' });
@@ -225,10 +230,10 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
     /** A whole fix round after its fix stage started: the fix edits `edit`, the review says SHIP, the verify PASS. */
     const round = async (edit: () => void) => {
       await end(edit);                                         // fix → review
-      await end(clean);                                        // review → verify
-      return end(() => rep('verify', { verdict: 'PASS' }));    // verify → the push, or CP3
+      await end(reviewed);       // review → verify
+      return end(verified);      // verify → the push, or CP3
     };
-    return { base, origin, proj, wt, project, flow, started, get, look, end, round, done: () => { flow.stop(); } };
+    return { base, origin, proj, wt, project, flow, started, get, look, end, round, reviewed, verified, done: () => { flow.stop(); } };
   }
   const RED = [run('build (ubuntu-latest)', 'SUCCESS'), run('build (windows-latest)', 'FAILURE', 77)];
   const small = (wt: string) => () => write(path.join(wt, 'src', 'x.ts'), 'export const x = 1;\n');
@@ -474,6 +479,222 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
       expect(f).toMatchObject({ phase: 'pr', checkpoint: null, pr: { checks: 'success' } });
       expect(f.warning).toBe('the checks of PR #305 are green again: the checkpoint about them is closed');
       expect(w.started).toEqual([]);
+    } finally { w.done(); }
+  });
+
+  const GREEN = [run('build (windows-latest)', 'SUCCESS')];
+  it('read right after the push, the forge still shows the commit before it: its red, or its green, is never taken for the pushed one\'s', async () => {
+    const w = world();
+    try {
+      await w.look(RED);
+      const old = git(w.wt, 'rev-parse', 'HEAD');
+      await w.round(small(w.wt));
+      expect(w.get().pr).toMatchObject({ checks: 'pending' });
+      expect((await w.look(RED, { head: old })).pr!.checks).toBe('pending');   // the drive's own look, seconds after the push
+      expect((await w.look(GREEN, { head: old })).pr!.checks).toBe('pending');
+      expect(w.get()).toMatchObject({ phase: 'pr', checkpoint: null });
+      expect((await w.look([])).pr!.checks).toBe('pending');                   // the new commit, no check registered on it yet
+      expect((await w.look(GREEN)).pr!.checks).toBe('success');
+      expect((await w.look(RED)).phase).toBe('cp2');                           // …and a red of the pushed commit is a red
+    } finally { w.done(); }
+  });
+  it('a commit pushed from elsewhere after ours is read as the forge says it', async () => {
+    const w = world();
+    try {
+      await w.look(RED); await w.round(small(w.wt));
+      expect((await w.look(GREEN, { head: '1234567890123456789012345678901234567890' })).pr!.checks).toBe('success');
+    } finally { w.done(); }
+  });
+
+  const forge = (w: { wt: string }, rollup: unknown[], o: { head?: string; state?: string } = {}): void => {
+    process.env.GH_OUT = JSON.stringify([{ number: 305, state: o.state || 'OPEN', url: 'https://github.com/o/r/pull/305', title: 't', isDraft: false, reviewDecision: null, statusCheckRollup: rollup, headRefOid: o.head || git(w.wt, 'rev-parse', 'HEAD') }]);
+  };
+  const remember = (w: ReturnType<typeof world>): void => { const f = w.get(); f.pr = { ...f.pr!, checks: 'failure' }; w.flow.features.save(f); };
+  it('merge: a red that is only remembered is read again first — green now: the merge goes on', () => {
+    const w = world();
+    try {
+      remember(w); forge(w, GREEN);
+      w.flow.merge(w.project.id, 'x', { defer: true });
+      expect(w.get()).toMatchObject({ phase: 'merging', pr: { checks: 'success' } });
+    } finally { w.done(); }
+  });
+  it('merge: still red, a push the forge does not show yet, merged already, or a forge that does not answer: refused, and it says which', () => {
+    const w = world();
+    const refused = (): string => { try { w.flow.merge(w.project.id, 'x', { defer: true }); } catch (e) { return (e as Error).message; } return 'merged'; };
+    try {
+      remember(w); forge(w, RED);
+      expect(refused()).toMatch(/^the PR checks are red — /);
+      const f0 = w.get(); f0.pr = { ...f0.pr!, checks: 'pending', pushed: { head: git(w.wt, 'rev-parse', 'HEAD'), at: iso() } }; w.flow.features.save(f0);
+      forge(w, GREEN, { head: git(w.wt, 'rev-parse', 'HEAD~1') });
+      expect(refused()).toMatch(/does not show the last push to PR #305 yet: a merge now would merge the commit before it/);
+      remember(w); forge(w, GREEN, { state: 'MERGED' });
+      expect(refused()).toMatch(/PR #305 is merged already/);
+      const f = w.get(); f.pr = { ...f.pr!, state: 'OPEN', checks: 'failure' }; w.flow.features.save(f);
+      process.env.GH_OUT = 'not json';
+      expect(refused()).toMatch(/the PR checks are red in the last state cohorte read of PR #305, an old one: the forge could not be read now \(gh pr list answered something that is not JSON\)/);
+      expect(w.get()).toMatchObject({ phase: 'pr', pr: { checks: 'failure' } });
+      expect(w.get().pending).toBeFalsy();
+      expect(w.flow.human.has(w.project.id, 'x', 'merge')).toBe(false);
+    } finally { w.done(); }
+  });
+  const PEND = [{ __typename: 'CheckRun', name: 'e2e', status: 'QUEUED', conclusion: '' }];
+  const merged = (w: ReturnType<typeof world>): string => { try { w.flow.merge(w.project.id, 'x', { defer: true }); } catch (e) { return (e as Error).message; } return 'merging'; };
+  it('merge: once red, only a green goes — its checks running again, or none on the repaired commit, is refused every time it is asked', async () => {
+    const w = world();
+    try {
+      remember(w); forge(w, PEND);
+      for (let i = 0; i < 2; i += 1) expect(merged(w)).toMatch(/^the checks of PR #305 were red and are running again: merge once they are green/);
+      forge(w, []);
+      expect(merged(w)).toMatch(/no check has run on its last commit/);
+      forge(w, GREEN);
+      expect(merged(w)).toBe('merging');
+    } finally { w.done(); }
+  });
+  it('…a repair pushed since keeps it: pending after the push is not a green', async () => {
+    const w = world();
+    try {
+      await w.look(RED); await w.round(small(w.wt));
+      forge(w, PEND);
+      expect(merged(w)).toMatch(/were red and are running again/);
+    } finally { w.done(); }
+  });
+  it('merge: pending that was never red goes on, as ever', () => {
+    const w = world();
+    try {
+      const f = w.get(); f.pr = { ...f.pr!, checks: 'pending' }; w.flow.features.save(f);
+      forge(w, PEND);
+      expect(merged(w)).toBe('merging');
+    } finally { w.done(); }
+  });
+  it('a branch put back to an older commit on the forge is waited for a while, then read as it is', async () => {
+    const w = world();
+    try {
+      await w.look(RED);
+      const old = git(w.wt, 'rev-parse', 'HEAD');
+      await w.round(small(w.wt));
+      expect((await w.look(GREEN, { head: old })).pr!.checks).toBe('pending');
+      const f = w.get(); f.pr = { ...f.pr!, pushed: { ...f.pr!.pushed!, at: new Date(Date.now() - 11 * 60_000).toISOString() } }; w.flow.features.save(f);
+      const g = await w.look(GREEN, { head: old });
+      expect(g.pr).toMatchObject({ checks: 'success' }); expect(g.pr!.pushed).toBeFalsy();
+    } finally { w.done(); }
+  });
+  it('a pause filed while the project\'s pre-commit hook runs stops the push of the repair; continue pushes it', async () => {
+    const w = world();
+    try {
+      await w.look(RED);
+      const before = git(w.origin, 'rev-parse', 'feature/x');
+      const control = path.join(w.base, 'data', 'control', w.project.id, 'x.json');
+      const hook = path.join(w.proj, '.git', 'hooks', 'pre-commit');
+      write(hook, `#!/bin/sh\nmkdir -p '${path.dirname(control)}'\nprintf '{"action":"pause","at":"${iso()}","by":"cli"}' > '${control}'\n`); fs.chmodSync(hook, 0o755);
+      const g = await w.round(small(w.wt));
+      expect(g).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/^paused/) } });
+      expect(git(w.origin, 'rev-parse', 'feature/x')).toBe(before);
+      fs.rmSync(hook);
+      w.flow.checkpoint(w.project.id, 'x', { action: 'continue' });
+      await new Promise((r) => setTimeout(r, 50)); await w.flow.idle(w.project.id, 'x');
+      expect(w.get().phase).toBe('pr');
+      expect(git(w.origin, 'rev-parse', 'feature/x')).toBe(git(w.wt, 'rev-parse', 'HEAD'));
+    } finally { w.done(); }
+  });
+  describe('the first approval covers only code that is reviewed AND verified as it is now', () => {
+    type W = ReturnType<typeof world>;
+    const theirs = (w: W, before: string, why: RegExp): void => {
+      expect(w.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(why) } });
+      expect(git(w.origin, 'rev-parse', 'feature/x')).toBe(before);
+    };
+    const start = async (): Promise<{ w: W; before: string }> => { const w = world(); await w.look(RED); return { w, before: git(w.origin, 'rev-parse', 'feature/x') }; };
+
+    it('the verification was skipped: nothing ran, so the repair is theirs to push', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => w.verified({ verdict: 'SKIPPED', reason: 'the database could not be brought up to date (exit 1)' }));
+        theirs(w, before, /^the fix for the red checks of PR #305 is not pushed on your first approval: the verification checked nothing on the running app \(the database could not be brought up to date \(exit 1\)\) — approve pushes it to the same PR$/);
+      } finally { w.done(); }
+    });
+    it('the code moved after both verifications', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => { w.verified(); write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 3;\n'); });
+        expect(w.started.map((s) => s.stage)).toEqual(['fix', 'review', 'verify', 'verify']);
+        await w.end(() => { w.verified(); write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 4;\n'); });
+        theirs(w, before, /not pushed on your first approval: the code changed after the review/);
+      } finally { w.done(); }
+    });
+    it('a hand edit after the review: verified again, but no review read it', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => { write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 3;\n'); w.verified(); });
+        theirs(w, before, /not pushed on your first approval: the code changed after the review, and no review read it as it is now/);
+        w.flow.checkpoint(w.project.id, 'x', { action: 'approve' });
+        expect(w.get().phase).toBe('pr');
+        expect(git(w.wt, 'show', 'HEAD:src/x.ts')).toBe('export const x = 3;');
+        expect(git(w.wt, 'show', 'HEAD:specs/x.md')).toMatch(/^status: shipped$/m);
+      } finally { w.done(); }
+    });
+    it('a pause while the commit hook runs, an edit, continue: the spec is not left `shipped`, so the edit is verified and shown, never pushed', async () => {
+      const { w, before } = await start();
+      try {
+        const control = path.join(w.base, 'data', 'control', w.project.id, 'x.json'); const hook = path.join(w.proj, '.git', 'hooks', 'pre-commit');
+        write(hook, `#!/bin/sh\nmkdir -p '${path.dirname(control)}'\nprintf '{"action":"pause","at":"${iso()}","by":"cli"}' > '${control}'\n`); fs.chmodSync(hook, 0o755);
+        expect(await w.round(small(w.wt))).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/^paused/) } });
+        fs.rmSync(hook);
+        expect(fs.readFileSync(path.join(w.wt, 'specs', 'x.md'), 'utf8')).toMatch(/^status: in-review$/m);
+        write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 5;\n');
+        w.flow.checkpoint(w.project.id, 'x', { action: 'continue' });
+        await new Promise((r) => setTimeout(r, 50)); await w.flow.idle(w.project.id, 'x');
+        expect(w.started.at(-1)!.stage).toBe('verify');
+        await w.end(w.verified);
+        theirs(w, before, /no review read it as it is now/);
+      } finally { w.done(); }
+    });
+    it('a push that failed leaves the spec out of `shipped`: a correction after it is reviewed and verified', async () => {
+      const { w } = await start();
+      try {
+        const hook = path.join(w.proj, '.git', 'hooks', 'pre-push');
+        write(hook, '#!/bin/sh\nexit 1\n'); fs.chmodSync(hook, 0o755);
+        expect(await w.round(small(w.wt))).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(/^not pushed to PR #305/) } });
+        w.flow.checkpoint(w.project.id, 'x', { action: 'correct', text: 'another name' });
+        await w.end(() => write(path.join(w.wt, 'src', 'x.ts'), 'export const y = 1;\n'));
+        expect(w.started.at(-1)!.stage).toBe('review');
+        await w.end(w.reviewed);
+        expect(w.started.at(-1)!.stage).toBe('verify');
+      } finally { w.done(); }
+    });
+    it('a conflict of the open PR, resolved by an agent that left the spec `shipped`: reviewed and verified before CP3', async () => {
+      const w = world();
+      try {
+        write(path.join(w.proj, 'src', 'x.ts'), 'export const theirs = 1;\n'); git(w.proj, 'add', '-A'); git(w.proj, 'commit', '-q', '-m', 'sibling'); git(w.proj, 'push', '-q', 'origin', 'main');
+        w.flow.syncSiblings(w.project, w.flow.features.create(w.project.id, 'a', 'A'));
+        expect(w.started.map((s) => s.stage)).toEqual(['fix']);
+        await w.end(() => write(path.join(w.wt, 'src', 'x.ts'), 'export const theirs = 1;\nexport const x = 1;\n'));
+        expect(w.get().phase).toBe('autopilot');
+        expect(w.started.at(-1)!.stage).toBe('review');
+        await w.end(w.reviewed);
+        expect(w.started.at(-1)!.stage).toBe('verify');
+        await w.end(w.verified);
+        expect(w.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: 'review and verification are clean — ready to ship' } });
+      } finally { w.done(); }
+    });
+  });
+  it('merge at the CP2 of red checks that are green now: the checkpoint closes and the merge goes on', async () => {
+    const w = world({ autonomy: 'prudent' });
+    try {
+      await w.look(RED); expect(w.get().phase).toBe('cp2');
+      forge(w, GREEN);
+      w.flow.merge(w.project.id, 'x', { defer: true });
+      expect(w.get()).toMatchObject({ phase: 'merging', checkpoint: null });
+    } finally { w.done(); }
+  });
+  it('what a watcher read of a PR (the epic\'s run) is kept on the record', () => {
+    const w = world();
+    try {
+      remember(w);
+      const pull = { number: 305, state: 'OPEN', url: 'u', title: 't', draft: false, review: null, checks: 'success' as const, head: git(w.wt, 'rev-parse', 'HEAD'), survey: { failed: [], other: [], pending: 0 } };
+      expect(w.flow.seenPull(w.project.id, 'x', pull)).toMatchObject({ checks: 'success' });
+      expect(w.get().pr!.checks).toBe('success');
     } finally { w.done(); }
   });
 

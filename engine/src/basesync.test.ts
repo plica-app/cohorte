@@ -4,13 +4,14 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault } from './basesync';
+import { featureDiff } from './carry';
+import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeJournal, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -56,6 +57,9 @@ function flowFor(proj: string, base: string) {
   };
   return { project, flow, started };
 }
+
+/** What the engine keeps when a review ends: the diff it read. */
+const certify = (f: { worktree?: string | null; reviewed?: unknown }): void => { const wt = f.worktree as string; const d = featureDiff(wt, git(wt, 'merge-base', 'origin/main', 'HEAD'))!; f.reviewed = { base: d.base, digest: d.digest }; };
 
 describe('COH-48 — a sibling merged: every open feature takes the new default branch', () => {
   it('clean: main is merged into the open feature (a merge commit, no rebase), the preflight stamp is dropped', () => {
@@ -248,6 +252,29 @@ describe('audit sibling-conflict-overrides-cp2 — a sibling\'s merge never answ
       flow.syncSiblings(project, a);
       expect(flow.features.get(project.id, 'p')!.checkpoint!.reason.match(/it was already waiting on you/g)).toHaveLength(1);
       expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('waiting for the answer to a question: nothing is merged under it — the default branch is taken once it is answered, and the answer stays for the stage that asked', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 'q', { reason: 'build asks: who may export? — answered only at the terminal' });
+      const g = flow.features.get(project.id, 'q')!; const wt = g.worktree as string;
+      write(path.join(wt, 'specs', 'q.md'), '---\nfeature_id: q\nstatus: frozen\n---\n# q\n');
+      g.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'stopped', costUsd: 0, startedAt: iso(), endedAt: iso() });
+      g.questions = [{ runId: 'b', requestId: 'q1', stage: 'build', at: iso(), questions: [{ question: 'who may export?', header: 'security', multiSelect: false, options: [] }], answers: null, answeredAt: null }] as typeof g.questions;
+      flow.features.save(g);
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      flow.syncSiblings(project, a); flow.followBase(project.id, 'q');
+      expect(g).toMatchObject({ phase: 'cp2', baseStale: { after: 'a' }, checkpoint: { reason: expect.stringMatching(/^build asks: who may export\?/) } });
+      expect(g.checkpoint!.cause).toBeUndefined();
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before); expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      flow.answerKept(project.id, 'q', 'q1', { 'who may export?': 'admins' });
+      flow.checkpoint(project.id, 'q', { action: 'continue' }); await new Promise((res) => setTimeout(res, 50));
+      expect(started.map((x) => x.stage)).toEqual(['fix']); expect(started[0].args).toMatch(/app\.txt/); // the conflict, now
+      expect(g.questions).toHaveLength(1);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
@@ -658,7 +685,7 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       expect(started.map((x) => x.stage)).toEqual(['review']);
       expect(fs.existsSync(path.join(wt, 'specs', 'reports', 's.verdict.json'))).toBe(false);
       rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
-      let h = flow.features.get(project.id, 's')!;
+      let h = flow.features.get(project.id, 's')!; certify(h);
       h.stages[h.stages.length - 1].status = 'done'; h.currentRunId = null; flow.features.save(h);
       await flow.advance(project, h);
       expect(started.map((x) => x.stage)).toEqual(['review', 'verify']); // never ship before verifying the merged tree
@@ -741,7 +768,7 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
       const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `c.${k}.json`), JSON.stringify(v));
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
       rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
-      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true;
+      const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true; certify(f);
       f.stages.push({ stage: 'verify', runId: 'v1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
       flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
 
@@ -797,6 +824,104 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
   });
 });
 
+describe.skipIf(process.platform === 'win32')('the project\'s hooks have the time they need, and are named when they take more', () => {
+  const hook = (proj: string, name: string, body: string): void => { const f = path.join(proj, '.git', 'hooks', name); write(f, `#!/bin/sh\n${body}\n`); fs.chmodSync(f, 0o755); };
+  const bounded = (b: Partial<typeof GIT_BOUNDS>, run: () => void): void => { const was = { ...GIT_BOUNDS }; Object.assign(GIT_BOUNDS, b); try { run(); } finally { Object.assign(GIT_BOUNDS, was); } };
+  const onOrigin = (r: ReturnType<typeof repos>, b: string): string => spawnSync('git', ['-C', r.origin, 'rev-parse', '-q', '--verify', `refs/heads/${b}`], { encoding: 'utf8' }).stdout.trim();
+
+  it('a commit and a push outlast the bound of the other git calls', () => {
+    expect(GIT_BOUNDS.hooks).toBe(10 * 60_000);
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      hook(r.proj, 'pre-commit', 'sleep 2'); hook(r.proj, 'pre-push', 'sleep 2');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      bounded({ short: 1000 }, () => {
+        expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: true, committed: true });
+        expect(pushBranch(wt, 'feature/h')).toMatchObject({ ok: true });
+      });
+      expect(onOrigin(r, 'feature/h')).toBe(git(wt, 'rev-parse', 'HEAD'));
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('past it, the message names the hook — a commit, a push, a merge — and a stopped merge is no conflict', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'mine.txt'), 'm\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine');
+      hook(r.proj, 'pre-push', 'exec sleep 5'); hook(r.proj, 'pre-commit', 'exec sleep 5'); hook(r.proj, 'pre-merge-commit', 'exec sleep 5');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      bounded({ hooks: 1000 }, () => {
+        expect(pushBranch(wt, 'feature/h')).toEqual({ ok: false, detail: "the project's pre-push hook ran more than 1 s" });
+        expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: false, committed: false, detail: "the project's pre-commit hook ran more than 1 s" });
+      });
+      git(wt, 'checkout', '-q', 'HEAD', '--', 'app.txt');
+      for (const h of ['pre-push', 'pre-commit']) fs.rmSync(path.join(r.proj, '.git', 'hooks', h));
+      fs.renameSync(path.join(r.proj, '.git', 'hooks', 'pre-merge-commit'), path.join(r.base, 'later'));
+      r.landOnMain({ 'b.txt': 'b\n' }, 'sibling');
+      fs.renameSync(path.join(r.base, 'later'), path.join(r.proj, '.git', 'hooks', 'pre-merge-commit'));
+      bounded({ hooks: 1000 }, () => {
+        const s = syncWithDefault(wt, 'main');
+        expect(s).toMatchObject({ status: 'error', conflicts: [] }); expect(s.detail).toMatch(/pre-merge-commit hook ran more than 1 s/);
+      });
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('a commit made before a hook that runs after it was stopped is a commit', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      hook(r.proj, 'post-commit', 'exec sleep 5');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      bounded({ hooks: 2000 }, () => expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: true, committed: true }));
+      expect(git(wt, 'rev-parse', 'HEAD~1')).toBe(before);
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('every conflict resolved but the merge commit refused or cut by a hook: the CP2 says the commit failed and why, never "left conflicts" — continue commits it', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    const checkpoint = async (hookBody: string) => {
+      hook(r.proj, 'pre-commit', hookBody);
+      const f = flow.features.get(project.id, 'h')!;
+      f.stages.push({ stage: 'fix', runId: `r${f.stages.length}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), note: 'resolve conflicts — merge origin/main (sib merged)' });
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      return flow.features.get(project.id, 'h')!;
+    };
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from h\nthree\n'); write(path.join(wt, 'specs', 'h.md'), '---\nfeature_id: h\nstatus: frozen\n---\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'h');
+      const h = flow.features.create(project.id, 'h', 'H'); h.worktree = wt; h.branch = 'feature/h'; flow.features.save(h);
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' }, 'sib');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'conflict', inProgress: true });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); // the fix stage's work: no marker left; the merge commit is the engine's
+      const g = await checkpoint('echo "error: unused import" >&2; exit 1');
+      expect(g).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'conflict' } });
+      expect(g.checkpoint!.reason).toMatch(/the merge commit failed: error: unused import/);
+      expect(g.checkpoint!.reason).not.toMatch(/left conflicts/);
+      const was = GIT_BOUNDS.hooks; GIT_BOUNDS.hooks = 1000;
+      try { expect((await checkpoint('exec sleep 5')).checkpoint!.reason).toMatch(/the merge commit failed: the project's pre-commit hook ran more than 1 s/); } finally { GIT_BOUNDS.hooks = was; }
+      flow.checkpoint(project.id, 'h', { action: 'correct', text: 'remove the import' });
+      expect(started.at(-1)!.args).toMatch(/no conflict is left.*the merge commit failed: the project's pre-commit hook/);
+      expect(started.at(-1)!.args).not.toMatch(/0 files/);
+      fs.rmSync(path.join(r.proj, '.git', 'hooks', 'pre-commit'));
+      expect(finishMerge(wt)).toMatchObject({ clean: true, committed: true });
+      expect(fs.readFileSync(path.join(wt, 'app.txt'), 'utf8')).toMatch(/TWO from both/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('a push that arrived although git was stopped is a push', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'app.txt'), 'x\n'); commitWork(wt, 'fix: x');
+      // the remote has the branch, git still waits: a post-receive hook that does not end
+      const f = path.join(r.origin, 'hooks', 'post-receive'); write(f, '#!/bin/sh\nexec sleep 5\n'); fs.chmodSync(f, 0o755);
+      bounded({ hooks: 2000 }, () => { const p = pushBranch(wt, 'feature/h'); expect(p.ok, p.detail).toBe(true); });
+      expect(onOrigin(r, 'feature/h')).toBe(git(wt, 'rev-parse', 'HEAD'));
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-53 — a follow-main merge never hides a conflict; a ticket waiting on its dependency builds on today\'s main', () => {
   const frozen = (wt: string, id: string): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: frozen\n---\n# ${id}\n`);
   const reports = (wt: string, id: string) => (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
@@ -819,6 +944,57 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
       expect(git(wt, 'stash', 'list')).toBe(''); // no autostash entry left behind
       expect(conflictState(wt).markers).toEqual(['app.txt']);
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  describe('two entries of the ticket\'s own Remediation are not a conflict', () => {
+    const SPEC = '---\nfeature_id: w\nstatus: in-review\n---\n# w\n\n## Rollback\nrevert the PR\n\n## Remediation\n';
+    const CHECKS = '\n### 2026-12-25 · pr-checks\n\n- [x] HIGH · ci/test · red on Windows\n'; const MERGE = '\n### 2026-12-26 · merge of origin/main\n\n- 2026-12-26 — 1 finding, fixed\n';
+    /** pr-checks wrote its entry (uncommitted), a sibling conflicts in app.txt, the merge's fix stage writes its own entry. */
+    const played = (put: string, merged: string, base = SPEC) => {
+      const r = repos(); const wt = r.worktree('w'); const spec = path.join(wt, 'specs', 'w.md');
+      write(spec, base); write(path.join(wt, 'app.txt'), 'one\nTWO from w\nthree\n');
+      git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'shipped');
+      write(spec, put);
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' }, 'sibling merged');
+      expect(syncWithDefault(wt, 'main', { spec: 'specs/w.md' })).toMatchObject({ status: 'conflict', inProgress: true, conflicts: ['app.txt'] });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); write(spec, merged);
+      const fin = finishMerge(wt, 'specs/w.md');
+      return { r, wt, spec, fin, text: fs.readFileSync(spec, 'utf8') };
+    };
+    it('the pr-checks entry put aside and the merge\'s own: both kept, in date order, nobody is asked', () => {
+      const { r, wt, fin, text } = played(SPEC + CHECKS, SPEC + MERGE);
+      try {
+        expect(fin).toMatchObject({ clean: true, committed: true, files: [] });
+        expect(text).toBe(SPEC + CHECKS + MERGE);
+        expect(git(wt, 'stash', 'list')).toBe(''); expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+    it('any other hunk of the spec, or an entry both changed, is still a conflict', () => {
+      const over = (t: string, x: string): string => t.replace('revert the PR', x);
+      for (const [put, merged, base] of [
+        [over(SPEC, 'turn the flag off') + CHECKS, over(SPEC, 'restore the backup') + MERGE, SPEC],                       // Rollback too
+        [SPEC + CHECKS.replace('[x]', '[ ]'), SPEC + CHECKS.replace('red on Windows', 'red on Linux'), SPEC + CHECKS],     // the same entry
+      ]) {
+        const { r, wt, fin, text } = played(put, merged, base);
+        try {
+          expect(fin).toMatchObject({ clean: false, files: ['specs/w.md'] });
+          expect(text).toMatch(/^<<<<<<< /m); expect(conflictState(wt).markers).toEqual(['specs/w.md']);
+        } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+      }
+    });
+    it('reads the hunks: the section only, the date when both have one, one copy of the same entry', () => {
+      const hunk = (ours: string, base: string, theirs: string): string => `<<<<<<< a\n${ours}||||||| b\n${base}=======\n${theirs}>>>>>>> c\n`;
+      const R = '# s\n\n## Remediation\n';
+      expect(mergeRemediation(`${R}${hunk('\n### 2026-01-01 · old\n- a\n', '', '\n### 2026-01-02 · new\n- b\n')}`)).toBe(`${R}\n### 2026-01-01 · old\n- a\n\n### 2026-01-02 · new\n- b\n`);
+      expect(mergeRemediation(`${R}${hunk('### Round 2\n- a\n', '', '### Round 1\n- b\n')}`)).toBe(`${R}\n### Round 1\n- b\n\n### Round 2\n- a\n`); // no date: the one put aside is older
+      expect(mergeRemediation(`${R}${hunk('### x\n- a\n', '', '### x\n- a\n### y\n')}`)).toBe(`${R}\n### x\n- a\n\n### y\n`);
+      expect(mergeRemediation(`# s\n${hunk('\n## Remediation\n### x\n', '', '\n## Remediation\n### y\n')}`)).toBe('# s\n\n## Remediation\n\n### y\n\n### x\n'); // the section is new on both sides
+      expect(mergeRemediation(`${R}${hunk('### x\n', '> Filled by /cohorte-fix\n', '### y\n')}`)).not.toBeNull(); // the template's note
+      expect(mergeRemediation(`${R}\n## Notes\n${hunk('a\n', '', 'b\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}${hunk('### x\n## Notes\n', '', '### y\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}${hunk('- [x] a\n', '- [ ] a\n', '- [ ] a — out of reach\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}<<<<<<< a\n### x\n`)).toBeNull();
+    });
   });
 
   it('audit conflict-marker-false-positive-loop: a file that QUOTES a conflict is not one — no fix stage, no CP2 loop', async () => {
@@ -954,6 +1130,153 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
   });
 });
 
+describe('nothing is reviewed, verified or offered to ship before a build of the plan ended', () => {
+  type F = NonNullable<ReturnType<Flow['features']['get']>>;
+  const rec = (stage: string, over: Partial<StageRecord> = {}): StageRecord => ({ stage, runId: `${stage}-0`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), ...over });
+  const report = (wt: string, name: string, body: unknown): void => write(path.join(wt, 'specs', 'reports', name), JSON.stringify(body));
+  const spec = (wt: string, id: string, status = 'frozen'): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: ${status}\n---\n# ${id}\n`);
+  const SHIP = { verdict: 'SHIP', unreviewed: [], blocking: 0, severity: { HIGH: 0, MEDIUM: 0 } };
+  const run = async (id: string, go: (x: { r: ReturnType<typeof repos>; flow: Flow; project: ReturnType<typeof flowFor>['project']; wt: string; f: F; ran: () => string[]; end: (status?: string) => Promise<void>; next: () => Promise<void> }) => Promise<void>): Promise<void> => {
+    const r = repos(); const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree(id); spec(wt, id);
+      const f = flow.features.create(project.id, id, id) as F; f.worktree = wt; f.branch = `feature/${id}`;
+      const next = async (): Promise<void> => { flow.features.phase(f, 'autopilot'); await flow.advance(project, f); };
+      const end = async (status = 'done'): Promise<void> => {
+        const s = f.stages[f.stages.length - 1]; s.status = status as StageRecord['status']; s.endedAt = iso(); f.currentRunId = null; flow.features.save(f);
+        if (status === 'done') await next();
+      };
+      await go({ r, flow, project, wt, f, ran: () => started.map((x) => x.stage), end, next });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  };
+  const settle = (): Promise<unknown> => new Promise((res) => setTimeout(res, 50));
+
+  it.each([['the engine commits the merge', false], ['the fix committed it itself', true]])('a fix that resolved the conflict found before the build leads to the build — %s', (_, itself) => run('k', async ({ r, flow, project, wt, f, ran, end, next }) => {
+    write(path.join(wt, 'app.txt'), 'one\nTWO from k\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'k');
+    r.landOnMain({ 'app.txt': 'one\nTWO from dep\nthree\n' }, 'dependency merged');
+    await next();
+    expect(f.checkpoint).toMatchObject({ cause: 'conflict' });
+    flow.checkpoint(project.id, 'k', { action: 'correct', text: 'keep both' });
+    write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n');
+    if (itself) { git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'merge main'); }
+    await end();
+    expect(ran()).toEqual(['fix', 'build']);
+  }));
+
+  it.each(['review', 'verify'])('a %s stopped on a plan never built: continue builds', (stage) => run('c', async ({ flow, project, f, ran }) => {
+    f.stages.push(rec('fix'), rec(stage, { status: 'stopped' }));
+    flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'you cancelled it', openedAt: iso() });
+    flow.checkpoint(project.id, 'c', { action: 'continue' }); await settle();
+    expect(ran()).toEqual(['build']);
+  }));
+
+  it('correct after a build that was stopped: the fix, then the build — a report that build left counts for nothing', () => run('s', async ({ flow, project, wt, f, ran, end }) => {
+    report(wt, 's.build.json', { surfaces: { api: 'ok' } });
+    f.stages.push(rec('build', { status: 'stopped', endedAt: new Date(Date.now() + 5).toISOString() }));
+    flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'you stopped the build run', openedAt: iso() });
+    flow.checkpoint(project.id, 's', { action: 'correct', text: 'use the other table' });
+    await end();
+    expect(ran()).toEqual(['fix', 'build']);
+  }));
+
+  it('a new plan is built, whatever the reports of the plan before say; those are set aside', () => run('n', async ({ wt, f, ran, next }) => {
+    report(wt, 'n.build.json', { surfaces: { api: 'ok' } }); report(wt, 'n.verdict.json', SHIP); report(wt, 'n.verify.json', { verdict: 'PASS' });
+    await settle();
+    f.stages.push(rec('build'), rec('review'), rec('verify')); Flow.newPlan(f);
+    await next();
+    expect(ran()).toEqual(['build']);
+    expect(['verdict', 'verify'].filter((x) => fs.existsSync(path.join(wt, 'specs', 'reports', `n.${x}.json`)))).toEqual([]);
+  }));
+
+  it('built outside the autopilot counts: a report written since the plan, a PR already open', () => run('o', async ({ wt, f, ran, end, next }) => {
+    Flow.newPlan(f); await settle(); report(wt, 'o.build.json', { surfaces: { api: 'ok' } });
+    await next();
+    expect(ran()).toEqual(['review']);
+    fs.rmSync(path.join(wt, 'specs', 'reports'), { recursive: true });
+    f.stages = [rec('fix')]; f.epoch = 0; f.planAt = null; f.pr = { number: 3, url: '', state: 'OPEN', checks: null } as unknown as F['pr'];
+    await next();
+    expect(ran()).toEqual(['review', 'review']);
+    report(wt, 'o.verdict.json', SHIP);
+    await end();
+    expect(ran()).toEqual(['review', 'review', 'verify']); // never a build of a PR that is open
+  }));
+
+  it('an open PR whose conflict was fixed: `shipped` written back by the fix hides neither the review nor the verify', () => run('p', async ({ wt, f, ran, next }) => {
+    report(wt, 'p.build.json', { surfaces: { api: 'ok' } }); spec(wt, 'p', 'shipped');
+    f.stages.push(rec('build'), rec('fix'), rec('sync', { note: 'conflicts resolved — merged' })); f.pr = { number: 334, url: '', state: 'OPEN', checks: null } as unknown as F['pr'];
+    await next();
+    expect(f.phase).toBe('autopilot'); expect(ran()).toEqual(['review']);
+    expect(fs.readFileSync(path.join(wt, 'specs', 'p.md'), 'utf8')).toContain('status: in-review');
+  }));
+});
+
+describe('reframe decided at a terminal that detaches', () => {
+  it('the lead is asked by the drive that resumes it; a lead that cannot be asked leaves a CP2 that says so', () => {
+    const r = repos(); const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const f = flow.features.create(project.id, 'q', 'Q'); f.worktree = r.worktree('q'); f.leadRunId = 'lead';
+      const said: string[] = []; let refuse: string | null = null;
+      (flow.runs as unknown as { get: unknown }).get = (id: string) => (id === 'lead' ? { id: 'lead', status: 'done' } : undefined);
+      (flow.runs as unknown as { reply: unknown }).reply = (_r: unknown, text: string) => { if (!refuse) said.push(text); return refuse; };
+      const decide = (): void => {
+        flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the review is not converging', openedAt: iso() });
+        flow.checkpoint(project.id, 'q', { action: 'reframe', text: 'split it', defer: true });
+        expect(f).toMatchObject({ phase: 'framing', checkpoint: null, pending: { stage: 'reframe', decision: 'cp2-reframe' } });
+      };
+      decide(); expect(said).toEqual([]);
+      flow.resume(project.id, 'q');
+      expect(said).toHaveLength(1); expect(said[0]).toMatch(/paused at CP2: the review is not converging\.\nThe developer asks you to re-frame: split it\n/);
+      expect(f).toMatchObject({ phase: 'framing', pending: null });
+      refuse = 'the session is gone'; decide();
+      flow.resume(project.id, 'q');
+      expect(f.phase).toBe('cp2'); expect(f.checkpoint!.reason).toMatch(/could not be asked to re-frame \(the session is gone\)/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('two tickets that each add their line to a journal of the pipeline', () => {
+  const J = 'specs/_decisions.md'; const B = 'specs/refactor-backlog.md';
+  const at = '# Decisions\n\n## Live\n\n- 1 · a · one\n';
+  const tail = '\n## Superseded\n';
+  const setup2 = () => {
+    const r = repos(); r.landOnMain({ [J]: at + tail, [B]: `## api\n- old\n` }, 'journals');
+    return { r, wt: r.worktree('j') };
+  };
+  const has = (wt: string, f: string): string => fs.readFileSync(path.join(wt, f), 'utf8').replace(/\r\n/g, '\n');
+
+  it.each([['committed', true], ['uncommitted', false]])('both lines kept, main\'s first, and the merge is made — the ticket\'s work %s', (_, committed) => {
+    const { r, wt } = setup2();
+    try {
+      write(path.join(wt, J), `${at}- 2 · a · mine${'\n'}${tail}`); write(path.join(wt, B), '## api\n- old\n- mine\n');
+      if (committed) { git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine'); }
+      r.landOnMain({ [J]: `${at}- 2 · a · theirs\n${tail}`, [B]: '## api\n- old\n- theirs\n' });
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'merged', conflicts: [] });
+      expect(has(wt, J)).toBe(`${at}- 2 · a · theirs\n- 2 · a · mine\n${tail}`);
+      expect(has(wt, B)).toBe('## api\n- old\n- theirs\n- mine\n');
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      expect(git(wt, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD')).toBe('');
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a line changed on both sides, or another file in conflict, is still a conflict — of those files only', () => {
+    const { r, wt } = setup2();
+    try {
+      write(path.join(wt, J), `${at}- mine\n${tail}`); write(path.join(wt, B), '## api\n- old, mine\n'); write(path.join(wt, 'app.txt'), 'mine\n');
+      git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine');
+      r.landOnMain({ [J]: `${at}- theirs\n${tail}`, [B]: '## api\n- old, theirs\n', 'app.txt': 'theirs\n' });
+      const s = syncWithDefault(wt, 'main');
+      expect(s.status).toBe('conflict'); expect(s.conflicts.sort()).toEqual(['app.txt', B].sort());
+      expect(has(wt, J)).toContain('- theirs\n- mine\n');
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('only added list lines: a heading, prose, or a removed line is not', () => {
+    const hunk = (o: string, b: string, t: string): string => `a\n<<<<<<< o\n${o}||||||| b\n${b}=======\n${t}>>>>>>> t\nz`;
+    expect(mergeJournal(hunk('- x\n- s\n', '', '- s\n- y\n'), 'ours')).toBe('a\n- x\n- s\n- y\nz');
+    for (const h of [hunk('## x\n', '', '- y\n'), hunk('prose\n', '', '- y\n'), hunk('', '- b\n', '- b\n- y\n'), 'a\n<<<<<<< o\n- x\n']) expect(mergeJournal(h, 'ours')).toBeNull();
+  });
+});
+
 describe('COH-53 — the NOT-READY dead end', () => {
   it('a NOT-READY verdict older than the spec is stale; continue checks again; correct goes to the lead; CP1 approve resets the memory', async () => {
     const r = repos();
@@ -1052,6 +1375,7 @@ describe('COH-53 — a CP3 approval that merges main first is no integrity breac
       const finish = async (k: string, v: unknown): Promise<void> => {
         rep(k, v);
         const g = flow.features.get(project.id, 'cards')!;
+        if (k === 'verdict') certify(g);
         g.stages[g.stages.length - 1].status = 'done'; g.currentRunId = null; flow.features.save(g);
         expect(seen().integrity ?? null).toBeNull();
         await flow.advance(project, g);

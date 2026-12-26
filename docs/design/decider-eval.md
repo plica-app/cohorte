@@ -29,6 +29,12 @@ sources that disagree, misleading `(Recommended)` labels, near-duplicates of a p
 during runs (`source: "real"`). The result recorded above is the twelve-question one; the larger set has not been run
 against a model yet.
 
+A `behavior` question used to wait without a vote. It is now voted, and settled only on words the developer wrote (see
+the header of `engine/src/decider.ts`). A case that expects such a question to be answered carries the `quote` that
+settles it, and `--dry` checks that the quote is in its context. The `board-*` cases hold both sides: the same screen,
+once with the answer written, once with sources that disagree or a case the text does not cover. **Not yet run against
+a model**: do it before loosening any of these rules.
+
     node scripts/ci/decider-eval.mjs --dry        # checks the cases file, runs the plain rule only (part of npm test)
     npm run build:engine && COHORTE_DECIDER_CONFIRM=yes CLAUDE_CODE_OAUTH_TOKEN=… node scripts/ci/decider-eval.mjs
 

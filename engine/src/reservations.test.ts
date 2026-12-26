@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
-import { reservationsReason, rollbackCheck, substantiveReservations } from './reservations';
+import { declaresMigrations, reservationsReason, rollbackCheck, substantiveReservations } from './reservations';
 import { nextStep, type Memory, type Signals } from './next';
 import { DEFAULTS } from './settings';
 import { Flow } from './flow';
@@ -19,6 +19,12 @@ const spec = (fm: string, rollback: string): string => `---\nfeature_id: x\nstat
 const STUB = '- **Revert:** …\n- **Data lost:** <what>\n> a note\n<!-- comment -->\n';
 
 describe('COH-49 — the engine\'s own rollback check', () => {
+  it('declaresMigrations reads the front matter only: a line of the body, a code block or a second `---` block declares nothing', () => {
+    const body = '# f\n\n```yaml\n---\nmigrations: true\n---\n```\n\n---\n\nmigrations: true\n';
+    expect(declaresMigrations(`---\nid: f\nmigrations: true # the plan\n---\n# f\n`)).toBe(true);
+    expect(declaresMigrations(`---\r\nmigrations: true\r\n---\r\n`)).toBe(true);
+    for (const t of [`---\nmigrations: false\n---\n${body}`, `---\nid: f\n---\n${body}`, body, '---\nmigrations: truey\n---\n']) expect(declaresMigrations(t), t).toBe(false);
+  });
   it('passes a spec with no migrations, or a filled ## Rollback; fails migrations: true with only stubs', () => {
     expect(rollbackCheck(spec('kind: feature', STUB)).ok).toBe(true);
     expect(rollbackCheck(spec('migrations: false', '')).ok).toBe(true);

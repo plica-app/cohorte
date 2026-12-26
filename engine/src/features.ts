@@ -13,13 +13,31 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import type { Classed, Raised } from './classed';
+import type { OutOfReach } from './outofreach';
 import type { Checkpoint, DecisionRecord, FeaturePhase, FeatureView } from '../shared/api';
 
 const SAFE = /^[A-Za-z0-9._-]+$/;
 export type Feature = FeatureView & {
   v: 1; reservationsAck: boolean; lastBlocking: number | null; failures: Record<string, number>;
-  /** Items no stage can do (outofreach.ts): how many the open CP2 names, and how many the person left open (defer). */
-  outOfReachSeen?: number; outOfReachAck?: number;
+  /** Items no stage can do (outofreach.ts): the ones the open CP2 names, and the ones the person left open, with their
+   *  ids. `outOfReachAck`: how many were left open, in a record written before the items themselves were kept. */
+  outOfReachNamed?: OutOfReach[]; outOfReachOpen?: OutOfReach[]; outOfReachAck?: number;
+  /** What the spec asked when that review read it (carry.ts specDigest). */
+  reviewedSpec?: string | null;
+  /** What the reviews of this feature classed (classed.ts), the tree they read, and what the last one raised with nothing new. */
+  classed?: Classed[]; classedTree?: string | null; raised?: Raised[];
+  /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */
+  reviewed?: { base: string; digest: string } | null;
+  /** When the plan being built was approved (CP1): a build report older than that is another plan's (flow.ts isBuilt). */
+  planAt?: string | null;
+  /** The note a person typed with their CP3 approve, for the ship it starts: their words, never a relayed or an agent's. */
+  shipNote?: string | null;
+  /** How many stages the record held at the person's last `continue` at CP2 (next.ts verifiesInARow). */
+  answered?: number;
+  /** The default branch was merged in and left the review standing: the project's own checks (typecheck, lint, tests)
+   *  still have to run on the merged tree before the next step — here, without a model. */
+  recheck?: { at: string; base: string } | null;
   /** Taken from a plain Claude Code session that IS the lead (`cohorte take --no-lead`): no lead run is started, and
    *  CP1 is approved on a spec that session already froze. */
   sessionLead?: boolean;

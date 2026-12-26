@@ -123,19 +123,25 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
 3. writes the **`.claude/pipeline.json`** pointer (below);
 4. adds the local-only artifacts to **`.gitignore`**: `.claude/preflight.ok`, `.claude/ship.ok`,
    `.claude/pipeline-metrics.jsonl`, `.claude/journal/`, `specs/journal/`, `.claude/product-updates.md`,
-   `specs/_product-updates.md`, `specs/reports/`;
+   `specs/_product-updates.md`, `specs/reports/`, `.claude/settings.local.json`;
 5. seeds **`specs/_template.md`** if absent;
 6. writes **`.claude/profile.json`** — the `yaml pipeline-profile` block of `PIPELINE.md` parsed to
    JSON, which the implementers, the reviewer, the release agent and the workflows' profile-reader
    read instead of the whole profile. Regenerated on every sync, so every command that edits the
    machine block re-runs sync after it. No `PIPELINE.md` (or no parseable block) ⇒ nothing is
-   written and sync says so.
+   written and sync says so;
+7. writes the allow rules that name a folder of **this machine** (the shipped scripts, the installed commands, under
+   `~` or your home) to **`.claude/settings.local.json`**, never to the committed file. Rules an earlier version
+   committed there, from any machine, are moved to it: commit that change. Only a rule in the exact form sync writes, for
+   a folder named `.claude…`, is moved; any other stays. A `settings.local.json` that is not valid JSON, or a `permissions.allow` that is not a list, is
+   left as it is, and sync says so. A run of the autopilot gets these rules on its command line, so a
+   teammate who has not synced yet, or a feature's worktree, is not stopped by their absence.
 
 Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json`,
 `.claude/profile.json` and `.gitignore` — a teammate who clones is protected before installing anything.
 
 `sync` never writes `PIPELINE.md`, the surface agents or `gate-config.json`, and of the permission rules only the
-pipeline's own allow rules (its scripts, read-only commands, format commands); the gate's ask/deny rules and the
+pipeline's own allow rules (its scripts — in `settings.local.json` — read-only commands, format commands); the gate's ask/deny rules and the
 project's command allowlist are `/cohorte-setup`'s and `/cohorte-update`'s job.
 
 ### The pointer — `.claude/pipeline.json`
@@ -189,7 +195,9 @@ cohorte uninstall --project [path]     # the gate wiring of one repo
   are not touched.
 - **`--purge`** additionally deletes your `~/.claude/cohorte.config.yaml`.
 - **`--project`** removes Cohorte's hook registrations from `.claude/settings.json` (foreign hooks
-  kept), `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json` and `.claude/profile.json`. It leaves `PIPELINE.md`,
+  kept) and this machine's rules from `.claude/settings.local.json` (those for another cohorte folder stay, and it says
+  how many), and deletes `.claude/hooks/cohorte-gate.py`,
+  `.claude/pipeline.json` and `.claude/profile.json`. It leaves `PIPELINE.md`,
   `.claude/gate-config.json`, the surface agents, `specs/` (including `specs/_template.md`), the
   isolation scripts and the `.gitignore` lines — those are yours to delete.
 

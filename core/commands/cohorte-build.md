@@ -122,6 +122,9 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    names as *pre-existing*: verify them in ONE Bash call (`test -f` / `grep -l` / a package-manifest
    grep, output redirected — never a file read per name). Named as pre-existing but absent, and not
    listed as created by this feature ⇒ `NOT-READY`.
+   **A §6 step that commits, pushes, opens a PR or starts a CI workflow is not yours to run**, nor to ask about: ship
+   does it after CP3 and the PR's checks give the result. Skip it, build the rest, leave its criteria unticked, and say
+   so in one line of the summary. It is not a gap.
 4. **Residual ambiguity** (§10) — an open question a surface would have to *guess* at: blocks a
    contract decision ⇒ `NOT-READY`; merely narrows an implementation choice ⇒ `RESERVATIONS`.
    A **risk** the spec or the plan declares and leaves unsettled (security, cost, irreversible data) is a

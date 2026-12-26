@@ -23,13 +23,14 @@ export function reportsOf(root: string, id: string): Record<'readiness' | 'build
   return { readiness: r('readiness'), build: r('build'), verdict: r('verdict'), verify: r('verify'), fix: r('fix') };
 }
 
-export function pipelineOf(root: string, spec: { id: string; status?: string; kind?: string }): PipelineInfo {
+/** `builtBefore`: known to be built though no build report is here (adopted from another machine, a PR already open). */
+export function pipelineOf(root: string, spec: { id: string; status?: string; kind?: string }, builtBefore = false): PipelineInfo {
   const status = String(spec.status || 'draft');
   const rep = reportsOf(root, spec.id);
   const closed = status === 'shipped' || status === 'merged';
   const abandoned = status === 'abandoned';
 
-  const built = !!rep.build;
+  const built = !!rep.build || builtBefore;
   const buildFailed = built && (Object.values(rep.build?.surfaces || {}).some((v) => v !== 'ok') || (rep.build?.dead || []).length > 0);
   const notReady = rep.readiness && rep.readiness.verdict && rep.readiness.verdict !== 'READY';
   const verdict = rep.verdict?.verdict as string | undefined;

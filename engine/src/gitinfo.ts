@@ -3,7 +3,7 @@
 // Read-only and bounded: every call is async, has a timeout and never goes through a shell. A file to diff must be
 // one that `git` itself lists for the worktree — the client never names a path git did not report.
 
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import type { GitInfo, PullInfo } from '../shared/api';
 import { surveyChecks } from './prchecks';
 import { checkTimes } from './prred';
@@ -77,8 +77,16 @@ export async function pullFor(root: string, branch: string): Promise<PullInfo | 
  * Audit ship-gh-failure-read-as-no-pr: "gh found no PR" and "gh could not be asked" (the network, a rate limit, an
  * expired token, its timeout) are two answers — only the first says that no PR exists.
  */
-export async function pullRead(root: string, branch: string): Promise<{ ok: true; pull: PullInfo | null } | { ok: false; error: string }> {
-  const r = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,title,isDraft,reviewDecision,statusCheckRollup,headRefOid'], root, 12000);
+export type PullRead = { ok: true; pull: PullInfo | null } | { ok: false; error: string };
+const PULL_MS = 12000;
+const pullArgs = (branch: string): string[] => ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url,title,isDraft,reviewDecision,statusCheckRollup,headRefOid'];
+export async function pullRead(root: string, branch: string): Promise<PullRead> { return parsePull(await run('gh', pullArgs(branch), root, PULL_MS)); }
+/** The same, at once: for a decision taken in one step under the feature's lease (a merge that would refuse on an old red). */
+export function pullReadSync(root: string, branch: string): PullRead {
+  const r = spawnSync('gh', pullArgs(branch), { cwd: root, encoding: 'utf8', timeout: PULL_MS, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } });
+  return parsePull({ code: r.status === null ? -1 : r.status, out: r.stdout || '', err: r.stderr || '' });
+}
+function parsePull(r: Out): PullRead {
   if (r.code !== 0) return { ok: false, error: r.code === -1 && !r.err.trim() ? 'gh pr list did not answer in time' : (r.err.trim().split('\n').pop() || `gh pr list exited ${r.code}`).slice(0, 200) };
   let rows: any[];
   try { rows = JSON.parse(r.out); } catch { return { ok: false, error: 'gh pr list answered something that is not JSON' }; }

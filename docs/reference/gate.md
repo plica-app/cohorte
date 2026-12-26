@@ -221,7 +221,12 @@ the binary, `npx`/`pnpm dlx`/`npm exec`/`bunx cohorte`, `node …/cohorte/bin/cl
 (`$C uninstall --project`), inline code calling `unsync(…)`, or a script that does any of these.
 You run it yourself, in a terminal or as a `! cohorte uninstall --project .` line in Claude Code
 (`!` commands are yours: no hook sees them). `cohorte sync`, `install` and `update` stay
-available (`/cohorte-update` runs `cohorte update`).
+available in your own sessions (`/cohorte-update` runs `cohorte update`).
+
+A **cohorte run** (a stage of the autopilot, a background run) never runs `sync` either, `node <core>/lib/project.js
+sync` included — **denied** even where the project's settings allow it. `sync` turns `PIPELINE.md`, which a stage may
+edit and commit, into `profile.json` and `gate-config.json`: the commands the gate lets through, and whose database is
+shared. A clone where it never ran is wired by you: `cohorte sync`.
 
 ### Scripts the agent may have written
 
@@ -790,7 +795,8 @@ same way, with where to write instead (`specs/reports/` of the worktree) — Cla
 working directories", and nobody answers. A stage of a feature that works in its own worktree gets the project's main
 checkout as an added directory (`--add-dir`, `COHORTE_ADD_DIRS`): readable (verify reads the slot registry), writable
 **only under `specs/`** (ship appends `specs/_product-updates.md`, the closing reconciles `specs/<id>.md`) — any other
-edit there is denied, whatever the permission mode.
+edit there is denied, whatever the permission mode. The lead's conversation gets the same folder, read only: what is
+not committed (`PRODUCT.md`, a generated profile, the specs of other tickets) is only there.
 
 1.6.3 (COH-60): the engine lets the lead, build, review, fix and verify read the web (`WebFetch`, `WebSearch`) without
 asking; the ship never gets it, as it holds the push. This grant comes from the engine, not from the gate. A deny or
@@ -895,7 +901,7 @@ Who decides is enforced in layers; know which one holds where.
 
 | An agent of a run, with… | it cannot | it can still |
 | --- | --- | --- |
-| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `export`, `VAR=` — read from the parsed words: a `grep 'COHORTE_X='` or a commit message that quotes one is not that); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, `pty` in the code of any interpreter the gate knows); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned; propose things in its answer |
+| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `export`, `VAR=` — read from the parsed words: a `grep 'COHORTE_X='` or a commit message that quotes one is not that); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, `pty` in the code of any interpreter the gate knows); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned (what you type in the TUI or in `--follow` goes through the same file, but is on the decision log first: the decider learns from it); propose things in its answer |
 | **broad interpreter permissions** (`Bash(python3:*)`, `Bash(node:*)`, or a script it wrote and is allowed to run) | — parsing cannot see inside a program: such an agent can write any file the user can | forge the flow's files — a feature record, a ticket note, the decision log, a lock. What it still cannot do: make the autopilot ship or merge on it. Shipping and merging happen only in the process where a person approved them (the page, or a terminal's `yes`), or in the background drive that terminal started — which checks the approval against the append-only decision log first; and a record another process rewrote past a person's checkpoint with no decision of theirs on file is flagged "changed outside cohorte" and nothing automatic runs on it. Forging both files consistently, from the right process ancestry, is beyond what a careless or prompt-injected agent does by accident — but it is not a signature: grant broad interpreter permissions only to agents you would let edit your shell profile |
 
 The `cohorte` CLI also refuses a state-changing verb when any of its ancestor processes is the `claude` of a live

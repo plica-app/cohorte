@@ -80,7 +80,8 @@ const term = (args, input = "", e = env) => {
 // The host: a second engine on the same files, driven in-process. call/post keep the shape of its old HTTP routes
 // ({ status, json }) so each check reads as what a host does.
 const host = createEngine({ globalDir, by: "ui" });
-host.flow.start();
+// never host.flow.start(): its PR poll (every 60 s) would take a feature's lease in THIS process, which the synchronous
+// verbs below then freeze before it can release it — each of them answers 4 on a machine slow enough to get there
 const projectOf = (pid) => registry.get(globalDir, pid);
 const route = async (path, method, b) => {
   const parts = path.replace(/^\/api\//, "").split("/");
@@ -194,17 +195,23 @@ try {
     let err = ""; let out = "";
     child.stdout.on("data", (d) => { const t = String(d).replace(/\r/g, ""); err += t; out += t; });
     const exited = new Promise((r) => child.on("close", r));
+    const ASKED = /\? \[fix\] security · Should the export require the admin role\?\n  1\) Yes \(Recommended\)/;
+    await until("the question the stopped fix left, asked first", async () => ASKED.test(err));
+    check("…before the CP2 it opened", !/■ CP2/.test(err), err.slice(-500));
+    writeFileSync(join((await call(`${P}/features/${T}`)).json.worktree, "specs", "reports", ".ask-again"), "");
+    child.stdin.write("1\n");
     await until("the CP2 prompt", async () => /CP2 · .*\n[\s\S]*continue \| correct \| reframe \| abandon/.test(err));
+    const cp2At = err.indexOf("■ CP2");
     child.stdin.write("continue\n");
-    await until("the security question, asked here", async () => /\? \[fix\] security · Should the export require the admin role\?/.test(err));
-    check("its options and the decider's reading are shown", /1\) Yes \(Recommended\)/.test(err) && /handed to you/.test(err), err.slice(-500));
+    await until("a question of the running fix, asked here", async () => ASKED.test(err.slice(cp2At)));
+    check("its options and the decider's reading are shown", /1\) Yes \(Recommended\)/.test(err.slice(cp2At)) && /handed to you/.test(err.slice(cp2At)), err.slice(-500));
     const seen = (await call(`${P}/features/${T}`)).json;
     check("while the fix runs, the host sees the feature leased to the terminal", seen.phase === "autopilot" && seen.driver && seen.driver.by === "cli", JSON.stringify(seen.driver));
     const ab = await post(`${P}/features/${T}/checkpoint`, { action: "abandon" });
     check("…and refuses to move it (409)", ab.status === 409 && /another process/.test(ab.json.error), JSON.stringify(ab));
     check("…the lead too", (await post(`${P}/features/${T}/lead`, { text: "hi" })).status === 409);
     child.stdin.write("1\n");
-    await until("the CP3 prompt", async () => /CP3 · review and verification are clean/.test(err));
+    await until("the CP3 prompt", async () => /■ CP3 · .*ready to ship/.test(err));
     check("CP3 lists what was decided on the developer's behalf", /decided on your behalf[\s\S]*Which validation library\? → zod/.test(err), err.slice(-600));
     child.stdin.end(); // no answer: the verb stops there
     const code = await exited;
@@ -285,8 +292,8 @@ try {
     check("the host's answer is on the record as remote — not as the developer's own", f2 && f2.decisions.some((x) => x.by === "remote" && x.chosen === "zod (Recommended)") && !f2.decisions.some((x) => x.by === "human" && x.chosen === "zod (Recommended)"), JSON.stringify(f2?.decisions));
     const text = log ? readFileSync(log, "utf8") : "";
     check("its log has the stages, the wait and the stop", /▶ build/.test(text) && /\? waiting for an answer \(build\)/.test(text) && /! fix asks: .*admin role/.test(text), text.slice(-800));
-    // at a terminal: CP2 continue, the security question, verify's permission — then CP3
-    const at = term(["autopilot", S], "continue\n1\ny\n");
+    // at a terminal: the security question the fix left, CP2 continue, verify's permission — then CP3
+    const at = term(["autopilot", S], "1\ncontinue\ny\n");
     check("at its terminal: the security question and the permission are answered there, then CP3", at.code === 2 && /Should the export require the admin role\?/.test(at.out) && /verify asks to run Bash: docker compose up -d/.test(at.out) && /■ CP3/.test(at.out), at.out.slice(-900));
     check("CP3 lists the remote answer among what was decided on the developer's behalf", /decided on your behalf[\s\S]*validation library\? → zod \(Recommended\) \(answered from elsewhere\)/.test(at.out), at.out.slice(-600));
     await post(`${P}/settings`, { autonomy: "balanced" });
@@ -535,6 +542,27 @@ try {
     check("…what lasts is there: CP1, the autopilot, the cancel's CP2, the autopilot again, and a CP2 at the end", seenPh.startsWith("cp1,autopilot,cp2,autopilot,cp2"), phases.join(","));
     check("…each event names the phase reported before it (the first: none)", fev.length > 0 && fev[0].previous === null && fev.every((x, i) => i === 0 || x.previous?.phase === fev[i - 1].feature.phase), JSON.stringify(fev.map((x) => [x.previous?.phase ?? null, x.feature.phase])));
     check("…and the last one is where the feature rests", phases.at(-1) === "cp2" && (await call(`${P}/features/${W}`)).json.phase === "cp2", phases.join(","));
+    // the question it was parked on: asked at the terminal with its options, before the CP2 prompt — never from a pipe
+    const parkedQ = ((await call(`${P}/features/${W}`)).json.questions || []).filter((k) => !k.answers);
+    const sq = parkedQ[0]?.questions?.[0];
+    check("the security question the park stopped is kept on the feature", parkedQ.length === 1 && parkedQ[0].stage === "fix" && sq?.header === "security", JSON.stringify(parkedQ));
+    const pipe = cli(["autopilot", W, "--json"], "1\ncontinue\n");
+    const untouched = (await call(`${P}/features/${W}`)).json;
+    check("…a pipe answers neither it nor the CP2", pipe.code === 2 && untouched.phase === "cp2" && !untouched.questions[0]?.answers, `${pipe.code} ${JSON.stringify(untouched.questions)}`);
+    // the checkpoint's own words, typed at that question, are not an answer to it: nothing is recorded, nothing learned
+    const answered = async () => { const f = (await call(`${P}/features/${W}`)).json; return f.decisions.some((x) => x.question === sq?.question) || !(f.questions || []).some((k) => !k.answers); };
+    const lt = term(["autopilot", W], "later\n");
+    check("'later' leaves the question open and shows the checkpoint", /left open/.test(lt.out) && lt.out.includes("continue | correct | reframe | abandon") && !(await answered()), lt.out.slice(-700));
+    const rf = term(["autopilot", W], "Reframe\n");
+    check("'reframe' alone is the checkpoint's: asked for there, with its note — never recorded as the answer", rf.out.includes("continue | correct | reframe | abandon") && !(await answered()) && (await call(`${P}/features/${W}`)).json.phase === "cp2", rf.out.slice(-700));
+    const fl = term(["autopilot", W, "--follow"], "abandon\n");
+    check("…nor by --follow, which says where it is answered", new RegExp(`cohorte checkpoint ${W} abandon`).test(fl.out) && !(await answered()) && (await call(`${P}/features/${W}`)).json.phase === "cp2", fl.out.slice(-700));
+    const tty = term(["autopilot", W], "2\ncontinue\n");
+    const qAt = tty.out.indexOf(sq?.question); const cpAt = tty.out.indexOf("continue | correct | reframe | abandon");
+    check("cohorte autopilot at a terminal asks it, with its options, before the CP2 prompt", qAt >= 0 && cpAt > qAt && tty.out.slice(qAt, cpAt).includes(`2) ${sq.options[1].label}`), tty.out.slice(0, 1200));
+    const fa = (await call(`${P}/features/${W}`)).json;
+    check("…the answer is a decision of the developer's on the record", fa.decisions.some((x) => x.by === "human" && x.stage === "fix" && x.question === sq?.question && x.chosen === sq.options[1].label), JSON.stringify(fa.decisions.slice(-3)));
+    check("…and reaches the stage that asked, which runs again", readFileSync(join(fa.worktree, "specs", "reports", ".kept-fix-answer"), "utf8") === sq?.options[1].label && !(fa.questions || []).length, JSON.stringify(fa.stages.map((x) => `${x.stage}:${x.status}`)));
   }
 
   console.log("a driver killed mid-run (SIGKILL) is seen at once");
@@ -572,6 +600,26 @@ try {
     check("…the build ran in the detached drive, not in the terminal", fK.stages.filter((x) => x.stage === "build").at(-1)?.status !== "stopped" && fK.decisions.some((x) => x.by === "human" && x.chosen === "yup") && !(fK.questions || []).length, JSON.stringify({ s: fK.stages.map((x) => x.stage + ":" + x.status), q: fK.questions }));
     try { process.kill(cd.json?.detached?.pid, "SIGKILL"); } catch { /* ended */ }
     await post(`${P}/settings`, { autonomy: "balanced" });
+
+    console.log("an action that needs words asks for them at a terminal, before the yes");
+    await until("the feature is back at CP2", async () => { cli(["autopilot", K, "--json"]); return (await call(`${P}/features/${K}`)).json.phase === "cp2"; }, 30000);
+    const still = async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp2" && !f.corrections.some((c) => c.checkpoint === "cp2"); };
+    const ASKS = /What should the lead change\?/;
+    const none = term(["checkpoint", K, "reframe"], "\n");
+    check("reframe with no --note asks what the lead should change; an empty answer changes nothing, and says so", none.code === 5 && ASKS.test(none.out) && /nothing typed — nothing was changed/.test(none.out) && !/type yes/.test(none.out) && await still(), `${none.code} ${none.out}`);
+    const noYes = term(["checkpoint", K, "reframe"], "split it\nno\n");
+    check("…then the yes: without it nothing changes", noYes.code === 5 && ASKS.test(noYes.out) && noYes.out.search(ASKS) < noYes.out.indexOf("type yes to confirm") && await still(), `${noYes.code} ${noYes.out}`);
+    const co = term(["checkpoint", K, "correct"], "\n");
+    check("CP2 correct asks too", co.code === 5 && /What should be corrected\?/.test(co.out) && await still(), `${co.code} ${co.out}`);
+    const pi = cli(["checkpoint", K, "reframe"], "split it\nyes\n");
+    check("from a pipe: refused as before, nothing asked", pi.code === 5 && !ASKS.test(pi.out + pi.err) && await still(), `${pi.code} ${pi.err}`);
+    const ni = term(["checkpoint", K, "reframe", "--no-interactive"], "yes\n");
+    check("--no-interactive: unchanged, it asks for no words", ni.code === 1 && !ASKS.test(ni.out) && /say what the lead should change/.test(ni.out) && await still(), `${ni.code} ${ni.out}`);
+    const rd = term(["checkpoint", K, "reframe", "--detach", "--json"], "split it in two\nyes\n");
+    check("reframe --detach at a terminal: decided here, the lead's turn in a background drive", rd.code === 0 && rd.json?.detached?.pid > 0 && !/in the foreground/.test(rd.out), `${rd.code} ${rd.out.slice(-500)}`);
+    const back = await until("the lead posts its new plan (CP1)", async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp1" ? f : null; }, 30000);
+    check("…asked with those words, on the person's decision", back && !back.pending && !back.integrity && back.corrections.some((c) => c.checkpoint === "cp2" && c.text === "split it in two")
+      && /"kind":"cp2-reframe","by":"cli"/.test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), JSON.stringify(back && [back.pending, back.integrity, back.corrections]));
   }
 
   console.log("a terminal that closes, or quits at once, leaves no agent at work (audit orphaned-claude-never-reaped)");
@@ -595,6 +643,16 @@ try {
     const fa = host.flow.features.get(id, "closed-terminal");
     check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
     try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+
+    // the terminal app signals the drive, then the kernel does as the terminal goes: the second one is no "quit at once"
+    const h = await taking("Closed twice", "closed-twice", "deaf");
+    h.driver.kill("SIGHUP"); await sleep(300); h.driver.kill("SIGHUP"); await sleep(300);
+    check("SIGHUP twice: the second changes nothing, the drive still waits for its agent to stop", h.driver.exitCode === null);
+    const hw = await Promise.race([h.ended, sleep(20000).then(() => "still running")]);
+    const fh = host.flow.features.get(id, "closed-twice");
+    check("…then parks: no driver left on the record, not lost", typeof hw === "number" && fh && !fh.driver && !host.flow.lostDriver(fh), JSON.stringify([hw, fh?.phase, fh?.driver]));
+    check("…and leaves no agent behind", await until("the lead's claude is gone", async () => gone(h.agent), 6000) === true);
+    try { process.kill(h.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
 
     // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
     const b = await taking("Quit at once", "quit-at-once", "deaf");

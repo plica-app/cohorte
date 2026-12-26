@@ -462,7 +462,7 @@ async function runVerb(h) {
   // audit orphaned-claude-never-reaped: what this process itself drives (an answer applied in the foreground) is
   // killed before it quits at once; a terminal that closes (SIGHUP) stops the run as Ctrl-C does
   const onInt = (sig) => { if (stop) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); } stop = true; stopBy = typeof sig === 'string' ? sig : 'SIGHUP'; try { out.line('\n(stopping the run — its drives go on in the background; Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ } };
-  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); onInt(); };
+  const onHup = () => { for (const st of [process.stdout, process.stderr]) st.on('error', () => {}); if (!stop) onInt(); }; // a second one (the kernel's, after the terminal app's) quits nothing at once
   process.on('SIGINT', onInt); process.on('SIGTERM', onInt); process.on('SIGHUP', onHup);
   try {
     for (;;) {
@@ -556,7 +556,9 @@ async function closeMerged(h, rows, { quiet, event }) {
       if (!pull) continue;
       // its checks went red on a job that failed: its drive reads what failed and starts the fix round — or opens the
       // CP2 that waits on you, as any CP2 of the run does. (Cancelled, timed out, still running: nothing to start.)
-      if (pull.state === 'OPEN' && eng.flow.prFixDue(p.id, r.id, pull)) {
+      // …and what it read is kept: a red repaired since stayed on the record, and `cohorte merge` refused a green PR
+      const seen = pull.state === 'OPEN' ? eng.flow.seenPull(p.id, r.id, pull) : null;
+      if (seen && eng.flow.prFixDue(p.id, r.id, seen)) {
         if (eng.flow.drivenElsewhere(f)) continue;
         event(r.id, `the checks of its PR are red (${pull.survey.failed.map((c) => c.name).slice(0, 3).join(', ')}) — reading what failed`);
         await detach({ args: ['autopilot', r.id], id: r.id, p, eng, out: quiet, drives, history });
@@ -665,7 +667,7 @@ async function answer(h, w, { quiet, event }) {
     if (w.kind === 'question') {
       const a = await ask.pending(w._r, w._x, new Promise((res) => { const t = setInterval(() => { if (!h.parked(eng, p, id).some(([, y]) => y.requestId === w._x.requestId)) { clearInterval(t); res('changed'); } }, 300); t.unref(); }));
       if (!a || a.cancelled) return;
-      eng.runs.respond(w._r, w._x.requestId, a.behavior, a.answers);
+      flow.answerRun(w._r, w._x.requestId, a.behavior, a.answers);
       event(id, `answered (${w.stage}): ${w.reason}`);
       return;
     }

@@ -60,18 +60,27 @@ them current (COH-48):
 - **When a ticket of the project merges**, every other open feature (autopilot, CP2, CP3, PR open) gets the new
   default branch **merged** in — never a rebase, never a force-push. A feature with a run in flight takes it
   before its next stage. An open PR gets the merge commit pushed normally.
-- **A clean merge** drops the preflight stamp (the next review or ship runs it again) and is recorded as a `sync`
-  stage. 1.5.6 (COH-53): the review verdict and the verify are set aside — both certified the tree before the merge
-  — so a feature at CP3 goes back to the autopilot, which reviews and verifies the merged tree before CP3 again.
+- **A clean merge** is recorded as a `sync` stage, and asks for no new review when it leaves the ticket's own diff
+  as it was reviewed: every file still in the diff carries the very patch the review read (a file may have left it,
+  because main now holds the same content). The review and the verify then stand, on the new base. If main brought
+  anything else, the profile's own checks — typecheck, lint, tests, security scans — run on the merged tree, without
+  a model: green, the feature goes on where it was — after a new verify when the project has an e2e or a smoke, which
+  those checks do not run. The review and the verify start over when a file both sides changed has another patch, when
+  those checks are red, or when the profile declares no test command (a lint alone says nothing of what main changed).
 - **Conflicts** (1.5.6, COH-53): cohorte runs the merge itself and leaves it **in progress**, its conflict markers
   in the files, then a targeted **fix** stage resolves them with Edit — keeping both sides, regenerating generated
   files (an OpenAPI document, a generated client) with the profile's `generate` command instead of hand-merging
   them — without running git; cohorte commits the merge once no marker is left. Uncommitted work is put aside by
   cohorte around the merge (never `--autostash`, whose failed pop exited 0 and left `UU` files behind a "clean"
-  merge); if it conflicts with the new main, its markers stay in the tree and no stash is left behind. Before any
+  merge); if it conflicts with the new main, its markers stay in the tree and no stash is left behind — except two entries both written in the ticket's own
+  spec under `## Remediation`, which are a log: both are kept, the older first. Before any
   step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker left in a file that
   merge conflicted on (a file that only quotes a conflict is not one) is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
   `git commit` with markers, and `ship-check.sh` a ship with any.
+- **Your hooks have time**: a commit, a push or a merge cohorte runs itself goes through the project's own git hooks and
+  may take 10 minutes. Past that it is stopped, and the message names the hook (a merge whose
+  conflicts are resolved but whose commit a hook refuses says so at CP2, with the reason — never "left conflicts"); a push is checked on the remote before
+  it is called failed.
 - **A ticket that waited on its dependency** (1.5.6, COH-53) takes the default branch before its lead and again
   before its first build — a fast-forward when it has nothing of its own, its untracked spec kept over main's copy.
   A conflict there is a CP2 `conflict` listing the files, never a NOT-READY of the lead.
@@ -80,7 +89,7 @@ them current (COH-48):
   brief reserves its own number (`0009` for one, `0010` for the next), the profile may declare a `pattern`
   (`NNNN_*.sql`), and CP3 checks again before the push — a clash is renamed, recorded, verified again.
 - **Never ship a stale branch**: at CP3 approve, a branch that does not contain the default branch's head takes
-  it first, verify runs again on the merged tree, and the ship starts on that same approval once it passes.
+  it first, as above, and the ship starts on that same approval — at once, or after what had to run again passes.
 - **Never merge a PR behind main** (1.6.5): `cohorte merge` takes main into the branch first — clean, it is pushed
   and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the review,
   the verify and your CP3. A ticket merged while another was opening its PR is caught the same way.

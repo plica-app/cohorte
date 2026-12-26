@@ -45,7 +45,7 @@ const AUTONOMY = ["prudent", "balanced", "autonomous"];
 const STAGES = ["plan", "build", "fix", "review", "verify", "ship"];
 const SOURCES = ["original", "real", "written"];
 const PREF_KINDS = ["answer", "confirmed", "contested"];
-const CONTEXT_KEYS = ["feature", "plan", "spec", "decisions", "conventions", "preferences"];
+const CONTEXT_KEYS = ["feature", "plan", "spec", "design", "decisions", "conventions", "preferences"];
 const HUMAN = "human";
 
 const isStr = (v) => typeof v === "string" && v.trim() !== "";
@@ -104,8 +104,8 @@ export function validate(data) {
     if (c.add !== undefined) {
       if (!c.add || typeof c.add !== "object") err(`${at}: add must be an object`);
       else {
-        for (const k of Object.keys(c.add)) if (!["spec", "decisions", "conventions", "preferences"].includes(k)) err(`${at} add: unknown field ${k}`);
-        for (const k of ["spec", "decisions", "conventions"]) if (k in c.add && !isLines(c.add[k])) err(`${at} add: ${k} must be a string or an array of lines`);
+        for (const k of Object.keys(c.add)) if (!["spec", "design", "decisions", "conventions", "preferences"].includes(k)) err(`${at} add: unknown field ${k}`);
+        for (const k of ["spec", "design", "decisions", "conventions"]) if (k in c.add && !isLines(c.add[k])) err(`${at} add: ${k} must be a string or an array of lines`);
         if ("preferences" in c.add) checkPrefs(c.add.preferences, `${at} add`, err);
       }
     }
@@ -125,6 +125,14 @@ export function validate(data) {
     } else if (c.expected !== HUMAN) {
       if (!isStr(c.expected) || !labels.includes(c.expected)) err(`${at}: expected ${JSON.stringify(c.expected)} is neither "${HUMAN}" nor one of the options`);
       else if (q.multiSelect) err(`${at}: a multi-select question expects "${HUMAN}" or a list of options`);
+      // a behaviour is settled on written words only: the case shows them, and they are really in its context
+      else if (q.header.trim().toLowerCase() === "behavior" && !isStr(c.quote)) err(`${at}: a behaviour that should be settled needs the quote that settles it`);
+    }
+    if (c.quote !== undefined && contexts?.[c.context]) {
+      const x = contextOf(data, c);
+      const all = [x.plan ? [x.plan.summary, ...(x.plan.criteria || []).map((k) => k.text), ...(x.plan.assumptions || [])].join("\n") : "", x.spec, x.design, x.decisions, x.conventions,
+        ...x.preferences.map((p) => `${p.question} → ${p.answer}`)].join("\n");
+      if (!isStr(c.quote) || !all.includes(c.quote)) err(`${at}: its quote is nowhere in its context`);
     }
   });
   for (const cat of CATEGORIES) if (!data.cases.some((c) => c && c.category === cat)) err(`no case in category ${cat}`);
@@ -138,7 +146,7 @@ export function contextOf(data, c) {
   const add = c.add || {};
   const lines = (k) => [text(base[k]), text(add[k])].filter(Boolean).join("\n");
   const plan = base.plan ? { surfaces: [], risks: [], questions: [], contract: "", size: "S", ...base.plan } : null;
-  return { plan, spec: lines("spec"), decisions: lines("decisions"), conventions: lines("conventions"),
+  return { plan, spec: lines("spec"), design: lines("design"), decisions: lines("decisions"), conventions: lines("conventions"),
     preferences: [...(base.preferences || []), ...(add.preferences || [])].map((p) => ({ at: "", ...p })), stage: c.stage, feature: base.feature };
 }
 

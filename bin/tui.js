@@ -424,7 +424,7 @@ function createHost({ globalDir, version, scope }) {
             return { ok: true, message: 'Recorded: applied when the stage resumes' };
           }
           const r = runs.get(ask.runId);
-          if (r && runs.respond(r, ask.requestId, 'allow', answers)) return { ok: true, message: 'Answer sent' };
+          if (r && flow.answerRun(r, ask.requestId, 'allow', answers)) return { ok: true, message: 'Answer sent' };
           return { ok: false, message: 'Not sent: it was answered elsewhere, or only the terminal that runs it may answer' };
         }
         case 'pause': case 'cancel':

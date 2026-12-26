@@ -16,8 +16,10 @@
 // Synchronous and bounded (spawnSync with timeouts, no shell); never throws — the result says what happened.
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { fenceTracker } from './mdfence';
 
 export type SyncStatus = 'current' | 'merged' | 'conflict' | 'error';
 export interface SyncResult {
@@ -44,6 +46,8 @@ export interface SyncOpts {
   migrationsDir?: string | null;
   /** COH-50: the profile's `migrations.pattern` (`NNNN_*.sql`): which files are migrations, where their number is. */
   migrationsPattern?: string | null;
+  /** The ticket's own spec (`specs/<id>.md`): two entries of its `## Remediation` never conflict (mergeRemediation). */
+  spec?: string;
   /** Fetch origin first (default true). */
   fetch?: boolean;
   /** COH-53: abort a conflicting merge instead of leaving it in progress (before the lead: nobody would resolve it). */
@@ -51,10 +55,33 @@ export interface SyncOpts {
 }
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', GIT_MERGE_AUTOEDIT: 'no' };
-function git(cwd: string, args: string[], timeout = 60000): { code: number; out: string; err: string } {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout, env: ENV });
-  return { code: r.status === null ? -1 : r.status, out: r.stdout || '', err: (r.stderr || '') + (r.error ? String(r.error.message) : '') };
+/**
+ * How long git may take. A commit, a push and a merge run the PROJECT's own hooks — a linter before the commit, a whole
+ * type check before the push: 48 s measured on a loaded machine — so they get a bound of their own; every other call
+ * answers at once or not at all. Nothing takes a process blocked here for dead: a lease, a drive and a run are held by
+ * a pid and its start time (proc.ts), never by a sign of life.
+ */
+export const GIT_BOUNDS = { short: 60_000, hooks: 10 * 60_000 };
+interface GitResult { code: number; out: string; err: string; /** Stopped at its bound. */ late?: boolean }
+function git(cwd: string, args: string[], timeout = GIT_BOUNDS.short): GitResult {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout, env: ENV, maxBuffer: 64 * 1024 * 1024 });
+  return { code: r.status === null ? -1 : r.status, out: r.stdout || '', err: (r.stderr || '') + (r.error ? String(r.error.message) : ''), ...((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? { late: true } : {}) };
 }
+/**
+ * A git command that runs the project's hooks. Past its bound the error names the likely cause: the first of `hooks` the
+ * project has. A commit already made when a hook that runs AFTER it was stopped (post-commit, post-merge) is made.
+ */
+function hooked(wt: string, args: string[], hooks: string[]): GitResult {
+  const before = headSha(wt);
+  const r = git(wt, args, GIT_BOUNDS.hooks);
+  if (!r.late) return r;
+  if (before && headSha(wt) !== before) return { ...r, code: 0, late: false };
+  const has = hooks.find((h) => { const f = git(wt, ['rev-parse', '--git-path', `hooks/${h}`]).out.trim(); return !!f && fs.existsSync(path.resolve(wt, f)); });
+  const n = GIT_BOUNDS.hooks >= 60_000 ? `${Math.round(GIT_BOUNDS.hooks / 60_000)} min` : `${GIT_BOUNDS.hooks / 1000} s`;
+  return { ...r, err: has ? `the project's ${has} hook ran more than ${n}` : `git ${hooks[0] === 'pre-push' ? 'push' : 'commit'} did not end in ${n}` };
+}
+const COMMIT_HOOKS = ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'post-commit'];
+const MERGE_HOOKS = ['pre-merge-commit', 'commit-msg', 'prepare-commit-msg', 'post-merge'];
 const lines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 /** The ref the branch must contain: origin/<default> after a fetch, else the local <default>. */
@@ -79,6 +106,13 @@ export function containsDefault(wt: string, def: string, fetch = true): boolean 
   const ref = defaultRef(wt, def, fetch);
   if (!ref) return null;
   return git(wt, ['merge-base', '--is-ancestor', ref, 'HEAD']).code === 0;
+}
+
+/** Where the branch left the default one (its merge base with origin/<default>, else <default>), or null. */
+export function mergeBase(wt: string, def: string): string | null {
+  const ref = defaultRef(wt, def, false);
+  const r = ref ? git(wt, ['merge-base', ref, 'HEAD']) : null;
+  return r && r.code === 0 && r.out.trim() ? r.out.trim() : null;
 }
 
 /** A commit identity for the merge when the worktree has none configured (a fresh CI runner, a test repo). */
@@ -114,7 +148,7 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   }
   // COH-53: nothing of its own (a ticket framed before its dependency merged): fast-forward onto the default branch
   if (wasClean && git(wt, ['merge-base', '--is-ancestor', 'HEAD', base]).code === 0
-    && asideOf(wt, () => git(wt, ['merge', '--ff-only', '-q', base], 120000), res).code === 0) {
+    && asideOf(wt, () => hooked(wt, ['merge', '--ff-only', '-q', base], MERGE_HOOKS), res).code === 0) {
     res.status = 'merged'; res.fastForward = true; res.detail = `fast-forwarded to ${base}${keptNote(res)}`;
     if (o.migrationsDir) renumbered(wt, base, o, true, res);
     dropPreflight(wt);
@@ -125,12 +159,18 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   // the autopilot's work stays uncommitted until ship: put aside by the engine (never --autostash) and put back after
   const stashed = !wasClean && stash(wt, base);
   if (!wasClean && !stashed) { res.detail = 'the uncommitted work could not be put aside before merging'; return res; }
-  const m = asideOf(wt, () => git(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], 120000), res);
+  let m = asideOf(wt, () => hooked(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], MERGE_HOOKS), res);
+  if (m.code !== 0 && !m.late) {
+    // two tickets that each added their line to a journal: both lines stand. Nothing else in conflict: the merge is made
+    const kept = unmergedFiles(wt).filter((f) => JOURNALS.includes(f) && keepBothEntries(wt, f, (t) => mergeJournal(t, 'theirs')));
+    if (kept.length) git(wt, ['add', '--', ...kept]);
+    if (kept.length && !unmergedFiles(wt).length) m = hooked(wt, [...identity(wt), 'commit', '-q', '--no-edit'], COMMIT_HOOKS);
+  }
   if (m.code !== 0) {
     const conflicts = unmergedFiles(wt);
     const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
     res.conflicts = conflicts;
-    res.status = merging || conflicts.length ? 'conflict' : 'error';
+    res.status = (merging && !m.late) || conflicts.length ? 'conflict' : 'error'; // stopped in a hook: no conflict to resolve
     if (merging && conflicts.length && !o.abortOnConflict) {
       // left in progress: the markers are in the tree for the fix stage; the stash (if any) waits for finishMerge
       noteConflicts(wt, conflicts);
@@ -139,14 +179,14 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
       return res;
     }
     if (merging) git(wt, ['merge', '--abort']);
-    if (stashed) unstash(wt);
+    if (stashed) unstash(wt, o.spec);
     res.detail = res.status === 'conflict'
       ? `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}${conflicts.length ? `: ${conflicts.slice(0, 12).join(', ')}` : ''} — the merge was aborted`
       : `git merge ${base} failed: ${(m.err || m.out).trim().split('\n').slice(-3).join(' ')}`;
     return res;
   }
   if (stashed) {
-    const back = unstash(wt);
+    const back = unstash(wt, o.spec);
     if (back.length) {
       res.status = 'conflict'; res.conflicts = back;
       res.detail = `merged ${base}, but the uncommitted work conflicts with it on ${back.length} file${back.length === 1 ? '' : 's'}: ${back.slice(0, 12).join(', ')} — the conflict markers are in the tree`;
@@ -168,10 +208,14 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   if (!res.renumbered.length) return false;
   res.detail += `; renumbered ${res.renumbered.map((r) => `${r.from} → ${r.to}`).join(', ')}`;
   // committed work stays committed: the renames join it in one commit (uncommitted work ships with them)
-  if (wasClean) git(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`]);
+  if (wasClean) hooked(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`], COMMIT_HOOKS);
   return true;
 }
 
+/** Whether commit `a` is behind `b` (an ancestor of it, not `b` itself), as far as this worktree knows. */
+export function isBehind(wt: string, a: string, b: string): boolean {
+  return a !== b && git(wt, ['merge-base', '--is-ancestor', a, b]).code === 0;
+}
 /** The worktree's HEAD commit, or null. */
 export function headSha(wt: string): string | null {
   const r = git(wt, ['rev-parse', 'HEAD']);
@@ -194,7 +238,7 @@ export function commitWork(wt: string, message: string, files: string[] = []): {
   for (let i = 0; i < fresh.length; i += 100) git(wt, ['add', '--', ...fresh.slice(i, i + 100)]);
   const staged = lines(git(wt, ['diff', '--cached', '--name-only']).out);
   if (!staged.length) return { ok: true, committed: false, files: staged, detail: 'nothing to commit' };
-  const c = git(wt, [...identity(wt), 'commit', '-q', '-m', message]);
+  const c = hooked(wt, [...identity(wt), 'commit', '-q', '-m', message], COMMIT_HOOKS);
   if (c.code !== 0) return { ok: false, committed: false, files: staged, detail: ((c.err || c.out).trim().split('\n').slice(-2).join(' ') || 'git commit failed').slice(0, 300) };
   return { ok: true, committed: true, files: staged, detail: `committed ${staged.length} file${staged.length === 1 ? '' : 's'}` };
 }
@@ -208,15 +252,23 @@ export function filesOfBranch(wt: string, def: string, head: string): string[] |
   return d.code === 0 ? lines(d.out) : null;
 }
 
+/** Never forced. Stopped at its bound, the remote says whether the branch arrived before it is called failed. */
+function push(wt: string, branch: string): GitResult {
+  const p = hooked(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], ['pre-push']);
+  if (!p.late) return p;
+  const there = git(wt, ['ls-remote', 'origin', `refs/heads/${branch}`], 30_000);
+  const head = headSha(wt);
+  return there.code === 0 && head && there.out.split(/\s/)[0] === head ? { code: 0, out: '', err: 'pushed (git was slow to end, the branch is on origin)' } : p;
+}
 /** COH-64: the feature's branch pushed to its open PR as it is now (never forced). */
 export function pushBranch(wt: string, branch: string): { ok: boolean; detail: string } {
-  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], 60000);
+  const p = push(wt, branch);
   return { ok: p.code === 0, detail: p.code === 0 ? (p.err || p.out).trim().split('\n').slice(-1)[0] || 'pushed' : (p.err || '').trim().split('\n').slice(-2).join(' ') };
 }
 
 function pushTo(wt: string, o: SyncOpts, res: SyncResult): void {
   if (!o.push) return;
-  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${o.push}`], 60000);
+  const p = push(wt, o.push);
   res.pushed = p.code === 0;
   if (!res.pushed) res.detail += `; the push failed: ${(p.err || '').trim().split('\n').slice(-2).join(' ')}`;
 }
@@ -231,7 +283,7 @@ function branchOf(wt: string): string | null {
  * while the default branch got a copy of it. Those files are set aside, the merge runs, and they are put back over
  * what it brought: the worktree's copy stays the one that evolves (it shows as a change against the default branch).
  */
-function asideOf(wt: string, run: () => { code: number; out: string; err: string }, res: SyncResult): { code: number; out: string; err: string } {
+function asideOf(wt: string, run: () => GitResult, res: SyncResult): GitResult {
   const first = run();
   if (first.code === 0 || !/untracked working tree files would be (overwritten|removed)/.test(first.err + first.out)) return first;
   const files = (first.err + first.out).split('\n').filter((l) => /^\t/.test(l)).map((l) => l.trim()).filter((f) => f && !f.split('/').includes('..'));
@@ -276,18 +328,109 @@ function ownStash(wt: string): string | null {
  * (both sides kept), the index is reset to HEAD (no unmerged entry blocks the next command) and the stash is dropped
  * — nothing is lost, nothing is left behind. Returns the files left with conflict markers.
  */
-function unstash(wt: string): string[] {
+function unstash(wt: string, spec?: string): string[] {
   const ref = ownStash(wt);
   if (!ref) return [];
   const pop = git(wt, ['stash', 'pop', '-q', ref]);
-  const conflicts = unmergedFiles(wt);
-  if (pop.code === 0 && !conflicts.length) return [];
-  if (!conflicts.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
+  const unmerged = unmergedFiles(wt);
+  if (pop.code === 0 && !unmerged.length) return [];
+  // two entries written at the same place of the ticket's own `## Remediation` are not a conflict: both are kept
+  const conflicts = unmerged.filter((f) => !((f === spec && keepBothEntries(wt, f, mergeRemediation)) || (JOURNALS.includes(f) && keepBothEntries(wt, f, (t) => mergeJournal(t, 'ours')))));
+  if (!unmerged.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
   git(wt, ['reset', '-q']);
   const still = ownStash(wt);
   if (still) git(wt, ['stash', 'drop', '-q', still]);
-  noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
+  if (conflicts.length) noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
   return conflicts;
+}
+
+/**
+ * The spec's `## Remediation` is a log: the fix stages append to it, one entry a round. A fix whose entry is not
+ * committed yet (put aside with the stash) and the fix of a merge, which commits its own at the same place, both wrote
+ * at the end — git calls it a conflict, and a person was asked to choose between two entries that both stand.
+ * `ours` (committed) and `theirs` (the stash, older) merged over `base` with both kept, in date order; null as soon as
+ * one conflicting hunk is anything else: outside that section, or over a line the base had (the template's `>` note aside).
+ */
+export function mergeRemediation(merged: string): string | null {
+  const out: string[] = [];
+  let section = ''; const fence = fenceTracker();
+  const text = merged.split('\n');
+  const isNote = (l: string): boolean => !l.trim() || /^>/.test(l);
+  const see = (l: string): void => { if (!fence(l) && /^#{1,2} /.test(l)) section = l.trim(); };
+  for (let i = 0; i < text.length; i++) {
+    if (!/^<{7}( |$)/.test(text[i])) { see(text[i]); out.push(text[i]); continue; }
+    const side = { ours: [] as string[], base: [] as string[], theirs: [] as string[] };
+    let at: keyof typeof side = 'ours'; let closed = false;
+    for (i++; i < text.length; i++) {
+      if (at === 'ours' && /^\|{7}( |$)/.test(text[i])) at = 'base';
+      else if (at === 'base' && text[i] === '=======') at = 'theirs';
+      else if (at === 'theirs' && /^>{7}( |$)/.test(text[i])) { closed = true; break; }
+      else side[at].push(text[i]);
+    }
+    if (!closed || fence.open()) return null;
+    // neither had the section yet: each side brings its heading
+    const starts = (ls: string[]): number => { const k = ls.findIndex((l) => l.trim()); return k >= 0 && ls[k].trim() === '## Remediation' ? k : -1; };
+    const own = starts(side.ours); const put = starts(side.theirs);
+    if (own >= 0 && put >= 0) { side.ours.splice(0, own + 1); side.theirs.splice(0, put + 1); if (out.length && out[out.length - 1].trim()) out.push(''); out.push('## Remediation'); section = '## Remediation'; }
+    if (section !== '## Remediation' || !side.base.every(isNote)) return null;
+    const both = [...side.theirs, ...side.ours];
+    if (both.some((l) => /^#{1,2} /.test(l) || /^\s*(```|~~~)/.test(l))) return null; // the hunk runs out of the section, or hides where it ends
+    // the older first: the work put aside was written before the merge it waited for
+    const entries = [...entriesOf(side.theirs), ...entriesOf(side.ours)].filter((e, k, all) => all.indexOf(e) === k);
+    const day = (e: string): string => /\b\d{4}-\d{2}-\d{2}\b/.exec(e)?.[0] || '';
+    if (entries.every(day)) entries.sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
+    if (out.length && out[out.length - 1].trim()) out.push('');
+    out.push(...entries.join('\n\n').split('\n'));
+    if (text[i + 1]?.trim()) out.push('');
+  }
+  return out.join('\n');
+}
+/** The entries of a piece of the section: one per `###` heading, the lines before the first one being their own. */
+function entriesOf(ls: string[]): string[] {
+  const all: string[][] = [[]];
+  for (const l of ls) { if (/^### /.test(l)) all.push([]); all[all.length - 1].push(l); }
+  return all.map((e) => e.join('\n').trim()).filter(Boolean);
+}
+/** The files of the pipeline every ticket adds its own lines to (templates/decisions.template.md, /cohorte-review §3.5). */
+const JOURNALS = ['specs/_decisions.md', 'specs/refactor-backlog.md'];
+/**
+ * Two sides that each only ADDED list lines at the same place of such a file: both kept, the default branch's first
+ * (`main`: the side it is on), a line both added once. Null as soon as one hunk is anything else — a line changed, moved
+ * or removed, a heading, a fence, prose: a person's or a fix stage's to resolve.
+ */
+export function mergeJournal(merged: string, main: 'ours' | 'theirs'): string | null {
+  const out: string[] = [];
+  const text = merged.split('\n');
+  for (let i = 0; i < text.length; i++) {
+    if (!/^<{7}( |$)/.test(text[i])) { out.push(text[i]); continue; }
+    const side = { ours: [] as string[], base: [] as string[], theirs: [] as string[] };
+    let at: keyof typeof side = 'ours'; let closed = false;
+    for (i++; i < text.length; i++) {
+      if (at === 'ours' && /^\|{7}( |$)/.test(text[i])) at = 'base';
+      else if (at === 'base' && text[i] === '=======') at = 'theirs';
+      else if (at === 'theirs' && /^>{7}( |$)/.test(text[i])) { closed = true; break; }
+      else side[at].push(text[i]);
+    }
+    if (!closed || side.base.length || ![...side.ours, ...side.theirs].every((l) => /^- \S/.test(l))) return null;
+    const [first, second] = main === 'ours' ? [side.ours, side.theirs] : [side.theirs, side.ours];
+    out.push(...first, ...second.filter((l) => !first.includes(l)));
+  }
+  return out.join('\n');
+}
+/** Resolves a file git left unmerged when `resolve` can keep both sides of all its conflicts. False: nothing was touched. */
+function keepBothEntries(wt: string, file: string, resolve: (merged: string) => string | null): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-spec-'));
+  try {
+    const at = (n: number, name: string): string | null => { const b = git(wt, ['show', `:${n}:${file}`]); if (b.code !== 0) return null; const p = path.join(dir, name); fs.writeFileSync(p, b.out); return p; };
+    const [base, ours, theirs] = [at(1, 'base'), at(2, 'ours'), at(3, 'theirs')];
+    if (!base || !ours || !theirs) return false;
+    const m = git(wt, ['merge-file', '-p', '--diff3', ours, base, theirs]); // exits with the number of conflicts
+    if (m.code < 1 || m.code > 127) return false;
+    const text = resolve(m.out);
+    if (text === null) return false;
+    fs.writeFileSync(path.join(wt, file), text);
+    return true;
+  } catch { return false; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 /**
@@ -341,7 +484,8 @@ export function conflictState(wt: string): { merging: boolean; unmerged: string[
  * files staged), then cohorte's stash is put back (its own conflicts leave markers, never a stash). Markers left: the
  * merge stays in progress. `clean` = nothing conflicts any more.
  */
-export function finishMerge(wt: string): { clean: boolean; committed: boolean; files: string[]; detail: string } {
+/** `failed`: nothing is left to resolve, the merge commit itself was refused (a hook of the project, or its time) — why. */
+export function finishMerge(wt: string, spec?: string): { clean: boolean; committed: boolean; files: string[]; detail: string; failed?: string } {
   let st = conflictState(wt);
   let committed = false;
   if (st.merging) {
@@ -349,12 +493,16 @@ export function finishMerge(wt: string): { clean: boolean; committed: boolean; f
     const pending = st.unmerged;
     if (pending.length) git(wt, ['add', '--', ...pending]);
     git(wt, ['add', '-u']);
-    const c = git(wt, [...identity(wt), 'commit', '--no-edit', '-q']);
-    if (c.code !== 0) return { clean: false, committed, files: unmergedFiles(wt), detail: `the merge could not be committed: ${(c.err || c.out).trim().split('\n').pop()}` };
+    const c = hooked(wt, [...identity(wt), 'commit', '--no-edit', '-q'], COMMIT_HOOKS);
+    if (c.code !== 0) {
+      const failed = lines(c.err || c.out).slice(-3).join(' ').slice(0, 300) || `git commit exited ${c.code}`;
+      const files = unmergedFiles(wt);
+      return { clean: false, committed, files, detail: `the merge commit failed: ${failed}`, ...(files.length ? {} : { failed }) };
+    }
     committed = true;
     dropPreflight(wt);
   }
-  const back = unstash(wt);
+  const back = unstash(wt, spec);
   st = conflictState(wt);
   const files = [...new Set([...back.filter((f) => !f.startsWith('(')), ...st.markers, ...st.unmerged])];
   if (files.length || back.length) return { clean: false, committed, files, detail: files.length ? `conflict markers are left in ${files.slice(0, 12).join(', ')}` : back[0] };

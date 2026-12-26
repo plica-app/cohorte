@@ -165,6 +165,13 @@ first, then check each previous finding is resolved (one that is not comes back,
 the feature diff report only CRITICAL, HIGH and security findings. A finding below the blocking threshold the
 dispatch names goes here, in Deferred, with the reason "below the blocking threshold after the first round".
 
+**Already classed.** When your dispatch names a list of findings already classed (`….classed.md`), read it before you
+report: an earlier review found them in code that has not changed since. One you meet again keeps its class, in
+Findings or here in Deferred, and its line ends with `· seen: <id>`. Give it another class only for something that
+review did not have — a failing case, a caller it did not see — written on the same line, `· new evidence: <what>`:
+seeing the same code in a worse light is not evidence, and a raised class starts a fix round. One that is gone is
+left out. A security finding is never bound by the list.
+
 A finding is **deferred** when it is genuinely true and genuinely **out of this feature's scope**:
 pre-existing code the staged diff did not touch, adjacent debt the spec never claims to fix, a
 convention violation that predates this work. Deferring is not softening — it is naming the right
