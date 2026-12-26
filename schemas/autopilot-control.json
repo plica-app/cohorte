@@ -327,6 +327,9 @@
           "enum": [
             "terminal"
           ]
+        },
+        "message": {
+          "type": "string"
         }
       },
       "required": [

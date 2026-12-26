@@ -240,7 +240,8 @@ function restOf(f, flow) {
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
   if (f.phase === 'framing') {
     const asks = (f.questions || []).filter((k) => k.stage === 'lead' && !k.answers).flatMap((k) => k.questions.map((q) => q.question));
-    return { code: EXIT.waiting, waiting: 'lead', reason: f.error || (asks.length ? `the lead asks: ${asks.join(' · ')}` : 'the lead waits for your reply') };
+    const message = flow && flow.leadMessage(f); // what it last said, whole: a host shows the conversation from it
+    return { code: EXIT.waiting, waiting: 'lead', reason: f.error || (asks.length ? `the lead asks: ${asks.join(' · ')}` : 'the lead waits for your reply'), ...(message ? { message } : {}) };
   }
   if (f.phase === 'failed') return { code: EXIT.error, waiting: 'failed', reason: f.error || 'failed' };
   // its checks are red and no fix is cohorte's to start (a job cancelled or timed out, a commit pushed from elsewhere): said
@@ -1030,6 +1031,8 @@ function status({ id, p, eng, out, drives, history }) {
   const tail = info ? (() => { try { return fs.readFileSync(info.log, 'utf8').trim().split('\n').slice(-15); } catch { return []; } })() : [];
   const lines = [ticketText(t, f)];
   if (qs.length) lines.push('', 'Waiting for an answer:', ...qs.map((q) => `  ? (${q.stage}) ${q.what}`), `  answer: cohorte autopilot ${id} --follow`);
+  const rest = restOf(f, eng.flow);
+  if (rest.waiting === 'lead') lines.push('', `→ lead · ${rest.reason}`, ...(rest.message ? ['', ...rest.message.split('\n').map((l) => (l ? `  ${l}` : ''))] : []));
   // 1.5.4: what the gate denied in the background — what the profile or the gate could learn
   const denied = eng.flow.deniedInBackground(p.id, id);
   if (denied.length) lines.push('', `Denied in the background (${denied.length}) — declare them in the profile, or the gate, if they are safe:`, ...denied.slice(-10).map((d) => `  ✗ ${String(d.command).replace(/\s+/g, ' ').slice(0, 160)}`));
@@ -1037,7 +1040,7 @@ function status({ id, p, eng, out, drives, history }) {
   // a pause or cancel filed but not applied yet (the driver applies it): what a host shows as "pausing…"
   const control = eng.flow.controlRequest(p.id, id);
   if (control) lines.push('', `${control.action === 'pause' ? 'Pause' : 'Cancel'} requested ${control.at} — the driver applies it ${control.action === 'pause' ? 'when the stage in flight ends' : 'within a second'}`);
-  out.result('autopilot-status', { ticket: t, feature: f, waiting: qs, denied, drive: info ? { ...info, running: !!live, tail } : null, rest: restOf(f, eng.flow), control }, lines.join('\n'));
+  out.result('autopilot-status', { ticket: t, feature: f, waiting: qs, denied, drive: info ? { ...info, running: !!live, tail } : null, rest, control }, lines.join('\n'));
   return EXIT.ok;
 }
 

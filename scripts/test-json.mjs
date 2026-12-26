@@ -97,6 +97,8 @@ try {
   conforms("ticket create --json", t1.json);
   const t2 = run(["ticket", "create", "--title", "Reminders", "--status", "validate", "--json"], app);
   const T2 = t2.json?.ticket?.id;
+  const t3 = run(["ticket", "create", "--title", "Currencies", "--status", "validate", "--json"], app);
+  const T3 = t3.json?.ticket?.id;
   const reg = JSON.parse(readFileSync(join(globalDir, "cohorte.projects.json"), "utf8"));
   const pid = createHash("sha1").update(reg.projects[0].root).digest("hex").slice(0, 10);
   // a feature left mid-stage with no driver — what recover() moves to CP2 when an engine starts
@@ -107,6 +109,14 @@ try {
     rounds: 0, decisions: [], corrections: [], pr: null, plan: null, error: null, warning: null, createdAt: now, updatedAt: now, costUsd: 0,
     reservationsAck: false, lastBlocking: null, failures: {} }, null, 1));
 
+  // …and one whose lead waits for a reply, with its run on disk
+  const rec = JSON.parse(readFileSync(featFile, "utf8"));
+  const runFile = join(globalDir, "cohorte-ui", "runs", pid, "lead-1.json");
+  write(featFile.replace(`${T2}.json`, `${T3}.json`), JSON.stringify({ ...rec, id: T3, ticketId: T3, title: "Currencies", phase: "framing", stages: [], leadRunId: "lead-1" }));
+  const leadSaid = (text) => write(runFile, JSON.stringify({ v: 1, id: "lead-1", projectId: pid, cwd: app, command: `/cohorte-plan ${T3}`, permissionMode: "default", status: "done", startedAt: now, endedAt: now,
+    events: [{ kind: "text", text }], dropped: 0, pending: [], result: { ok: true, text }, sessionId: null, meta: { role: "lead", featureId: T3 } }));
+  leadSaid('Two questions.\n\n```cohorte-plan\n{"summary":"s","questions":["q"]}\n```\n\n1. Which currency?\n2. Who may export?\n');
+
   console.log("reads write nothing");
   const before = fingerprint(globalDir, app, other);
   const reads = [
@@ -114,6 +124,7 @@ try {
     ["ticket (no subcommand)", ["ticket", "--json"], app, "ticket-list"],
     ["ticket show", ["ticket", "show", T2, "--json"], app, "ticket-show"],
     ["autopilot --status", ["autopilot", T2, "--status", "--json"], app, "autopilot-status"],
+    ["autopilot --status, the lead waiting", ["autopilot", T3, "--status", "--json"], app, "autopilot-status"],
     ["specs", ["specs", app, "--json"], null, "specs"],
     ["doctor", ["doctor", app, "--json"], null, "doctor"],
     ["metrics", ["metrics", app, "--json"], null, "metrics"],
@@ -133,6 +144,25 @@ try {
   const ls = run(["ticket", "list", "--json"], app).json;
   check("ticket list shows the feature of a ticket", ls?.tickets?.find((t) => t.id === T2)?.feature?.phase === "autopilot");
 
+  console.log("what the lead last said");
+  {
+    const status = (...a) => run(["autopilot", T3, "--status", ...a], app);
+    const words = "Two questions.\n\n1. Which currency?\n2. Who may export?";
+    const st = status("--json").json;
+    check("the lead waits: rest.message is what it last said, without its plan block", st?.rest?.waiting === "lead" && st.rest.message === words, JSON.stringify(st?.rest));
+    const text = status().out;
+    check("…and --status prints it under the reason", /→ lead · the lead waits for your reply\n\n {2}Two questions\.\n\n {2}1\. Which currency\?\n {2}2\. Who may export\?/.test(text), text);
+    check("…a ticket that rests elsewhere has no such field", !("message" in (run(["autopilot", T2, "--status", "--json"], app).json?.rest || { message: 1 })));
+    check("ticket list does not carry it", !run(["ticket", "list", "--json"], app).out.includes("Which currency?"));
+    leadSaid(`START ${"x".repeat(9000)} Which currency?`);
+    const cut = status("--json").json?.rest.message;
+    check("a long one is cut at its start: 8,000 characters, `…` first", cut?.length === 8000 && cut.startsWith("…x") && cut.endsWith(" Which currency?"), String(cut?.length));
+    for (const [what, put] of [["only a plan", () => leadSaid('```cohorte-plan\n{"summary":"s"}\n```')], ["a run file nobody can parse", () => writeFileSync(runFile, "{ no")], ["no run file", () => rmSync(runFile)]]) {
+      put(); const r = status("--json");
+      check(`${what} ⇒ no message, and the answer is there`, r.code === 0 && r.json?.rest?.waiting === "lead" && !("message" in r.json.rest) && conforms(`--status (${what})`, r.json) === "autopilot-status", `${r.code} ${r.err} ${JSON.stringify(r.json?.rest)}`);
+    }
+  }
+
 
 
   console.log("errors under --json");
@@ -150,6 +180,9 @@ try {
   check("a writing verb runs", w.code === 0, w.err);
   check("…and the fingerprint moved", fingerprint(globalDir, app, other) !== before);
   check("…and a writing verb's engine still recovers the stranded feature (CP2), as before", JSON.parse(readFileSync(featFile, "utf8")).phase === "cp2");
+  leadSaid("Which currency?"); // (--follow recovers what it finds: no read)
+  const fo = run(["autopilot", T3, "--follow", "--json"], app);
+  check("autopilot --follow (cohorte.flow-step/1) carries it too", conforms("autopilot --follow --json", fo.json) === "flow-step" && fo.json.rest.message === "Which currency?", `${fo.code} ${JSON.stringify(fo.json?.rest)} ${fo.err}`);
 
   console.log("a large --json into a pipe arrives whole (COH-66)");
   {

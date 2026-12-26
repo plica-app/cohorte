@@ -65,6 +65,9 @@ as optional: a field may be missing, and in a ticket built before 1.10 it always
 `cohorte.flow-step/1` says where the flow rests: `rest.waiting` (`cp1`, `cp2`, `cp3`, `lead`, `question` — a detached drive's question,
 `framing` — a Claude Code session is the lead, `pr`, `lost` — the process driving it died, `elsewhere` — another
 process drives it (exit 4), `failed` (exit 1), `nothing`, a phase…), `rest.code` (the exit code), `rest.reason`, and `next` — the command to type next, or null.
+`rest.message` (only when `rest.waiting` is `lead`) is what the lead last said, for a tool that shows the conversation: its
+plan block removed, at most 8,000 characters — a longer one keeps its end, after `…`, since the question comes last. It is
+absent when the lead said nothing, or its run is no longer on disk. Every answer that carries `rest` has it; `ticket list` does not.
 `rest.answerAt: "terminal"` (also on the feature's `checkpoint`) marks a CP2 opened for a question or permission
 that only a terminal running the feature may answer (a security, irreversible, cost or ship question, a
 permission): continuing from a pipe or a page would only ask it again — show the person

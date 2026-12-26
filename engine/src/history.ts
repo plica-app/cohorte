@@ -20,6 +20,8 @@ import { alive, isSelf, self } from './proc';
 
 const KEEP_PER_PROJECT = 120; // the company flow keeps its conversations here too
 const KEEP_EVENTS = 400;
+/** How much of a turn's result a run keeps (its first characters). */
+export const RESULT_TEXT = 4000;
 const SAFE = /^[A-Za-z0-9._-]+$/;
 
 export { alive };
@@ -85,6 +87,24 @@ export class RunStore {
       for (const n of names) { const r = this.read(path.join(this.dir, p, n), p); if (r) out.push(r); }
     }
     return out;
+  }
+
+  /**
+   * What a stored run last said, from its file alone: no run is loaded, none is driven. Null while a turn is at work, or
+   * when there is nothing to read. The file keeps the first characters of a long result; its events have the whole text.
+   */
+  lastWords(projectId: string, runId: string): string | null {
+    const f = this.fileOf({ projectId, id: runId });
+    if (!f) return null;
+    try {
+      const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const text = v.v === 1 && v.projectId === projectId ? v.result?.text : null;
+      if (typeof text !== 'string') return null;
+      if (text.length <= RESULT_TEXT) return text;
+      const head = text.slice(0, RESULT_TEXT);
+      const whole = (Array.isArray(v.events) ? v.events : []).filter((e: any) => e && e.kind === 'text' && !e.sub && typeof e.text === 'string' && e.text.startsWith(head)).pop();
+      return whole ? whole.text : text;
+    } catch { return null; }
   }
 
   private answersDir(projectId: string): string { return path.join(this.dir, projectId, 'answers'); }

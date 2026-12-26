@@ -30,7 +30,7 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
-import type { RunStore } from './history';
+import { RESULT_TEXT, type RunStore } from './history';
 import { hameauEnv } from './hameau';
 import { promptFor } from './oldgate';
 import { alive } from './proc';
@@ -358,7 +358,7 @@ export class Runs {
     } else if (v.type === 'control_request') {
       this.#control(run, v);
     } else if (v.type === 'result') {
-      run.result = { ok: !v.is_error && v.subtype !== 'error_during_execution', text: clip(v.result, 4000), costUsd: v.total_cost_usd ?? null,
+      run.result = { ok: !v.is_error && v.subtype !== 'error_during_execution', text: clip(v.result, RESULT_TEXT), costUsd: v.total_cost_usd ?? null,
         durationMs: v.duration_ms ?? null, turns: v.num_turns ?? null };
       run.awaitingTurn = false;
       this.#push(run, { kind: 'result', ...run.result });

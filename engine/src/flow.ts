@@ -30,7 +30,7 @@ import { SettingsStore, environmentalCause, policyOf } from './settings';
 import { changedSince, incrementalNote, snapshotTree, writeRound } from './rounds';
 import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
-import { lastOf, proposalsOf, slug, toPlan } from '../shared/blocks';
+import { lastOf, proposalsOf, slug, stripBlocks, toPlan } from '../shared/blocks';
 import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
@@ -58,6 +58,8 @@ import type {
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
 const PR_POLL_MS = 60000;
+/** The longest `rest.message` (leadMessage). */
+const LEAD_MESSAGE = 8000;
 /**
  * What a ship run may do without asking once CP3 is approved — the person's typed consent for exactly these (COH-45):
  * push the feature's OWN branch (never force, never the default branch) and open its PR against the default branch.
@@ -2796,6 +2798,15 @@ export class Flow {
     const a = autonomyOf(f, this.human.entries(projectId, id), Date.now());
     a.permissions.deniedInBackground = this.deniedInBackground(projectId, id).length; // 1.5.4
     return a;
+  }
+  /** What the lead last said, for a host that shows the conversation: without its plan block, its end when it is long (the
+   *  question comes last). Null: nothing said, or no run to read. */
+  leadMessage(f: Feature): string | null {
+    const said = f.leadRunId ? this.runs.store?.lastWords(f.projectId, f.leadRunId) : null;
+    if (!said) return null;
+    const text = stripBlocks(said).replace(/```cohorte-plan[^\n]*\n[\s\S]*$/, '').trim(); // (a block cut before its end is one too)
+    if (text.length <= LEAD_MESSAGE) return text || null;
+    return `…${text.slice(1 - LEAD_MESSAGE).replace(/^[\uDC00-\uDFFF]/, '')}`;
   }
   /** 1.5.4: the commands the gate denied in a detached drive of this feature (none answered by a person). */
   deniedInBackground(projectId: string, id: string): { at: string; command: string; stage?: string }[] {
