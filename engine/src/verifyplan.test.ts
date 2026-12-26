@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
-import { briefRoutes, localEnvOf, notChecked, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
+import { briefRoutes, localEnvOf, notChecked, ownDb, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { nextStep, readyToShip, type Memory, type Signals } from './next';
 import { DEFAULTS } from './settings';
 import type { PipelineInfo } from '../shared/api';
@@ -99,6 +99,42 @@ describe('COH-52 — verify gets the ticket\'s dev server, port, log, e2e and ro
     expect(line).not.toMatch(/E2E_HEADLESS|QUOTED/);
     // nothing skipped: no such line
     expect(verifyPlan(TEPIDA, 'x', [], '').lines.join('\n')).not.toMatch(/NOT passed/);
+  });
+
+  it('the database is brought up to date before the app starts, whatever the spec says — an empty one is a new worktree\'s', () => {
+    const D1 = { ...TEPIDA, commands: { ...TEPIDA.commands, migrate: 'npm run db:migrate:local' } };
+    const plan = verifyPlan(D1, 'x', [], '');
+    expect(plan.flags.slice(0, 4)).toEqual(['--migrate "npm run db:migrate:local"', '--db local', '--db-per-worktree false', '--slots ".worktrees/slots.tsv"']);
+    expect(plan.lines.join('\n')).toMatch(/whatever the spec's `migrations:` says/);
+    expect(plan.flags.join(' ')).not.toMatch(/migrate-down/);
+    // a shared database: only the worktree's own is ever migrated
+    const shared = { ...D1, verify: { ...D1.verify, db: 'shared' }, isolation: { db_per_worktree: true } };
+    expect(verifyPlan(shared, 'x', [], '').flags.join(' ')).not.toMatch(/--migrate/);
+    expect(verifyPlan(shared, 'x', [], '').lines.join('\n')).toMatch(/database is shared/);
+    expect(verifyPlan(shared, 'x', [], '', { gate: 'allow', own: true }).flags.join(' ')).toMatch(/--migrate .* --db shared --db-per-worktree true/);
+    // a project whose gate asks before a migration: verify runs as before, no question at each one
+    for (const gate of ['ask', 'deny'] as const) {
+      const p = verifyPlan(D1, 'x', [], '', { gate, own: false });
+      expect(p.flags.join(' ')).not.toMatch(/--migrate/);
+      expect(p.lines.join('\n')).toMatch(/gate does not let `npm run db:migrate:local` run/);
+    }
+    // nothing to run the app with: migrating proves nothing
+    expect(verifyPlan({ commands: { migrate: 'm' } }, 'x', [], '').flags).toEqual([]);
+  });
+
+  it('a worktree has its own database when the slot registry lists its branch', () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-db-'))); const wt = path.join(base, 'wt');
+    try {
+      fs.mkdirSync(path.join(base, '.worktrees')); fs.mkdirSync(wt);
+      execFileSync('git', ['init', '-q', '-b', 'feature/x', wt]);
+      execFileSync('git', ['-C', wt, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'i']);
+      const prof = { isolation: { db_per_worktree: true } };
+      expect(ownDb(base, wt, prof)).toBe(false);
+      fs.writeFileSync(path.join(base, '.worktrees', 'slots.tsv'), 'x\t1\n');
+      expect(ownDb(base, wt, prof)).toBe(true);
+      expect(ownDb(base, wt, { isolation: {} })).toBe(false);
+      expect(ownDb(wt, wt, prof)).toBe(false);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 
   it('a PASS that never ran the declared e2e is INCOMPLETE: verify again, then a CP2 — never CP3', () => {

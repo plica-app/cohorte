@@ -139,6 +139,15 @@ export function touchedFiles(wt: string, defaultBranch: string): string[] {
   return [...files];
 }
 
+/** What the plan needs to know of this checkout to bring its database up to date before the app starts. */
+export interface DbPlace { /** the gate's word on commands.migrate */ gate: 'allow' | 'ask' | 'deny'; /** the worktree has a database of its own (a row in isolation.registry) */ own: boolean }
+/** Whether the worktree's slot registry gives it a database of its own (verify-run applies the same rule). */
+export function ownDb(root: string, wt: string, profile: Json): boolean {
+  if (profile?.isolation?.db_per_worktree !== true || path.resolve(root) === path.resolve(wt)) return false;
+  const id = git(wt, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim().split('/').pop();
+  try { return fs.readFileSync(path.resolve(root, str(profile.isolation.registry) || '.worktrees/slots.tsv'), 'utf8').split('\n').some((l) => !!id && l.split('\t')[0] === id); } catch { return false; }
+}
+
 export interface VerifyPlan { lines: string[]; flags: string[]; screenshots: { name: string; url: string }[] }
 
 /** A stable per-ticket offset (0, 2, … 98) from the first port: parallel verifies start their search apart. */
@@ -149,7 +158,7 @@ const offsetOf = (id: string): number => (parseInt(crypto.createHash('sha1').upd
  * environment, the screenshots of the touched routes. Empty when the profile declares none of it (the agent builds
  * the call from the profile as before).
  */
-export function verifyPlan(profile: Json, id: string, files: string[], brief: string): VerifyPlan {
+export function verifyPlan(profile: Json, id: string, files: string[], brief: string, place: DbPlace = { gate: 'allow', own: false }): VerifyPlan {
   const v = profile?.verify && typeof profile.verify === 'object' ? profile.verify : {};
   const flags: string[] = []; const lines: string[] = [];
   const ds = v.dev_server && typeof v.dev_server === 'object' ? v.dev_server : null;
@@ -165,6 +174,19 @@ export function verifyPlan(profile: Json, id: string, files: string[], brief: st
   if (e2e) {
     flags.push(`--check ${q(`e2e=${e2e}`)}`);
     lines.push(`The e2e is declared (\`${e2e}\`): it RUNS, and a failing e2e is a FAIL of this verify — never skipped, never "passed with failures".`);
+  }
+  // A fresh worktree's database is empty, and one that has lived is behind what the default branch merged since: the app
+  // then starts on tables that are not there and every e2e waits for its timeout. So the migrations run whatever the
+  // spec says about its own — they are the project's, and a database that is up to date applies none. A shared
+  // database is never touched, and a command the gate asks about is not worth a question at every verify
+  const migrate = str(profile?.commands?.migrate);
+  if (migrate && !migrate.startsWith('<') && ((dev && ready) || e2e || str(profile?.commands?.dev))) {
+    if (v.db === 'shared' && !place.own) lines.push(`The database is shared (verify.db): this verify applies no migration (\`${migrate}\`). Checks that fail on a missing table or column fail on that, not on the code — say so.`);
+    else if (place.gate !== 'allow') lines.push(`The project's gate does not let \`${migrate}\` run without a person: the database is used as it is. Checks that fail on a missing table or column fail on that, not on the code — say so.`);
+    else {
+      flags.unshift(`--migrate ${q(migrate)}`, `--db ${v.db === 'shared' ? 'shared' : 'local'}`, `--db-per-worktree ${profile?.isolation?.db_per_worktree === true}`, `--slots ${q(str(profile?.isolation?.registry) || '.worktrees/slots.tsv')}`);
+      lines.push(`The database is brought up to date first (\`${migrate}\`), whatever the spec's \`migrations:\` says: a new worktree's is empty. Add \`--migrate-down\` only when the spec says \`migrations: true\`.`);
+    }
   }
   const env = v.e2e_env && typeof v.e2e_env === 'object' ? v.e2e_env : {};
   // The same values as local_env's vars (text, number, boolean). One that cannot be passed is named in the plan, never

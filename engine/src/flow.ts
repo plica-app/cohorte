@@ -36,7 +36,7 @@ import { MarkdownProvider, providerConfig, type TicketProvider } from './provide
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
 import { fixLoad, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
-import { notChecked, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
+import { notChecked, ownDb, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
@@ -2189,7 +2189,9 @@ export class Flow {
     const wt = f.worktree as string;
     const read = (rel: string): string => { try { return fs.readFileSync(path.join(wt, rel), 'utf8'); } catch { return ''; } };
     const brief = read(path.join('specs', 'design', `${f.id}.md`)) || read(path.join('specs', `${f.id}.md`));
-    return verifyPlan(this.profileOf(p.root), f.id, touchedFiles(wt, this.defaultBranch(p)), brief);
+    const profile = this.profileOf(p.root); const migrate = profile.commands?.migrate;
+    return verifyPlan(profile, f.id, touchedFiles(wt, this.defaultBranch(p)), brief,
+      { gate: typeof migrate === 'string' && migrate.trim() ? ops.gateVerdict(p.root, migrate, wt).verdict : 'allow', own: ownDb(p.root, wt, profile) });
   }
 
   /**

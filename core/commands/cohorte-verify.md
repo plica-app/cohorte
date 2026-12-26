@@ -81,8 +81,11 @@ never as a defect in the feature's code.
 - Screenshots: the routes the diff touched (`verify.surfaces.<key>.routes`, a file pattern with `{route}`) and the
   ones the design brief names, else `verify.surfaces.<key>.paths` — each at 360 px and desktop. With the e2e PASS and
   every one captured, the script adds a `mobile` check PASS.
-- The `--migrate…` group goes in **only** when the spec says `migrations: true`. Add `--skip
-  "rollback=…"` when it does but the profile has no down command.
+- The `--migrate…` group goes in whenever the profile has a `commands.migrate` and the app is started or tested,
+  **whatever the spec's `migrations:` says**: a new worktree's database is empty, and an app on missing tables fails
+  every check at its timeout. Leave it out when `verify.db` is `shared` and this worktree has no database of its own.
+  `--migrate-down` goes in **only** when the spec says `migrations: true`; add `--skip "rollback=…"` when it does but
+  the profile has no down command. Under the autopilot the plan's flags already say what applies.
 - `--screenshot` is left out when `verify.screenshots: off`. Use one per `verify.surfaces.<key>.paths`
   entry of a touched surface. The `base_url` defaults to `dev_ready`'s origin.
 - `--dev` without `--ready` is a usage error by design.
