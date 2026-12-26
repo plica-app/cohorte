@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 
 # ── time budget ──────────────────────────────────────────────────────────────
 # The hook is registered with onFailure "block": a timeout blocks the tool call. Every git
@@ -82,6 +83,22 @@ def warn(msg):
         sys.stderr.write("cohorte-gate: %s\n" % msg)
     except Exception:
         pass
+
+
+# ── names as a disk compares them ────────────────────────────────────────────
+# APFS, HFS+ and NTFS ignore letter case; APFS also reads eleven other characters as ASCII letters
+# (`ﬂ` is `fl`, `ſ` is `s`), so a name is compared folded, never with .lower() or as text.
+def fold(name):
+    """A file name as a file system that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+DISK_ASCII = {ord(c): c.casefold() for c in "\u00df\u017f\u1e9e\u212a\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06"}
+
+
+def as_disk(text):
+    """`text` with the characters such a disk reads as ASCII letters written as those letters."""
+    return text if text.isascii() else text.translate(DISK_ASCII)
 
 
 # ── the home folder ──────────────────────────────────────────────────────────

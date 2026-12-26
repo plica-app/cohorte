@@ -54,8 +54,12 @@ import tempfile
 from .context import config_dirs
 from .runtime import expand_home
 from .config import git_top_and_common
-from .shell import ASSIGN_RE, cmd_name, parse_command, ParseError, RESERVED_HEADER, RESERVED_SKIP, Word
+from .shell import (
+    ASSIGN_RE, cmd_name, command_math, decides, harmless_assign, HARMLESS_VAR_RE, MATH_NAME_RE, math_sets, math_text,
+    parse_command, ParseError, printf_parts, RESERVED_HEADER, RESERVED_SKIP, seg_math, Word,
+)
 from .patterns import READ_ONLY
+from .indirect import Indirection
 from .analyze import WRITE_OPS
 from .defaultbranch import gh_api
 from .approve import norm_cmd, QUIET_SUFFIX, rule_matches
@@ -167,7 +171,6 @@ SQLITE_BAD_RE = re.compile(r"\b(writefile|edit|load_extension|readfile|fsdir|zip
                            r"insert|update|delete|replace\s+into|create|drop|alter|vacuum|fts\w*_tokenizer)\b", re.I)
 TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
 RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
-SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
 TMPDIR_RAW_RE = re.compile(r"""^["']?(?:\$TMPDIR|\$\{TMPDIR\})(?:/[^$`'"\\]*)?["']?$""")
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
@@ -230,6 +233,7 @@ class SafeCommands(object):
         self.cwd = ctx.cwd0        # where the chain stands: a `cd` inside the project moves it…
         self.cwd_known = True      # …any other one loses it (only reads and temp writes go on)
         self.assigned = set()      # variables the command itself sets (`printf -v NAME`)
+        self.texts = set()         # those whose value is not known to be a number
         self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
         self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
@@ -476,7 +480,7 @@ class SafeCommands(object):
             if not segs or not any(s.words for s in segs):
                 return None
             self.scripts = []
-            self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+            self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
@@ -497,9 +501,12 @@ class SafeCommands(object):
         except ParseError:
             return False
         self.scripts = []
-        self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+        self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
         n = 0
         for seg in segs:
+            maths, gives = seg_math(seg)
+            if decides(n for n, _ in gives) or any(decides(math_sets(m)) for m in maths):
+                return False
             if seg.words:
                 n += 1
                 if granted(" ".join(w.raw for w in seg.words)):
@@ -536,6 +543,10 @@ class SafeCommands(object):
                 raise NotSafe()
             for sub in w.substs:
                 self.apart(sub)
+        maths, gives = seg_math(seg)
+        self.expressions(maths)
+        for name, text in gives:
+            self.given(name, text)
         words = list(seg.words)
         here = self.cwd_known
         if words and here and self.e2e_seg(words):
@@ -544,9 +555,11 @@ class SafeCommands(object):
             return
         words = (self.declared_front(words) if here else None) or words
         while words and ASSIGN_RE.match(words[0].raw):
-            if not SAFE_ASSIGN_RE.match(words[0].raw):
+            if not HARMLESS_VAR_RE.match(words[0].raw):
                 raise NotSafe()
-            words.pop(0)
+            w = words.pop(0)
+            if not w.value.partition("=")[2].isdigit():
+                self.texts.add(w.value.partition("=")[0])
         if not words:
             if seg.redirs:
                 raise NotSafe()
@@ -566,8 +579,9 @@ class SafeCommands(object):
         name = head.value
         if name in ("cd", "pushd", "popd"):
             return self.chdir(name, words[1:])
-        if name == "printf" and len(words) > 2 and words[1].value == "-v":
-            self.assigned.add(words[2].value)
+        self.expressions(command_math(name, words[1:]), True)
+        if name == "printf":
+            self.printf(words[1:])
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
@@ -630,6 +644,39 @@ class SafeCommands(object):
             self.sed(args)
         if name == "git":
             self.git(args)
+
+    def given(self, name, text):
+        """The variable `name` is given the value `text`. One that decides what runs after it, or
+        where a write lands, ends the approval."""
+        if decides([name]):
+            raise NotSafe()
+        self.assigned.add(name)
+        if not text.isdigit():
+            self.texts.add(name)        # (an expression that reads it may run more than a number)
+
+    def expressions(self, texts, words=False):
+        """The expressions a command evaluates; `words`: text of its words, where a `$(…)` between
+        single quotes runs all the same."""
+        for t in texts:
+            if words and re.search(r"\$\(|`", t):
+                raise NotSafe()
+            t = math_text(t) if words else t
+            names = math_sets(t)
+            # (a variable whose text is an expression runs it)
+            if decides(names) or self.texts.intersection(MATH_NAME_RE.findall(t)):
+                raise NotSafe()
+            self.assigned.update(names)
+
+    def printf(self, args):
+        """`printf -v NAME …` gives NAME a value."""
+        var, fmt, rest = printf_parts(args)
+        if var is not None:
+            number = fmt is not None and fmt.value in ("%s", "%d") or not rest
+            self.given(None if var.dynamic else var.value.split("[", 1)[0],
+                       (rest or [fmt or var])[0].value if number and len(rest) < 2 else "")
+        elif len(args) > 2 and args[0].dynamic and not args[0].value.strip("\x00") and (
+                args[0].substs or self.assigned.intersection(MATH_NAME_RE.findall(args[0].raw))):
+            raise NotSafe()             # (`printf "$(echo -v)" NAME …`)
 
     def bad_flag(self, name, v, harmless=""):
         """Is `v` an option that makes the read-only `name` write or run something — as the
@@ -1136,7 +1183,8 @@ class SafeCommands(object):
 
     def declared_front(self, words):
         """The words of a cohorte script's call without the variables in front of it, when the
-        profile's verify.e2e_env declares each one with its value (indirect.py front_vars)."""
+        profile's verify.e2e_env declares each one with its value, or it is a harmless one
+        (indirect.py front_vars)."""
         i = 1 if words and words[0].value == "env" and not words[0].dynamic else 0
         given = []
         while i < len(words) and ASSIGN_RE.match(words[i].raw):
@@ -1151,7 +1199,7 @@ class SafeCommands(object):
         for k, w in enumerate(rest[:2]):
             if cmd_name(w.value).startswith("verify-run.") and len(rest) > k + 2 and not rest[k + 2].dynamic:
                 ident = rest[k + 2].value
-        return rest if all(self.ctx.approvals().env_declared(g, ident) for g in given) else None
+        return rest if all(harmless_assign(g) or self.ctx.approvals().env_declared(g, ident) for g in given) else None
 
     def core_script(self, words):
         # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
@@ -1163,7 +1211,9 @@ class SafeCommands(object):
                 return False
             i, ext = 1, ".cjs" if words[0].value == "node" else ".sh"
         w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(ext):
+        # (its name to the letter: on a disk that reads `ﬂ` as `fl`, nothing else says what `preﬂight.cjs` is)
+        if w.dynamic or w.glob or not w.value.endswith(ext) or \
+                not Indirection.COHORTE_SCRIPT_RE.match(re.split(r"[/\\]", w.value)[-1]):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):

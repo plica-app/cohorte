@@ -12,7 +12,7 @@ import fnmatch
 import os
 import re
 
-from .shell import cmd_name, command_prefix, static_word
+from .shell import cmd_name, command_prefix, printf_parts, static_word, VAR_NAME_RE
 from .patterns import READ_ONLY
 from .options import OptSpec, read_options
 from .protect import VAR_USE_RE
@@ -24,7 +24,6 @@ MAPFILE_SPEC = OptSpec("d= n= O= s= u= C= c= t", abbrev=False)
 FEED_LINES_MAX = 500         # lines whose values are followed one by one
 FD_PATH_RE = re.compile(r"^/(?:dev|proc/self)/fd/(\d+)$")
 ARRAY_REF_RE = re.compile(r'^"?\$\{([A-Za-z_]\w*)(?:\[[@*]\])?\}"?$|^"?\$([A-Za-z_]\w*)"?$')
-VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Programs in the middle of a pipeline that hand on the lines they get, or some of them
 PASS_ON = {"sort", "uniq", "head", "tail", "cat", "tee", "tac", "nl", "sed", "awk", "tr", "cut", "xargs"}
 GREPS = {"grep", "egrep", "fgrep", "rg"}
@@ -203,10 +202,14 @@ class Feeds(object):
         name, args = inv.name, inv.args
         if name == "printf":
             k = 1 if args and not args[0].dynamic and args[0].value == "-v" else 0
-            var = args[1].value if k and len(args) > 1 else (
-                args[0].value[2:] if args and not args[0].dynamic and args[0].value.startswith("-v") else "")
-            base = var.split("[", 1)[0]
-            if not var or not VAR_NAME_RE.match(base):
+            var = printf_parts(args)[0]
+            if var is None:
+                return
+            if var.dynamic:
+                self.assign_any(var, state)
+                return
+            base = var.value.split("[", 1)[0]
+            if not VAR_NAME_RE.match(base):
                 return
             p = PlainInv(seg, args[k + 1:])
             p.name = "printf"
@@ -217,6 +220,9 @@ class Feeds(object):
                 state.hints.add(base)
             return
         o = read_options(args, READ_SPEC if name == "read" else MAPFILE_SPEC)
+        for w in o.positionals:
+            if w.dynamic:
+                self.assign_any(w, state)
         names = [w.value.split("?", 1)[0] for w in o.positionals if not w.dynamic]
         names = [n for n in names if VAR_NAME_RE.match(n)]
         array = name != "read" or o.has("-A")

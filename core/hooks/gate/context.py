@@ -9,9 +9,8 @@ import fnmatch
 import json
 import os
 import re
-import unicodedata
 
-from .runtime import expand_home, home_dir, run_git, warn
+from .runtime import expand_home, fold, home_dir, run_git, warn
 from .config import ConfigError, resolve_roots, validate_config
 from .patterns import compile_pattern
 from .approve import Approvals
@@ -19,18 +18,16 @@ from .approve import Approvals
 # ── context ──────────────────────────────────────────────────────────────────
 # Text that spells the machine-wide install (`~/.claude/cohorte/lib/project.js`, `…/.claude/
 # commands/cohorte-ship.md`) — in inline code, or anywhere in a path computed at run time.
-CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 # The static tail of a run-time path right after its variable part (`$CFG/cohorte/lib/x.js`,
 # `$D/workflows/cohorte-review.js`): the variable may be the config folder.
-CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 
 
 GLOB_META = "*?["
-
-
-def fold(name):
-    """A file name as a file system that ignores case and Unicode form compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+# Every script cohorte ships in <core>/pipeline/scripts/
+SHIPPED_SCRIPTS = ("preflight", "verify-run", "kanban-move", "feature-diff", "ship-check", "phase-clock", "journal-count",
+                   "secret-scan")
 
 
 def glob_norm(pat):
@@ -192,6 +189,7 @@ class Ctx(object):
         self._approvals = None
         self._stats = {}
         self._idents = {}
+        self._scripts = None
         self._build_protected()
 
     # -- which file a path names (R9) ---------------------------------------------------
@@ -343,6 +341,20 @@ class Ctx(object):
                 return True
         return False
 
+    def shipped_script(self, p):
+        """The name of the script of a cohorte core that the absolute path `p` is — by any spelling,
+        or a link under another name; else None."""
+        if self._scripts is None:
+            self._scripts = {}
+            for d in self.core_dirs:
+                for n in SHIPPED_SCRIPTS:
+                    for f in (n + ".cjs", n + ".sh"):
+                        sid = self._stat_id(os.path.join(d, "pipeline", "scripts", f))
+                        if sid:
+                            self._scripts[sid] = f
+        sid = self._stat_id(os.path.normpath(p))
+        return self._scripts.get(sid) if sid else None
+
     def core_below(self, p):
         """Does the directory `p` (absolute) hold part of the machine-wide install?"""
         return self.ident(p) in self._core_above or self.ident(os.path.realpath(p)) in self._core_above
@@ -377,9 +389,9 @@ class Ctx(object):
         """Does a piece of inline code name the machine-wide install?"""
         if CORE_TEXT_RE.search(text):
             return True
-        t = os.path.normcase(text)     # Windows: case-insensitive, either slash
-        return any(d in t for d in self.core_dirs) or \
-            any(os.path.dirname(g) + os.sep + "cohorte-" in t for g in self.core_globs)
+        t = fold(os.path.normcase(text))     # (Windows: either slash)
+        return any(fold(d) in t for d in self.core_dirs) or \
+            any(fold(os.path.dirname(g) + os.sep + "cohorte-") in t for g in self.core_globs)
 
     # git state, cached
     def git_at(self, place, args):
@@ -443,9 +455,9 @@ class Ctx(object):
     def is_default(self, branch):
         """Is `branch` (a name, or a refspec pattern) the default branch? Case is ignored: on
         a case-insensitive file system `MAIN` is the ref file `main`."""
-        b = branch.casefold()
-        return any(fnmatch.fnmatchcase(d.casefold(), b) if any(c in b for c in "*?[")
-                   else d.casefold() == b for d in self.defaults())
+        b = fold(branch)
+        return any(fnmatch.fnmatchcase(fold(d), b) if any(c in b for c in "*?[")
+                   else fold(d) == b for d in self.defaults())
 
     def git_alias(self, sub, cwd):
         key = (sub, cwd)

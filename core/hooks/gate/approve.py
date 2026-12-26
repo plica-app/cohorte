@@ -13,7 +13,7 @@ import os
 import re
 
 from .runtime import home_dir, warn
-from .shell import parse_command, ParseError
+from .shell import decides, math_sets, parse_command, ParseError, seg_math
 
 # ── approvals ────────────────────────────────────────────────────────────────
 # /cohorte-review's documented fallback when a surface has no bridled variant
@@ -162,6 +162,10 @@ class Approvals(object):
             return None
         out = []
         for seg in segs:
+            # an expression that gives PATH another value changes what the command after it is
+            maths, gives = seg_math(seg)
+            out += [("((%s))" % m, False) for m in maths if decides(math_sets(m))]
+            out += [("${%s:=…}" % n, False) for n, _ in gives if decides([n])]
             if not seg.words:
                 continue
             plain = not (seg.subshell or seg.funcdef or seg.heredocs

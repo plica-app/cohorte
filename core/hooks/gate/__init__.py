@@ -85,7 +85,7 @@ continuations, comments, heredocs (bodies are data unless fed to a shell), `$(�
 backticks, `<(…)`, subshells, `case` clauses, `[[ … ]]`, redirections, and the separators
 `; && || | |& &` and newline.
 Each simple command loses its prefixes (`VAR=val`, `env`, `command`, `builtin`, `exec`,
-`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is lowercased (`GIT`,
+`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is compared folded (`GIT`,
 `/usr/bin/git`, `\\git` and `"git"` are all `git`). A pattern is lexed the same way. It
 matches when its command name is equal and its positional words come, in order, at the
 start of the command's positional words. Each of its flags must be present in the command,
@@ -94,6 +94,15 @@ compared by meaning: `-rf` = `-r -f` = `-fr` = `--recursive --force`. For git, g
 options can be abbreviated. For `git push`, every force form listed above satisfies a `-f`
 or `--force` pattern. Package runners are looked through: `npx`/`pnpm exec`/`yarn`/
 `bunx`/`uv run`/`python -m`… `prisma migrate reset` matches `prisma migrate reset`.
+
+A name is compared as a disk may compare it: letter case and Unicode form aside (`preﬂight.cjs` is
+preflight.cjs on APFS), and cohorte's own scripts by which file they are, a link included. Only the
+exact name of one is approved.
+
+An expression assigns too: `$((HOME=1))`, `((PATH++))`, `${x:HOME=1}`, a subscript, `let`, `declare -i`,
+`printf -v`, `${x:=…}`, a variable whose own text is an expression. A variable it assigns has a value the
+gate does not know; one that decides what runs next (HOME, PATH, CLAUDE_CONFIG_DIR, NODE_*, GIT_*, …) ends
+every approval of the call, and `~` is no longer the hook's home.
 
 `$HOME`, `${HOME}`, `~` and `$CLAUDE_CONFIG_DIR` (also `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`)
 are the user's own environment: they are expanded from the hook's environment before

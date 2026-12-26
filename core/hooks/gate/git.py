@@ -9,6 +9,7 @@ branch floor reads (options.py); `normalize_ref` gives the branch a ref spelling
 
 import re
 
+from .runtime import fold
 from .shell import static_word
 from .options import OptSpec
 
@@ -311,7 +312,7 @@ def normalize_ref(name, dwim=False):
     `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
     `dwim`: where git looks the name up among existing refs (a push destination, a revision),
     `heads/main` is refs/heads/main too."""
-    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    low = fold(name)                       # (`Refs/Heads/main` is the same ref file on a volume
     #                                        that ignores case)
     if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
