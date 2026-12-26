@@ -9,8 +9,8 @@ command in it is one of:
    style assignments;
 2. a project command `.claude/profile.json` declares for test/lint/typecheck/build/format/
    generate (never install, migrate, deploy, dev), the command or a longer one it prefixes;
-3. a pipeline script of the core, `<core>/pipeline/scripts/*.sh`, by path, optionally behind
-   `bash`;
+3. a pipeline script of the core, `node <core>/pipeline/scripts/<name>.cjs`, by path, with nothing
+   between `node` and the script (or its `.sh` wrapper of one version, optionally behind `bash`);
 4. a write whose every target is under `/tmp`, `$TMPDIR` or `/dev/null`: a redirection, `tee`,
    a heredoc into `cat`, `mkdir`/`touch`/`rm` there;
 5. a `cp` of one Claude Code tool-results spill file (`<config dir>/projects/**/tool-results/*`,
@@ -955,7 +955,7 @@ class SafeCommands(object):
                 continue
             if r.op in WRITE_OPS or r.op in (">&", "<&"):
                 # COH-51: or into the project's report buffer (specs/reports/, gitignored): a
-                # pipeline script's diff kept as evidence (`feature-diff.sh … > specs/reports/x.diff`)
+                # pipeline script's diff kept as evidence (`feature-diff.cjs … > specs/reports/x.diff`)
                 if not self.is_tmp(r.target) and not self.reports_target(r.target):
                     raise NotSafe()
                 continue
@@ -1129,13 +1129,16 @@ class SafeCommands(object):
         return False
 
     def core_script(self, words):
-        i = 0
-        if words[0].value in ("bash", "sh") and len(words) > 1:
+        # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
+        # between the two (`node -r x …` loads code of the caller's choosing), and nothing else in
+        # front (`NODE_OPTIONS=…` is no safe assignment)
+        i, ext = 0, ".sh"
+        if words[0].value in ("bash", "sh", "node") and len(words) > 1:
             if words[1].value.startswith("-"):
                 return False
-            i = 1
+            i, ext = 1, ".cjs" if words[0].value == "node" else ".sh"
         w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(".sh"):
+        if w.dynamic or w.glob or not w.value.endswith(ext):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):

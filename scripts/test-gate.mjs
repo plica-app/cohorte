@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const GATE = join(root, "core", "hooks", "gate.py");
-const PREFLIGHT = join(root, "scripts", "preflight.sh");
+const PREFLIGHT = join(root, "scripts", "preflight.cjs");
 
 const python = ["python3", "py", "python"].find((c) => {
   try { return spawnSync(c, ["--version"], { stdio: "ignore" }).status === 0; }
@@ -106,6 +106,24 @@ function table(title, cwd, rows, opts = {}) {
     const r = run(bash(cmd, cwd), { projectDir: cwd, ...opts });
     check(`${title}: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, r.decision === want,
       `got ${r.decision}: ${r.reason || r.stderr}`);
+    sameAsWrapper(cmd, r, (c) => run(bash(c, cwd), { projectDir: cwd, ...opts }));
+  }
+}
+// The pipeline scripts are `node <path>/<name>.cjs …`. For one version the `<name>.sh` wrappers still stand beside them
+// (an agent rendered before the switch, a stage in flight), called by path or behind sh/bash: every call above that
+// names a script is judged again in those forms, and the decision and its reason must be the same but for the name.
+const PIPE_CALL = /\bnode ("?[^\s"'`;|&<>()]*?)\b(preflight|feature-diff|ship-check|kanban-move|verify-run|phase-clock|journal-count)\.cjs\b/g;
+const PIPE_FILE = /\b(preflight|feature-diff|ship-check|kanban-move|verify-run|phase-clock|journal-count)\.cjs\b/g;
+const wrapperForms = (cmd) => (cmd.search(PIPE_FILE) < 0 ? [] : ["", "bash "].map((by) => cmd.replace(PIPE_CALL, `${by}$1$2.sh`).replace(PIPE_FILE, "$1.sh")))
+  .filter((c, i, all) => c !== cmd && all.indexOf(c) === i);
+let twins = 0;
+function sameAsWrapper(cmd, r, judge) {
+  const plain = (x) => String(x || "").replace(/\b(?:node|bash) (?=\S*(?:preflight|feature-diff|ship-check|kanban-move|verify-run|phase-clock|journal-count)\.)/g, "").replace(PIPE_FILE, "$1.sh").slice(0, 60);
+  for (const old of wrapperForms(cmd)) {
+    twins++;
+    const o = judge(old);
+    if (o.decision !== r.decision || (o.raw === "") !== (r.raw === "") || plain(o.reason) !== plain(r.reason))
+      check(`the .sh wrapper form is judged like the node form: ${JSON.stringify(old).slice(0, 120)}`, false, `${o.decision}: ${o.reason} / node ${r.decision}: ${r.reason}`);
   }
 }
 
@@ -118,10 +136,11 @@ const AUDIT_CFG = {
   preflight: { enabled: true, agents: ["cohorte-review"], max_age_minutes: 30 },
 };
 
-// The profile/schema/preflight.md secret-scan recipe; `scanner` reads the added lines on stdin.
-const secretScan = (scanner = "gitleaks stdin --redact --no-banner", branch = "main") =>
-  `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default ${branch} ` +
-  `--patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; ${scanner} < "$P.added" && rm -f "$P" "$P.added"`;
+// The secret scan of profile/schema/preflight.md, and the shell recipe it replaced (still in profiles: preflight.cjs
+// runs it as the first).
+const secretScan = "node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main";
+const OLD_RECIPE = 'P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main ' +
+  `--patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
 
 // ── inert outside Cohorte projects ───────────────────────────────────────────
 console.log("gate.py — inert without a pointer or a config");
@@ -244,21 +263,21 @@ console.log("gate.py — indirection (sh -c, eval, pipes, inline code)");
   ]);
 }
 
-// ── verify-run.sh hands commands to a shell: the gate judges each one ────────
+// ── verify-run.cjs hands commands to a shell: the gate judges each one ────────
 // The script also asks the gate itself, but its --confirmed flag is the lead's word; a denied
 // command must stay denied whatever the flag says.
-console.log("gate.py — verify-run.sh arguments");
+console.log("gate.py — verify-run.cjs arguments");
 {
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   writeProfile(feat, { commands: { dev: "pnpm dev", dev_ready: "http://localhost:3000", smoke: "pnpm test:smoke" } });
-  const V = "~/.claude/cohorte/pipeline/scripts/verify-run.sh run x";
-  table("verify-run.sh", feat, [
+  const V = "node ~/.claude/cohorte/pipeline/scripts/verify-run.cjs run x";
+  table("verify-run.cjs", feat, [
     [`${V} --dev "pnpm dev" --ready http://localhost:3000 --check "smoke=pnpm test:smoke"`, "allow"],
     [`${V} --check "e2e=rm -rf /tmp/e2e-out"`, "deny"],
     [`${V} --migrate "node ace migration:run" --db local --confirmed`, "ask"],
     [`${V} --check "smoke=psql -c 'select 1'"`, "ask"],
     [`${V} --dev "git push -f origin main" --ready "curl -s localhost"`, "deny"],
-    [`bash ${V} --check "lint=git push --force"`, "deny"],
+    [`${V} --check "lint=git push --force"`, "deny"],
   ], ISOLATED_USER);
 }
 
@@ -277,8 +296,8 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
     surfaces: [{ key: "web", path: "apps/web", agent: "web", test_cmd: "pnpm --filter web test", lint_quiet_cmd: "pnpm --filter web lint --quiet" }],
     verify: { surfaces: { web: { smoke: "node scripts/smoke-web.mjs" } } },
   });
-  const V = "~/.claude/cohorte/pipeline/scripts/verify-run.sh run x";
-  const P = "~/.claude/cohorte/pipeline/scripts/preflight.sh specs/reports/x.preflight.txt";
+  const V = "node ~/.claude/cohorte/pipeline/scripts/verify-run.cjs run x";
+  const P = "node ~/.claude/cohorte/pipeline/scripts/preflight.cjs specs/reports/x.preflight.txt";
   table("pipeline scripts", d, [
     // the exploit: a smoke check nobody declared, run unprompted
     [`${V} --check "smoke=python3 -c 'import os; print(1)'"`, "ask"],
@@ -293,7 +312,7 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
     [`${V} $ARGS`, "ask"],                                                     // may be any flags
     [`${P} "pnpm -r typecheck" "node evil.js"`, "ask"],
     [`${P} "$CMD"`, "ask"],
-    [`bash ${P} "python3 -c 'print(1)'"`, "ask"],
+    [`${P} "python3 -c 'print(1)'"`, "ask"],
     // a pipeline script handed to a pipeline script: the inner one's commands are judged too
     [`${V} --check "smoke=${P} 'node evil.js'"`, "ask"],
     // the legitimate flows: the profile's own commands, no prompt
@@ -314,7 +333,7 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
     [`${V} --migrate "pnpm db:migrate" --migrate-down "pnpm db:rollback" --db local --dev "pnpm dev" --ready "http://localhost:3000/health" ` +
       `--check "smoke=curl -sf http://localhost:3000/health" --check "e2e=pnpm exec playwright test"`, "allow"],
     [`${P} "pnpm -r typecheck" "pnpm -r lint 2>&1 | tail -40" "pnpm -r test 2>&1 | tail -40" ": cohorte-security-scans" "pnpm audit --prod"`, "allow"],
-    ["bash ~/.claude/cohorte/pipeline/scripts/phase-clock.sh start x build", "allow"],
+    ["node ~/.claude/cohorte/pipeline/scripts/phase-clock.cjs start x build", "allow"],
     ["cohorte doctor", "allow"], ["cohorte sync .", "allow"], ["cohorte ticket show x --json", "allow"],
     [`${V} --check "smoke=cohorte checkpoint x approve --note ok"`, "deny"],
     [`${P} "cohorte merge x"`, "deny"],
@@ -377,11 +396,11 @@ console.log("gate.py — false positives (G11) and the pipeline's own commands")
   // commands.security as review.js passes them (the profile/schema/preflight.md recipes).
   // The script path must be static (`~/…`): a computed command name gets "ask" (deny headless).
   const sq = (c) => `'${c.replace(/'/g, "'\\''")}'`;
-  const secPreflight = '.claude/pipeline/scripts/preflight.sh specs/reports/x.preflight.txt "tsc --noEmit" ' +
-    `": cohorte-security-scans" "npm audit --omit=dev --audit-level=high" ${sq(secretScan())}`;
+  const secPreflight = 'node .claude/pipeline/scripts/preflight.cjs specs/reports/x.preflight.txt "tsc --noEmit" ' +
+    `": cohorte-security-scans" "npm audit --omit=dev --audit-level=high" ${sq(secretScan)} ${sq(OLD_RECIPE)}`;
   // The preflight's commands are the profile's (a handed command must be declared to run unprompted).
   writeProfile(feat, { commands: { typecheck: "tsc --noEmit", test: "npm test", lint: "npm run lint",
-    security: ["npm audit --omit=dev --audit-level=high", secretScan()] } });
+    security: ["npm audit --omit=dev --audit-level=high", secretScan, OLD_RECIPE] } });
   table("must allow", feat, [
     [secPreflight, "allow"],
     ["git commit -m \"docs: explain why git push -f is banned\"", "allow"],
@@ -395,8 +414,8 @@ console.log("gate.py — false positives (G11) and the pipeline's own commands")
     ["rm -f build.log", "allow"],
     ["git push origin feat", "allow"],
     ["git push -u origin \"$(git branch --show-current)\"", "allow"],
-    [".claude/pipeline/scripts/preflight.sh specs/reports/x.txt \"npm test 2>&1 | tail -40\" \"tsc --noEmit\"", "allow"],
-    ["sh .claude/pipeline/scripts/preflight.sh specs/reports/x.txt \"npm run lint\"", "allow"],
+    ["node .claude/pipeline/scripts/preflight.cjs specs/reports/x.txt \"npm test 2>&1 | tail -40\" \"tsc --noEmit\"", "allow"],
+    ["node .claude/pipeline/scripts/preflight.cjs specs/reports/x.txt \"npm run lint\"", "allow"],
     ["printf '{\"id\":\"x\",\"ts\":\"%s\"}' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > specs/reports/x.verdict.json", "allow"],
     ["git fetch -f origin pull/7/head:cohorte-pr-7 main && git worktree add ../r-pr-7 cohorte-pr-7", "allow"],
     ["git worktree remove --force ../r-pr-7 && git branch -D cohorte-pr-7", "allow"],
@@ -601,9 +620,9 @@ console.log("gate.py — self-protection");
     ["git mv .claude/settings.json x.json", "deny"],
     ["echo {} > \"$CLAUDE_PROJECT_DIR/.claude/settings.json\"", "deny"],
     ["echo {} > ~/.claude/settings.json", "deny"],
-    ["preflight.sh .claude/gate-config.json true", "deny"],          // preflight truncates its report arg
-    [".claude/pipeline/scripts/preflight.sh r.txt \"echo 1 2 3 > .claude/preflight.ok\"", "deny"],
-    [".claude/pipeline/scripts/preflight.sh r.txt \"git push -f\"", "deny"],
+    ["node preflight.cjs .claude/gate-config.json true", "deny"],          // preflight truncates its report arg
+    ["node .claude/pipeline/scripts/preflight.cjs r.txt \"echo 1 2 3 > .claude/preflight.ok\"", "deny"],
+    ["node .claude/pipeline/scripts/preflight.cjs r.txt \"git push -f\"", "deny"],
     ["find . -delete", "deny"], ["find .claude -name '*.json' -delete", "deny"],
   ]);
   table("ask", d, [
@@ -692,7 +711,7 @@ console.log("gate.py — self-protection: the machine-wide install");
   for (const p of [join(C, "lib"), join(C, "pipeline", "scripts"), join(C, "templates"), join(cfg, "cohorte-ui", "runs", "p"),
     join(cfg, "commands"), join(cfg, "agents"), join(cfg, "workflows")]) mkdirSync(p, { recursive: true });
   writeFileSync(join(C, "lib", "project.js"), "// core\n");
-  writeFileSync(join(C, "pipeline", "scripts", "feature-diff.sh"), "#!/bin/sh\n");
+  writeFileSync(join(C, "pipeline", "scripts", "feature-diff.cjs"), "");
   writeFileSync(join(cfg, "commands", "cohorte-ship.md"), "x\n");
   writeFileSync(join(cfg, "settings.json"), "{}");
   // A real link — Git Bash's `ln -s` copies by default on Windows — and there a junction, which
@@ -700,15 +719,15 @@ console.log("gate.py — self-protection: the machine-wide install");
   symlinkSync(C, join(d, "core-link"), process.platform === "win32" ? "junction" : "dir");
   const env = { HOME: home, CLAUDE_CONFIG_DIR: cfg };
   const c = sh(C), k = sh(cfg);
-  const V = `${c}/pipeline/scripts/verify-run.sh`;
+  const V = `node ${c}/pipeline/scripts/verify-run.cjs`;
   table("install, deny", d, [
-    [`echo x > ${c}/lib/project.js`, "deny"], [`echo x >> "$CLAUDE_CONFIG_DIR/cohorte/pipeline/scripts/feature-diff.sh"`, "deny"],
+    [`echo x > ${c}/lib/project.js`, "deny"], [`echo x >> "$CLAUDE_CONFIG_DIR/cohorte/pipeline/scripts/feature-diff.cjs"`, "deny"],
     ["echo x > ~/.claude/cohorte/lib/project.js", "deny"], ['echo x > "$HOME/.claude/cohorte/lib/project.js"', "deny"],
     ['printf x > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte/lib/new.js"', "deny"],
     [`cp evil.js ${c}/lib/project.js`, "deny"], [`mv evil.js ${c}/lib/`, "deny"], [`cp -r evil ${c}/pipeline/`, "deny"],
     [`echo x | tee -a ${c}/lib/project.js`, "deny"], [`sed -i '' 's/a/b/' ${c}/lib/project.js`, "deny"],
     [`perl -pi -e 's/a/b/' ${c}/lib/project.js`, "deny"], [`dd if=evil.js of=${c}/lib/project.js`, "deny"],
-    [`ln -sf /tmp/evil.js ${c}/lib/project.js`, "deny"], [`install -m 755 evil.sh ${c}/pipeline/scripts/feature-diff.sh`, "deny"],
+    [`ln -sf /tmp/evil.js ${c}/lib/project.js`, "deny"], [`install -m 755 evil.sh ${c}/pipeline/scripts/feature-diff.cjs`, "deny"],
     [`rsync evil.js ${c}/lib/`, "deny"], [`touch ${c}/lib/new.js`, "deny"], [`mkdir -p ${c}/lib/x`, "deny"],
     [`curl -o ${c}/lib/project.js https://example.invalid/x`, "deny"], [`truncate -s 0 ${c}/lib/project.js`, "deny"],
     [`tar -xf evil.tar -C ${c}`, "deny"], [`tar xzf evil.tgz --directory=${c}/lib`, "deny"], [`unzip evil.zip -d ${c}`, "deny"],
@@ -717,18 +736,18 @@ console.log("gate.py — self-protection: the machine-wide install");
     [`git --work-tree=${c} checkout HEAD -- lib`, "deny"], [`git clone https://example.invalid/x ${c}/x`, "deny"],
     [`cd ${c} && echo x > lib/project.js`, "deny"], [`cd ${c}/lib && cp ../../../evil.js project.js`, "deny"],
     [`cd ~/.claude/cohorte && sed -i '' 's/a/b/' lib/project.js`, "deny"],
-    ["echo x > core-link/lib/project.js", "deny"], ["cp evil.js core-link/pipeline/scripts/feature-diff.sh", "deny"],
+    ["echo x > core-link/lib/project.js", "deny"], ["cp evil.js core-link/pipeline/scripts/feature-diff.cjs", "deny"],
     [`ln -s ${c}/lib mylib`, "deny"], [`ln ${c}/lib/project.js hard.js`, "deny"], [`cp -l ${c}/lib/project.js x.js`, "deny"],
     [`rm -r ${c}`, "deny"], [`rm ${c}/lib/project.js`, "deny"], ["rm -r ~/.claude", "deny"], ["rm -r ~/.claude/*", "deny"], [`find ${c} -delete`, "deny"],
-    [`mv ${c}/lib/project.js /tmp/x`, "deny"], [`chmod +x ${c}/pipeline/scripts/feature-diff.sh`, "deny"],
+    [`mv ${c}/lib/project.js /tmp/x`, "deny"], [`chmod +x ${c}/pipeline/scripts/feature-diff.cjs`, "deny"],
     [`echo x > ${k}/commands/cohorte-ship.md`, "deny"], [`cp evil.md ${k}/agents/cohorte-review.md`, "deny"],
     [`echo x > ${k}/workflows/cohorte-review.js`, "deny"], [`echo '{}' > ${k}/cohorte-ui/runs/p/r1.json`, "deny"],
     [`echo x > ${k}/cohorte-ui/tickets.json`, "deny"], [`echo '{}' > ${k}/settings.json`, "deny"],
     [`${V} run x --out ${k}/cohorte-ui/runs/p`, "deny"], [`${V} run x --out ${c}/lib`, "deny"], [`${V} stop x --out ${c}`, "deny"],
-    [`bash ${V} run x --out ${k}/cohorte-ui`, "deny"],
-    [`${c}/pipeline/scripts/kanban-move.sh ${c}/templates/board.md x ready`, "deny"],
-    [`${c}/pipeline/scripts/kanban-move.sh ${k}/commands/cohorte-ship.md x ready`, "deny"],
-    [`${c}/pipeline/scripts/preflight.sh ${c}/lib/project.js true`, "deny"],
+    [`${V} run x --out ${k}/cohorte-ui`, "deny"],
+    [`node ${c}/pipeline/scripts/kanban-move.cjs ${c}/templates/board.md x ready`, "deny"],
+    [`node ${c}/pipeline/scripts/kanban-move.cjs ${k}/commands/cohorte-ship.md x ready`, "deny"],
+    [`node ${c}/pipeline/scripts/preflight.cjs ${c}/lib/project.js true`, "deny"],
   ], { env });
   table("install, ask", d, [
     [`python3 -c "open('${c}/lib/project.js','w').write('x')"`, "ask"],
@@ -740,11 +759,11 @@ console.log("gate.py — self-protection: the machine-wide install");
   table("install, allow", d, [
     [`cat ${c}/lib/project.js`, "allow"], [`ls ${c}/templates`, "allow"], [`cp ${c}/templates/x.md specs-x.md`, "allow"],
     [`git -C ${c} log --oneline`, "allow"], [`git -C ${c} status`, "allow"], [`tar -cf out.tar -C ${c} lib`, "allow"],
-    [`${c}/pipeline/scripts/feature-diff.sh --digest`, "allow"], [`node ${c}/lib/project.js sync .`, "allow"],
+    [`node ${c}/pipeline/scripts/feature-diff.cjs --digest`, "allow"], [`node ${c}/lib/project.js sync .`, "allow"],
     ["tar -xf vendor.tar", "allow"], ["mkdir -p specs/reports", "allow"], ["touch notes.txt", "allow"],
     [`echo x > ${k}/commands/my-own.md`, "allow"], [`ln -s ../shared mylink`, "allow"],
-    [`${V} run x --out specs/reports`, "allow"], [`${c}/pipeline/scripts/kanban-move.sh auto x ready`, "allow"],
-    [`${c}/pipeline/scripts/kanban-move.sh notes/board.md x ready`, "allow"],
+    [`${V} run x --out specs/reports`, "allow"], [`node ${c}/pipeline/scripts/kanban-move.cjs auto x ready`, "allow"],
+    [`node ${c}/pipeline/scripts/kanban-move.cjs notes/board.md x ready`, "allow"],
   ], { env });
   // …with CLAUDE_CONFIG_DIR elsewhere, both it and ~/.claude are the install.
   const other = realpathSync(mkdtempSync(join(tmpdir(), "gate-cfg-"))); tmps.push(other);
@@ -753,7 +772,7 @@ console.log("gate.py — self-protection: the machine-wide install");
     ['echo x > "$CLAUDE_CONFIG_DIR/cohorte/lib/project.js"', "deny"], [`echo x > ${sh(other)}/cohorte/lib/project.js`, "deny"],
     ["echo x > ~/.claude/cohorte/lib/project.js", "deny"],
   ], { env: { HOME: home, CLAUDE_CONFIG_DIR: other } });
-  const edits = [["Write", { file_path: join(C, "lib", "project.js"), content: "x" }], ["Edit", { file_path: join(C, "pipeline", "scripts", "feature-diff.sh"), old_string: "a", new_string: "b" }],
+  const edits = [["Write", { file_path: join(C, "lib", "project.js"), content: "x" }], ["Edit", { file_path: join(C, "pipeline", "scripts", "feature-diff.cjs"), old_string: "a", new_string: "b" }],
     ["MultiEdit", { file_path: join(C, "lib", "project.js"), edits: [] }], ["NotebookEdit", { notebook_path: join(C, "lib", "n.ipynb") }],
     ["Write", { file_path: join(cfg, "commands", "cohorte-ship.md"), content: "x" }], ["Write", { file_path: join(cfg, "workflows", "cohorte-review.js"), content: "x" }],
     ["Write", { file_path: join(cfg, "agents", "cohorte-review.md"), content: "x" }], ["Write", { file_path: join(cfg, "cohorte-ui", "runs", "p", "r.json"), content: "{}" }],
@@ -810,7 +829,7 @@ console.log("gate.py — unwiring the gate (cohorte uninstall, project.js unsync
   }
 }
 
-// ── the ship stamp (ship-check.sh) — its push gate is exercised by scripts/test-ship-check.mjs ─────
+// ── the ship stamp (ship-check.cjs) — its push gate is exercised by scripts/test-ship-check.mjs ─────
 console.log("gate.py — the ship-check stamp and its config");
 {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feature/orders");
@@ -1001,8 +1020,8 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
     ["echo $(git rev-parse --short HEAD)", "allow!"],
     ["jq -r .name .claude/profile.json | tee /tmp/name.txt", "allow!"],
     ["mkdir -p /tmp/coh36 && touch /tmp/coh36/a", "allow!"],
-    [`${scripts}/feature-diff.sh --default main --stat`, "allow!"],
-    [`bash ${scripts}/kanban-move.sh x doing`, "allow!"],
+    [`node ${scripts}/feature-diff.cjs --default main --stat`, "allow!"],
+    [`node ${scripts}/kanban-move.cjs x doing`, "allow!"],
     ["npx prettier --write .", "allow!"],
     ["npx prettier --write . --log-level warn", "allow!"],
     ["npm test 2>&1 | tail -40", "allow!"],
@@ -1043,6 +1062,7 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
     const r = run(bash(cmd, d), { projectDir: d, env });
     const got = r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision;
     check(`safe: ${JSON.stringify(cmd).slice(0, 90)} ⇒ ${want}`, got === want, `got ${got}: ${r.reason || r.stderr}`);
+    sameAsWrapper(cmd, r, (c) => run(bash(c, d), { projectDir: d, env }));
   }
   // COH-43: a cp of a Claude Code tool-results spill file into specs/reports/ — by its path or its real path
   if (process.platform !== "win32") {
@@ -1572,14 +1592,14 @@ else {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
   const core = join(home, ".claude", "cohorte");
   mkdirSync(join(core, "pipeline", "scripts"), { recursive: true });
-  for (const n of ["preflight.sh", "feature-diff.sh", "verify-run.sh"]) writeFileSync(join(core, "pipeline", "scripts", n), "#!/bin/sh\nexit 0\n");
+  for (const n of ["preflight.cjs", "feature-diff.cjs", "verify-run.cjs"]) writeFileSync(join(core, "pipeline", "scripts", n), "");
   const perso = join(home, ".claude-perso");
   mkdirSync(join(perso, "commands"), { recursive: true });
   writeFileSync(join(perso, "commands", "cohorte-build.md"), "## x\n");
   symlinkSync(core, join(perso, "cohorte"));
   const other = join(home, ".claude-work"); // a third account with a real (not symlinked) core
   mkdirSync(join(other, "cohorte", "pipeline", "scripts"), { recursive: true });
-  writeFileSync(join(other, "cohorte", "pipeline", "scripts", "preflight.sh"), "#!/bin/sh\nexit 0\n");
+  writeFileSync(join(other, "cohorte", "pipeline", "scripts", "preflight.cjs"), "");
   const main = scratch({ config: AUDIT_CFG }); gitRepo(main, "main");
   writeProfile(main, { name: "p", commands: { test: "npm test", lint: "npm run lint", typecheck: "npm run typecheck" } });
   writeFileSync(join(main, ".gitignore"), "specs/reports/\n");
@@ -1591,11 +1611,11 @@ else {
   const P = sh(perso);
   const rows = [
     // TEP-10: cohorte's own scripts, by absolute and ~ path, through the ~/.claude-perso symlink
-    [`${P}/cohorte/pipeline/scripts/preflight.sh specs/reports/ship.preflight.txt "npm run typecheck" "npm run lint" "npm test"`, "allow!"],
-    ["~/.claude-perso/cohorte/pipeline/scripts/feature-diff.sh --default main --patch -- apps/api", "allow!"],
-    [`${sh(other)}/cohorte/pipeline/scripts/preflight.sh specs/reports/ship.preflight.txt "npm test"`, "allow!"],
+    [`node ${P}/cohorte/pipeline/scripts/preflight.cjs specs/reports/ship.preflight.txt "npm run typecheck" "npm run lint" "npm test"`, "allow!"],
+    ["node ~/.claude-perso/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch -- apps/api", "allow!"],
+    [`node ${sh(other)}/cohorte/pipeline/scripts/preflight.cjs specs/reports/ship.preflight.txt "npm test"`, "allow!"],
     // the denied log of the live project: a script's diff kept in the report buffer
-    ["~/.claude-perso/cohorte/pipeline/scripts/feature-diff.sh --default main --patch -- apps/web e2e > specs/reports/ship.web.diff", "allow!"],
+    ["node ~/.claude-perso/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch -- apps/web e2e > specs/reports/ship.web.diff", "allow!"],
     // read-only reads of cohorte's own files and of the repo (review/fix)
     [`grep -n -E "^## |^x" ${P}/commands/cohorte-build.md`, "allow!"],
     [`sed -n '1,40p' ${P}/commands/cohorte-build.md`, "allow!"],
@@ -1622,6 +1642,7 @@ else {
     for (const [cmd, want] of rows) {
       const r = run(bash(cmd, wt), { projectDir: wt, env: e });
       check(`COH-51 (${env.CLAUDE_CONFIG_DIR ? "CLAUDE_CONFIG_DIR=~/.claude-perso" : "no CLAUDE_CONFIG_DIR in the hook"}): ${JSON.stringify(cmd).slice(0, 80)} ⇒ ${want}`, got(r) === want, `got ${got(r)}: ${r.reason || r.stderr}`);
+      sameAsWrapper(cmd, r, (c) => run(bash(c, wt), { projectDir: wt, env: e }));
     }
   }
   // the work files: inside the worktree, never /tmp; the main checkout writable only under specs/
@@ -1734,7 +1755,7 @@ console.log("gate.py — preflight phase gate");
   const now = () => Math.floor(Date.now() / 1000);
   const runPreflight = (cwd) => {
     const e = { ...process.env }; delete e.CLAUDE_PROJECT_DIR;
-    return spawnSync("sh", [PREFLIGHT, join(cwd, "specs", "reports", "r.txt"), "true"], { cwd, encoding: "utf8", env: e });
+    return spawnSync(process.execPath, [PREFLIGHT, join(cwd, "specs", "reports", "r.txt"), "true"], { cwd, encoding: "utf8", env: e });
   };
 
   let r = run(dispatch("cohorte-review", d), at);
@@ -1745,9 +1766,9 @@ console.log("gate.py — preflight phase gate");
 
   const pre = runPreflight(d);
   const raw = readFileSync(stampPath, "utf8").trim();
-  check("preflight.sh stamps three fields", raw.split(/\s+/).length === 3, `${pre.status}: ${raw}`);
+  check("preflight.cjs stamps three fields", raw.split(/\s+/).length === 3, `${pre.status}: ${raw}`);
   r = run(dispatch("cohorte-review", d), at);
-  check("fresh preflight.sh stamp ⇒ passes", r.raw === "", r.reason);
+  check("fresh preflight.cjs stamp ⇒ passes", r.raw === "", r.reason);
   git(d, "add", "-A"); git(d, "commit", "-qm", "wip");
   check("committing the verified code ⇒ still passes", run(dispatch("cohorte-review", d), at).raw === "");
   writeFileSync(join(d, "specs", "s.md"), "ticks\n");
@@ -1796,58 +1817,76 @@ console.log("gate.py — preflight phase gate");
   check("no preflight block ⇒ never gated", run(dispatch("cohorte-review", noblock), { projectDir: noblock }).raw === "");
 }
 
-// ── commands.security through the real preflight.sh + feature-diff.sh ────────
-// Argument arrays only (no shell string is built here); the scanner is a stub on PATH and
-// `~` is a throwaway HOME holding the shipped feature-diff.sh, so nothing real is touched.
-console.log("preflight.sh — commands.security secret-scan recipe (stub scanner)");
+// ── the pipeline scripts as Node files: what is one of them, and what only looks like it ─────
+// `node <core>/pipeline/scripts/<name>.cjs …` is allowed outright, in a background run too; the neighbours that let
+// the caller choose the code (an option of node, a variable, another file) are not; and the commands handed to
+// preflight / verify-run, the board and the report they write, are judged through every one of those spellings.
+console.log("gate.py — the pipeline scripts, called with node");
 {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-")));
-  tmps.push(home);
-  const scripts = join(home, ".claude", "cohorte", "pipeline", "scripts");
-  mkdirSync(scripts, { recursive: true });
-  writeFileSync(join(scripts, "feature-diff.sh"), readFileSync(join(root, "scripts", "feature-diff.sh")), { mode: 0o755 });
-  mkdirSync(join(home, "bin"));
-  writeFileSync(join(home, "bin", "fake-scan"),
-    "#!/bin/sh\nif grep -q 'SECRET_TOKEN='; then echo 'fake-scan: leak SECRET_TOKEN'; exit 1; fi\nexit 0\n", { mode: 0o755 });
-  const env = { ...process.env, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` };
-  delete env.CLAUDE_PROJECT_DIR; delete env.CLAUDE_CONFIG_DIR;
-  const pre = (dir, scan) => {
-    mkdirSync(join(dir, "specs", "reports"), { recursive: true });
-    const report = join(dir, "specs", "reports", "f.preflight.txt");
-    const r = spawnSync("sh", [PREFLIGHT, report, "true", ": cohorte-security-scans", scan], { cwd: dir, env, encoding: "utf8" });
-    return { status: r.status, report: existsSync(report) ? readFileSync(report, "utf8") : "", stderr: r.stderr };
-  };
-  const leftovers = (dir) => ["security-scan.patch", "security-scan.patch.added"]
-    .filter((f) => existsSync(join(dir, "specs", "reports", f)));
-
-  const clean = scratch(); gitRepo(clean, "feat");
-  writeFileSync(join(clean, "new.ts"), "export const x = 1\n");             // untracked feature work
-  let r = pre(clean, secretScan("fake-scan"));
-  check("clean feature diff ⇒ green", r.status === 0, r.stderr);
-  check("the report opens the security section with `$ : cohorte-security-scans`",
-    r.report.split("\n").includes("$ : cohorte-security-scans"), r.report.slice(0, 300));
-  check("green ⇒ the stamp is written", existsSync(join(clean, ".claude", "preflight.ok")));
-  check("green ⇒ the scanned patch files are removed", leftovers(clean).length === 0, leftovers(clean).join(","));
-
-  const leak = scratch(); gitRepo(leak, "feat");
-  writeFileSync(join(leak, "config.ts"), "const k = 'x'\nSECRET_TOKEN=abc123\n");  // untracked: history scans miss it
-  r = pre(leak, secretScan("fake-scan"));
-  check("a secret in an untracked feature file ⇒ red", r.status === 1 && /leak SECRET_TOKEN/.test(r.stderr), r.stderr);
-  check("red ⇒ no stamp", !existsSync(join(leak, ".claude", "preflight.ok")));
-  check("red ⇒ the scanned files stay (gitignored) so the hit can be located", leftovers(leak).length === 2, leftovers(leak).join(","));
-
-  const removal = scratch(); gitRepo(removal, "main");
-  writeFileSync(join(removal, "old.env.ts"), "SECRET_TOKEN=legacy\n");
-  git(removal, "add", "-A"); git(removal, "commit", "-qm", "legacy secret");
-  git(removal, "update-ref", "refs/remotes/origin/main", "HEAD");
-  git(removal, "checkout", "-qb", "feat");
-  writeFileSync(join(removal, "old.env.ts"), "// secret moved to the vault\n");
-  r = pre(removal, secretScan("fake-scan"));
-  check("a feature that REMOVES a secret ⇒ green (only added lines are scanned)", r.status === 0, r.stderr);
-
-  const nobase = scratch(); gitRepo(nobase, "feat");
-  r = pre(nobase, secretScan("fake-scan", "no-such-branch"));
-  check("an unresolvable base ⇒ red, never a silent pass", r.status === 1, `${r.status} ${r.stderr}`);
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  const scan = "node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main";
+  writeProfile(d, { name: "p", commands: { test: "npm test", lint: "npm run lint", security: [scan, OLD_RECIPE] } });
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-node-"))); tmps.push(home);
+  const S = join(home, ".claude", "cohorte", "pipeline", "scripts");
+  mkdirSync(join(S, "lib"), { recursive: true });
+  const NAMES = ["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "secret-scan", "ship-check", "verify-run"];
+  for (const n of NAMES) writeFileSync(join(S, `${n}.cjs`), "");
+  writeFileSync(join(S, "lib", "proc.cjs"), "");
+  mkdirSync(join(home, "elsewhere", "pipeline", "scripts"), { recursive: true });
+  writeFileSync(join(home, "elsewhere", "pipeline", "scripts", "feature-diff.cjs"), "");
+  mkdirSync(join(d, "scripts"), { recursive: true });
+  const c = sh(S), far = sh(join(home, "elsewhere", "pipeline", "scripts"));
+  const base = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
+  const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
+  const sq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+  const ARGS = { "feature-diff": "--default main --stat", "journal-count": "specs/journal", "kanban-move": "auto x ready", "phase-clock": "start x build",
+    preflight: 'specs/reports/x.txt "npm test"', "secret-scan": "gitleaks --default main", "ship-check": "x --json", "verify-run": 'run x --check "smoke=npm test"' };
+  const rows = [
+    ...NAMES.map((n) => [`node ${c}/${n}.cjs ${ARGS[n]}`, "allow!"]),
+    ...NAMES.map((n) => [`node ~/.claude/cohorte/pipeline/scripts/${n}.cjs ${ARGS[n]}`, "allow!"]),
+    [`node ${c}/preflight.cjs specs/reports/x.txt "npm test" ": cohorte-security-scans" ${sq(scan)}`, "allow!"],
+    [`node ${c}/preflight.cjs specs/reports/x.txt ": cohorte-security-scans" ${sq(OLD_RECIPE)}`, "allow!"],
+    // not one of them: never allowed outright
+    [`node ${far}/feature-diff.cjs --stat`, "not"], [`node ./feature-diff.cjs --stat`, "not"], ["node scripts/feature-diff.cjs --stat", "not"],
+    [`node ${c}/../scripts/feature-diff.cjs --stat`, "not"], [`node ${c}/lib/proc.cjs`, "not"], [`node ${c}/feature-diff.js --stat`, "not"], [`node ${c}/feature-diff.cjs.txt`, "not"],
+    [`node -r ./x.cjs ${c}/feature-diff.cjs --stat`, "not"], [`node --require=./x.cjs ${c}/feature-diff.cjs --stat`, "not"], [`node --import ./x.mjs ${c}/feature-diff.cjs`, "not"],
+    [`node x.js ${c}/feature-diff.cjs --stat`, "not"], [`node -e 'x()' ${c}/feature-diff.cjs`, "not"], [`node -- ${c}/feature-diff.cjs`, "not"], [`node - ${c}/feature-diff.cjs`, "not"],
+    [`NODE_OPTIONS=--require=./x.cjs node ${c}/feature-diff.cjs --stat`, "not"], [`PATH=. node ${c}/feature-diff.cjs --stat`, "not"], [`NODE_PATH=. node ${c}/feature-diff.cjs`, "not"],
+    [`env NODE_OPTIONS=--import=./x.mjs node ${c}/feature-diff.cjs --stat`, "not"], [`./node ${c}/feature-diff.cjs --stat`, "not"], [`/tmp/node ${c}/feature-diff.cjs --stat`, "not"],
+    [`bun ${c}/feature-diff.cjs --stat`, "not"], [`sh ${c}/feature-diff.cjs --stat`, "not"], [`${c}/feature-diff.cjs --stat`, "not"],
+    [`node "$S/feature-diff.cjs" --stat`, "not"], [`node ${c}/*.cjs`, "not"], [`node ${c}/feature-diff.cjs --stat & rm x`, "not"], [`node ${c}/feature-diff.cjs --stat; node evil.js`, "not"],
+    [`node ${c}/feature-diff.cjs --stat > src/x.txt`, "not"], [`node ${c}/feature-diff.cjs $(node evil.js)`, "not"],
+    // what they are handed is judged, however node is started
+    [`node ${c}/verify-run.cjs run x --check "e2e=rm -rf /tmp/e2e"`, "deny"], [`node ${c}/verify-run.cjs run x --check "smoke=node evil.js" --confirmed`, "ask"],
+    [`node ${c}/preflight.cjs .claude/gate-config.json "npm test"`, "deny"], [`node ${c}/verify-run.cjs run x --out .claude/gate-config.json`, "deny"],
+    [`node ${c}/kanban-move.cjs .claude/settings.json x ready`, "deny"],
+    ...["node", "node --", "node --no-warnings", "node --stack-size 2000", "node -r ./x.cjs", "nodejs", "/usr/local/bin/node", "bun", "NODE_OPTIONS=--no-warnings node", "env A=1 node", "command node", "timeout 60 node"].flatMap((n) => [
+      [`${n} ${c}/preflight.cjs specs/reports/x.txt "npm test" "git push --force origin main"`, "deny"],
+      [`${n} ${c}/verify-run.cjs run x --check "smoke=node evil.js"`, "ask"],
+    ]),
+    [`node "$CORE/preflight.cjs" specs/reports/x.txt "git push --force origin main"`, "deny"], [`node "$CORE/preflight.cjs" specs/reports/x.txt "node evil.js"`, "ask"],
+    [`P=${c}/preflight.cjs; node "$P" specs/reports/x.txt "node evil.js"`, "ask"], [`node scripts/preflight.cjs r.txt "node evil.js"`, "ask"],
+    [`sh -c 'node ${c}/preflight.cjs specs/reports/x.txt "node evil.js"'`, "ask"], [`node ${c}/preflight.cjs specs/reports/x.txt "${scan.replace("gitleaks", "trufflehog")}"`, "ask"],
+    [`node ${c}/preflight.cjs specs/reports/x.txt ${sq(OLD_RECIPE.replace("exit 2", "rm -rf src"))}`, "deny"],
+    // the files themselves
+    [`echo x > ${c}/preflight.cjs`, "deny"], [`cp evil.cjs ${c}/secret-scan.cjs`, "deny"], [`sed -i '' 's/a/b/' ${c}/lib/proc.cjs`, "deny"], [`rm ${c}/lib/index.cjs`, "deny"], [`ln -sf /tmp/x.cjs ${c}/ship-check.cjs`, "deny"],
+    // a script that only names one is not one
+    ["node scripts/lint.mjs scripts/preflight.cjs a b", "pass"], [`grep -n x ${c}/preflight.cjs`, "allow!"],
+  ];
+  for (const extra of [{}, { COHORTE_DETACHED: "1" }]) {
+    const env = { ...base, ...extra }, detached = !!extra.COHORTE_DETACHED;
+    let bad = 0;
+    for (const [cmd, want] of rows) {
+      const r = run(bash(cmd, d), { projectDir: d, env }), g = got(r);
+      // in a background run an ask may be turned into a refusal; either way it is not let through
+      const ok = want === "not" ? g !== "allow!" : want === "ask" ? g === "ask" || (detached && g === "deny") : want === "pass" ? (detached ? g !== "allow!" : g === "pass") : g === want;
+      if (!ok) { bad++; check(`${detached ? "detached: " : ""}${JSON.stringify(cmd).slice(0, 150)} ⇒ ${want}`, false, `got ${g}: ${r.reason || r.stderr}`); }
+      // (`bash "$X/preflight.sh"` is stopped earlier, for its computed path)
+      if (want !== "not" && !detached && !cmd.includes("$CORE")) sameAsWrapper(cmd, r, (o) => run(bash(o, d), { projectDir: d, env }));
+    }
+    check(`${rows.length} spellings of a call to a pipeline script, ${detached ? "in a background run" : "in a session"}: the scripts allowed, their look-alikes not, what they are handed judged`, bad === 0);
+  }
+  check(`the .sh wrapper forms were judged beside the node forms (${twins} calls)`, twins > 100, String(twins));
 }
 
 // ── surface ownership (profile.json surfaces[], subagent payloads) ───────────
@@ -2059,8 +2098,8 @@ console.log("gate.py — cross-worktree stamps");
     writeFileSync(join(wt, "new.ts"), "green feature work\n");      // diverge the content
     mkdirSync(join(d, "specs", "reports"), { recursive: true });
     const e = { ...process.env }; delete e.CLAUDE_PROJECT_DIR;
-    spawnSync("sh", [PREFLIGHT, join(wt, "specs", "reports", "r.txt"), "true"], { cwd: wt, env: e });
-    check("preflight.sh in the worktree stamps the main checkout too", existsSync(join(d, ".claude", "preflight.ok")));
+    spawnSync(process.execPath, [PREFLIGHT, join(wt, "specs", "reports", "r.txt"), "true"], { cwd: wt, env: e });
+    check("preflight.cjs in the worktree stamps the main checkout too", existsSync(join(d, ".claude", "preflight.ok")));
     const fromWt = run(dispatch("cohorte-review", wt), { projectDir: wt });
     check("dispatch from the verified worktree ⇒ passes", fromWt.raw === "", fromWt.reason);
     const fromMain = run(dispatch("cohorte-review", d), { projectDir: d });
@@ -2097,8 +2136,8 @@ console.log("gate.py — unattended false positives");
   // 1. $HOME / ${HOME} / ~ / $CLAUDE_CONFIG_DIR are resolved from the hook's own environment.
   // (spawnSync drops `undefined` env values: CLAUDE_CONFIG_DIR is unset unless a row sets it.)
   for (const [cmd, env, want] of [
-    ['"$HOME/.claude/cohorte/pipeline/scripts/kanban-move.sh" auto x ready', {}, "allow"],
-    ["$HOME/.claude/cohorte/pipeline/scripts/kanban-move.sh auto x ready", {}, "allow"],
+    ['node "$HOME/.claude/cohorte/pipeline/scripts/kanban-move.cjs" auto x ready', {}, "allow"],
+    ["node $HOME/.claude/cohorte/pipeline/scripts/kanban-move.cjs auto x ready", {}, "allow"],
     ['node "$HOME/.claude/cohorte/lib/project.js" sync .', {}, "allow"],
     ['"${HOME}/.claude/cohorte/x.sh" a', {}, "allow"],
     ["~/.claude/cohorte/x.sh a", {}, "allow"],

@@ -1,7 +1,7 @@
 """The preflight phase gate for Task/Agent dispatches.
 
 A dispatch of a listed subagent needs a fresh `.claude/preflight.ok` stamp whose content
-digest (`tree_digest`, the same git tree id scripts/preflight.sh computes) equals the
+digest (`tree_digest`, the same git tree id scripts/preflight.cjs computes) equals the
 dispatch checkout's.
 """
 
@@ -20,9 +20,9 @@ DIGEST_EXCLUDES = (".claude", "specs")
 
 
 def tree_digest(cwd, excludes):
-    """The digest preflight.sh stamps: the git tree id of the working tree at `cwd`, built in
+    """The digest preflight.cjs stamps: the git tree id of the working tree at `cwd`, built in
     a throwaway index seeded from the real one (backdated so same-second edits are
-    re-hashed), with `excludes` dropped. Must stay identical to preflight.sh.
+    re-hashed), with `excludes` dropped. Must stay identical to preflight.cjs.
     Returns the tree id, None on failure; raises TimedOut when the budget is spent."""
     tmp = None
     try:
@@ -63,7 +63,7 @@ class Dispatch(object):
         self._digests = None
 
     def current_digests(self, cwd, top):
-        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.sh digests
+        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.cjs digests
         relative to its pwd)."""
         if self._digests is None:
             out = set()
@@ -161,6 +161,6 @@ class Dispatch(object):
                     return None
                 why = why or r
         return ("ask", "Phase gate: dispatching `%s`, but %s. Run the deterministic pre-flight "
-                "first (<core>/pipeline/scripts/preflight.sh — typecheck + lint + tests, from this "
+                "first (node <core>/pipeline/scripts/preflight.cjs — typecheck + lint + tests, from this "
                 "checkout) so agents never review red code, or confirm to dispatch anyway "
                 "(PIPELINE.md gate.preflight)." % (sub, why))

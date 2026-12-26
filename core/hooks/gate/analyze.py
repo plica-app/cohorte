@@ -40,7 +40,7 @@ ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set ex
 local readonly unset read pgrep pkill killall kill whereis""".split())
 # Commands that run what they are given, each followed in its own way (indirect.py).
 FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
-mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+mosh preflight.sh verify-run.sh kanban-move.sh preflight.cjs verify-run.cjs kanban-move.cjs npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
 rye pdm hatch bundle cross-env env-cmd dotenv""".split())
 # Names worth judging when they appear after a program the gate does not know (`arch git push`).
 GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo

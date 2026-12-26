@@ -2,7 +2,7 @@
 
 `sh -c`, a script or heredoc fed to a shell, `eval`, `source`, inline interpreter code
 (`python -c`, `node -e`, …), xargs, find -exec, watch, su -c, trap, alias, ssh, npx -c, and
-the pipeline's own preflight.sh / verify-run.sh arguments. Static inner text is analyzed
+the pipeline's own preflight / verify-run arguments. Static inner text is analyzed
 again one level deeper; text built at run time goes to `opaque`.
 """
 
@@ -340,14 +340,7 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if name == "preflight.sh":
-            self.preflight_args(args, state, depth)
-            return
-        if name == "verify-run.sh":
-            self.verify_args(args, state, depth)
-            return
-        if name == "kanban-move.sh":
-            self.kanban_args(args, state)
+        if self.pipeline_script(name, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -640,30 +633,65 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        if cmd_name(script.value) == "preflight.sh":
-            self.preflight_args(sargs, state, depth)
-        elif cmd_name(script.value) == "verify-run.sh":
-            self.verify_args(sargs, state, depth)
-        elif cmd_name(script.value) == "kanban-move.sh":
-            self.kanban_args(sargs, state)
+        self.pipeline_script(cmd_name(script.value), sargs, state, depth)
 
-    def preflight_args(self, args, state, depth):
-        """preflight.sh <report> "<cmd>"…: it truncates <report>, and runs each cmd via sh -c."""
+    # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
+    # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
+    PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    def pipeline_script(self, name, args, state, depth):
+        """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
+        runs what it is handed just the same). False when it is not one of them."""
+        m = self.PIPELINE_SCRIPT_RE.match(name or "")
+        if not m:
+            return False
+        if m.group(1) == "preflight":
+            self.preflight_args(name, args, state, depth)
+        elif m.group(1) == "verify-run":
+            self.verify_args(name, args, state, depth)
+        else:
+            self.kanban_args(name, args, state)
+        return True
+
+    def interp_pipeline(self, args, script, state, depth):
+        """`node <core>/pipeline/scripts/preflight.cjs <report> "<cmd>"…`: the words after the
+        script are its arguments. With an option before it that the tables misread (`node
+        --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
+        def names(w):
+            if not w.dynamic:
+                return [cmd_name(w.value)]
+            known = self.known_words(w, state)
+            if known is not None:
+                return [cmd_name(k.value) for k in known]
+            return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
+        options = bool(args) and args[0].value.startswith("-")
+        for k, w in enumerate(args):
+            if w is script or (options and script is not None):
+                hit = next((n for n in names(w) if self.PIPELINE_SCRIPT_RE.match(n)), None)
+                if hit:
+                    self.pipeline_script(hit, args[k + 1:], state, depth)
+                    return
+            if w is script and not options:
+                return
+
+    def preflight_args(self, script, args, state, depth):
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd. (It reads the
+        cmd without a shell; judged here as a shell would read it, which is never less.)"""
         if not args:
             return
-        self.check_path(args[0], state, "write", "preflight.sh's report argument")
+        self.check_path(args[0], state, "write", "%s's report argument" % script)
         for a in args[1:]:
-            self.handed_command("preflight.sh", a, a.raw if a.dynamic else a.value, state, depth)
+            self.handed_command(script, a, a.raw if a.dynamic else a.value, state, depth)
 
-    # verify-run.sh run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
-    # command it is handed runs through a shell, so judge each one here — the script also asks
+    # verify-run run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
+    # command it is handed is run, so judge each one here — the script also asks
     # the gate itself, but its `--confirmed` flag is the agent's to set, and a DENIED command must
     # stay denied, an unapproved one asked, whatever the flag says.
     VERIFY_CMD_FLAGS = {"--dev": False, "--ready": False, "--migrate": False,
                         "--migrate-down": False, "--check": True}
 
-    def verify_args(self, args, state, depth):
-        self.verify_outputs(args, state)
+    def verify_args(self, script, args, state, depth):
+        self.verify_outputs(script, args, state)
         k = 0
         while k < len(args):
             a = args[k]
@@ -671,8 +699,8 @@ class Indirection(object):
             if a.dynamic and a.split:
                 # an unquoted expansion may be any words — `--check "x=…"` included
                 if not self.raw_deny(a.raw):
-                    self.ask("verify-run.sh is handed arguments built at run time (`%s`), so the "
-                             "commands it would run can't be checked — confirm" % a.raw)
+                    self.ask("%s is handed arguments built at run time (`%s`), so the "
+                             "commands it would run can't be checked — confirm" % (script, a.raw))
                 k += 1
                 continue
             if flag in self.VERIFY_CMD_FLAGS and k + 1 < len(args):
@@ -681,13 +709,13 @@ class Indirection(object):
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
                 if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
-                    self.handed_command("verify-run.sh", a, cmd, state, depth)
+                    self.handed_command(script, a, cmd, state, depth)
                 k += 2
                 continue
             k += 1
 
-    def verify_outputs(self, args, state):
-        """verify-run.sh writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
+    def verify_outputs(self, script, args, state):
+        """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
         deletes <out>/<id>.<phase>/pgids) — unprompted, so each is a write the gate judges.
         Relative to the checkout's top, which is the cwd in practice."""
         if not args or args[0].dynamic or args[0].value not in ("run", "stop"):
@@ -704,10 +732,10 @@ class Indirection(object):
                 k += 2
                 continue
             k += 1
-        via = "verify-run.sh's --out"
+        via = "%s's --out" % script
         if out.dynamic and self.known_text(out, state) is None:
-            self.ask("verify-run.sh would write its reports into `%s`, a folder computed at run "
-                     "time the gate can't check — confirm" % out.raw)
+            self.ask("%s would write its reports into `%s`, a folder computed at run "
+                     "time the gate can't check — confirm" % (script, out.raw))
             return
         if out.dynamic:
             out = static_word(self.known_text(out, state))
@@ -717,10 +745,10 @@ class Indirection(object):
             for p in (base + ".json", base + ".md", base):
                 self.check_path(static_word(p), state, "write", via)
 
-    def kanban_args(self, args, state):
-        """kanban-move.sh <board.md|auto> …: an explicit board is rewritten in place."""
+    def kanban_args(self, script, args, state):
+        """kanban-move <board.md|auto> …: an explicit board is rewritten in place."""
         if args and (args[0].dynamic or args[0].value not in ("auto", "--check")):
-            self.check_path(args[0], state, "write", "kanban-move.sh's board argument")
+            self.check_path(args[0], state, "write", "%s's board argument" % script)
 
     def handed_command(self, script, word, cmd, state, depth):
         """A command a pipeline script will execute. Claude Code approved only the script call
@@ -752,6 +780,8 @@ class Indirection(object):
         reviewed code (judge_script), and what the gate cannot read is unsure."""
         lang = lang_of(name)
         r = interp_args(name, args)
+        if lang == "js":
+            self.interp_pipeline(args, r.script, state, depth)
         for code in r.codes:
             if code.dynamic:
                 # (`python3 -c "$(curl …)"`, `node -e "$CODE"`) — unless every variable in it

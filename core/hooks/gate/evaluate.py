@@ -374,7 +374,7 @@ def unattended_hint(mode, reason):
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
                    "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
     if "ship-check has not passed" in reason:
-        how.append("or run <core>/pipeline/scripts/ship-check.sh <id> (/cohorte-ship does it) so the "
+        how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "
                    "turns this check off")
     if "run time" in reason or "can't parse" in reason or "can't check" in reason:

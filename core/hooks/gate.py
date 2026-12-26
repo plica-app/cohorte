@@ -59,8 +59,8 @@ What it does, in order of authority:
    so is every Bash write form above plus touch/mkdir, archive extraction (`tar -C`, `unzip -d`,
    the current folder), a link to a file there (`ln`, `cp -l/-s`), a non-read-only git command
    in it (`git -C`, `--work-tree`, after `cd`) and `git clone/init/worktree add` into it; a
-   path or inline code that may name it at run time gets "ask". So are verify-run.sh's
-   `--out`/`<id>` outputs and kanban-move.sh's board there (the scripts refuse it too).
+   path or inline code that may name it at run time gets "ask". So are verify-run.cjs's
+   `--out`/`<id>` outputs and kanban-move.cjs's board there (the scripts refuse it too).
    `cohorte install`/`update`, run by the human, is how it changes.
    Inside a cohorte run (COHORTE_RUN_ID in the hook's environment, even empty): a state-changing
    `cohorte` verb, unsetting or overriding COHORTE_*, and pseudo-terminal helpers are denied
@@ -69,7 +69,7 @@ What it does, in order of authority:
    These are matched as tokens, not substrings (see "Matching").
 4b. Ship gate (shipgate.py): `git push` of a branch — or `gh pr create` for it — whose last path
    segment is the id of a spec past `draft` (`specs/<id>.md`, not `merged`/`abandoned`) needs a
-   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.sh <id>` for that branch, whose
+   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.cjs <id>` for that branch, whose
    digest equals the pushed commit's tree (`.claude` and `specs` left out); else "ask".
    `"ship_check": false` in gate-config.json turns it off.
 5. Preflight phase gate: a Task/Agent dispatch of a listed subagent needs a fresh
@@ -154,7 +154,7 @@ asks, and it is a command of `.claude/profile.json` or covered by a permissions.
 Claude Code's permission would decide: a script about to run the command unprompted must treat
 it as an ask. Options are only read before the command (or before `--`).
 
-Pipeline scripts. `preflight.sh` and `verify-run.sh` execute the commands they are handed, and
+Pipeline scripts. `preflight.cjs` and `verify-run.cjs` execute the commands they are handed, and
 Claude Code approves the outer call through the allowlisted `<core>/pipeline/scripts/`. Each
 handed command is judged like any command (deny/ask rules, floor, self-protection) and, when
 nothing denies or asks, it may run unprompted only if it is exactly a command the project's
@@ -364,7 +364,7 @@ def is_appended(w):
 # ── variables the gate resolves itself ────────────────────────────────────────
 # $HOME and $CLAUDE_CONFIG_DIR are the user's own environment, inherited alike by this hook and
 # by the agent's Bash tool: a command can't choose them without assigning them, so the lexer
-# expands them statically (`"$HOME/.claude/…/kanban-move.sh"` is that literal path). A text that
+# expands them statically (`"$HOME/.claude/…/kanban-move.cjs"` is that literal path). A text that
 # names one of them other than as `$NAME`/`${NAME}`/`${NAME-…}`/`${NAME:-…}` — even spelled
 # with quotes or escapes (`HO\ME=…`, `HO""ME=…`) — or that uses any builtin able to assign a
 # variable whose name the gate can't read (`export`, `declare`, `read`, `printf -v`, `eval`,
@@ -3110,7 +3110,7 @@ def profile_commands(prof):
     ver = prof.get("verify")
     ds = ver.get("dev_server") if isinstance(ver, dict) else None
     if isinstance(ds, dict):
-        # COH-52: the dev server verify-run.sh starts, and its ready probe when it is a command
+        # COH-52: the dev server verify-run.cjs starts, and its ready probe when it is a command
         add(ds.get("command"))
         r = ds.get("ready")
         if isinstance(r, str) and not re.match(r"^https?://", r.strip()):
@@ -5778,14 +5778,7 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if name == "preflight.sh":
-            self.preflight_args(args, state, depth)
-            return
-        if name == "verify-run.sh":
-            self.verify_args(args, state, depth)
-            return
-        if name == "kanban-move.sh":
-            self.kanban_args(args, state)
+        if self.pipeline_script(name, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -6078,30 +6071,65 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        if cmd_name(script.value) == "preflight.sh":
-            self.preflight_args(sargs, state, depth)
-        elif cmd_name(script.value) == "verify-run.sh":
-            self.verify_args(sargs, state, depth)
-        elif cmd_name(script.value) == "kanban-move.sh":
-            self.kanban_args(sargs, state)
+        self.pipeline_script(cmd_name(script.value), sargs, state, depth)
 
-    def preflight_args(self, args, state, depth):
-        """preflight.sh <report> "<cmd>"…: it truncates <report>, and runs each cmd via sh -c."""
+    # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
+    # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
+    PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    def pipeline_script(self, name, args, state, depth):
+        """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
+        runs what it is handed just the same). False when it is not one of them."""
+        m = self.PIPELINE_SCRIPT_RE.match(name or "")
+        if not m:
+            return False
+        if m.group(1) == "preflight":
+            self.preflight_args(name, args, state, depth)
+        elif m.group(1) == "verify-run":
+            self.verify_args(name, args, state, depth)
+        else:
+            self.kanban_args(name, args, state)
+        return True
+
+    def interp_pipeline(self, args, script, state, depth):
+        """`node <core>/pipeline/scripts/preflight.cjs <report> "<cmd>"…`: the words after the
+        script are its arguments. With an option before it that the tables misread (`node
+        --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
+        def names(w):
+            if not w.dynamic:
+                return [cmd_name(w.value)]
+            known = self.known_words(w, state)
+            if known is not None:
+                return [cmd_name(k.value) for k in known]
+            return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
+        options = bool(args) and args[0].value.startswith("-")
+        for k, w in enumerate(args):
+            if w is script or (options and script is not None):
+                hit = next((n for n in names(w) if self.PIPELINE_SCRIPT_RE.match(n)), None)
+                if hit:
+                    self.pipeline_script(hit, args[k + 1:], state, depth)
+                    return
+            if w is script and not options:
+                return
+
+    def preflight_args(self, script, args, state, depth):
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd. (It reads the
+        cmd without a shell; judged here as a shell would read it, which is never less.)"""
         if not args:
             return
-        self.check_path(args[0], state, "write", "preflight.sh's report argument")
+        self.check_path(args[0], state, "write", "%s's report argument" % script)
         for a in args[1:]:
-            self.handed_command("preflight.sh", a, a.raw if a.dynamic else a.value, state, depth)
+            self.handed_command(script, a, a.raw if a.dynamic else a.value, state, depth)
 
-    # verify-run.sh run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
-    # command it is handed runs through a shell, so judge each one here — the script also asks
+    # verify-run run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
+    # command it is handed is run, so judge each one here — the script also asks
     # the gate itself, but its `--confirmed` flag is the agent's to set, and a DENIED command must
     # stay denied, an unapproved one asked, whatever the flag says.
     VERIFY_CMD_FLAGS = {"--dev": False, "--ready": False, "--migrate": False,
                         "--migrate-down": False, "--check": True}
 
-    def verify_args(self, args, state, depth):
-        self.verify_outputs(args, state)
+    def verify_args(self, script, args, state, depth):
+        self.verify_outputs(script, args, state)
         k = 0
         while k < len(args):
             a = args[k]
@@ -6109,8 +6137,8 @@ class Indirection(object):
             if a.dynamic and a.split:
                 # an unquoted expansion may be any words — `--check "x=…"` included
                 if not self.raw_deny(a.raw):
-                    self.ask("verify-run.sh is handed arguments built at run time (`%s`), so the "
-                             "commands it would run can't be checked — confirm" % a.raw)
+                    self.ask("%s is handed arguments built at run time (`%s`), so the "
+                             "commands it would run can't be checked — confirm" % (script, a.raw))
                 k += 1
                 continue
             if flag in self.VERIFY_CMD_FLAGS and k + 1 < len(args):
@@ -6119,13 +6147,13 @@ class Indirection(object):
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
                 if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
-                    self.handed_command("verify-run.sh", a, cmd, state, depth)
+                    self.handed_command(script, a, cmd, state, depth)
                 k += 2
                 continue
             k += 1
 
-    def verify_outputs(self, args, state):
-        """verify-run.sh writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
+    def verify_outputs(self, script, args, state):
+        """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
         deletes <out>/<id>.<phase>/pgids) — unprompted, so each is a write the gate judges.
         Relative to the checkout's top, which is the cwd in practice."""
         if not args or args[0].dynamic or args[0].value not in ("run", "stop"):
@@ -6142,10 +6170,10 @@ class Indirection(object):
                 k += 2
                 continue
             k += 1
-        via = "verify-run.sh's --out"
+        via = "%s's --out" % script
         if out.dynamic and self.known_text(out, state) is None:
-            self.ask("verify-run.sh would write its reports into `%s`, a folder computed at run "
-                     "time the gate can't check — confirm" % out.raw)
+            self.ask("%s would write its reports into `%s`, a folder computed at run "
+                     "time the gate can't check — confirm" % (script, out.raw))
             return
         if out.dynamic:
             out = static_word(self.known_text(out, state))
@@ -6155,10 +6183,10 @@ class Indirection(object):
             for p in (base + ".json", base + ".md", base):
                 self.check_path(static_word(p), state, "write", via)
 
-    def kanban_args(self, args, state):
-        """kanban-move.sh <board.md|auto> …: an explicit board is rewritten in place."""
+    def kanban_args(self, script, args, state):
+        """kanban-move <board.md|auto> …: an explicit board is rewritten in place."""
         if args and (args[0].dynamic or args[0].value not in ("auto", "--check")):
-            self.check_path(args[0], state, "write", "kanban-move.sh's board argument")
+            self.check_path(args[0], state, "write", "%s's board argument" % script)
 
     def handed_command(self, script, word, cmd, state, depth):
         """A command a pipeline script will execute. Claude Code approved only the script call
@@ -6190,6 +6218,8 @@ class Indirection(object):
         reviewed code (judge_script), and what the gate cannot read is unsure."""
         lang = lang_of(name)
         r = interp_args(name, args)
+        if lang == "js":
+            self.interp_pipeline(args, r.script, state, depth)
         for code in r.codes:
             if code.dynamic:
                 # (`python3 -c "$(curl …)"`, `node -e "$CODE"`) — unless every variable in it
@@ -7619,8 +7649,8 @@ GH_CREATE_WITH_ARG = {"-B", "--base", "-H", "--head", "-t", "--title", "-b", "--
 
 
 def commit_tree_digest(rev, cwd):
-    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.sh (and
-    preflight.sh) digest from the working tree, so a commit of exactly that content matches."""
+    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.cjs (and
+    preflight.cjs) digest from the working tree, so a commit of exactly that content matches."""
     tmp = tempfile.mkdtemp(prefix="cohorte-ship-")
     try:
         env = git_env({"GIT_INDEX_FILE": os.path.join(tmp, "index")})
@@ -7857,7 +7887,7 @@ class ShipGate(object):
                        "everything is committed)")
         if why:
             self.ask("%s of `%s` (spec `%s`, status `%s`): ship-check has not passed — %s. Run "
-                     "<core>/pipeline/scripts/ship-check.sh %s first (/cohorte-ship does), or "
+                     "node <core>/pipeline/scripts/ship-check.cjs %s first (/cohorte-ship does), or "
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))
 
 
@@ -7869,7 +7899,7 @@ ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set ex
 local readonly unset read pgrep pkill killall kill whereis""".split())
 # Commands that run what they are given, each followed in its own way (indirect.py).
 FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
-mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+mosh preflight.sh verify-run.sh kanban-move.sh preflight.cjs verify-run.cjs kanban-move.cjs npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
 rye pdm hatch bundle cross-env env-cmd dotenv""".split())
 # Names worth judging when they appear after a program the gate does not know (`arch git push`).
 GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
@@ -9957,7 +9987,7 @@ class SafeCommands(object):
                 continue
             if r.op in WRITE_OPS or r.op in (">&", "<&"):
                 # COH-51: or into the project's report buffer (specs/reports/, gitignored): a
-                # pipeline script's diff kept as evidence (`feature-diff.sh … > specs/reports/x.diff`)
+                # pipeline script's diff kept as evidence (`feature-diff.cjs … > specs/reports/x.diff`)
                 if not self.is_tmp(r.target) and not self.reports_target(r.target):
                     raise NotSafe()
                 continue
@@ -10131,13 +10161,16 @@ class SafeCommands(object):
         return False
 
     def core_script(self, words):
-        i = 0
-        if words[0].value in ("bash", "sh") and len(words) > 1:
+        # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
+        # between the two (`node -r x …` loads code of the caller's choosing), and nothing else in
+        # front (`NODE_OPTIONS=…` is no safe assignment)
+        i, ext = 0, ".sh"
+        if words[0].value in ("bash", "sh", "node") and len(words) > 1:
             if words[1].value.startswith("-"):
                 return False
-            i = 1
+            i, ext = 1, ".cjs" if words[0].value == "node" else ".sh"
         w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(".sh"):
+        if w.dynamic or w.glob or not w.value.endswith(ext):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -10371,9 +10404,9 @@ DIGEST_EXCLUDES = (".claude", "specs")
 
 
 def tree_digest(cwd, excludes):
-    """The digest preflight.sh stamps: the git tree id of the working tree at `cwd`, built in
+    """The digest preflight.cjs stamps: the git tree id of the working tree at `cwd`, built in
     a throwaway index seeded from the real one (backdated so same-second edits are
-    re-hashed), with `excludes` dropped. Must stay identical to preflight.sh.
+    re-hashed), with `excludes` dropped. Must stay identical to preflight.cjs.
     Returns the tree id, None on failure; raises TimedOut when the budget is spent."""
     tmp = None
     try:
@@ -10414,7 +10447,7 @@ class Dispatch(object):
         self._digests = None
 
     def current_digests(self, cwd, top):
-        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.sh digests
+        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.cjs digests
         relative to its pwd)."""
         if self._digests is None:
             out = set()
@@ -10512,7 +10545,7 @@ class Dispatch(object):
                     return None
                 why = why or r
         return ("ask", "Phase gate: dispatching `%s`, but %s. Run the deterministic pre-flight "
-                "first (<core>/pipeline/scripts/preflight.sh — typecheck + lint + tests, from this "
+                "first (node <core>/pipeline/scripts/preflight.cjs — typecheck + lint + tests, from this "
                 "checkout) so agents never review red code, or confirm to dispatch anyway "
                 "(PIPELINE.md gate.preflight)." % (sub, why))
 
@@ -10872,7 +10905,7 @@ def unattended_hint(mode, reason):
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
                    "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
     if "ship-check has not passed" in reason:
-        how.append("or run <core>/pipeline/scripts/ship-check.sh <id> (/cohorte-ship does it) so the "
+        how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "
                    "turns this check off")
     if "run time" in reason or "can't parse" in reason or "can't check" in reason:

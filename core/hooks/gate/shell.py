@@ -82,7 +82,7 @@ def is_appended(w):
 # ── variables the gate resolves itself ────────────────────────────────────────
 # $HOME and $CLAUDE_CONFIG_DIR are the user's own environment, inherited alike by this hook and
 # by the agent's Bash tool: a command can't choose them without assigning them, so the lexer
-# expands them statically (`"$HOME/.claude/…/kanban-move.sh"` is that literal path). A text that
+# expands them statically (`"$HOME/.claude/…/kanban-move.cjs"` is that literal path). A text that
 # names one of them other than as `$NAME`/`${NAME}`/`${NAME-…}`/`${NAME:-…}` — even spelled
 # with quotes or escapes (`HO\ME=…`, `HO""ME=…`) — or that uses any builtin able to assign a
 # variable whose name the gate can't read (`export`, `declare`, `read`, `printf -v`, `eval`,

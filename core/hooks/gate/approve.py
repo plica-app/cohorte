@@ -1,6 +1,6 @@
 """`Approvals`: which commands a pipeline script may run without anyone being asked.
 
-preflight.sh and verify-run.sh execute the commands they are handed. Claude Code approves the
+preflight.cjs and verify-run.cjs execute the commands they are handed. Claude Code approves the
 OUTER call (`cohorte sync` allowlists `<core>/pipeline/scripts/`), so an inner command that no
 gate rule matches would otherwise run with no permission prompt at all. An inner command is
 approved only when it is exactly one the project's committed `.claude/profile.json` declares
@@ -60,7 +60,7 @@ def profile_commands(prof):
     ver = prof.get("verify")
     ds = ver.get("dev_server") if isinstance(ver, dict) else None
     if isinstance(ds, dict):
-        # COH-52: the dev server verify-run.sh starts, and its ready probe when it is a command
+        # COH-52: the dev server verify-run.cjs starts, and its ready probe when it is a command
         add(ds.get("command"))
         r = ds.get("ready")
         if isinstance(r, str) and not re.match(r"^https?://", r.strip()):
