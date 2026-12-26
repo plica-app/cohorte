@@ -574,6 +574,25 @@ console.log("sync and doctor — agents that still call the .sh scripts");
   check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
 }
 
+// ── H1e. a config folder with a name of its own ───────────────────────────────
+console.log("uninstall --project — a config folder not named .claude, with a space");
+{
+  const home = scratch("cohorte-home-");
+  const sb = { home, g: join(home, "my cfg") };
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const abs = join(sb.g, "cohorte/pipeline/scripts").split("\\").join("/");
+  // what 1.12.0 wrote there: two folders, two forms, seven scripts
+  const names = ["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "ship-check", "verify-run"];
+  const old = names.flatMap((n) => ["~/my cfg/cohorte/pipeline/scripts", abs].flatMap((p) => [`Bash(${p}/${n}.sh:*)`, `Bash(bash ${p}/${n}.sh:*)`]));
+  const mine = [`Bash(${abs}/my-own.sh:*)`, `Bash(bash ${abs}/preflight.sh --fast:*)`, `Bash(${abs}/preflight.sh r.txt)`, "Bash(~/other cfg/cohorte/pipeline/scripts/preflight.sh:*)", "Bash(make:*)"];
+  write(join(d, ".claude/settings.local.json"), JSON.stringify({ permissions: { allow: [...old, ...mine] } }));
+  cli(sb, "sync", d);
+  const u = cli(sb, "uninstall", "--project", d);
+  const kept = JSON.parse(read(join(d, ".claude/settings.local.json"))).permissions.allow;
+  check(`the ${old.length} rules of the .sh names leave with the others, a rule a person wrote stays`, u.status === 0 && JSON.stringify(kept) === JSON.stringify(mine), JSON.stringify(kept));
+}
+
 // ── H2. sync — a repo with its own hooks and rules ───────────────────────────
 console.log("sync — keeps a repo's own settings, adds the pipeline's");
 {
