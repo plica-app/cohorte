@@ -54,15 +54,29 @@ export function surveyChecks(rollup: unknown): CheckSurvey {
 /** What a fix round is started on: at least one failure of the code, and nothing still running. */
 export const fixable = (s: CheckSurvey): boolean => s.failed.length > 0 && s.pending === 0;
 
-const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+// `gh` prints the log's control characters in caret notation: a colour code comes as the characters `^[[1m`.
+const ANSI = /(?:\u001b|\^\[)\[[0-9;]*[A-Za-z]/g;
 /** One line of `gh run view --log-failed` without its `job<TAB>step<TAB>` prefix, its timestamp and its colours. */
 const bare = (line: string): string => line.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '').replace(ANSI, '').replace(/\s+$/, '');
 
 const ERR = /(^|[^A-Za-z])(error|errors|failed|failure|fatal|panic|exception|traceback)([^A-Za-z]|$)|^\s*(FAIL|✗|✘|×)\s/i;
 const NOT_ERR = /\b0 (errors?|failed|failures)\b|##\[(group|endgroup|command|debug|warning|notice)\]|Process completed with exit code|continue-on-error|--no-error|error_on|errorformat|^\s*(Run|shell:|env:)\s/i;
+/**
+ * The log's lines, without what the runner prints before a step's output: the `##[group]Run …` block echoes the command,
+ * its shell and its environment (`CACHE_ON_FAILURE: false` was once named as the first error of a red job).
+ */
+function output(log: string): string[] {
+  const out: string[] = []; let header = false;
+  for (const l of log.split('\n').map(bare)) {
+    if (/^##\[group\]Run /.test(l)) { header = true; continue; }
+    if (header) { if (/^##\[endgroup\]/.test(l)) header = false; continue; }
+    out.push(l);
+  }
+  return header ? log.split('\n').map(bare) : out; // a block that never ends: nothing is known to be a header
+}
 /** The first line of a log that states an error — never the runner's own "Process completed with exit code N". */
 export function firstError(log: string): string | null {
-  const lines = log.split('\n').map(bare);
+  const lines = output(log);
   const hit = lines.find((l) => ERR.test(l) && !NOT_ERR.test(l));
   const said = hit || lines.find((l) => /^##\[error\]/.test(l)) || null;
   return said ? said.replace(/^##\[error\]/, '').trim().slice(0, 200) || null : null;
@@ -75,7 +89,7 @@ export const EXCERPT_CHARS = 6000;
  * `EXCERPT_CHARS` characters at most (the last lines when no line states an error). Never the whole log.
  */
 export function excerpt(log: string, maxLines = EXCERPT_LINES, maxChars = EXCERPT_CHARS): string {
-  const lines = log.split('\n').map(bare).filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== ''));
+  const lines = output(log).filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== ''));
   const at = lines.findIndex((l) => ERR.test(l) && !NOT_ERR.test(l));
   const from = at >= 0 ? Math.max(0, at - 8) : Math.max(0, lines.length - maxLines);
   let out = lines.slice(from, from + maxLines).map((l) => l.slice(0, 400)).join('\n');
