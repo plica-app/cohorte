@@ -31,18 +31,19 @@ hard deny, because nobody is there to answer a prompt.
 
 The profile's commands (`commands.*`, `verify.*`) are run **without a shell**, the same way on macOS,
 Linux and Windows. `preflight.cjs` and `verify-run.cjs` read each one themselves and start its
-programs directly. They understand:
+programs directly. A command runs exactly as `bash -o pipefail -c` would run it, or it is refused. They understand:
 
 | Written | Meaning |
 | --- | --- |
 | words, `'single'` and `"double"` quotes, `\` escapes | the program and its arguments |
 | `KEY=value cmd` | a variable for that command |
 | `$NAME`, `${NAME}`, a leading `~/` | the environment, the home folder |
-| `a && b` | `b` runs when `a` passed; `cd <dir> && cmd` enters a folder |
+| `a && b` | `b` runs when `a` passed; `cd <dir> && cmd` enters a folder; what `a` left running is stopped at the end of the line |
 | `a \| b`, `2>&1` | a pipe, always with pipefail: a red `a` stays red (a leading `set -o pipefail;` is accepted and not needed) |
 
 Anything else a shell would interpret (`;`, `\|\|`, `&`, `>`, `<`, `( )`, `$( )`, backticks, an unquoted `*` or
-`?`, a line break, `export`, `source`…) is **refused before anything runs**: exit 2, the reason, and the line to
+`?`, `{a,b}`, a line break, an unquoted `$NAME` whose value holds blanks, `$UID` and the shell's other own variables,
+`export`, `source`, `test`, `printf`…) is **refused before anything runs**: exit 2, the reason, and the line to
 write instead when there is a mechanical one. A URL with a query string needs quotes
 (`curl -sf 'http://localhost:3000/health?full=1'`). What really needs logic goes in a script of the
 project, which the profile calls (`npm run check:all`, `node scripts/check.mjs`). `cohorte doctor` reads the whole
@@ -84,7 +85,8 @@ opens the **security section**.
   feature diff, so it changes neither. It is deleted on a pass. On a hit `security-scan.patch` and
   `.patch.added` are kept, because the scanner read only the added lines and its line numbers point
   into `.added`: use the patch to find the file. No base, no scanner installed, no patch ⇒ exit 2:
-  a scan that did not happen is never a pass.
+  a scan that did not happen is never a pass. It takes no other scanner option (they write files, or turn
+  a leak green): the project's own rules go in `.gitleaks.toml` at the top of the checkout.
 - **The old recipe.** Before the scripts lost their shell, this table held a line that began
   `P=specs/reports/security-scan.patch; …feature-diff.sh …`. A profile that still has it, word for
   word, keeps its secret scan for one version: `preflight.cjs` runs `secret-scan.cjs` in its place and
