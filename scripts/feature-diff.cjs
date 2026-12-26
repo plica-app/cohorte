@@ -14,7 +14,9 @@
 //                         abbreviation — group by surface prefix on this, never on --stat)
 //           --name-only   one changed path per line
 //           --patch       the full patch (send it to a file with --out; never into a context)
-//           --digest      16 hex chars of sha256 over the patch — the freshness stamp
+//           --digest      16 hex chars of sha256 over the patch — the freshness stamp. A changed file git was told
+//                         not to look at (assume-unchanged, skip-worktree) is in it too: no commit would hold that
+//                         edit, so the other modes leave it out and name it on stderr
 //
 // Two facts make a plain `git diff <default_branch>` wrong for a pipeline review, and this
 // script exists to get both right in one place instead of in six prompts:
@@ -65,11 +67,10 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { git, addAll, DIGEST_EXCLUDES, repoTop, tempDir, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
+const { git, addAll, copyIndex, unhide, hiddenEdits, DIGEST_EXCLUDES, repoTop, tempDir, listNames, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
-const EXCLUDES = DIGEST_EXCLUDES.map((e) => `:(exclude)${e}`); // .claude, specs
 const DIFF_FLAGS = {
   '--numstat': ['--no-renames', '--numstat'],
   '--name-only': ['--no-renames', '--name-only'],
@@ -162,28 +163,20 @@ function mergeBase(top, branch) {
 /**
  * The throwaway index at `idx`: the real one copied, then the WHOLE working tree added to the copy. The caller's
  * pathspec only narrows the diff afterwards (adding just the pathspec fails outright on a surface path that does
- * not exist yet). → null · the message and exit code on failure
+ * not exist yet). `hidden`: with the edits git was told not to look at. → null · the message and exit code on failure
  */
-function seedIndex(top, idx) {
+function seedIndex(top, idx, { hidden, excludes }) {
   const env = { GIT_INDEX_FILE: idx };
-  const at = git(['rev-parse', '--git-path', 'index'], { cwd: top });
-  const real = at.status === 0 && at.stdout ? path.resolve(top, at.stdout) : '';
-  let st = null;
-  try { st = real ? fs.statSync(real) : null; } catch { st = null; }
-  if (st && st.isFile()) {
-    // The copy keeps the stat cache (only changed files get re-hashed) AND the index file's mtime, which is what
-    // git's racy-entry check compares against — so the copy trusts exactly the entries the real index would, no
-    // more. The mtime is rounded DOWN to the millisecond: an older index only makes git re-hash more.
-    try {
-      fs.copyFileSync(real, idx);
-      fs.utimesSync(idx, st.atime, new Date(Math.floor(st.mtimeMs)));
-    } catch { return { code: 3, message: 'feature-diff: cannot copy the index\n' }; }
+  let copied;
+  try { copied = copyIndex(top, idx); } catch { return { code: 3, message: 'feature-diff: cannot copy the index\n' }; }
+  if (copied) {
+    if (hidden && !unhide(top, env, path.dirname(idx))) return { code: 3, message: 'feature-diff: cannot read the entries of the index\n' };
   } else {
     const seed = git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd: top }).status === 0 ? 'HEAD' : '--empty';
     const r = git(['read-tree', seed], { cwd: top, env });
     if (r.status !== 0) return { code: 3, message: r.stderr ? `${r.stderr}\n` : '' };
   }
-  if (!addAll(top, env, DIGEST_EXCLUDES)) {
+  if (!addAll(top, env, excludes)) {
     return { code: 3, message: 'feature-diff: git add into the temporary index failed\n' };
   }
   return null;
@@ -212,7 +205,8 @@ const lineCount = (file) => {
  * Runs the command; returns the exit code. `io`: { cwd, out(text or Buffer), err(text) } — injectable for tests and
  * for a port that calls this one in process. Without io.out the diff goes from git straight to this process's
  * stdout; with it, out() receives the diff as one Buffer (git's bytes, not decoded). `io.diffFlags`: more options for
- * `git diff`, for a caller in process (secret-scan.cjs); no command line sets them.
+ * `git diff`; `io.all`: `.claude` and `specs` too; `io.quiet`: no note about hidden edits — for a caller in process
+ * (secret-scan.cjs); no command line sets them.
  */
 function main(argv, io = {}) {
   const cwd = io.cwd || process.cwd();
@@ -239,13 +233,13 @@ function main(argv, io = {}) {
   };
   // Anything unforeseen (a full disk, a scratch file that cannot be read back) is exit 3 with its reason — "no diff
   // was computed" — never a stack trace and exit 1, and never an exception thrown at a port that calls main().
-  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done, more: io.diffFlags || [] }); } catch (e) {
+  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done, more: io.diffFlags || [], excludes: io.all ? [] : DIGEST_EXCLUDES, quiet: !!io.quiet }); } catch (e) {
     err(`feature-diff: ${e && e.message ? e.message : e}\n`);
     return done(3);
   }
 }
 
-function compute(a, top, scratch, st, { out, err, piped, done, more }) {
+function compute(a, top, scratch, st, { out, err, piped, done, more, excludes, quiet }) {
   let outRel = '';
   /** The answer, to the --out file when there is one, else to stdout. */
   const answer = (text) => { if (st.outFd !== null) fs.writeSync(st.outFd, text); else out(text); };
@@ -289,10 +283,14 @@ function compute(a, top, scratch, st, { out, err, piped, done, more }) {
 
   // A path INSIDE a fresh temp folder: a 0-byte file is a corrupt index to git.
   const idx = path.join(scratch, 'index');
-  const failed = seedIndex(top, idx);
+  const failed = seedIndex(top, idx, { hidden: a.mode === '--digest', excludes });
   if (failed) { if (failed.message) err(failed.message); return done(failed.code); }
+  if (a.mode !== '--digest' && !quiet) {
+    const names = hiddenEdits(top) || [];
+    if (names.length) err(`feature-diff: note — changed, but git was told not to look at it (assume-unchanged, skip-worktree), so not in this diff: ${listNames(names)}\n`);
+  }
 
-  const pathspecs = [...(a.paths.length ? a.paths : ['.']), ...EXCLUDES];
+  const pathspecs = [...(a.paths.length ? a.paths : ['.']), ...excludes.map((e) => `:(exclude)${e}`)];
   const args = ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', ...DIFF_FLAGS[a.mode], ...more, base, '--', ...pathspecs];
   // Where git writes: the --out file, this process's own stdout, or a scratch file (to hash, or to hand to io.out).
   const direct = a.mode !== '--digest' && (st.outFd !== null || !piped);

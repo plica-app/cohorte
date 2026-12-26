@@ -7,6 +7,7 @@
 //   toLF / writeAtomic / writeText / appendLine   text out: LF, a whole file or nothing
 //   canonical / pathKey / sameFile / isInside / toPosix / caseInsensitive   comparing paths
 //   isFile / isDir / byteOrder / cohorteInstallOf   what several ports asked the disk, each its own way
+//   listNames                           file names for one line of a message
 //   tempDir / withTempDir / nullDevice  scratch space from os.tmpdir(), never a /tmp literal
 //   acquireLock / withLock / lockPathFor   a lock that survives its holder dying
 
@@ -41,6 +42,9 @@ function decodeText(buf) {
 }
 /** The file's text (BOM dropped, CRLF → LF, UTF-16 with a BOM decoded), or null when it cannot be read. */
 function readText(p) { try { return toLF(decodeText(fs.readFileSync(p))); } catch { return null; } }
+
+/** Names for one line of a message: the first `max`, then how many more. */
+const listNames = (names, max = 20) => [...names.slice(0, max).map((n) => n.replace(/[\u0000-\u001f\u007f]/g, '?')), ...(names.length > max ? [`${names.length - max} more`] : [])].join(', ');
 
 // ── names Windows keeps for itself ──────────────────────────────────────────────────────────────────────────────
 // CON, PRN, AUX, NUL, COM1-9 and LPT1-9 are devices in EVERY folder of a Windows disk, with any extension and in
@@ -360,5 +364,5 @@ function withLock(lock, opts, fn) {
 module.exports = {
   toLF, readText, readLines, readJson, textEncoding, decodeText, badFileName, deviceInPath, writeAtomic, writeText, appendLine,
   toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside, isFile, isDir, byteOrder, cohorteInstallOf,
-  nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
+  listNames, nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
 };

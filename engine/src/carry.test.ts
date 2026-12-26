@@ -277,6 +277,32 @@ describe('the digest and the checks are the pipeline\'s own', () => {
     } finally { t.done(); }
   });
 
+  it('the tree and the digest are those of the scripts, and miss no edit: same size and second as a `git add`, flags, a sparse checkout', async () => {
+    const lib = await import(path.join(SCRIPTS, 'lib', 'index.cjs')) as { treeDigest: (d: string) => string | null };
+    const t = reviewed();
+    try {
+      for (const f of ['a.txt', 'dir/é.txt', 'far/z.txt']) write(path.join(t.wt, f), 'one\n');
+      git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-qm', 'files');
+      const b = git(t.wt, 'rev-parse', 'HEAD'); const s = script('feature-diff'); const seen = new Set([contentTree(t.wt)]);
+      const moved = (): void => {
+        const tree = contentTree(t.wt); const r = spawnSync(s.file, [...s.args, '--base', b, '--digest'], { cwd: t.wt, encoding: 'utf8' });
+        expect(tree).toBe(lib.treeDigest(t.wt)); expect(featureDiff(t.wt, b)!.digest).toBe(r.stdout.trim());
+        expect(tree).toMatch(/^[0-9a-f]{40}$/); expect(seen.has(tree)).toBe(false); seen.add(tree);
+      };
+      git(t.wt, 'config', 'core.trustctime', 'false');
+      const at = Math.floor(Date.now() / 1000) - 100; const a = path.join(t.wt, 'a.txt'); const index = path.resolve(t.wt, git(t.wt, 'rev-parse', '--git-path', 'index'));
+      write(a, 'two\n'); fs.utimesSync(a, at, at); git(t.wt, 'add', 'a.txt'); fs.utimesSync(index, at, at); moved();
+      write(a, 'six\n'); fs.utimesSync(a, at, at); moved();
+      git(t.wt, 'update-index', '--assume-unchanged', 'dir/é.txt'); write(path.join(t.wt, 'dir', 'é.txt'), 'two\n'); moved();
+      git(t.wt, 'update-index', '--no-assume-unchanged', 'dir/é.txt'); git(t.wt, 'update-index', '--skip-worktree', 'far/z.txt'); write(path.join(t.wt, 'far', 'z.txt'), 'two\n'); moved();
+      git(t.wt, 'update-index', '--no-skip-worktree', 'far/z.txt'); git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-qm', 'more');
+      const whole = contentTree(t.wt);
+      git(t.wt, 'sparse-checkout', 'set', 'dir', 'specs', '.claude');
+      expect(fs.existsSync(path.join(t.wt, 'far', 'z.txt'))).toBe(false); expect(contentTree(t.wt)).toBe(whole);
+      write(path.join(t.wt, 'far', 'z.txt'), 'six\n'); moved();
+    } finally { t.done(); }
+  });
+
   it('checkCommands: the quiet forms, no placeholder, the security scans behind their marker', () => {
     expect(checkCommands({ commands: { typecheck: 'tsc', lint: 'eslint .', lint_quiet: 'eslint --quiet .', test: 'vitest', test_quiet: '<none>', security: ['gitleaks', ''] } }))
       .toEqual(['tsc', 'eslint --quiet .', 'vitest', ': cohorte-security-scans', 'gitleaks']);

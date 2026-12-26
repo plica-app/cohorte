@@ -30,7 +30,7 @@
 // way around a refusal.
 //
 // On success it writes <checkout>/.claude/ship.ok — `<epoch> <id> <branch> <tree digest>`, the digest
-// the preflight computes (`.claude` and `specs` left out) — which the gate (.claude/hooks/cohorte-gate.py)
+// the preflight computes (`.claude` and `specs` left out; without the edits git was told not to look at) — which the gate (.claude/hooks/cohorte-gate.py)
 // checks before a `git push` / `gh pr create` of a branch with a spec: the pushed commit's tree must be
 // the tree that passed. Local, gitignored, like preflight.ok. `--no-stamp` checks without writing it.
 //
@@ -68,7 +68,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { git, repoTop, mainCheckout, treeDigest, badFileName, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
+const { git, repoTop, mainCheckout, treeDigest, hiddenEdits, listNames, badFileName, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
@@ -244,6 +244,10 @@ function main(argv, io = {}) {
   // ── the preflight stamp ────────────────────────────────────────────────────
   // The digest the preflight stamps (and the gate checks): a git tree id, `.claude` and `specs` left out.
   const digestNow = treeDigest(top);
+  // What git was told not to look at (assume-unchanged, skip-worktree) is in that digest and in no commit: said here, and
+  // left out of ship.ok, which the gate compares with the commit being pushed.
+  const hidden = hiddenEdits(top) || [];
+  if (hidden.length) add('hidden-edits', 'skip', `changed here, but git was told not to look (assume-unchanged, skip-worktree), so no commit holds it: ${listNames(hidden, 8)}`);
   const gateCfg = readJson(path.join(mainCo, '.claude', 'gate-config.json')) || readJson(path.join(top, '.claude', 'gate-config.json')) || {};
   if (gateCfg.preflight && gateCfg.preflight.enabled === false) add('preflight', 'skip', 'the preflight phase gate is off (gate-config.json)');
   else {
@@ -313,12 +317,13 @@ function main(argv, io = {}) {
   let stampInfo = null;
   const stampPath = path.join(top, '.claude', 'ship.ok');
   if (ok && stamp) {
-    if (!digestNow) add('stamp-write', 'fail', 'the tree digest could not be computed — no ship stamp written');
+    const shipped = hidden.length ? treeDigest(top, { hidden: false }) : digestNow;
+    if (!shipped) add('stamp-write', 'fail', 'the tree digest could not be computed — no ship stamp written');
     else {
       const epoch = Math.floor((io.now ? io.now() : Date.now()) / 1000);
       try {
-        writeText(stampPath, `${epoch} ${id} ${branch} ${digestNow}\n`);
-        stampInfo = { path: stampPath, digest: digestNow };
+        writeText(stampPath, `${epoch} ${id} ${branch} ${shipped}\n`);
+        stampInfo = { path: stampPath, digest: shipped };
       } catch (e) {
         add('stamp-write', 'fail', `.claude/ship.ok could not be written (${e.code || e.message}) — no ship stamp written`);
         try { fs.rmSync(stampPath, { force: true }); } catch { /* an older stamp must not stand in for the one that failed */ }

@@ -8,6 +8,7 @@ dispatch checkout's.
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 
@@ -17,38 +18,95 @@ from .config import git_top_and_common
 # ── preflight phase gate ─────────────────────────────────────────────────────
 HEX_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 DIGEST_EXCLUDES = (".claude", "specs")
+# with it on, git leaves out what changed outside the sparse folders, or fails
+NO_SPARSE = ["-c", "core.sparseCheckout=false"]
 
 
-def tree_digest(cwd, excludes):
-    """The digest preflight.cjs stamps: the git tree id of the working tree at `cwd`, built in
-    a throwaway index seeded from the real one (backdated so same-second edits are
-    re-hashed), with `excludes` dropped. Must stay identical to preflight.cjs.
+def _git_bytes(args, top, env, data=None, timeout=10.0):
+    """git's stdout as bytes (a file name is bytes, never decoded here), None on failure."""
+    left = remaining()
+    if left <= 0.05:
+        raise TimedOut()
+    try:
+        p = subprocess.run(["git"] + args, cwd=top, env=env, input=data if data is not None else b"",
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=min(timeout, left))
+    except subprocess.TimeoutExpired:
+        raise TimedOut()
+    except Exception:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _on_disk(top, names):
+    """Which of these names are on disk. A folder that is not there is asked for once."""
+    root = os.fsencode(top)
+    dirs = {}
+    out = []
+    for n in names:
+        d = os.path.dirname(n)
+        if d not in dirs:
+            dirs[d] = not d or os.path.lexists(os.path.join(root, d))
+        if dirs[d] and os.path.lexists(os.path.join(root, n)):
+            out.append(n)
+    return out
+
+
+def _unhide(top, env):
+    """Take assume-unchanged and skip-worktree off the entries of the throwaway index, so that git
+    looks at those files again. In a sparse checkout a file that is not on disk keeps
+    skip-worktree: it was left out, not deleted (lib/git.cjs unhide). False when git fails."""
+    listed = _git_bytes(NO_SPARSE + ["ls-files", "-v", "-z"], top, env)
+    if listed is None:
+        return False
+    assumed, skipped = [], []
+    for row in listed.split(b"\0"):           # `<tag> <name>`: a small letter is assume-unchanged, S skip-worktree
+        if row[:1].islower():
+            assumed.append(row[2:])
+        if row[:1] in (b"S", b"s"):
+            skipped.append(row[2:])
+    if skipped and (_git_bytes(["config", "--bool", "core.sparseCheckout"], top, env) or b"").strip() == b"true":
+        skipped = _on_disk(top, skipped)
+    for flag, names in (("--no-assume-unchanged", assumed), ("--no-skip-worktree", skipped)):
+        if names and _git_bytes(NO_SPARSE + ["update-index", "-z", flag, "--stdin"], top, env,
+                                b"".join(n + b"\0" for n in names)) is None:
+            return False
+    return True
+
+
+def tree_digest(top, excludes):
+    """The digest preflight.cjs stamps: the git tree id of the working tree of the whole checkout
+    `top`, built in a throwaway index seeded from the real one, with `excludes` dropped. Must
+    stay identical to lib/git.cjs treeDigest.
     Returns the tree id, None on failure; raises TimedOut when the budget is spent."""
     tmp = None
     try:
-        r = run_git(["rev-parse", "--absolute-git-dir"], cwd, raise_timeout=True)
+        r = run_git(["rev-parse", "--absolute-git-dir"], top, raise_timeout=True)
         if not r or r[0] != 0:
             return None
         real_index = os.path.join(r[1].strip(), "index")
         fd, tmp = tempfile.mkstemp(prefix="cohorte-idx-")
         os.close(fd)
+        env = git_env({"GIT_INDEX_FILE": tmp})
         if os.path.exists(real_index):
+            # with the index's own mtime: git checks an entry written in the same second against it, so
+            # the copy trusts exactly the entries the real index would
+            st = os.stat(real_index)
             shutil.copyfile(real_index, tmp)
-            old = time.time() - 5
-            os.utime(tmp, (old, old))
+            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns // 1000000 * 1000000))
+            if not _unhide(top, env):
+                return None
         else:
             os.unlink(tmp)
-        env = git_env({"GIT_INDEX_FILE": tmp})
         run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
-                cwd, timeout=10, env=env, raise_timeout=True)
+                top, timeout=10, env=env, raise_timeout=True)
 
         def add(names):
-            r = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
-                        cwd, timeout=30, env=env, raise_timeout=True)
+            r = run_git(NO_SPARSE + ["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
+                        top, timeout=30, env=env, raise_timeout=True)
             return bool(r) and r[0] == 0
 
         def ignored(e):
-            r = run_git(["check-ignore", "-q", "--no-index", "--", e], cwd, env=env, raise_timeout=True)
+            r = run_git(["check-ignore", "-q", "--no-index", "--", e], top, env=env, raise_timeout=True)
             return bool(r) and r[0] == 0
 
         # git ends with 1 when told to leave out a path .gitignore already ignores as a whole (`.claude/`):
@@ -57,7 +115,7 @@ def tree_digest(cwd, excludes):
             named = [e for e in excludes if not ignored(e)]
             if len(named) == len(excludes) or not add(named):
                 return None
-        out = run_git(["write-tree"], cwd, timeout=10, env=env, raise_timeout=True)
+        out = run_git(["write-tree"], top, timeout=10, env=env, raise_timeout=True)
         if not out or out[0] != 0:
             return None
         return out[1].strip() or None
@@ -72,28 +130,19 @@ def tree_digest(cwd, excludes):
 class Dispatch(object):
     def __init__(self, ctx):
         self.ctx = ctx
-        self._digests = None
+        self._digest = None
 
-    def current_digests(self, cwd, top):
-        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.cjs digests
-        relative to its pwd)."""
-        if self._digests is None:
-            out = set()
-            dirs = [top] + ([cwd] if cwd and cwd != top else [])
-            variants = [DIGEST_EXCLUDES]
+    def current_digest(self, top):
+        """The digest of the dispatch checkout, always the whole of it, wherever in it the dispatch
+        comes from: "" when it cannot be computed, "timeout" when the budget is spent."""
+        if self._digest is None:
             try:
-                for d in dirs:
-                    for ex in variants:
-                        dg = tree_digest(d, ex)
-                        if dg:
-                            out.add(dg)
+                self._digest = tree_digest(top, DIGEST_EXCLUDES) or ""
             except TimedOut:
-                self._digests = "timeout"
-                return self._digests
-            self._digests = out
-        return self._digests
+                self._digest = "timeout"
+        return self._digest
 
-    def check_stamp(self, path, cwd, top, max_age):
+    def check_stamp(self, path, top, max_age):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 raw = fh.read(4096)
@@ -124,12 +173,12 @@ class Dispatch(object):
         digest = fields[2].lower()
         if digest == "none" or not HEX_RE.match(digest):
             return "the preflight stamp has no valid content digest"
-        current = self.current_digests(cwd, top)
+        current = self.current_digest(top)
         if current == "timeout":
             return "the code digest could not be computed within the gate's time budget"
         if not current:
             return "the current code digest could not be computed"
-        if digest not in current:
+        if digest != current:
             return ("the code changed since the preflight ran (or the stamp was made for "
                     "another checkout)")
         return None
@@ -168,7 +217,7 @@ class Dispatch(object):
         else:
             why = None
             for p in cands:
-                r = self.check_stamp(p, cwd, top, pf["max_age_minutes"])
+                r = self.check_stamp(p, top, pf["max_age_minutes"])
                 if r is None:
                     return None
                 why = why or r

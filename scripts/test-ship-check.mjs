@@ -566,6 +566,17 @@ else {
   is("a branch with no spec", f.d, "git push -u origin feature/nothing-here", "allow");
   is("pushing a tag", f.d, "git push origin tag v1.0.0", "allow");
 
+  // a file changed here that git was told not to look at: the checks saw it, no commit holds it
+  const loc = fixture(); git(loc.d, "update-index", "--skip-worktree", "README.md"); W(loc.d, "README.md", "local\n");
+  J(loc.d, `specs/reports/${ID}.verdict.json`, SHIP_VERDICT); preflightStamp(loc.d);
+  spec(loc.d, { reviewed_base: loc.base, reviewed_digest: JSON.parse(featureDigest(loc.d, loc.base)).stdout.trim() });
+  const lr = ship(loc.d, ID, "--json");
+  check("a changed skip-worktree file: ship-check passes and names it", lr.status === 0 && statusOf(lr, "hidden-edits") === "skip" && /README\.md/.test(detailOf(lr, "hidden-edits")), lr.out + lr.err);
+  commitAll(loc.d);
+  is("…committed without it", loc.d, `git push -u origin ${BRANCH}`, "allow");
+  W(loc.d, "README.md", "local 2\n");
+  check("…changed again after the review and the preflight: both say so", (() => { const x = ship(loc.d, ID, "--json"); return x.status === 1 && statusOf(x, "preflight") === "fail" && statusOf(x, "freshness") === "fail"; })());
+
   const g = fixture(); spec(g.d, { status: "draft" });
   is("a draft spec (nothing frozen yet)", g.d, `git push -u origin ${BRANCH}`, "allow");
   spec(g.d, { status: "merged" });

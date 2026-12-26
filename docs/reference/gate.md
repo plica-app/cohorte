@@ -1010,11 +1010,12 @@ The stamp is `<epoch> <HEAD sha> <tree digest>`. It is accepted only when all of
   bare `date +%s` or a pre-2.0 `<epoch> <sha>` stamp is rejected.
 - its epoch is not in the future (more than 60 s ahead is rejected) and not older than
   `max_age_minutes` (default 30)
-- its digest equals the **dispatch checkout's own** content digest, at its toplevel or at
-  the dispatch cwd
+- its digest equals the **dispatch checkout's own** content digest: always the whole checkout, also
+  when the preflight or the dispatch ran in a subfolder
 
 The digest is the git tree id of the working tree, with `.claude/` and `specs/` excluded,
-computed in a throwaway index. Committing verified code keeps the stamp valid, and any real
+computed in a throwaway index. A file marked `assume-unchanged` or `skip-worktree` counts as it is on
+disk; one that a sparse checkout leaves out counts as unchanged. Committing verified code keeps the stamp valid, and any real
 edit (including a new untracked file) invalidates it. Because the digest is content-addressed
 and compared only against the dispatching checkout, a green stamp from one worktree can't
 green a review dispatched from another checkout with different content.

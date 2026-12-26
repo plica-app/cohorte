@@ -284,6 +284,22 @@ try {
     }
   }
 
+  // ── a changed file git was told not to look at ────────────────────────────────────────────────────────────────
+  {
+    const p = join(outer, "flags"); mkdirSync(p);
+    gIn(p, "init", "-q", "-b", "main"); putIn(p, "a.txt", "a\n"); putIn(p, "b é.txt", "b\n"); putIn(p, "c.txt", "c\n"); gIn(p, "add", "-A"); gIn(p, "commit", "-qm", "init");
+    gIn(p, "switch", "-qc", "feat/f"); putIn(p, "c.txt", "cc\n");
+    const was = fdIn(p, "--default", "main", "--digest").stdout;
+    gIn(p, "update-index", "--assume-unchanged", "a.txt"); gIn(p, "update-index", "--skip-worktree", "b é.txt");
+    const same = fdIn(p, "--default", "main", "--numstat");
+    check("flags on files that did not change: the same digest, no note", fdIn(p, "--default", "main", "--digest").stdout === was && same.stderr === "" && same.stdout === "1\t1\tc.txt\n", JSON.stringify(same));
+    putIn(p, "a.txt", "x\n"); putIn(p, "b é.txt", "y\n");
+    const n = fdIn(p, "--default", "main", "--numstat");
+    check("changed: --digest moves; the other modes leave them out, as a commit does, and name them on stderr",
+      fdIn(p, "--default", "main", "--digest").stdout !== was && n.status === 0 && n.stdout === same.stdout && /^feature-diff: note — .*skip-worktree.*: a\.txt, b é\.txt\n$/.test(n.stderr), JSON.stringify(n));
+    check("…the real index keeps its flags", gIn(p, "ls-files", "-v").stdout.startsWith("h a.txt\nS "), gIn(p, "ls-files", "-v").stdout);
+  }
+
   // ── in process: main(argv, io) ────────────────────────────────────────────────────────────────────────────────
   const { main } = require("./feature-diff.cjs");
   const io = (cwd) => { const o = { cwd, chunks: [], errText: "" }; o.out = (s) => { o.chunks.push(Buffer.from(s)); }; o.err = (s) => { o.errText += s; }; o.text = () => Buffer.concat(o.chunks).toString("utf8"); return o; };
