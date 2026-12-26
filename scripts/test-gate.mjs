@@ -1339,6 +1339,10 @@ console.log("gate.py — xargs: the appended names are never the value of the fl
   ], ISOLATED_USER);
   const r = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, ...ISOLATED_USER });
   check("…the reason says what to write", /might match the deny rule `rm -rf`.*write `xargs rm -f --`/.test(r.reason || ""), r.reason);
+  for (const c of ['grep -n -E "^## |^```" notes.md', 'grep -n "^| `x" CONVENTIONS.md']) {
+    const bq = run(bash(c, d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
+    check(`a stray backquote in a search, in a background run ⇒ refused with how to write it, never held: ${c}`, bq.decision === "deny" && /inside double quotes a backquote runs a command — put the pattern in single quotes, or use the Grep tool/.test(bq.reason || ""), bq.reason);
+  }
   const rb = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
   check("…in a detached drive it is refused with that fix", rb.decision === "deny" && /write `xargs rm -f --`/.test(rb.reason || ""), rb.reason);
   const ri = run(bash("ls | xargs -I{} rm -f {}", d), { projectDir: d, ...ISOLATED_USER });

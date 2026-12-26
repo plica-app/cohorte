@@ -25,6 +25,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   lines are kept, `main`'s first.
 - **`cohorte checkpoint <id> reframe` or `correct`, typed without `--note`, asks for your words.** `reframe --detach` runs
   the lead's turn in the background.
+- **A sibling's merge no longer covers the question a ticket waits on:** `main` is taken in once you have answered.
+- **A search with a stray backquote no longer stops a background stage:** it is refused, with how to write it.
 - **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
   you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.
 - **A new review only when the code changed.** Merging `main` without touching the ticket's own diff, or a fix round

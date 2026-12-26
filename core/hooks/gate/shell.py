@@ -1085,7 +1085,8 @@ class Lexer(object):
             inner.append(ch)
             j += 1
         if j >= self.n:
-            raise ParseError("unterminated backtick")
+            raise ParseError("unterminated backtick: inside double quotes a backquote runs a command — "
+                             "put the pattern in single quotes, or use the Grep tool")
         self.i = j + 1
         w.substs.append(Lexer("".join(inner), self.env, self.budget).parse())
         buf.append(DYN)
