@@ -652,7 +652,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (!tight) head.push(BLANK);
     if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
     else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
-    else if (tab === 'Decide') body = decideRows(row, detail, snap, DW, tabs.indexOf('Changes') + 1, whyCut && !isRed(row) ? row.feature?.checkpoint?.reason || why.text : '', (k) => { const a = actions.find((y) => y.key === k); if (a) start(a); });
+    else if (tab === 'Decide') body = decideRows(row, detail, snap, DW, tabs.indexOf('Changes') + 1, (isRed(row) ? row.feature?.checkpoint && !row.feature.red?.failed.length : whyCut) ? row.feature?.checkpoint?.reason || why.text : '', (k) => { const a = actions.find((y) => y.key === k); if (a) start(a); });
     else if (tab === 'Changes') ({ rows: body, marks } = changesRows(detail?.changes, fileAt, DW, openFile));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
     if (whyCut && tab === 'Activity') body = [...body, BLANK, { l: [seg('Why it stopped', 'strong', true)] }, ...prose(why.text, DW, 'warn')];

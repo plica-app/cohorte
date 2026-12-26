@@ -186,6 +186,15 @@ describe('what may be missing', () => {
     expect(await of({ failed: [{ name: 'rust', tookMs: null, errors: [], why: 'the log expired' }] })).toContain('No error to show: the log expired.');
     expect(await of({ failed: [], reading: true })).toContain('What failed is being read from the forge.');
   });
+  it('the CP2 of a red PR whose report cannot be read: its reason, whole', async () => {
+    const t = await screen([row('a', 'See a ticket', { ...cp('cp2', 'the checks of PR #330 are red: rust failed, its report is gone', 'pr-checks'), pr: PR('failure').pr, red: red({ failed: [], passed: null }), decide: view({}) })]); t.sound();
+    expect(t.said()).toContain('The checks of PR #330 are red.'); expect(t.said()).toMatch(/Why it stopped the checks of PR #330 are red: rust failed, its report is gone.*o continue a fix round/);
+  });
+  it('a click opens a file', async () => {
+    const t = await screen([row('a', 'Read tickets', READY)]); await t.press('4');
+    const y = t.text().split('\n').findIndex((l) => l.includes('src/app/logo.png')) + 1;
+    await t.press(`\x1b[<0;60;${y}M`, `\x1b[<0;60;${y}m`); expect(t.text()).toMatch(/logo\.png +file 3 of 4/);
+  });
   it('a small terminal keeps the banner, the tabs and the keys', async () => {
     const t = await screen([row('a', 'Read tickets', RESERVED)], { cols: 80, lines: 24 }); await t.press(RIGHT); t.sound();
     expect(t.text()).toMatch(/left 3 points open[\s\S]*1 Decide[\s\S]*Risk[\s\S]*o continue/);

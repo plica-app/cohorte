@@ -40,6 +40,14 @@ and checks that not one byte of the state folder, the registry or the project ch
 A writing verb registers the project and recovers stranded features (taking leases, opening CP2) — it is a
 driver starting — but no read does.
 
+Two reports of a ticket's worktree carry what the screen shows at a checkpoint. They are written by agents, so read them
+as optional: a field may be missing, and in a ticket built before 1.10 it always is.
+
+| File | Field |
+|---|---|
+| `specs/reports/<id>.readiness.json` | `needs[]` (`gap`: that line of `gaps`, `needs`: what would settle it) |
+| `specs/reports/<id>.unproven.json` | `unproven[]` (`item`: the criterion still open, `why`: the reason it is not proven) |
+
 ## Verbs that change the state
 
 | Command | Schema |
