@@ -2089,6 +2089,7 @@ console.log("gate.py — the pipeline scripts, called with node");
       const t0 = Date.now(), r = run(bash(cmd, d), { projectDir: d, env: { ...base, COHORTE_DETACHED: "1" } }), ms = Date.now() - t0;
       check(`${what}: refused in a background run, in time`, r.decision === "deny" && ms < 8000, `${r.decision} ${ms} ms`);
     }
+    check("…in a session, an expression whose command reads it again is asked about", run(bash("x='$(let x) $(let x)'; let x", d), { projectDir: d, env: base }).decision === "ask");
     check("…and a deny inside such a text is still found", run(bash("x='a[$(git push --force origin main)]'; let x", d), { projectDir: d, env: base }).decision === "deny");
   }
   // ── names of files the gate depends on, as a disk that folds them reads them ──

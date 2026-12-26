@@ -549,10 +549,11 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         return out
 
     def math_word(self, v, state, depth, seen=None):
-        """The text `v` is read as an expression. One that reads itself is read once (the shell
-        stops there), and all of them together only up to MATH_WORK: a text of a few words can
-        make a shell read millions."""
+        """The text `v` is read as an expression. One that reads itself is read once, and all of
+        them together only up to MATH_WORK: a text of a few words can make a shell read millions."""
         if v in self.math_open:
+            if any("$(" in o or "`" in o for o in self.math_open):
+                self.opaque("an expression runs commands that read it again", v)
             return
         self.math_work += len(v) + 100
         if self.math_work > MATH_WORK:
