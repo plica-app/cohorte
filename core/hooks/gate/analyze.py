@@ -22,7 +22,7 @@ from .git import (
 )
 from .options import OptSpec, read_options, tail_word
 from .patterns import (
-    READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, wrapper_names_only, WRAPPERS,
+    READ_ONLY, runner_core, runner_split, SCRIPT_EXT, wrapper_cores, wrapper_words, WRAPPERS,
 )
 from .findings import Findings, norm_lower, short
 from .rules import RuleChecks
@@ -761,7 +761,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 scan = args
         elif name in WRAPPERS:
             # (`docker logs psql`, `docker compose up -d psql`: a container's name, a service's)
-            scan = None if wrapper_names_only(name, args) else args
+            scan = wrapper_words(name, args)
             there = state.copy()            # inside the container: neither this cwd nor this branch
             there.cwd_known = False
             there.sticky = True

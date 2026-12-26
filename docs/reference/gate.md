@@ -450,6 +450,9 @@ continuations, comments and heredocs respected. In each simple command:
   verb the gate does not know, an option it cannot place in front of the verb). After a verb
   that only takes names, a word is the name of a container, a service or a resource: `docker
   logs psql`, `docker compose up -d psql` and `kubectl logs psql-0` do not match a `psql` rule.
+  Neither do the container in `docker exec psql ls`, the name in `docker run --name psql postgres`
+  and the tag in `docker build -t psql .`; the image does (`docker run alpine/git push --force`),
+  and so does `--entrypoint`.
   `ssh host '<cmd>'` is analyzed as a remote command, with the branch unknown.
 - after a program the gate does not know (`arch git push …`), each later word that names a
   guarded command is judged with the words after it. Not after a program whose own subcommands

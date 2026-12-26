@@ -3833,6 +3833,15 @@ modes("landing", familyRepo(), [
   ["tar --transform 's,^,.claude/hooks/,' -xf a.tar", "ask"], ["tar --transform 's,^,x/,' -xf a.tar", "allow"],
 ]);
 
+console.log("gate.py — container names, options and tags are not commands");
+modes("container", familyRepo(), [
+  ["docker exec psql ls", "allow"], ["docker exec -it db psql", "ask"], ["docker compose exec psql ls", "allow"], ["docker compose exec -T db psql -c x", "ask"],
+  ["docker run -d --name psql -p 5432:5432 postgres", "allow"], ["docker run --rm psql -c x", "ask"], ["docker run --rm postgres psql -h db", "ask"],
+  ["docker run --entrypoint=psql img", "ask"], ["docker run --rm alpine/git push --force origin main", "deny"], ["docker run --zz x psql", "ask"],
+  ["docker build -t psql .", "allow"], ["docker service logs psql", "allow"], ["kubectl exec psql -- ls", "allow"], ["kubectl exec db -- psql", "ask"],
+  ["docker exec db rm -rf /x", "deny"],
+]);
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`
