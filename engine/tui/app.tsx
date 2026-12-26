@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, chop, clean, codeLine, cut, doneIn, epicOf, expected, groupOf, heldBy, isEpic, keysOf, lasted, listOf, mouseOf, paletteOf, prOf, runOf, scrollTo, settledAlerts, shortOf, spanOf, stepOf, waitsOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, chop, clean, codeLine, cut, cutStart, doneIn, epicOf, expected, groupOf, heldBy, isEpic, keysOf, lasted, listOf, mouseOf, paletteOf, prOf, runOf, scrollTo, settledAlerts, shortOf, spanOf, stepOf, waitsOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
   type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
 import type { ChangedFile, ChangesView, DecideFindings, FileDiff } from '../shared/decide';
@@ -247,7 +247,7 @@ function redRows(r: TuiRow, s: Snapshot, w: number): Row[] {
   for (const c of x.failed) {
     out.push({ l: [seg('✗ ', 'bad', true), seg(clean(c.name, true), 'strong', true)], r: [seg(c.tookMs === null ? 'failed' : `failed after ${lasted(new Date(0).toISOString(), new Date(c.tookMs).toISOString())}`, 'muted')] });
     for (const e of c.errors) out.push(...para(clean(e, true), w, 'bad', { indent: seg('    ') }));
-    if (!c.errors.length) out.push(...para(c.why ? `No error to show: ${clean(c.why, true)}.` : 'Its log is being read.', w, 'muted', { indent: seg('    ') }));
+    if (!c.errors.length) out.push(...para(c.why ? `No error to show: ${clean(c.why, true)}.` : x.reading ? 'Its log is being read.' : 'Its log states no error.', w, 'muted', { indent: seg('    ') }));
   }
   for (const c of x.other.slice(0, 5)) out.push({ l: [seg('○ ', 'muted', true), seg(clean(c.name, true))], r: [seg(clean(c.conclusion, true), 'muted')] });
   if (x.other.length > 5) out.push({ l: [seg(`  and ${x.other.length - 5} more`, 'muted')] });
@@ -259,8 +259,11 @@ function redRows(r: TuiRow, s: Snapshot, w: number): Row[] {
       ...para(held.all ? (one ? `The last ticket left to do in this epic starts only once it is merged: ${first}.` : `The ${n} tickets left to do in this epic start only once it is merged, ${first} first.`)
         : one ? `${first} starts only once it is merged.` : `${n} tickets start only once it is merged, ${first} first.`, w));
   }
-  const why = { off: 'This project lets cohorte start no fix round (autopilot.pr_fix_rounds is 0): repair the branch and push, the checks run again.', other: 'There is nothing in the code for cohorte to repair: run them again on the forge.', elsewhere: x.note, start: '', ask: '' }[x.next];
-  if (why) out.push(BLANK, ...para(why, w, 'muted'));
+  const why = { off: 'This project lets cohorte start no fix round (autopilot.pr_fix_rounds is 0): repair the branch and push, the checks run again.', other: 'There is nothing in the code for cohorte to repair: run them again on the forge.', elsewhere: '', start: '', ask: '',
+    gone: 'Its worktree is gone: cohorte has nowhere to repair it. Fix it on its branch and push, the checks run again.',
+    unpushed: 'The last commit of its worktree could not be pushed to this PR, so these checks are of an older one. Push the branch from the worktree.',
+    late: 'The forge still shows the commit before the last push: the checks of the new one come up here by themselves.' }[x.next];
+  for (const t of [why, x.note]) if (t) out.push(BLANK, ...para(clean(t, true), w, 'muted'));
   return out;
 }
 /** The changes in sizes, by part of the project. */
@@ -299,7 +302,8 @@ function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: 
       const which = !ids.length ? all.replace(/^\d+/, String(n)) : rest ? `${ids.join(', ')} and ${rest} more` : listed(ids);
       out.push(...para(`${clean(which, true)}: ${by.length ? listed(by) : 'ticked in the spec'}`, w, 'text', { indent: seg('✓  ', 'ok', true) }));
     }
-    if (!total && !x.unproven.length) { gap(); out.push(...para('The spec lists no criteria to prove.', w, 'muted')); }
+    if (x.unread) { gap(); out.push(heading('Not proven', 'not known', 'warn'), ...para(`Nothing can be said of its criteria: ${clean(x.unread, true)}.`, w, 'strong', { indent: seg('○  ', 'warn', true) })); }
+    else if (!total && !x.unproven.length) { gap(); out.push(...para('The spec lists no criteria to prove.', w, 'muted')); }
   }
   if (x?.findings) { gap(); out.push(...findingRows(f.checkpoint?.kind === 'cp3' ? 'Left aside by the review' : x.items.length ? 'Also open from the review' : 'Open from the review', x.findings, w)); }
   if (f.checkpoint?.kind === 'cp3') {
@@ -326,15 +330,14 @@ const filesIn = (ch: ChangesView | null | undefined): ChangedFile[] => (ch?.grou
 /** The files the ticket changed, by part of the project, one of them under the cursor. `marks[i]`: the line of the i-th. */
 function changesRows(ch: ChangesView | null | undefined, at: number, w: number, open: (i: number) => void): { rows: Row[]; marks: number[] } {
   if (!ch || ch.error || !ch.files) return { rows: para(!ch ? 'Git is being asked what this ticket changed.' : ch.error ? `The changes could not be read: ${clean(ch.error, true)}.` : 'No file is changed against the default branch.', w, 'muted'), marks: [] };
-  const rows: Row[] = []; const marks: number[] = []; const room = w - 4 - 14;
+  const rows: Row[] = []; const marks: number[] = []; const room = Math.max(1, w - 4 - 14);
   for (const g of ch.groups) {
     if (rows.length) rows.push(BLANK);
     rows.push({ l: [seg(clean(g.name, true), 'strong', true), seg(`  ${counted(g.files.length, 'file')}`, 'muted')], r: [delta(g.plus, '+', 6), delta(g.minus, '−')] });
     for (const f of g.files) {
       const i = marks.length; const on = i === at; const name = clean(f.path, true);
-      let shown = name; while (widthOf(shown) > room - 1) shown = shown.slice(Math.max(1, widthOf(shown) - room + 1));
       marks.push(rows.length);
-      rows.push({ bg: on ? 'sel' : undefined, run: () => open(i), l: [seg(on ? '▌ ' : '  ', 'accent', true), seg(`${f.status} `, f.status === 'A' ? 'ok' : f.status === 'D' ? 'bad' : 'warn'), seg(shown === name ? name : `…${shown}`, on ? 'strong' : 'text', on)],
+      rows.push({ bg: on ? 'sel' : undefined, run: () => open(i), l: [seg(on ? '▌ ' : '  ', 'accent', true), seg(`${f.status} `, f.status === 'A' ? 'ok' : f.status === 'D' ? 'bad' : 'warn'), seg(cutStart(name, room), on ? 'strong' : 'text', on)],
         r: f.binary ? [seg('binary', 'muted')] : f.uncounted ? [seg('large', 'muted')] : [delta(f.plus, '+', 6), delta(f.minus, '−')] });
     }
   }
@@ -388,7 +391,7 @@ const HELP: [string, string][] = [
 function waitingSegs(s: Snapshot, wide: boolean): Seg[] {
   const w = waitsOf(s.rows); const n = w.red + w.merge + w.answer;
   if (!n) {
-    const prs = s.rows.filter((r) => !isEpic(r) && groupOf(r) === 'pr');
+    const prs = s.rows.filter((r) => !isEpic(r) && groupOf(r) === 'pr' && prOf(r) !== 'closed');
     return [seg('nothing waits on you', 'muted'), ...(prs.length ? [seg(` · ${counted(prs.length, 'PR')} ${prs.every((r) => prOf(r) === 'checks') ? 'in checks' : 'open'}`, 'muted')] : [])];
   }
   const parts = [...(w.red ? [seg(`${counted(w.red, 'PR')} red`, 'bad', true)] : []), ...(w.merge ? [seg(`${w.merge} to merge`, 'warn')] : []), ...(w.answer && (w.red || w.merge) ? [seg(`${w.answer} to answer`, 'warn')] : [])];
@@ -561,7 +564,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   // ---- layout ----
   const roomy = size.cols >= 96;
   const wide = roomy && !diff; // a file is read on the whole width
-  const inner = (cols: number) => cols - 4; // borders and one column of padding each side
+  const inner = (cols: number) => Math.max(1, cols - 4); // borders and one column of padding each side
   const listCols = wide ? Math.max(42, Math.min(48, Math.floor(size.cols * 0.36))) : size.cols;
   const detailCols = wide ? size.cols - listCols - 1 : size.cols;
   const LW = inner(listCols); const DW = inner(detailCols);
@@ -639,7 +642,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     head.push({ l: [seg((row.talk ? [row.project, 'new ticket', 'with the product owner'] : [row.project, t?.key, t?.type]).filter(Boolean).map((x) => clean(x, true)).join(' · '), 'muted'), ...(of ? [seg(' · ', 'muted'), seg(clean(of.ticket?.title || of.id, true), 'accent', false, () => goTo(of))] : [])] });
     if (!tight) head.push(BLANK);
     if (epic) { // how far it is, in as many columns as fit
-      const kids = childrenOf(row, snap); const full = Math.min(DW - 8, 42); const n_ = doneIn(kids); const filled = kids.length ? Math.round((n_ / kids.length) * full) : 0;
+      const kids = childrenOf(row, snap); const full = Math.max(0, Math.min(DW - 8, 42)); const n_ = doneIn(kids); const filled = kids.length ? Math.round((n_ / kids.length) * full) : 0;
       head.push({ l: [seg('━'.repeat(filled), 'ok'), seg('─'.repeat(full - filled), 'line'), seg(`  ${n_}/${kids.length}`, 'muted')] });
     } else head.push(stepper(row, DW));
     if (!tight) head.push(BLANK);

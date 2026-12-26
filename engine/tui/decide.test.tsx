@@ -31,17 +31,20 @@ const DIFF: FileDiff = { path: 'src/app/AppBar.tsx', state: 'changed', note: '',
 
 const open: (() => void)[] = [];
 afterEach(() => { for (const f of open.splice(0)) f(); });
-async function screen(rows: TuiRow[], { cols = 120, lines = 44, bg = DARK, changes = CHANGES, diff }: { cols?: number; lines?: number; bg?: Rgb; changes?: ChangesView | null; diff?: Host['fileDiff'] } = {}) {
+async function screen(rows: TuiRow[], { cols = 120, lines = 44, bg = DARK, changes = CHANGES, diff, fast = false }: { fast?: boolean; cols?: number; lines?: number; bg?: Rgb; changes?: ChangesView | null; diff?: Host['fileDiff'] } = {}) {
   const s: Snapshot = { rows, projects: [{ id: 'p', name: 'app', root: '/app' }], errors: [], notice: null, scope: 'app' };
   const acts: ActionRequest[] = []; const out = new Out(cols, lines); const inp = new In();
   const detail: Detail = { log: [], stages: [], says: '', plan: null, findings: [], deferred: [], decided: [], worktree: '/wt', changes } as unknown as Detail;
   const host: Host = { version: '1.0.0', snapshot: () => ({ ...s }), detail: () => detail, act: async (_p, _i, r) => { acts.push(r); return { ok: true, message: '' }; }, pull: async () => ({ ok: true, message: '' }), fileDiff: diff || (async (_p, _i, path) => ({ ...DIFF, path })) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const app = render(<App host={host} onExit={() => {}} everyMs={25} bg={bg} />, { stdout: out as any, stderr: new Out(cols, lines) as any, stdin: inp as any, debug: true, exitOnCtrlC: false, patchConsole: false });
+  const app = render(<App host={host} onExit={() => { left = true; }} everyMs={25} bg={bg} />, { stdout: out as any, stderr: new Out(cols, lines) as any, stdin: inp as any, debug: true, exitOnCtrlC: false, patchConsole: false });
+  let left = false; let error = ''; app.waitUntilExit().catch((e) => { error = String(e); }); // drawing threw: Ink ends the screen
   open.push(() => app.unmount());
-  const settle = async () => { const t0 = Date.now(); let was = ''; let same = 0; await new Promise((r) => setTimeout(r, 60)); while (same < 3 && Date.now() - t0 < 3000) { await new Promise((r) => setTimeout(r, 25)); same = out.last === was ? same + 1 : 0; was = out.last; } };
+  const settle = async () => { if (fast) { await new Promise((r) => setTimeout(r, 12)); return; } const t0 = Date.now(); let was = ''; let same = 0; await new Promise((r) => setTimeout(r, 60)); while (same < 3 && Date.now() - t0 < 3000) { await new Promise((r) => setTimeout(r, 25)); same = out.last === was ? same + 1 : 0; was = out.last; } };
   await settle();
-  const t = { raw: () => out.last, text: () => plain(out.last), acts,
+  const t = { raw: () => out.last, error: () => error, 
+    /** Whatever is open is closed, then q: it still reads its keys. */
+    quits: async () => { for (let i = 0; i < 40 && !left; i++) for (const k of ['\x1b', 'q']) { inp.write(k); await new Promise((r) => setTimeout(r, 60)); } return left; }, size: async (c: number) => { out.columns = c; out.emit('resize'); await settle(); }, text: () => plain(out.last), acts,
     /** The details alone, as one sentence: what is said, wherever the lines break. */
     said: () => plain(out.last).split('\n').slice(1).map((l) => (cols >= 96 && l.startsWith(' ') === false ? l.slice(44) : l)).join(' ').replace(/[│▌\s]+/g, ' '), press: async (...keys: string[]) => { for (const k of keys) { inp.write(k); await settle(); } },
     /** Nothing of a text drives the terminal, and no line is wider than it. */
@@ -132,6 +135,11 @@ describe('the header and the list', () => {
     expect((await screen(rows, { cols: 80 })).text()).toMatch(/ 3 waiting on you · 1 running/);
     expect((await screen(rows.slice(3))).text()).toMatch(/nothing waits on you · 1 PR in checks · 1 running/);
   });
+  it('a PR closed without a merge is not an open one', async () => {
+    const closed = row('x', 'Closed one', { phase: 'pr', pr: { number: 9, url: '', state: 'CLOSED', checks: 'success' } });
+    expect((await screen([closed])).text().split('\n')[0]).toMatch(/nothing waits on you\s*$/);
+    expect((await screen([closed, rows[3]])).text()).toMatch(/nothing waits on you · 1 PR in checks/);
+  });
   it('an epic under way says what it waits for', async () => {
     const e = { ...row('e', 'The epic', null, { type: 'epic', key: 'T-1' }), run: { state: 'running', running: true, paused: false } } as TuiRow;
     const t = await screen([e, ...rows.slice(1, 3).map((r) => ({ ...r, ticket: { ...r.ticket!, parent: 'e' } }))], { cols: 120 });
@@ -152,7 +160,34 @@ describe('both themes', () => {
   });
 });
 
+describe('any width', () => {
+  const e = { ...row('e', 'The epic', null, { type: 'epic', key: 'T-1' }), run: { state: 'stopped', running: false, paused: false, orchestrator: 'gone' } } as TuiRow;
+  const ask = { runId: 'r', requestId: 'q', stage: 'fix', kept: true, here: true, questions: [{ question: '日本語 which library should it be?', header: '', multiSelect: false, options: [{ label: 'zod', description: 'the one in use' }, { label: 'yup', description: '' }] }] };
+  const cases: [string, TuiRow[], number, string[]][] = [['CP3', [row('a', 'Read tickets', READY)], 5, ['a', 'c']], ['a red PR', [row('a', 'See a ticket', PR('failure', { red: red() })), row('b', 'Next', null, { dependsOn: ['a'] })], 5, []],
+    ['out of reach', [row('a', 'Read tickets', OUT)], 5, ['d']], ['a question', [row('a', 'Asks', { phase: 'framing', asks: [ask] })], 4, ['a']], ['an epic', [e, row('b', 'Next', null, { parent: 'e' })], 2, ['r']]];
+  it.each(cases)('%s: every tab, from 1 to 30 columns, is drawn and still answers', async (_n, rows, tabs, keys) => {
+    for (let cols = 30; cols >= 1; cols--) {
+      const t = await screen(rows, { cols, lines: 24, fast: true }); await t.press(RIGHT);
+      for (let i = 1; i <= tabs; i++) await t.press(String(i));
+      if (tabs === 5) await t.press('4', DOWN, '\r', ' ', LEFT);
+      for (const k of [...keys, '?']) await t.press(k, '\x1b');
+      expect([t.error(), await t.quits()], `${cols} columns`).toEqual(['', true]);
+      open.splice(0).forEach((f) => f());
+    }
+  });
+  it('a terminal made narrow while the changes are open', async () => {
+    const t = await screen([row('a', 'Read tickets', READY)], { cols: 80 }); await t.press(RIGHT, '4');
+    for (const cols of [30, 22, 21, 10, 4, 1, 80]) await t.size(cols);
+    expect(t.text()).toContain('src/app/AppBar.tsx'); expect(t.error()).toBe('');
+  });
+});
+
 describe('what may be missing', () => {
+  it('CP3 with its worktree gone: nothing is called proven, nor "no criteria"', async () => {
+    const t = await screen([row('a', 'Read tickets', { ...cp('cp3', 'review and verification are clean — ready to ship'), decide: view({ kind: 'ready', unread: 'its worktree is gone' }) })]);
+    expect(t.said()).toContain('Ship it? What is proven is not known: its worktree is gone.'); expect(t.said()).toMatch(/Not proven not known ○ Nothing can be said of its criteria: its worktree is gone\./);
+    expect(t.text()).not.toMatch(/no criteria|clean/);
+  });
   it('a host that gives nothing to decide: the tabs and sentences of before', async () => {
     const t = await screen([row('a', 'Read tickets', cp('cp3', 'clean'))]);
     expect(t.text()).toMatch(/1 Activity +2 Plan +3 Ticket/); expect(t.text()).toContain('Ship it? clean');
@@ -181,7 +216,8 @@ describe('what may be missing', () => {
   it('a red PR cohorte would not repair: no key, a sentence; its log being read; a log that says nothing', async () => {
     const of = async (o: Partial<RedView>) => (await screen([row('a', 'See a ticket', PR('failure', { red: red(o) }))])).said();
     const off = await of({ next: 'off' }); expect(off).toContain('autopilot.pr_fix_rounds is 0'); expect(off).not.toContain('read what failed');
-    expect(await of({ next: 'elsewhere', note: 'the branch has other commits' })).toContain('the branch has other commits');
+    expect(await of({ next: 'elsewhere', note: `the branch has other commits${EVIL}` })).toContain('the branch has other commits');
+    expect(await of({ next: 'gone' })).toContain('Its worktree is gone'); expect(await of({ next: 'unpushed' })).toContain('could not be pushed'); expect(await of({ next: 'late' })).toContain('before the last push');
     expect(await of({ reading: true, failed: [{ name: 'rust', tookMs: null, errors: [], why: '' }] })).toContain('Its log is being read.');
     expect(await of({ failed: [{ name: 'rust', tookMs: null, errors: [], why: 'the log expired' }] })).toContain('No error to show: the log expired.');
     expect(await of({ failed: [], reading: true })).toContain('What failed is being read from the forge.');

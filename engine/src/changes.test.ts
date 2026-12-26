@@ -4,8 +4,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
-import { afterAll, describe, expect, it } from 'vitest';
-import { changesOf, fileDiff, parsePatch, MAX_LINES } from './changes';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { changesOf, fileDiff, parsePatch, MAX_LINES, MAX_TOTAL } from './changes';
 import type { DiffLine } from '../shared/decide';
 
 const made: string[] = [];
@@ -45,6 +45,32 @@ describe('what a ticket changed', () => {
     git(d, 'update-ref', 'refs/remotes/origin/main', 'main'); git(d, 'reset', '-q', '--hard', 'HEAD~1'); // the local main lags
     git(d, 'checkout', '-q', 'feature/x'); git(d, 'merge', '-q', '--no-edit', 'origin/main');
     expect((await changesOf(d, {})).groups.flatMap((g) => g.files.map((f) => f.path))).toEqual(['mine.txt']);
+  });
+
+  it('one row a path, whatever git says twice: taken out of the index and still there, a conflict', async () => {
+    const d = repo({ 'src/k.ts': 'k\nl\n', 'src/same.ts': 's\n', 'src/a.ts': 'one\n' });
+    git(d, 'rm', '-q', '--cached', 'src/k.ts', 'src/same.ts'); put(d, 'src/k.ts', 'k\nm\n');
+    const v = await changesOf(d, {});
+    expect(v.groups.flatMap((g) => g.files)).toMatchObject([{ path: 'src/k.ts', status: 'M', plus: 1, minus: 1 }]); // same.ts is what it was
+    expect(texts((await fileDiff(d, v, 'src/k.ts')).lines)).toEqual(['@ lines 1–2', '1|1 k', '2|-l', '|2+m']);
+    const c = repo({ 'src/a.ts': 'one\n' });
+    put(c, 'src/a.ts', 'mine\n'); git(c, 'commit', '-qam', 'mine'); git(c, 'checkout', '-q', 'main'); put(c, 'src/a.ts', 'theirs\n'); git(c, 'commit', '-qam', 'theirs'); git(c, 'checkout', '-q', 'feature/x');
+    try { git(c, 'merge', '-q', 'main'); } catch { /* the conflict */ }
+    const w = await changesOf(c, {}); expect(w.groups.flatMap((g) => g.files.map((f) => f.path))).toEqual(['src/a.ts']); expect(w.files).toBe(1);
+  });
+
+  it('many large untracked files: bounded in all, read once, and nothing else waits for them', async () => {
+    const d = repo({ a: 'a' }); const body = 'line of text\n'.repeat(70_000);
+    for (let i = 0; i < 60; i += 1) put(d, `gen/f${String(i).padStart(2, '0')}.txt`, body);
+    let longest = 0; let was = performance.now(); const beat = setInterval(() => { const t = performance.now(); longest = Math.max(longest, t - was); was = t; }, 2);
+    const v = await changesOf(d, {}); await new Promise((r) => setTimeout(r, 10)); clearInterval(beat);
+    const files = v.groups[0].files; const read = files.filter((f) => !f.uncounted);
+    expect(files).toHaveLength(60); expect(read.length * body.length).toBeLessThanOrEqual(MAX_TOTAL); expect(read.length).toBeGreaterThan(5); expect(read[0].plus).toBe(70_000);
+    expect(longest).toBeLessThan(250);
+    const open = vi.spyOn(fs.promises, 'open');
+    expect(await changesOf(d, {})).toEqual(v); expect(open).not.toHaveBeenCalled();
+    put(d, 'gen/f00.txt', 'one\n'); expect((await changesOf(d, {})).groups[0].files[0].plus).toBe(1); expect(open.mock.calls.length).toBeLessThanOrEqual(3); // that one, and what its lighter weight lets in
+    open.mockRestore();
   });
 
   it('says why when git cannot compare: the worktree gone, no common branch', async () => {

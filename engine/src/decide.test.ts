@@ -7,10 +7,11 @@ import { decideFor, decideOf, decideStamp, NEEDS_OK, NEEDS_GIVEN, NO_REASON, typ
 import { reservationsReason, substantiveReservations } from './reservations';
 import { outOfReachReason } from './outofreach';
 import { Flow } from './flow';
+import type { StageRecord } from '../shared/api';
 
 const at = '2026-12-26T10:00:00.000Z';
 const base = (o: Partial<DecideInput>): DecideInput => ({ checkpoint: { kind: 'cp2', reason: '', openedAt: at }, readiness: null, fix: null, verdict: null, verify: null, unproven: null, spec: '', dod: [], review: '', profile: {},
-  left: null, leftSome: false, stages: [], waitedMs: 0, ...o });
+  left: null, leftSome: false, stages: [], waitedMs: 0, standing: true, unread: '', ...o });
 const REVIEW = '# REVIEW REPORT\nVerdict: REVISE\n\n## Findings\n\n- **[LOW]** `a.ts:1` · quality · naming → **Fix:** rename\n- **[HIGH]** `b.ts:2` · security · one dead `share` blocks the list → **Fix:** cap it\n- **[LOW]** `c.ts` · quality · unused → **Fix:** drop\n\n## Deferred\n\nNone.\n';
 
 describe('CP2: the points the spec left open', () => {
@@ -110,8 +111,30 @@ describe('read from the worktree', () => {
     expect(go()).toMatchObject({ kind: 'ready', criteria: { total: 1, open: 1 } });
   });
 
+  it('the spec gone or empty, the worktree gone: said, never taken for "nothing left to prove"', () => {
+    const none = decideFor({ ...f, id: 'other' }, {}, Flow.dodOf);
+    expect(none).toMatchObject({ kind: 'ready', unread: 'the spec could not be read' });
+    expect(decideFor({ ...f, worktree: path.join(dir, 'gone') }, {}, Flow.dodOf)).toMatchObject({ unread: 'its worktree is gone' });
+    expect(go()?.unread).toBeUndefined();
+    expect(decideFor(f, {}, () => { throw new Error('x'); })).toMatchObject({ kind: 'held', unread: 'its reports could not be read' });
+  });
+
+  it('the findings of a review are shown only while the code is the one it read', () => {
+    fs.writeFileSync(path.join(rep, 'x.md'), REVIEW);
+    const st = (stage: string, status = 'done') => ({ stage, runId: stage, model: '', status, costUsd: 0, startedAt: at, endedAt: at }) as StageRecord;
+    const at2 = (stages: StageRecord[], epoch = 0) => decideFor({ ...f, epoch, stages, checkpoint: { kind: 'cp2', reason: 'a stage failed', openedAt: at } }, {}, Flow.dodOf)?.findings;
+    expect(at2([st('build'), st('review')])?.counts).toHaveLength(2);
+    expect(at2([st('build'), st('review'), st('fix', 'stopped')])?.counts).toHaveLength(2); // stopped on its question: nothing says it repaired them
+    expect(at2([st('build'), st('review'), st('fix')])).toBeNull(); // repaired, and no review since
+    expect(at2([st('build'), st('review'), st('build')], 2)).toBeNull(); // the plan was reframed: they are the old one's
+    expect(at2([st('build'), st('review')], 2)).toBeNull();
+    const cp3 = (stages: StageRecord[]) => decideFor({ ...f, stages }, {}, Flow.dodOf)?.findings;
+    expect(cp3([st('build'), st('review'), st('verify')])?.first).toBe('One dead share blocks the list'); // reading the code changes nothing of it
+    expect(cp3([st('build'), st('review'), st('verify'), st('fix'), st('verify')])).toBeNull();
+  });
+
   it('no worktree, no checkpoint, a plan to approve', () => {
-    expect(decideFor({ ...f, worktree: null }, {}, Flow.dodOf)).toMatchObject({ kind: 'ready', criteria: { total: 0 } });
+    expect(decideFor({ ...f, worktree: null }, {}, Flow.dodOf)).toMatchObject({ kind: 'ready', criteria: { total: 0 }, unread: 'its worktree is gone' });
     expect(decideFor({ ...f, checkpoint: null }, {}, Flow.dodOf)).toBeNull();
     expect(decideFor({ ...f, checkpoint: { ...f.checkpoint, kind: 'cp1' } }, {}, Flow.dodOf)).toBeNull();
   });

@@ -35,11 +35,22 @@ export function checkTimes(rollup: unknown): { passed: number; took: Record<stri
   return out;
 }
 
-/** What `o` does, by the rules of flow.ts redChecks. */
-export function redNext(o: { survey: CheckSurvey | null; cap: number; rounds: number; autonomy: string; autopilot: boolean; elsewhere: boolean }): RedNext {
+export interface RedInput {
+  survey: CheckSurvey | null; cap: number; rounds: number; autonomy: string; autopilot: boolean;
+  /** The worktree is there, and its last commit reached the PR (Flow.unpushed says when it did not). */
+  worktree: boolean; unpushed: boolean;
+  /** The commit of the worktree now, the one the forge ran its checks on, the one the last fix round started from. */
+  head: string | null; pullHead: string | null; fixHead: string | null;
+}
+/** What `o` does, by the rules of flow.ts redChecks, in its order: never a fix round it would not start. */
+export function redNext(o: RedInput): RedNext {
   if (o.survey && !o.survey.failed.length) return 'other';
   if (!o.cap) return 'off';
-  if (o.elsewhere) return 'elsewhere';
+  if (!o.worktree) return 'gone';
+  if (o.unpushed) return 'unpushed';
+  if (o.pullHead && o.head && o.pullHead !== o.head) return o.rounds > 0 && o.fixHead === o.pullHead ? 'late' : 'elsewhere';
+  const at = o.head || o.pullHead;
+  if (o.rounds > 0 && !!at && o.fixHead === at) return 'ask'; // the last round pushed nothing new: another one is asked for
   return o.autopilot && o.rounds < o.cap && (o.autonomy === 'autonomous' || (o.autonomy === 'balanced' && !o.rounds)) ? 'start' : 'ask';
 }
 
@@ -54,7 +65,7 @@ export function redOfReport(md: string): RedCheck[] {
     const block = log && /^````text\n([\s\S]*?)\n````/m.exec(log);
     const errors = block ? errorLines(block[1]) : [];
     const why = log && /^No log could be read \((.*)\)/m.exec(log);
-    out.push({ name: jobName(m[1]), tookMs: null, errors: errors.length ? errors : m[2] ? [m[2]] : [], why: why ? why[1] : '' });
+    out.push({ name: jobName(m[1]), tookMs: null, errors: errors.length ? errors : m[2] ? [m[2]] : [], why: why ? why[1] : errors.length || m[2] ? '' : 'its log states no error' });
   }
   return out;
 }

@@ -17,9 +17,12 @@ export const MAX_LINES = 4000;
 const MAX_DIFF = 1_000_000;
 const MAX_LIST = 4_000_000;
 const MAX_LINE = 2000;
-/** Untracked files are counted by reading them: this much of each, this many in all. */
+/** Untracked files are counted by reading them: up to this size, this many, this much in all — the rest is named, not counted. */
 const MAX_READ = 1_000_000;
 const MAX_COUNTED = 400;
+export const MAX_TOTAL = 16_000_000;
+/** A path that is both out of the index and still on disk is compared by itself: this many. */
+const MAX_TWICE = 50;
 
 interface Out { ok: boolean; out: Buffer; cut: boolean; err: string }
 const SAFE = ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false'];
@@ -55,23 +58,24 @@ async function mergeBase(wt: string, branch: string): Promise<string> {
 const ours = (f: string): boolean => /^(?:\.claude|specs)(?:\/|$)/.test(f);
 const tidy = (p: unknown): string => (typeof p === 'string' ? p.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '') : '');
 
+interface Peek { text: Buffer; size: number; note: string }
 /** The first bytes of a plain file, or why there are none. Never follows a link. */
-function peek(wt: string, rel: string, max: number): { text: Buffer; size: number; note: string } {
-  const none = (note: string): { text: Buffer; size: number; note: string } => ({ text: Buffer.alloc(0), size: 0, note });
+async function peek(wt: string, rel: string, max: number): Promise<Peek> {
+  const none = (note: string): Peek => ({ text: Buffer.alloc(0), size: 0, note });
   const file = path.join(wt, rel);
-  let fd: number | null = null;
+  let fd: fs.promises.FileHandle | null = null;
   try {
-    const st = fs.lstatSync(file);
-    if (st.isSymbolicLink()) return none(`a link to ${fs.readlinkSync(file)}`);
+    const st = await fs.promises.lstat(file);
+    if (st.isSymbolicLink()) return none(`a link to ${await fs.promises.readlink(file)}`);
     if (st.isDirectory()) return none('a folder with a git repository of its own');
     if (!st.isFile()) return none('not a plain file');
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
-    const buf = Buffer.alloc(Math.min(st.size, max)); const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    return { text: buf.subarray(0, n), size: st.size, note: '' };
-  } catch { return none('it could not be read'); } finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* closed */ } } }
+    fd = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const buf = Buffer.alloc(Math.min(st.size, max)); const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+    return { text: buf.subarray(0, bytesRead), size: st.size, note: '' };
+  } catch { return none('it could not be read'); } finally { await fd?.close().catch(() => { /* closed */ }); }
 }
 const isBinary = (b: Buffer): boolean => b.subarray(0, 8000).includes(0);
-const linesIn = (b: Buffer): number => { let n = 0; for (const x of b) if (x === 10) n += 1; return n + (b.length && b[b.length - 1] !== 10 ? 1 : 0); };
+const linesIn = (b: Buffer): number => { let n = 0; for (let i = b.indexOf(10); i >= 0; i = b.indexOf(10, i + 1)) n += 1; return n + (b.length && b[b.length - 1] !== 10 ? 1 : 0); };
 
 /** The parts of the project, in the profile's order: the contract, each surface, then the top folders. */
 function grouper(profile: Record<string, any>): { order: string[]; of: (f: string) => string } {
@@ -84,6 +88,34 @@ function grouper(profile: Record<string, any>): { order: string[]; of: (f: strin
   return { order: [...new Set(roots.map((r) => r.name))],
     of: (f) => roots.filter((r) => !r.at || f === r.at || f.startsWith(`${r.at}/`)).sort((a, b) => b.at.length - a.at.length)[0]?.name || (f.includes('/') ? f.slice(0, f.indexOf('/')) : 'project root') };
 }
+
+interface Counted { stamp: string; plus: number; binary: boolean; uncounted: boolean }
+/** What was counted of a worktree's untracked files at its last look: a file that did not move is not read again. */
+const COUNTED = new Map<string, Map<string, Counted>>();
+/** Counts the untracked files, without holding the screen: read one after the other, each once as long as it does not change. */
+async function count(wt: string, files: ChangedFile[]): Promise<void> {
+  const was = COUNTED.get(wt); const now = new Map<string, Counted>();
+  let total = 0; let n = 0;
+  for (const x of files) {
+    const st = n < MAX_COUNTED && total < MAX_TOTAL ? await fs.promises.lstat(path.join(wt, x.path)).catch(() => null) : null;
+    // by what each weighs, read again or not: the same files are counted at every look
+    const weight = st && st.isFile() ? (st.size > MAX_READ ? 8000 : st.size) : 0;
+    if (!st || total + weight > MAX_TOTAL) { x.uncounted = true; continue; }
+    n += 1; total += weight;
+    const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`; let c = was?.get(x.path);
+    if (c?.stamp !== stamp) {
+      const r = await peek(wt, x.path, st.size > MAX_READ ? 8000 : MAX_READ); const binary = isBinary(r.text);
+      c = { stamp, binary, plus: binary || r.size > MAX_READ ? 0 : linesIn(r.text), uncounted: !binary && r.size > MAX_READ };
+    }
+    now.set(x.path, c);
+    x.binary = c.binary; x.plus = c.plus; if (c.uncounted) x.uncounted = true;
+  }
+  COUNTED.delete(wt); COUNTED.set(wt, now);
+  if (COUNTED.size > 20) COUNTED.delete(COUNTED.keys().next().value as string);
+}
+
+/** `base:path` against the file on disk, for a path git no longer follows: `git diff <base>` alone calls it deleted. */
+const against = (base: string, f: string): string[] => [`${base}:${f}`, '--', f];
 
 /** Every file the ticket changed, grouped. `profile`: the project's (its surfaces, its default branch). */
 export async function changesOf(wt: string, profile: Record<string, any>): Promise<ChangesView> {
@@ -98,20 +130,27 @@ export async function changesOf(wt: string, profile: Record<string, any>): Promi
   const cells = (b: Out): string[] => { const x = b.out.toString('utf8').split('\0'); x.pop(); return x; }; // the last one is empty, or cut
   const status = new Map<string, string>();
   const ns = cells(names); for (let i = 0; i + 1 < ns.length; i += 2) status.set(ns[i + 1], ns[i][0]);
-  const files: ChangedFile[] = [];
+  const found = new Map<string, ChangedFile>(); // one row a path, whatever git says twice
+  const added = cells(news).filter((f) => !ours(f)); const loose = new Set(added);
+  let twice = 0; const same = new Set<string>();
   for (const c of cells(num)) {
     const m = /^(-|\d+)\t(-|\d+)\t([\s\S]+)$/.exec(c);
     if (!m || ours(m[3])) continue;
     const s = status.get(m[3]);
-    files.push({ path: m[3], status: s === 'A' ? 'A' : s === 'D' ? 'D' : 'M', plus: Number(m[1]) || 0, minus: Number(m[2]) || 0, binary: m[1] === '-', untracked: false });
+    const x: ChangedFile = { path: m[3], status: s === 'A' ? 'A' : s === 'D' ? 'D' : 'M', plus: Number(m[1]) || 0, minus: Number(m[2]) || 0, binary: m[1] === '-', untracked: false };
+    if (loose.has(x.path)) { // out of the index, still on disk: what changed is between the two
+      x.status = 'M'; x.loose = true;
+      const r = (twice += 1) <= MAX_TWICE ? await git(wt, [...DIFF, '--numstat', '-z', ...against(base, x.path)], 10_000) : null;
+      const n = r?.ok ? /^(-|\d+)\t(-|\d+)\t/.exec(r.out.toString('utf8')) : null;
+      if (r?.ok && !n) { same.add(x.path); continue; } // the same as before: not a change
+      if (n) { x.plus = Number(n[1]) || 0; x.minus = Number(n[2]) || 0; x.binary = n[1] === '-'; } else { x.plus = 0; x.minus = 0; x.uncounted = true; }
+    }
+    const was = found.get(x.path);
+    if (was) { was.plus += x.plus; was.minus += x.minus; was.status = 'M'; was.binary ||= x.binary; } else found.set(x.path, x);
   }
-  let counted = 0;
-  for (const f of cells(news)) {
-    if (ours(f)) continue;
-    const x: ChangedFile = { path: f, status: 'A', plus: 0, minus: 0, binary: false, untracked: true };
-    if (counted < MAX_COUNTED && files.length < MAX_FILES) { counted += 1; const r = peek(wt, f, MAX_READ); x.binary = isBinary(r.text); if (!x.binary) x.plus = linesIn(r.text); if (r.size > MAX_READ && !x.binary) x.uncounted = true; } else x.uncounted = true;
-    files.push(x);
-  }
+  const fresh = added.filter((f) => !found.has(f) && !same.has(f)).map((f): ChangedFile => ({ path: f, status: 'A', plus: 0, minus: 0, binary: false, untracked: true }));
+  await count(wt, fresh);
+  const files: ChangedFile[] = [...found.values(), ...fresh];
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const shown = files.slice(0, MAX_FILES);
   const { order, of } = grouper(profile);
@@ -158,7 +197,7 @@ export async function fileDiff(wt: string, view: ChangesView, file: string): Pro
   if (!f) return say('This file is not one the ticket changed.');
   const state = f.status === 'A' ? 'new file' : f.status === 'D' ? 'deleted' : 'changed';
   if (f.untracked) {
-    const r = peek(wt, f.path, MAX_DIFF);
+    const r = await peek(wt, f.path, MAX_DIFF);
     if (r.note) return say(`Nothing to read here: ${r.note}.`, state);
     if (isBinary(r.text)) return say('A binary file: it has no lines to read.', state);
     if (!r.text.length) return say('An empty file.', state);
@@ -168,7 +207,7 @@ export async function fileDiff(wt: string, view: ChangesView, file: string): Pro
   }
   if (f.binary) return say('A binary file: it has no lines to read.', state);
   if (f.path.includes('\uFFFD')) return say('The name of this file is not readable text: open it from your terminal.', state);
-  const r = await git(wt, [...DIFF, '-U3', '--patch', '--src-prefix=a/', '--dst-prefix=b/', view.base, '--', f.path], MAX_DIFF);
+  const r = await git(wt, [...DIFF, '-U3', '--patch', '--src-prefix=a/', '--dst-prefix=b/', ...(f.loose ? against(view.base, f.path) : [view.base, '--', f.path])], MAX_DIFF);
   if (!r.ok) return say(`git could not read it: ${r.err || 'no reason given'}.`, state);
   const text = r.out.toString('utf8');
   const { lines, cut } = parsePatch(text);

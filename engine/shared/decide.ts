@@ -25,21 +25,25 @@ export interface DecideView {
   findings: DecideFindings | null;
   /** CP3: the time the stages worked, and the time the developer was waited on before this checkpoint. */
   time: { workMs: number; waitedMs: number } | null;
+  /** CP3: why nothing can be said of the criteria (`its worktree is gone`): no count above means anything then. */
+  unread?: string;
 }
 
 /** One failing job of an open PR: its first errors, or `why` its log says nothing. */
 export interface RedCheck { name: string; tookMs: number | null; errors: string[]; why: string }
 /**
- * What `o` does on a red PR: `start` a fix round, `ask` first (the project's autonomy, or the rounds are used up), or
- * nothing — `off` (the profile allows no fix round), `other` (no job failed on the code), `elsewhere` (another commit).
+ * What `o` does on a red PR: `start` a fix round, `ask` first (the project's autonomy, the rounds used up, or a round that
+ * changed nothing), or nothing — `off` (the profile allows no fix round), `other` (no job failed on the code), `gone` (no
+ * worktree to repair it in), `unpushed` (its last commit never reached the PR), `late` (the forge still shows the commit
+ * before the last push), `elsewhere` (a commit the worktree does not have).
  */
-export type RedNext = 'start' | 'ask' | 'off' | 'other' | 'elsewhere';
+export type RedNext = 'start' | 'ask' | 'off' | 'other' | 'gone' | 'unpushed' | 'late' | 'elsewhere';
 export interface RedView {
   pr: number; failed: RedCheck[]; /** red without being a failure of the code */ other: { name: string; conclusion: string }[];
-  passed: number | null; /** the logs are being read */ reading: boolean; next: RedNext; cap: number; rounds: number; /** why it is not for cohorte to repair */ note: string;
+  passed: number | null; /** the logs are being read */ reading: boolean; next: RedNext; cap: number; rounds: number; /** something more to say of them, whole */ note: string;
 }
 
-export interface ChangedFile { path: string; status: 'A' | 'M' | 'D'; plus: number; minus: number; binary: boolean; untracked: boolean; /** too many or too large to be counted */ uncounted?: boolean }
+export interface ChangedFile { path: string; status: 'A' | 'M' | 'D'; plus: number; minus: number; binary: boolean; untracked: boolean; /** too many or too large to be counted */ uncounted?: boolean; /** taken out of git's index, still on disk */ loose?: boolean }
 export interface ChangeGroup { name: string; files: ChangedFile[]; plus: number; minus: number }
 /** `more`: files left out of the list (it is bounded); `error`: git could not say. */
 export interface ChangesView { base: string; groups: ChangeGroup[]; files: number; more: number; error: string }

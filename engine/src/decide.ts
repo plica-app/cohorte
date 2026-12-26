@@ -80,12 +80,25 @@ export interface DecideInput {
   /** What the developer left open at CP2; null: the record does not name it (only that something was). */
   left: OutOfReach[] | null; leftSome: boolean;
   stages: Pick<StageRecord, 'startedAt' | 'endedAt'>[]; waitedMs: number;
+  /** The report says what the code is now: nothing was built or fixed since that review (reviewStands). */
+  standing: boolean;
+  /** Why the spec could not be read; '' when it was. */
+  unread: string;
+}
+
+/**
+ * Whether the review's report still speaks of this code: only a review rewrites it, so after a fix it lists what was just
+ * repaired, and after a reframe the findings of the plan before. What reads the code without changing it does not count.
+ */
+export function reviewStands(stages: Pick<StageRecord, 'stage' | 'status'>[], epoch = 0): boolean {
+  const last = stages.slice(epoch).filter((s) => s.status === 'done' && !['verify', 'ship', 'learn'].includes(s.stage)).pop();
+  return last?.stage === 'review';
 }
 
 const EMPTY = { points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, time: null };
 
 export function decideOf(o: DecideInput): DecideView {
-  const report = parseReviewReport(o.review);
+  const report = parseReviewReport(o.standing ? o.review : '');
   const reason = o.checkpoint.reason || '';
   if (o.checkpoint.kind === 'cp2') {
     const open = findingsOf(report.findings);
@@ -109,6 +122,10 @@ export function decideOf(o: DecideInput): DecideView {
   }
 
   // CP3: what is proven, what is not
+  const workMs = o.stages.reduce((n, s) => { const ms = Date.parse(s.endedAt || '') - Date.parse(s.startedAt); return n + (Number.isFinite(ms) && ms > 0 ? ms : 0); }, 0);
+  const kind = /^(review and verification are clean|the review is clean)/.test(reason) ? 'ready' as const : 'held' as const;
+  const aside = findingsOf([...report.deferred, ...report.findings]); const time = { workMs, waitedMs: o.waitedMs };
+  if (o.unread) return { ...EMPTY, kind, unread: o.unread, findings: aside, time };
   const why = new Map<string, { why: string; rests: string }>();
   for (const u of o.unproven && Array.isArray(o.unproven.unproven) ? o.unproven.unproven.slice(0, 100) : []) {
     if (u && typeof u === 'object' && str(u.item)) why.set(norm(str(u.item, 1000)), { why: str(u.why), rests: norm(str(u.out_of_reach, 1000)) });
@@ -134,10 +151,9 @@ export function decideOf(o: DecideInput): DecideView {
   const openIds = new Set(criteria.filter((d) => !d.done).map((d) => idOf(d.text)));
   const done = criteria.filter((d) => d.done);
   const ids = [...new Set(done.map((d) => idOf(d.text)).filter((x) => x && !openIds.has(x)))];
-  const workMs = o.stages.reduce((n, s) => { const ms = Date.parse(s.endedAt || '') - Date.parse(s.startedAt); return n + (Number.isFinite(ms) && ms > 0 ? ms : 0); }, 0);
-  return { ...EMPTY, kind: /^(review and verification are clean|the review is clean)/.test(reason) ? 'ready' : 'held',
+  return { ...EMPTY, kind,
     criteria: { total: criteria.length, open, more: unproven.length - open }, unproven, proven: { n: done.length, ids: ids.slice(0, 4), by: provedBy(o.profile, o.verdict, o.verify) },
-    findings: findingsOf([...report.deferred, ...report.findings]), time: { workMs, waitedMs: o.waitedMs } };
+    findings: aside, time };
 }
 
 const MAX = 2_000_000;
@@ -167,6 +183,7 @@ export function decideFor(f: DecideFeature, profile: Json, dodOf: (spec: string)
     const left = Array.isArray(f.outOfReachOpen) ? outOfReachOf({ out_of_reach: f.outOfReachOpen }) : null;
     return decideOf({ checkpoint: f.checkpoint, readiness: readiness ? json(readiness) : null, fix: fix ? json(fix) : null, verdict: verdict ? json(verdict) : null, verify: v,
       unproven: fresh ? json(unproven) : null, spec: text, dod: dodOf(text), review: review ? read(review) : '', profile: profile || {}, left, leftSome: !left && (f.outOfReachAck || 0) > 0,
-      stages: f.stages, waitedMs: f.counters?.humanWaitMs || 0 });
-  } catch { return { ...EMPTY, kind: f.checkpoint.kind === 'cp3' ? 'held' : 'stopped' }; }
+      stages: f.stages, waitedMs: f.counters?.humanWaitMs || 0, standing: reviewStands(f.stages, f.epoch || 0),
+      unread: text.trim() ? '' : f.worktree && fs.existsSync(f.worktree) ? 'the spec could not be read' : 'its worktree is gone' });
+  } catch { return f.checkpoint.kind === 'cp3' ? { ...EMPTY, kind: 'held', unread: 'its reports could not be read' } : { ...EMPTY, kind: 'stopped' }; }
 }

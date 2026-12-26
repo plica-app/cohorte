@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
 import type { DecideView, RedView } from '../shared/decide';
-import { chop, codeLine, heldBy, keysOf, prOf, spanOf, waitsOf, actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import { chop, codeLine, cutStart, heldBy, keysOf, prOf, spanOf, waitsOf, actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -114,6 +114,11 @@ describe('actions', () => {
     expect(runOf(e, started)).toBeNull(); expect(whyOf(e, started).text).toBe('1 of 2 tickets merged.'); expect(actionsOf(e, started).map((a) => a.label)).toEqual(['run the epic']);
     e.run = { state: 'stopped', running: false, paused: false }; expect(runOf(e, s)).toBeNull(); // a host that does not say who drives it: as before
     const all = snap(e, done); expect(listOf(all, { allDone: false }).map((g) => g.group)).toEqual(['done']); expect(actionsOf(e, all)).toEqual([]);
+  });
+  it('an epic says how many tickets it runs at a time: those of its run', () => {
+    const e = row(null, { type: 'epic' }, 'e'); const s = snap(e, row(null, { parent: 'e' }, 'k'));
+    const at = (parallel?: number) => { e.run = { state: 'done', running: false, paused: false, orchestrator: 'done', ...(parallel ? { parallel } : {}) }; return actionsOf(e, s)[0].confirm; };
+    expect([at(), at(1), at(2), at(4)].map((x) => / in order, (\w+) at a time\./.exec(x || '')?.[1])).toEqual(['two', 'one', 'two', '4']);
   });
   it('a question the stopped lead asked is answered, or replied to in words', () => {
     const ask = { runId: 'r', requestId: 'q', stage: 'lead', questions: [], kept: true, here: true };
@@ -331,6 +336,13 @@ describe('what there is to decide, in a sentence', () => {
     expect(confirm({ ...cp3(17, 5), pr: pr('failure').pr })).toBe('Ship it? This pushes the branch to PR #7, already open.');
   });
 
+  it('CP3 with nothing to read: said, in the banner and in the confirmation', () => {
+    const gone = { ...cp('cp3'), decide: view({ kind: 'ready' as const, unread: 'its worktree is gone' }) };
+    expect(say(gone)).toBe('Ship it? What is proven is not known: its worktree is gone.');
+    expect(say({ ...cp('cp3'), decide: view({ kind: 'held', unread: 'the spec could not be read' }) })).toBe('Ship it? why — What is proven is not known: the spec could not be read.');
+    const r = row(feature(gone)); expect(actionsOf(r, snap(r))[0].confirm).toBe('Ship it? This pushes the branch and opens the PR. What is proven is not known: its worktree is gone.');
+  });
+
   it('a red PR: the job and its first error; what is known while its log is read, or when no log says anything', () => {
     const of = (x: RedView | null, f: Partial<TuiFeature> = pr('failure')) => say({ ...f, red: x });
     expect(of(red())).toBe('The checks of PR #7 are red: rust (windows) failed — error: unused import');
@@ -374,7 +386,7 @@ describe('what each key does', () => {
     const at = (o: Partial<RedView>) => keys({ ...pr('failure'), red: red(o) });
     expect(at({}).said).toEqual([{ key: 'o', name: 'read', what: 'cohorte reads the whole log and starts a fix round: reviewed, verified, then pushed to this same PR (2 rounds at most)' }]);
     expect(at({ next: 'ask', rounds: 1 }).said[0].what).toBe('cohorte reads the whole log, then asks you before a fix round starts (1 round already pushed to this PR)');
-    for (const next of ['off', 'other', 'elsewhere'] as const) expect(at({ next })).toEqual({ said: [], foot: [] });
+    for (const next of ['off', 'other', 'gone', 'unpushed', 'late', 'elsewhere'] as const) expect(at({ next })).toEqual({ said: [], foot: [] });
   });
 });
 
@@ -413,5 +425,6 @@ describe('code and lengths of time', () => {
     expect(chop('abcdefghijkl', 8)).toEqual(['abcdefgh', 'ijkl']); expect(chop('', 8)).toEqual(['']);
     const wide = chop('日本語日本語', 8); expect(wide.join('')).toBe('日本語日本語'); for (const l of wide) expect(widthOf(l)).toBeLessThanOrEqual(8);
   });
+  it('a path is cut by its start, at any width', () => { expect(cutStart('src/app/Bar.tsx', 8)).toBe('…Bar.tsx'); expect(cutStart('ab', 2)).toBe('ab'); for (const w of [-5, 0, 1, 2]) expect(cutStart('src/日本.ts', w).length).toBeLessThanOrEqual(Math.max(1, w)); });
   it('a length of time, short', () => { expect([40_000, 57 * 60_000, 3 * 3600_000 + 5 * 60_000, 0, -5].map(spanOf)).toEqual(['40s', '57m', '3h 05m', '0s', '0s']); });
 });

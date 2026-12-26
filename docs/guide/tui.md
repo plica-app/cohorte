@@ -35,11 +35,12 @@ At CP2, at CP3 and on a PR whose checks are red, the details open on a first tab
 
 The errors of a red PR are there before you press anything: while the screen is open it asks the forge about the open
 PRs every minute, and reads the log of a failing job once. It only reads: nothing starts until you press `o`. When
-cohorte would not repair it (no job failed on the code, the project allows no fix round), `o` is not offered and Decide
-says why.
+cohorte would not repair it, `o` is not offered and Decide says why: no job failed on the code, the project allows no fix
+round, the worktree is gone, or the checks are of a commit the worktree does not have.
 
 A reason nobody wrote is said to be missing (*no reason was recorded*), never guessed: tickets built before 1.10 show
-that.
+that. When the spec cannot be read, or its worktree is gone, Decide says that what is proven is not known. The findings
+of a review are shown while the code is the one it read: after a fix, only the next review says what is left.
 
 The **Changes** tab lists the files the ticket changed against the default branch, by part of the project, with the
 lines added and removed. `↑` `↓` choose one, `Enter` or a click opens it on the whole width of the terminal, `→` goes to

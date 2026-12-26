@@ -44,6 +44,7 @@ const SUITE = [
   ["jira-provider", ["scripts/test-jira-provider.mjs"]],
   ["cli-run", ["scripts/test-cli-run.mjs"]],
   ["tui", ["scripts/test-tui.mjs"]],
+  ["tui-host", ["scripts/test-tui-host.mjs"]],
   ["json", ["scripts/test-json.mjs"]],
   ["decider-cases", ["scripts/ci/decider-eval.mjs", "--dry"]], // the eval's cases file is sound; the plain rule only, no model call
 ];

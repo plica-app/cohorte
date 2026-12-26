@@ -25,17 +25,24 @@ describe('a red PR', () => {
   });
 
   it('what `o` does follows the project\'s autonomy, its rounds and what failed', () => {
-    const o = { survey: surveyChecks([{ name: 'a', conclusion: 'FAILURE' }]), cap: 2, rounds: 0, autonomy: 'balanced', autopilot: true, elsewhere: false };
+    const o = { survey: surveyChecks([{ name: 'a', conclusion: 'FAILURE' }]), cap: 2, rounds: 0, autonomy: 'balanced', autopilot: true, worktree: true, unpushed: false, head: 'h1', pullHead: 'h1', fixHead: null as string | null };
     expect(redNext(o)).toBe('start');
     expect([{ rounds: 1 }, { autonomy: 'prudent' }, { autopilot: false }, { autonomy: 'autonomous', rounds: 2 }].map((x) => redNext({ ...o, ...x }))).toEqual(['ask', 'ask', 'ask', 'ask']);
     expect(redNext({ ...o, autonomy: 'autonomous', rounds: 1 })).toBe('start');
-    expect([redNext({ ...o, cap: 0 }), redNext({ ...o, elsewhere: true }), redNext({ ...o, survey: surveyChecks([{ name: 'a', conclusion: 'CANCELLED' }]) })]).toEqual(['off', 'elsewhere', 'other']);
+    expect([redNext({ ...o, cap: 0 }), redNext({ ...o, pullHead: 'h2' }), redNext({ ...o, survey: surveyChecks([{ name: 'a', conclusion: 'CANCELLED' }]) })]).toEqual(['off', 'elsewhere', 'other']);
+  });
+
+  it('never promises a fix round the flow would not start', () => {
+    const o = { survey: surveyChecks([{ name: 'a', conclusion: 'FAILURE' }]), cap: 3, rounds: 1, autonomy: 'autonomous', autopilot: true, worktree: true, unpushed: false, head: 'h2', pullHead: 'h2', fixHead: 'h1' as string | null };
+    expect(redNext(o)).toBe('start');
+    expect([{ worktree: false }, { unpushed: true }, { pullHead: 'h1' }, { pullHead: 'h3' }, { fixHead: 'h2' }].map((x) => redNext({ ...o, ...x }))).toEqual(['gone', 'unpushed', 'late', 'elsewhere', 'ask']);
+    expect(redNext({ ...o, head: null })).toBe('start'); // git could not say: as the flow does, by the forge's commit
   });
 
   it('at the CP2 it opened, the report the flow wrote is read — no log again', () => {
     const md = reportText('x', { pr: 7, url: 'https://e/7', head: 'abc', round: 1, cap: 2, other: [], failed: [
-      { name: 'CI / rust (windows)', url: 'https://e/job/1', runId: '1', jobId: '1', log: 'error: one\nerror: two', error: 'error: one' }, { name: 'ext', url: '', runId: null, jobId: null, log: null, error: null, why: 'it expired' }] }, 'now');
-    expect(redOfReport(md)).toEqual([{ name: 'rust (windows)', tookMs: null, errors: ['error: one', 'error: two'], why: '' }, { name: 'ext', tookMs: null, errors: [], why: 'it expired' }]);
+      { name: 'CI / rust (windows)', url: 'https://e/job/1', runId: '1', jobId: '1', log: 'error: one\nerror: two', error: 'error: one' }, { name: 'ext', url: '', runId: null, jobId: null, log: null, error: null, why: 'it expired' }, { name: 'mute', url: '', runId: null, jobId: '3', log: 'one\ntwo', error: null }] }, 'now');
+    expect(redOfReport(md)).toEqual([{ name: 'rust (windows)', tookMs: null, errors: ['error: one', 'error: two'], why: '' }, { name: 'ext', tookMs: null, errors: [], why: 'it expired' }, { name: 'mute', tookMs: null, errors: [], why: 'its log states no error' }]);
     expect(redOfReport('nothing')).toEqual([]);
   });
 });

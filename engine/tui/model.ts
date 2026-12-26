@@ -17,7 +17,7 @@ export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' |
 }
 /** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. `orchestrator`: who drives it —
  *  `running`, or why nobody does (`gone`, `rested`: nobody asked · `cancelled`, `interrupted`: the developer did). */
-export interface EpicRun { state: string; running: boolean; paused: boolean; orchestrator?: string }
+export interface EpicRun { state: string; running: boolean; paused: boolean; orchestrator?: string; /** how many tickets at a time (2 by default) */ parallel?: number }
 /** COH-65: a conversation with the product owner, started from the screen: the ticket it is writing with you. */
 export interface TuiTalk { runId: string; title: string; need: string; writing: boolean; asks: QuestionAsk[]; error: string | null; costUsd: number }
 export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null; talk?: TuiTalk | null }
@@ -221,9 +221,11 @@ function stopText(f: TuiFeature): string {
   if (d?.kind === 'out-of-reach') return d.items.length === 1 ? '1 check needs you: no stage can do it from here.' : `${d.items.length} checks need you: no stage can do them from here.`;
   return `It stopped: ${f.checkpoint?.reason || 'no reason recorded'}`;
 }
+const UNREAD = (why: string): string => `What is proven is not known: ${clean(why, true)}.`;
 /** CP3 in one sentence: what is proven, never more. */
 function shipText(f: TuiFeature): string {
   const d = f.decide;
+  if (d?.unread) return `Ship it? ${d.kind === 'ready' ? '' : `${f.checkpoint?.reason || ''} — `}${UNREAD(d.unread)}`;
   if (d?.kind !== 'ready') return `Ship it? ${f.checkpoint?.reason || ''}`.trim();
   const { total, open, more } = d.criteria;
   if (open) return `Ready to ship? Review clean, but ${open} of ${many(total, 'criterion', 'criteria')} ${open === 1 ? 'is' : 'are'} not proven.`;
@@ -334,8 +336,8 @@ const outOfReachIn = (f: TuiFeature): number => f.decide?.items.length || Number
 const together = (n: number): string => (n === 1 ? 'it' : n === 2 ? 'both' : `all ${n}`);
 function shipConfirm(f: TuiFeature): string {
   if (f.pr && f.pr.state === 'OPEN') return `Ship it? This pushes the branch to PR #${f.pr.number}, already open.`;
-  const open = f.decide?.kind === 'ready' ? f.decide.criteria.open : 0;
-  return `Ship it? This pushes the branch and opens the PR.${open ? ` The ${open === 1 ? 'criterion not proven is' : `${open} criteria not proven are`} listed in it.` : ''}`;
+  const open = f.decide?.criteria.open || 0;
+  return `Ship it? This pushes the branch and opens the PR.${f.decide?.unread ? ` ${UNREAD(f.decide.unread)}` : open ? ` The ${open === 1 ? 'criterion not proven is' : `${open} criteria not proven are`} listed in it.` : ''}`;
 }
 
 /** What the developer may do on this row now. The first one is the expected answer (Enter). */
@@ -367,7 +369,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       const n = unstartedOf(r, s).length;
       return [{ key: 'r', name: 'run', label: 'start the run again', confirm: `Start this run again? Its ${n} ticket${n > 1 ? 's' : ''} not started yet start${n > 1 ? '' : 's'} in order.${raw ? ` ${raw} must be validated first.` : ''}` }];
     }
-    return [{ key: 'r', name: 'run', label: 'run the epic', confirm: `Run ${name}? Its ${left.length} open ticket${left.length > 1 ? 's start' : ' starts'} in order, two at a time.${raw ? ` ${raw} must be validated first.` : ' Plans, shipping and merges still wait for you.'}` }];
+    return [{ key: 'r', name: 'run', label: 'run the epic', confirm: `Run ${name}? Its ${left.length} open ticket${left.length > 1 ? 's start' : ' starts'} in order, ${{ 1: 'one', 2: 'two' }[r.run?.parallel ?? 2] || r.run?.parallel} at a time.${raw ? ` ${raw} must be validated first.` : ' Plans, shipping and merges still wait for you.'}` }];
   }
   if (f && live(f)) {
     const answer: Action[] = f.asks.some((a) => a.here) ? [{ key: 'a', name: 'answer', label: 'answer' }] : [];
@@ -385,7 +387,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       return [{ key: 'p', name: 'pause', label: 'pause after this stage' }, { key: 's', name: 'cancel', label: 'stop now', confirm: `Stop the stage in flight on ${name}?` }];
     }
     // red checks: the existing resume (a drive of `cohorte autopilot`) reads what failed — the fix round, or its CP2 here
-    if (f.phase === 'pr' && f.pr?.checks === 'failure') return ['off', 'other', 'elsewhere'].includes(f.red?.next || '') ? [] : [{ ...A.resume, label: 'read what failed' }];
+    if (f.phase === 'pr' && f.pr?.checks === 'failure') return f.red && !['start', 'ask'].includes(f.red.next) ? [] : [{ ...A.resume, label: 'read what failed' }];
     if (f.phase === 'pr') return [{ key: 'm', name: 'merge', label: 'merge', confirm: `Merge PR #${f.pr?.number ?? '?'} (${clean(f.pr?.state || '', true).toLowerCase()}${f.pr?.checks ? `, checks ${f.pr.checks}` : f.pr?.noChecks ? ', no checks' : ', checks unknown'})?` }];
     return [];
   }
@@ -469,6 +471,15 @@ export function cut(s: string, w: number): string {
   for (const ch of s) { if (widthOf(out + ch) > w - 1) break; out += ch; }
   return `${out}…`;
 }
+/** The last `w` columns of `s`, with an ellipsis when something is left out: a path is known by its end. */
+export function cutStart(s: string, w: number): string {
+  if (widthOf(s) <= w) return s;
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x20-\x7e]*$/.test(s)) return `…${w > 1 ? s.slice(1 - w) : ''}`;
+  let out = ''; let n = 0;
+  for (const ch of [...s].reverse()) { n += columnsOf(ch); if (n > w - 1) break; out = ch + out; }
+  return `…${out}`;
+}
 export function wrap(text: string, width: number): string[] {
   const w = Math.max(8, width);
   const out: string[] = [];
@@ -492,13 +503,20 @@ export function codeLine(s: string, stop = 4): string {
   for (const x of parts.slice(1)) out += ' '.repeat(stop - (widthOf(out) % stop)) + x;
   return out;
 }
+/** The columns a character takes: asked once each, it is slow to work out. */
+const COLUMNS = new Map<string, number>();
+function columnsOf(ch: string): number {
+  let c = COLUMNS.get(ch);
+  if (c === undefined) { c = widthOf(ch); if (COLUMNS.size < 20_000) COLUMNS.set(ch, c); }
+  return c;
+}
 /** Cuts a text in lines of `width` columns, nothing left out: code has no words to break on. */
 export function chop(text: string, width: number): string[] {
   const w = Math.max(8, width); const out: string[] = [];
   // eslint-disable-next-line no-control-regex
   if (/^[\x00-\x7f]*$/.test(text)) { for (let i = 0; i < text.length; i += w) out.push(text.slice(i, i + w)); return out.length ? out : ['']; }
   let line = ''; let n = 0;
-  for (const ch of text) { const c = widthOf(ch); if (n + c > w) { out.push(line); line = ''; n = 0; } line += ch; n += c; }
+  for (const ch of text) { const c = columnsOf(ch); if (n + c > w) { out.push(line); line = ''; n = 0; } line += ch; n += c; }
   out.push(line);
   return out;
 }
