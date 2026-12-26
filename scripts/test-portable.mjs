@@ -667,6 +667,20 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
         const d1 = L.treeDigest(wt);
         check("a new untracked file does (HEAD has not moved)", d1 && d1 !== d0 && g(wt, "status", "--porcelain").stdout.includes("??"));
         check("extra leaves a path out (the release note written after the review)", L.treeDigest(wt, { extra: ["src/new é.txt"] }) === d0);
+        // a project that ignores the whole folder: `git add … ':(exclude).claude'` ends with 1 there
+        const exclude = join(main, ".git", "info", "exclude");
+        for (const rules of [".claude/", ".claude\nspecs/", "/.claude/\nsrc/new*"]) {
+          writeFileSync(exclude, `${rules}\n`);
+          const same = L.treeDigest(wt, { extra: rules.includes("new") ? ["src/new é.txt"] : [] });
+          check(`treeDigest where ${JSON.stringify(rules)} is ignored: the digest it has without that rule`, same === (rules.includes("new") ? d0 : d1), same);
+        }
+        writeFileSync(exclude, ".claude/\n");
+        if (!WIN && process.getuid() !== 0) {
+          const shut = join(wt, "src", "shut.txt"); writeFileSync(shut, "x\n"); chmodSync(shut, 0);
+          check("…a file git cannot read there is still no digest at all", L.treeDigest(wt) === null, L.treeDigest(wt));
+          rmSync(shut, { force: true });
+        }
+        writeFileSync(exclude, "");
       } finally {
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
         Object.assign(process.env, saved);

@@ -6,6 +6,7 @@
 //   repoTop(cwd)             the checkout's top folder · null outside a work tree
 //   gitCommonDir(cwd)        the shared .git (the MAIN checkout's, from any worktree), absolute · null
 //   mainCheckout(cwd, opts)  the main checkout: where .claude state that must outlive a worktree goes
+//   addAll(cwd, env, out)    `git add -A` of everything but `out`, into the index `env` names → done or not
 //   treeDigest(cwd, opts)    the content digest preflight stamps and the gate and ship-check compare
 
 const fs = require('fs');
@@ -55,6 +56,18 @@ function outsideCheckout(file, cwd = process.cwd(), temp = [os.tmpdir(), ...(pro
   return roots.some((r) => isInside(real, r)) ? null : 'is outside this checkout — refusing to write there';
 }
 
+/**
+ * `git add -A` of all that is under `cwd` but the paths `excludes`. git ends with 1 when it is told to leave out a path
+ * that .gitignore already ignores as a whole (a project with `.claude/` there): such a path needs no telling, so the
+ * add is made again without it. Any other failure stays one. → true when all was added
+ */
+function addAll(cwd, env, excludes) {
+  const add = (xs) => git(['add', '-A', '--', '.', ...xs.map((e) => `:(exclude)${e}`)], { cwd, env }).status === 0;
+  if (add(excludes)) return true;
+  const named = excludes.filter((e) => git(['check-ignore', '-q', '--no-index', '--', e], { cwd, env }).status !== 0);
+  return named.length < excludes.length && add(named);
+}
+
 const DIGEST_EXCLUDES = ['.claude', 'specs'];
 /**
  * The git tree id of the working tree at `cwd`, built in a throwaway index (the real one is never touched), with
@@ -82,7 +95,7 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
       }
     }
     git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...DIGEST_EXCLUDES, ...extra], { cwd, env });
-    if (!opts.rev && git(['add', '-A', '--', '.', ...[...DIGEST_EXCLUDES, ...extra].map((e) => `:(exclude)${e}`)], { cwd, env }).status !== 0) return null;
+    if (!opts.rev && !addAll(cwd, env, [...DIGEST_EXCLUDES, ...extra])) return null;
     const w = git(['write-tree'], { cwd, env });
     return w.status === 0 && w.stdout ? w.stdout : null;
   } finally {
@@ -90,4 +103,4 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
   }
 }
 
-module.exports = { git, repoTop, gitCommonDir, mainCheckout, outsideCheckout, treeDigest, DIGEST_EXCLUDES };
+module.exports = { git, repoTop, gitCommonDir, mainCheckout, outsideCheckout, addAll, treeDigest, DIGEST_EXCLUDES };

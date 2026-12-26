@@ -6,7 +6,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -267,6 +267,22 @@ try {
   rmSync(join(bare, ".git", "index"));
   const noIndex = fdIn(bare, "--default", "main", "--numstat");
   check("no index file ⇒ seeded from HEAD: only the new file is in the diff, and no index is created", noIndex.status === 0 && noIndex.stdout === "1\t0\tb.txt\n" && !existsSync(join(bare, ".git", "index")), JSON.stringify(noIndex));
+
+  // ── a project that ignores `.claude/` as a whole ──────────────────────────────────────────────────────────────
+  {
+    const p = join(outer, "ignores"); mkdirSync(p);
+    gIn(p, "init", "-q", "-b", "main"); putIn(p, "a.txt", "a\n"); putIn(p, ".claude/kept.json", "{}\n"); gIn(p, "add", "-A"); gIn(p, "commit", "-qm", "init");
+    gIn(p, "switch", "-qc", "feat/i"); putIn(p, "b.txt", "b\n"); putIn(p, ".claude/kept.json", "{ }\n"); putIn(p, ".claude/preflight.ok", "1\n");
+    const without = fdIn(p, "--default", "main", "--digest");
+    putIn(p, ".git/info/exclude", ".claude/\n");
+    const n = fdIn(p, "--default", "main", "--numstat");
+    check("`.claude/` in .gitignore: the diff is computed, and is the same as without that line", n.status === 0 && n.stdout === "1\t0\tb.txt\n" && without.status === 0 && fdIn(p, "--default", "main", "--digest").stdout === without.stdout, JSON.stringify(n));
+    if (process.platform !== "win32" && process.getuid() !== 0) {
+      putIn(p, "shut.txt", "x\n"); chmodSync(join(p, "shut.txt"), 0);
+      const shut = fdIn(p, "--default", "main", "--digest");
+      check("…and a real git error there is still exit 3, with no answer", shut.status === 3 && shut.stdout === "" && /git add/.test(shut.stderr), JSON.stringify(shut));
+    }
+  }
 
   // ── in process: main(argv, io) ────────────────────────────────────────────────────────────────────────────────
   const { main } = require("./feature-diff.cjs");

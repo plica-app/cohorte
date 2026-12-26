@@ -65,11 +65,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { git, repoTop, tempDir, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
+const { git, addAll, DIGEST_EXCLUDES, repoTop, tempDir, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
-const EXCLUDES = [':(exclude).claude', ':(exclude)specs'];
+const EXCLUDES = DIGEST_EXCLUDES.map((e) => `:(exclude)${e}`); // .claude, specs
 const DIFF_FLAGS = {
   '--numstat': ['--no-renames', '--numstat'],
   '--name-only': ['--no-renames', '--name-only'],
@@ -183,7 +183,7 @@ function seedIndex(top, idx) {
     const r = git(['read-tree', seed], { cwd: top, env });
     if (r.status !== 0) return { code: 3, message: r.stderr ? `${r.stderr}\n` : '' };
   }
-  if (git(['add', '-A', '--', '.', ...EXCLUDES], { cwd: top, env }).status !== 0) {
+  if (!addAll(top, env, DIGEST_EXCLUDES)) {
     return { code: 3, message: 'feature-diff: git add into the temporary index failed\n' };
   }
   return null;
