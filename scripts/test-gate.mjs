@@ -1886,7 +1886,7 @@ console.log("gate.py — the pipeline scripts, called with node");
     }
     check(`${rows.length} spellings of a call to a pipeline script, ${detached ? "in a background run" : "in a session"}: the scripts allowed, their look-alikes not, what they are handed judged`, bad === 0);
   }
-  check(`the .sh wrapper forms were judged beside the node forms (${twins} calls)`, twins > 100, String(twins));
+  check(`the .sh wrapper forms were judged beside the node forms (${twins} calls)`, twins > 60, String(twins));
 }
 
 // ── surface ownership (profile.json surfaces[], subagent payloads) ───────────

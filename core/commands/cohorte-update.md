@@ -63,7 +63,11 @@ before the top-up, so `<state>/profile.json` (the parsed machine block the agent
 describes the old profile; this second run regenerates it. Report what was reconciled; if nothing was
 missing, say so. This is why `/cohorte-setup` never needs re-running for a core upgrade.
 
-Five of the §Reconcile steps matter specifically here:
+Five of the §Reconcile steps matter specifically here, after the profile's own commands:
+
+- **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row, if it warns. Profile commands
+  are run without a shell, so a command it names stops the next review or verify. Propose the line it gives for
+  each one, write them in `PIPELINE.md` once the developer agrees, then run `<sync>`.
 
 - **Design access** (§Reconcile step 4b, only if `design.enabled`): the stages read designs through one server
   of `.mcp.json` and nothing else. `<sync>` adds the entry; you move every design surface's tools from a
