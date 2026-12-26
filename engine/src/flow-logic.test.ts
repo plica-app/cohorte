@@ -160,7 +160,7 @@ describe('decider', () => {
       expect(d.models).toEqual(['haiku']);
     });
     it('a question the agent marked as a human\'s, a multi-select or an open one: no vote at all', async () => {
-      for (const h of ['behavior', 'contract', 'cost', 'security', 'Irreversible']) {
+      for (const h of ['contract', 'cost', 'security', 'Irreversible']) {
         const d = scripted(agreed);
         expect(await d.decide(h), h).toMatchObject({ decided: false, advice: { choice: null, escalated: `the agent marked it ${h.toLowerCase()}` } });
         expect(d.models, h).toEqual([]);
@@ -170,6 +170,56 @@ describe('decider', () => {
         expect(await d.decide('reversible', 'autonomous', 'sonnet', q)).toMatchObject({ decided: false, advice: { escalated: 'multi-select or open question' } });
         expect(d.models).toEqual([]);
       }
+    });
+    // a behaviour is the developer's, unless they have written the answer already
+    describe('a behaviour question', () => {
+      const WRITTEN = { ...ctx, spec: '## 6. web\n- The **Done** lane is folded at first; every other lane is open.', design: 'Header: "N waiting on you".',
+        decisions: '# D\n## Live\n- 2026-12-24 · ui · The Figma frames win over the brief\n## Superseded\n- 2026-12-01 · ui · Every lane is folded at first\n',
+        preferences: [{ at: '', feature: 'a', question: 'Show empty lanes?', header: 'behavior', answer: 'No, hide them', kind: 'answer' as const }, { at: '', feature: 'b', question: 'Sort by date?', header: 'behavior', answer: 'By date, oldest first', kind: 'contested' as const }] };
+      const w = (quote: string, o: Partial<Vote> = {}): Vote => ({ choice: 'yup', category: 'behavior', source: { kind: 'spec', ref: '§6', quote }, rationale: 'r', against: null, ...o });
+      const ask = async (rounds: Vote[][], header = 'behavior', autonomy: 'prudent' | 'balanced' | 'autonomous' = 'balanced') => {
+        const models: string[] = [];
+        const d = new (class extends Decider { async round(_p: string, model: string) { models.push(model); return tally(rounds[models.length - 1] || []); } })();
+        return { out: await d.decide({ ...NAME, header }, WRITTEN, { autonomy, votes: 3, model: 'haiku', escalation: 'sonnet' }, '.'), models };
+      };
+      const LANE = 'the done lane is folded at first'; const three = (x: Vote): Vote[] => [x, x, x];
+
+      it('answered in writing, quoted word for word by every vote of both models: settled', async () => {
+        const r = await ask([three(w(LANE)), three(w('Done lane is folded … every other lane is open'))]);
+        expect(r.out).toMatchObject({ decided: true, choice: 'yup', model: 'sonnet', tally: { category: 'behavior' } });
+        expect(r.models).toEqual(['haiku', 'sonnet']);
+        for (const q of ['N waiting on you', 'The Figma frames win over the brief', 'Show empty lanes? → No, hide them']) expect((await ask([three(w(q)), three(w(q))])).out.decided, q).toBe(true);
+        // the agent said behavior: a vote that calls it reversible does not make it lighter
+        expect((await ask([three(w(LANE, { category: 'reversible' })), three(w(LANE, { category: 'visible' }))])).out).toMatchObject({ decided: true, tally: { category: 'behavior' } });
+      });
+      it('waits as soon as one of these is missing', async () => {
+        const waits = async (first: Vote[], second = three(w(LANE)), autonomy: 'balanced' | 'autonomous' = 'autonomous'): Promise<string> => {
+          const { out } = await ask([first, second], 'behavior', autonomy);
+          expect(out.decided).toBe(false);
+          return (out as { advice: { escalated: string } }).advice.escalated;
+        };
+        const ok = w(LANE);
+        expect(await waits([ok, ok, w(LANE, { choice: 'zod (Recommended)' })])).toBe('a behavior decision is yours (the votes split 2/3)');
+        expect(await waits([ok, ok, w('the Done lane is closed by default')])).toMatch(/nothing written answers it word for word/); // words that are nowhere
+        expect(await waits([ok, ok, w('lane')])).toMatch(/word for word/);                                                       // too short to say anything
+        expect(await waits([ok, ok, w('Every lane is folded at first')])).toMatch(/word for word/);                             // superseded
+        expect(await waits([ok, ok, w('By date, oldest first')])).toMatch(/word for word/);                                     // contested
+        expect(await waits([ok, ok, w(LANE, { source: { kind: 'code', ref: '', quote: LANE } })])).toMatch(/word for word/);
+        expect(await waits([ok, ok, w(LANE, { against: 'the frames show the Backlog lane folded too' })])).toBe('a behavior decision is yours (the frames show the Backlog lane folded too)');
+        expect(await waits([ok, ok, w(LANE, { against: undefined })])).toMatch(/did not say/);
+        expect(await waits([ok, ok, parseVote('', opts)])).toMatch(/1\/3 votes got no answer/);
+        expect(await waits(three(w(LANE, { choice: null })))).toMatch(/nothing written answers it/);
+        expect(await waits([ok, ok, w(LANE, { category: 'contract' })])).toBe('a contract decision is yours');
+        // the bigger model does not confirm it
+        expect(await waits(three(ok), three(w(LANE, { choice: 'zod (Recommended)' })))).toMatch(/read it differently/);
+        expect(await waits(three(ok), [ok, ok, w(LANE, { against: 'x' })])).toMatch(/\(x\)/);
+        expect(await waits(three(ok), three(w(LANE, { category: 'security' })))).toBe('a security decision is yours');
+      });
+      it('no recommendation is ever taken for it, and prudent asks without a vote', async () => {
+        const silent = three(w('', { choice: null, category: 'reversible', source: { kind: 'none', ref: '', quote: '' } }));
+        expect((await ask([silent], 'behavior', 'autonomous')).out).toMatchObject({ decided: false, advice: { category: 'behavior' } });
+        expect(await ask([three(w(LANE))], 'behavior', 'prudent')).toMatchObject({ models: [], out: { decided: false, advice: { escalated: 'the agent marked it behavior' } } });
+      });
     });
     it('split on both models: the developer decides, with the second round\'s reading — a cited source is never overridden by the recommendation', async () => {
       const d = scripted(split, split);
@@ -196,6 +246,15 @@ describe('decider', () => {
     const p = promptFor({ question: 'Which validator?', header: 'visible', multiSelect: false, options: [{ label: 'zod', description: '' }] },
       { plan: null, spec: 'SPEC BODY', decisions: '- 2026 · api · zod everywhere', conventions: '', preferences: [{ at: '', feature: 'f', question: 'lib?', header: '', answer: 'zod', kind: 'answer' }], stage: 'build', feature: 'f1' });
     expect(p).toContain('SPEC BODY'); expect(p).toContain('zod everywhere'); expect(p).toContain('Q: lib? → zod (the developer answered)');
+  });
+  it('the decisions in force are the newest: a long list loses its oldest lines, and a superseded one is never shown', () => {
+    const md = `# D\n## Live\n${Array.from({ length: 200 }, (_, i) => `- d${i} · ui · ${'x'.repeat(60)}`).join('\n')}\n## Superseded\n- old rule\n`;
+    const p = promptFor({ question: 'q', header: '', multiSelect: false, options: [] }, { plan: null, spec: '', design: 'BRIEF BODY', decisions: md, conventions: '', preferences: [], stage: 'build', feature: 'f' });
+    expect(p).toContain('- d199 ·'); expect(p).not.toContain('- d0 ·'); expect(p).not.toContain('old rule'); expect(p).toContain('BRIEF BODY');
+  });
+  it('reads what a vote sees against its answer', () => {
+    const of = (x: string) => parseVote(`{"choice":"yup","category":"behavior"${x}}`, opts).against;
+    expect(of(',"against":null')).toBeNull(); expect(of(',"against":"none"')).toBeNull(); expect(of('')).toBeUndefined(); expect(of(',"against":"the frame differs"')).toBe('the frame differs');
   });
   it('extracts §Conventions', () => { expect(conventionsOf('# x\n## Conventions\n- **SH-001** — a\n## Design\n- b')).toBe('- **SH-001** — a'); });
 });

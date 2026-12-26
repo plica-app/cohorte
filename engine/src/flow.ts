@@ -2502,7 +2502,7 @@ export class Flow {
   private deciderContext(f: Feature, stage: string, projectId: string): DeciderContext {
     const wt = f.worktree || '';
     return {
-      plan: f.plan, spec: readText(path.join(wt, 'specs', `${f.id}.md`)), decisions: readText(path.join(wt, 'specs', '_decisions.md')),
+      plan: f.plan, spec: readText(path.join(wt, 'specs', `${f.id}.md`)), design: readText(path.join(wt, 'specs', 'design', `${f.id}.md`)), decisions: readText(path.join(wt, 'specs', '_decisions.md')),
       conventions: conventionsOf(readText(path.join(wt, 'PIPELINE.md'))), preferences: this.prefs.list(projectId), stage, feature: f.id,
     };
   }

@@ -130,7 +130,11 @@ irreversible`. The stage asks them through `AskUserQuestion`, and the decider ta
 - its confidence is the **agreement of independent votes** (3 by default, each a one-turn, tool-less
   call that costs a fraction of a cent). Unanimous ⇒ settled. Split ⇒ the same question goes one model
   up. Still split, or no source ⇒ it is yours, with the decider's reading pre-selected;
-- it **never** settles `behavior`, `contract`, `cost`, `security` or `irreversible` — whatever the votes;
+- it **never** settles `contract`, `cost`, `security` or `irreversible` — whatever the votes;
+- a `behavior` question is yours, unless you have **already written the answer**. It is settled only when every vote, on
+  the light model and again on the bigger one, picks the same option, quotes words that really are in the plan, the
+  spec, the design brief, a standing decision or a past answer, and sees nothing against it. Two sources that disagree,
+  a case the text does not cover, or a reason to depart from it: the question waits for you. `prudent` always asks;
 - a `reversible` choice nothing written settles takes the asking agent's own recommendation (except at
   the `prudent` level).
 
@@ -301,8 +305,8 @@ again, unless you cancelled, paused or stopped it yourself ([commands](/referenc
 ## What stays a human's
 
 Merging (cohorte opens the PR; you merge on the host, or with `cohorte merge <id>`), every
-permission the project's gate asks, every `behavior`/`contract`/`security`/`cost`/`irreversible`
-decision, and every rule that enters `PIPELINE.md`.
+permission the project's gate asks, every `contract`/`security`/`cost`/`irreversible` decision, every
+`behavior` one whose answer you have not written yet, and every rule that enters `PIPELINE.md`.
 
 **A PR behind main is never merged as it is (1.6.5).** `cohorte merge` takes main into the branch first: clean, it
 is pushed and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the

@@ -144,7 +144,7 @@ export interface AutonomyReport {
   duration: { totalMs: number; waitingOnHumanMs: number };
 }
 /** `recommendation`: a reversible choice nothing written settles — the asking agent's own recommended option was taken. */
-export interface DecisionSource { kind: 'spec' | 'decision' | 'convention' | 'preference' | 'code' | 'plan' | 'recommendation' | 'none'; ref: string; quote: string }
+export interface DecisionSource { kind: 'spec' | 'design' | 'decision' | 'convention' | 'preference' | 'code' | 'plan' | 'recommendation' | 'none'; ref: string; quote: string }
 export interface DecisionRecord {
   id: string; at: string; runId: string; stage: string; question: string; header: string; options: string[]; chosen: string;
   /** `remote`: answered from another process than the one running the stage (a host for a terminal's run, a terminal
