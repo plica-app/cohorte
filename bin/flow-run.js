@@ -77,6 +77,10 @@ function keyOf(ids, epic) {
   const k = [...ids].sort().join('+');
   return k.length <= 100 ? k : `tickets-${crypto.createHash('sha1').update(k).digest('hex').slice(0, 12)}`;
 }
+/** A CP2 that asks nothing about the work — a pause, a cancel, a process closed or lost: `--resume` goes on from it.
+ *  Without a cause (before 1.12), its words say it. */
+const isStopped = (cp) => (cp.cause ? ['paused', 'cancelled', 'interrupted'].includes(cp.cause)
+  : /^(paused|cancelled) from a (host|terminal)|^(stopped from the terminal|cohorte restarted|taken over).*continue to resume$/.test(cp.reason || ''));
 /**
  * A pause is a marker beside the run file, written by `--pause` / `--cancel` and removed by `--resume` (or a new
  * `cohorte run`): the live orchestrator rewrites the run file from memory, so a pause written there would be lost.
@@ -326,9 +330,11 @@ async function runVerb(h) {
         continue;
       }
       if (f.phase === 'autopilot' && flow.clearControl(p.id, id)) { applied.push({ ticket: id, state: 'withdrawn' }); continue; }
-      // COH-37: a security BLOCK is not resumed — continue would only open it again; a person corrects or abandons it
-      if (f.checkpoint?.kind === 'cp2' && f.checkpoint.cause === 'security') { applied.push({ ticket: id, state: 'security finding — correct or abandon' }); continue; }
-      if (f.checkpoint?.kind === 'cp2' && !f.checkpoint.answerAt) {
+      if (f.checkpoint?.kind !== 'cp2') continue;
+      // what the pause, the cancel or a closed process stopped goes on. Any other CP2 asks something of the person — a
+      // review that does not converge, a security finding, a red PR: --resume is not their answer
+      if (!isStopped(f.checkpoint)) { applied.push({ ticket: id, state: `waits for you at CP2 — cohorte autopilot ${id}` }); continue; }
+      if (!f.checkpoint.answerAt) {
         const code = await detach({ args: ['checkpoint', id, 'continue', '--note', o.note || 'resumed with cohorte run --resume'], id, p, eng, out: quiet, drives, history });
         applied.push({ ticket: id, state: code === 0 ? 'resumed' : `exit ${code}` });
       }

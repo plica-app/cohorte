@@ -34,7 +34,7 @@ const TICKET_STATUS = ["discussion", "validate", "backlog", "framing", "building
 const PHASES = ["provisioning", "framing", "cp1", "freezing", "autopilot", "cp2", "cp3", "shipping", "pr", "merging", "closing", "done", "abandoned", "failed"];
 const RUN_STATUS = ["running", "done", "failed", "stopped"];
 /** cohorte run: the run as a whole, and each of its tickets. */
-const CP_CAUSE = ["security", "not-converging", "environment", "not-ready", "conflict", "out-of-reach", "pr-checks"];
+const CP_CAUSE = ["paused", "cancelled", "interrupted", "security", "not-converging", "environment", "not-ready", "conflict", "out-of-reach", "pr-checks"];
 const numOrNull = { type: ["number", "null"] };
 const RUN_STATE = ["running", "waiting", "done", "stopped"];
 /** Who drives a run: a live orchestrator, or why none (flow-run.js orchestratorState). */
@@ -48,6 +48,9 @@ const ticketProps = {
   need: str, value: str, criteria: arr(str), outOfScope: arr(str), dependsOn: arr(str), key: strOrNull,
 };
 const DEFS = {
+  talk: obj({ runId: str, need: str, at: str, state: { enum: ["writing", "asks", "waits", "filed", "failed", "lost"] }, since: str,
+    questions: arr(obj({ requestId: str, at: str, questions: arr(obj({ question: str, header: str, multiSelect: bool, options: arr(obj({ label: str, description: str }, ["label"])) }, ["question"])) })),
+    message: strOrNull, error: strOrNull, tickets: arr(str), costUsd: num }),
   ticket: obj(ticketProps, ["id", "title", "type", "status", "created", "updated"]),
   feature: obj({
     id: str, projectId: str, ticketId: str, title: str, worktree: strOrNull, branch: strOrNull,
@@ -99,7 +102,8 @@ const SCHEMAS = {
     title: "cohorte ticket list --json — the project's tickets, each with its feature, and the specs that can be adopted",
     ...obj({ schema: tag("ticket-list"), project: str, tracker: ref("tracker"), provider: str, jira: obj({ project: strOrNull, site: strOrNull }),
       tickets: arr({ ...DEFS.ticket, properties: { ...DEFS.ticket.properties, feature: nullable(ref("feature")) } }),
-      adoptable: arr(obj({ id: str, title: str, status: strOrNull, worktree: strOrNull, branch: strOrNull, ticket: bool })) }, ["schema", "project", "tracker", "provider", "tickets", "adoptable"]),
+      adoptable: arr(obj({ id: str, title: str, status: strOrNull, worktree: strOrNull, branch: strOrNull, ticket: bool })),
+      talks: arr(ref("talk")) }, ["schema", "project", "tracker", "provider", "tickets", "adoptable"]),
   },
   "ticket-show": {
     title: "cohorte ticket show <id> --json — a ticket and its feature",
@@ -138,7 +142,7 @@ const SCHEMAS = {
   },
   "watch-event": {
     title: "cohorte watch --json — one NDJSON line per change (the first line, type hello, is the whole state)",
-    ...obj({ schema: tag("watch-event"), type: { enum: ["hello", "feature", "checkpoint", "stage", "ticket", "waiting", "run", "error"] }, at: str,
+    ...obj({ schema: tag("watch-event"), type: { enum: ["hello", "feature", "checkpoint", "stage", "ticket", "waiting", "run", "talk", "error"] }, at: str,
       project: obj({ id: str, root: str }),
       projects: arr(obj({ id: str, root: str })), features: arr({ type: "object" }), tickets: arr({ type: "object" }), waiting: arr({ type: "object" }), interval: int,
       feature: { type: ["object", "string"] }, previous: { type: ["object", "string", "null"] },
@@ -147,14 +151,15 @@ const SCHEMAS = {
       stage: str, runId: str, model: str, status: str,
       ticket: obj({ id: str, title: str, status: { enum: TICKET_STATUS } }, ["id", "status"]),
       item: obj({ kind: str, ref: str, title: str, detail: str, at: str }, ["kind", "ref"]),
-      runs: arr({ type: "object" }),
+      runs: arr({ type: "object" }), talks: arr({ type: "object" }),
+      talk: obj({ runId: str, need: str, state: { enum: ["writing", "asks", "waits", "filed", "failed", "lost", "dropped"] }, since: str }),
       run: obj({ key: str, epic: { type: ["object", "null"] }, state: { enum: RUN_STATE }, running: bool, orchestrator: { enum: RUN_ORCHESTRATOR }, parallel: { type: "integer", minimum: 1 }, order: arr(str),
         tickets: arr(obj({ id: str, state: { type: ["string", "null"] }, phase: { type: ["string", "null"] } }, ["id"])) }, ["key", "state", "tickets"]),
       message: str }, ["schema", "type", "at"]),
   },
   detached: {
     title: "<verb> --detach --json — the background drive started (or the verb ended at once)",
-    ...obj({ schema: tag("detached"), detached: nullable(obj({ pid: int, log: str })), exitCode: int, log: str, feature: nullable(ref("feature")), next: str },
+    ...obj({ schema: tag("detached"), detached: nullable(obj({ pid: int, log: str })), exitCode: int, log: str, feature: nullable(ref("feature")), talk: strOrNull, next: str },
       ["schema", "detached", "feature"]),
   },
   "take-over": {

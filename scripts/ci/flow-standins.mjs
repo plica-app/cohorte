@@ -201,6 +201,7 @@ rl.on("line", (line) => {
     }, 1200);
     return;
   }
+  if (cmd === "cohorte-ticket" && /HANG_PO/.test(prompt)) return void setInterval(() => {}, 1000); // a turn still running when its driver dies
   if (cmd === "cohorte-ticket") {
     if (fs.existsSync(${JSON.stringify(join(home, "po-asks"))})) { // the PO asks one thing first (COH-65)
       fs.unlinkSync(${JSON.stringify(join(home, "po-asks"))});

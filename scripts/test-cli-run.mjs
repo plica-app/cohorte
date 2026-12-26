@@ -133,6 +133,23 @@ try {
     check("the run is unknown when it never ran", cli(["run", "nothing-here", "--status"]).code === 1);
   }
 
+  console.log("--resume goes on with what was stopped, and answers no checkpoint");
+  {
+    const cps = [["paused", { cause: "paused", reason: "paused from a host — resume (continue) to go on" }], ["before 1.12", { reason: "cancelled from a terminal: the stage in flight was stopped — continue to run it again" }],
+      ["not converging", { cause: "not-converging", reason: "the review does not converge" }], ["no cause", { reason: "the spec had a reservation — x" }]];
+    const ts = cps.map(([n]) => make({ title: `Resting ${n}`, type: "tech" }));
+    const ids = ts.map((t) => t.id);
+    cli(["run", ...ids, "--parallel", "4", "--json"]); // no terminal: every lead posts its plan, the run rests at CP1
+    ts.forEach((t, i) => { const f = eng.flow.features.get(pid, t.id); eng.flow.features.phase(f, "cp2", { kind: "cp2", openedAt: new Date().toISOString(), ...cps[i][1] }); });
+    const r = cli(["run", ...ids, "--resume", "--json"]);
+    const of = (i) => r.json?.applied.find((x) => x.ticket === ids[i])?.state || "";
+    check("the paused ticket goes on, and one cancelled by an older version", of(0) === "resumed" && of(1) === "resumed", JSON.stringify(r.json?.applied) + r.err);
+    check("a review that does not converge, a reservation: they still wait for the person, and are named", /^waits for you at CP2/.test(of(2)) && /^waits for you at CP2/.test(of(3))
+      && [2, 3].every((i) => eng.flow.features.get(pid, ids[i])?.phase === "cp2"), JSON.stringify(r.json?.applied));
+    cli(["run", ...ids, "--cancel", "--json"]);
+    for (const id of ids) cli(["autopilot", id, "--cancel", "--json"]);
+  }
+
   console.log("--pause and --resume on a live run; a lead killed mid-turn");
   {
     const wait = async (f, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = f(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 200)); } };

@@ -93,7 +93,7 @@ async function talkVerb({ pos, o, eng, p, out, driven, drives, history, UsageErr
       const said = fs.readFileSync(log, 'utf8').split('\n').slice(1).filter((l) => l.trim()).pop() || `exit ${exited}`;
       throw new Error(said.replace(/^cohorte: /, ''));
     }
-    out.result('detached', { detached: { pid: child.pid, log }, feature: null, next: 'cohorte' },
+    out.result('detached', { detached: { pid: child.pid, log }, feature: null, talk: runId, next: 'cohorte' },
       `the product owner is on it, in the background (pid ${child.pid})${runId ? ` — conversation ${runId}` : ''}\n  its log: ${rel}\n  its questions and tickets come up in the screen: cohorte`);
     return 0;
   }

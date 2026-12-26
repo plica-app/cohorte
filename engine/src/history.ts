@@ -31,6 +31,8 @@ export class RunStore {
   private timers = new Map<string, NodeJS.Timeout>();
   /** mtime:size of each file when this process last wrote or read it. */
   private stamps = new Map<string, string | null>();
+  /** The process each file was last written by, as read here. */
+  private writers = new Map<string, { pid: unknown; start: unknown }>();
   constructor(private dir: string) {}
 
   private fileOf(run: Pick<Run, 'projectId' | 'id'>): string | null {
@@ -62,6 +64,7 @@ export class RunStore {
       fs.writeFileSync(tmp, JSON.stringify(body));
       fs.renameSync(tmp, f);
       this.stamps.set(f, stamp(f));
+      this.writers.delete(f);
       this.prune(path.dirname(f));
     } catch (e) {
       // A run is not stopped over its history, but nobody may think it is saved: once per run, on stderr.
@@ -166,12 +169,17 @@ export class RunStore {
     return null;
   }
 
-  /** The stored state of `run` when another process rewrote its file since this one last saw it; null otherwise. */
-  refresh(run: Pick<Run, 'projectId' | 'id'>): Run | null {
+  /**
+   * The stored state of `run` when another process rewrote its file since this one last saw it, or when the process that
+   * wrote it running is gone — killed, it writes nothing more; null otherwise.
+   */
+  refresh(run: Pick<Run, 'projectId' | 'id' | 'status'>): Run | null {
     const f = this.fileOf(run);
     if (!f) return null;
     const st = stamp(f);
-    if (st === null || st === this.stamps.get(f)) return null;
+    if (st === null) return null;
+    const by = this.writers.get(f);
+    if (st === this.stamps.get(f) && !(run.status === 'running' && by && by.pid !== process.pid && !alive(by.pid, by.start))) return null;
     return this.read(f, run.projectId);
   }
 
@@ -181,6 +189,7 @@ export class RunStore {
       const v = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (v.v !== 1 || !SAFE.test(v.id) || v.projectId !== p) return null;
       this.stamps.set(file, st);
+      this.writers.set(file, { pid: v.pid, start: v.pidStart });
       // a run is live only while the very process that wrote it runs (pid AND start time: a pid gets reused)
       // (this pid with no start recorded: an older file a previous process left — this one never wrote it running)
       const live = v.pid === process.pid ? typeof v.pidStart === 'number' && isSelf({ pid: v.pid, start: v.pidStart }) : alive(v.pid, v.pidStart);

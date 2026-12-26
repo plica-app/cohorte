@@ -309,7 +309,8 @@ it — from take to merge:
   closed ticket and the target, 4 decisions and 0 permissions per ticket) and
   `cohorte watch` (a `run` event per change); each ticket's drive logs under `drives/`, and
   `cohorte autopilot <id> --follow` attaches to one. `--pause`, `--cancel`, `--resume` apply to every ticket;
-  after `--pause` or `--cancel` no other ticket starts until `--resume`.
+  after `--pause` or `--cancel` no other ticket starts until `--resume`. `--resume` goes on with the tickets that were
+  paused, cancelled or interrupted; one stopped at CP2 for anything else still waits for your answer.
 - **The tracker.** The flow moves each ticket's card as it goes (framing, building, pr, done); the run marks a
   ticket resting at CP2/CP3 `checkpoint`, and pushes each change to the project's remote tracker when it has one.
 

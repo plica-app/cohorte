@@ -29,6 +29,19 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;
   `cohorte autopilot <id> --status` prints it.
 
+## 1.12.0 — 2026-12-26
+
+- **The conversations with the product owner are published:** `cohorte ticket list --json` and `cohorte watch --json` say
+  which ones are writing, asking, waiting for your reply, filed, failed or lost, with their questions and last words, and
+  `cohorte ticket ask … --detach --json` says which conversation it started. Another tool, François for one, shows them
+  without keeping a copy. Fields are added only: nothing that reads today's outputs changes.
+- **`cohorte run --resume` no longer answers a checkpoint in your place.** It continued every ticket resting at CP2, also
+  one stopped by a review that does not converge or by a red PR. It now goes on only with what was paused, cancelled or
+  interrupted, and names the tickets that still wait for you. A checkpoint says which it is: `cause` is `paused`,
+  `cancelled` or `interrupted`.
+- **What you write is never cut.** A note typed with a decision was cut at 4,000 characters without a word, and a reply
+  longer than that was refused. Both now take 8,000, and say so beyond.
+
 ## 1.11.1 — 2026-12-26
 
 - **A review that still counts a HIGH or a MEDIUM is never called clean.** After `main` was merged in, a full review with

@@ -43,6 +43,8 @@ const STALL_MS = 30 * 60_000;
 /** The lead's own text is parsed for fenced blocks (a vision's eleven tickets run past 30k): never clipped short. */
 const MAX_TEXT = 200_000;
 const SUB_TEXT = 8000;
+/** The most a person writes in one go — a need, a reply, a note with a decision. Longer is refused, never cut. */
+export const WORDS_MAX = 8000;
 /** A tool_result that means the tool's work goes on in the background, past the tool call. */
 const BACKGROUNDED = /Async agent launched successfully|running in background with ID|moved to the background/;
 const ASYNC_AGENT = /Async agent launched successfully/;
@@ -261,7 +263,7 @@ export class Runs {
     if (!/^\/cohorte-/.test(run.command)) return 'not a cohorte run';
     if (run.status === 'running') return 'the command is still running — answer its gates first, or wait for it to finish';
     if (!run.sessionId) return 'this run has no session to continue';
-    if (typeof text !== 'string' || !text.trim() || text.length > 4000) return 'a reply of 1 to 4000 characters is required';
+    if (typeof text !== 'string' || !text.trim() || text.trim().length > WORDS_MAX) return `a reply of 1 to ${WORDS_MAX} characters is required`;
     run.status = 'running'; run.endedAt = null; run.result = null; run.stopping = false;
     this.#push(run, { kind: 'reply', text: text.trim() });
     this.#spawn(run, run.sessionId);
