@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import {
-  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, clean, cut, doneIn, epicOf, expected, groupOf, isEpic, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, settledAlerts, shortOf, stepOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
+  STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, chop, clean, codeLine, cut, doneIn, epicOf, expected, groupOf, heldBy, isEpic, keysOf, lasted, listOf, mouseOf, paletteOf, prOf, runOf, scrollTo, settledAlerts, shortOf, spanOf, stepOf, waitsOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
   type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
+import type { ChangedFile, ChangesView, DecideFindings, FileDiff } from '../shared/decide';
 
 export interface ActionRequest { name: ActionName; text?: string; ask?: QuestionAsk; answers?: Record<string, string | string[]> }
 export interface Outcome {
@@ -23,6 +24,8 @@ export interface Host {
   /** `all`: every project of the profile, else those the screen was opened on. */
   snapshot(all: boolean): Snapshot;
   detail(projectId: string, id: string): Detail | null;
+  /** One of the files `detail().changes` lists: what changed in it. Absent: the files are listed, not opened. */
+  fileDiff?(projectId: string, id: string, path: string): Promise<FileDiff>;
   act(projectId: string, id: string, req: ActionRequest): Promise<Outcome>;
   pull(projectId: string): Promise<Outcome>;
   /** COH-65: a need, in the developer's words: the product owner writes the ticket with them. */
@@ -46,7 +49,7 @@ const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; 
 
 // a confirmation, a typed text, an answer in one's own words: each remembers the ticket (`on`) it was opened for
 type Mode = { kind: 'list' } | { kind: 'confirm'; action: Action; on: string } | { kind: 'input'; action: Action; on: string } | { kind: 'words'; on: string } | { kind: 'help' } | { kind: 'pick' } | { kind: 'need'; projectId: string };
-type Tab = 'Tickets' | 'Question' | 'Activity' | 'Plan' | 'Ticket';
+type Tab = 'Tickets' | 'Question' | 'Decide' | 'Activity' | 'Plan' | 'Changes' | 'Ticket';
 /** The question being answered: which of the batch, the choice under the cursor, what is picked (several), the answers so far. */
 interface Form { key: string; at: number; cursor: number; picked: number[]; answers: Record<string, string | string[]> }
 const errorText = (e: unknown): string => clean(e instanceof Error ? e.message : e, true);
@@ -100,6 +103,7 @@ function Input({ width, p, onSubmit, onCancel }: { width: number; p: Palette; on
   return <Text wrap="truncate" color={p.strong}><Text color={p.accent}>{'› '}</Text>{shown.slice(0, c)}<Text inverse>{shown[c] || ' '}</Text>{shown.slice(c + 1)}</Text>;
 }
 
+const isRed = (r: TuiRow): boolean => prOf(r) === 'red';
 /** The stage bar of the list: seven segments, done, here, to come. */
 function bar(r: TuiRow, here: Tone): Seg[] {
   const { at } = stepOf(r);
@@ -157,7 +161,7 @@ function epicRows(r: TuiRow, s: Snapshot, w: number, go: (r: TuiRow) => void): R
   return kids.map((x) => {
     const g = groupOf(x); const { label } = stepOf(x); const short = shortOf(x);
     const waits = g === 'todo' ? blockedBy(x, s) : [];
-    const [mark, c]: [string, Tone] = g === 'done' ? ['✓', 'ok'] : g === 'you' || g === 'pr' ? ['◆', 'warn'] : g === 'running' ? ['●', 'accent'] : ['○', 'muted'];
+    const [mark, c]: [string, Tone] = isRed(x) ? ['◆', 'bad'] : g === 'done' ? ['✓', 'ok'] : g === 'you' ? ['◆', 'warn'] : g === 'pr' ? ['◆', 'strong'] : g === 'running' ? ['●', 'accent'] : ['○', 'muted'];
     const state = g === 'done' ? 'merged' : g === 'todo' ? (waits.length ? `waits for ${waits.length}` : 'to do') : `${label}${short ? ` · ${short}` : ''}`;
     return { l: [seg(`${mark} `, c, true), seg(clean(x.ticket?.title || x.id, true), g === 'done' ? 'muted' : 'text')], r: [seg(state, c), seg(`  ${clean(x.ticket?.key || '', true)}`, 'muted')], run: () => go(x) };
   });
@@ -225,6 +229,133 @@ function talkRows(d: Detail | null, w: number): Row[] {
   return out.length ? out : para('The product owner has not said anything yet.', w, 'muted');
 }
 
+const heading = (t: string, right = '', c: Tone = 'muted'): Row => ({ l: [seg(t, 'strong', true)], r: right ? [seg(right, c)] : [] });
+const counted = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
+const listed = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+/** `+40`, `−12`: a zero says nothing, so it is quiet. */
+const delta = (n: number, sign: '+' | '−', w = 7): Seg => seg(`${sign}${n}`.padStart(w), !n ? 'muted' : sign === '+' ? 'ok' : 'bad');
+
+/** The findings of the review: how many of each, and the first. All of them are in the activity. */
+function findingRows(t: string, x: DecideFindings, w: number): Row[] {
+  return [heading(t, x.counts.map((c) => `${c.n} ${c.severity}`).join(' · '), x.counts.some((c) => c.severity !== 'LOW') ? 'warn' : 'muted'), ...para(clean(x.first, true), w, 'text', { indent: seg('·  ', 'muted') })];
+}
+/** What a red PR's checks say: the jobs that failed and their first errors, what else is red, what passed. */
+function redRows(r: TuiRow, s: Snapshot, w: number): Row[] {
+  const x = r.feature?.red; const out: Row[] = [];
+  if (!x) return out;
+  if (x.reading && !x.failed.length) out.push(...para('What failed is being read from the forge.', w, 'muted'));
+  for (const c of x.failed) {
+    out.push({ l: [seg('✗ ', 'bad', true), seg(clean(c.name, true), 'strong', true)], r: [seg(c.tookMs === null ? 'failed' : `failed after ${lasted(new Date(0).toISOString(), new Date(c.tookMs).toISOString())}`, 'muted')] });
+    for (const e of c.errors) out.push(...para(clean(e, true), w, 'bad', { indent: seg('    ') }));
+    if (!c.errors.length) out.push(...para(c.why ? `No error to show: ${clean(c.why, true)}.` : 'Its log is being read.', w, 'muted', { indent: seg('    ') }));
+  }
+  for (const c of x.other.slice(0, 5)) out.push({ l: [seg('○ ', 'muted', true), seg(clean(c.name, true))], r: [seg(clean(c.conclusion, true), 'muted')] });
+  if (x.other.length > 5) out.push({ l: [seg(`  and ${x.other.length - 5} more`, 'muted')] });
+  if (x.passed) out.push({ l: [seg('✓ ', 'ok', true), seg(`${counted(x.passed, 'other check')} passed`)] });
+  const held = heldBy(r, s);
+  if (held.rows.length) {
+    const n = held.rows.length; const first = clean(held.rows[0].ticket?.key || held.rows[0].id, true); const one = n === 1;
+    out.push(BLANK, heading('What waits for this PR', counted(n, 'ticket'), 'warn'),
+      ...para(held.all ? (one ? `The last ticket left to do in this epic starts only once it is merged: ${first}.` : `The ${n} tickets left to do in this epic start only once it is merged, ${first} first.`)
+        : one ? `${first} starts only once it is merged.` : `${n} tickets start only once it is merged, ${first} first.`, w));
+  }
+  const why = { off: 'This project lets cohorte start no fix round (autopilot.pr_fix_rounds is 0): repair the branch and push, the checks run again.', other: 'There is nothing in the code for cohorte to repair: run them again on the forge.', elsewhere: x.note, start: '', ask: '' }[x.next];
+  if (why) out.push(BLANK, ...para(why, w, 'muted'));
+  return out;
+}
+/** The changes in sizes, by part of the project. */
+function sizeRows(ch: ChangesView | null | undefined, tabNo: number, w: number): Row[] {
+  if (ch === undefined) return [];
+  const out = [heading('Changes', ch && ch.files ? `${tabNo} reads them` : '')];
+  if (!ch || ch.error || !ch.files) return [...out, ...para(!ch ? 'Git is being asked.' : ch.error ? `They could not be read: ${ch.error}.` : 'No file is changed against the default branch.', w, 'muted')];
+  const names = ch.groups.map((g) => cut(clean(g.name, true), 24)); const wide = Math.max(12, ...names.map((n) => widthOf(n) + 1));
+  ch.groups.forEach((g, i) => out.push({ l: [seg(names[i] + ' '.repeat(wide - widthOf(names[i]))), seg(counted(g.files.length, 'file').padStart(9), 'muted'), delta(g.plus, '+'), delta(g.minus, '−')] }));
+  return out;
+}
+/** What is to be decided, and all it takes: the points, what is proven and what is not, what each key does. */
+function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: number, whole: string, press: (key: string) => void): Row[] {
+  const f = r.feature; const x = f?.decide; const out: Row[] = [];
+  if (!f) return out;
+  const gap = () => { if (out.length) out.push(BLANK); };
+  const labelled = (k: string, t: string) => para(clean(t, true), w, 'text', { indent: seg(`   ${k.padEnd(7)}`, 'muted') });
+  if (whole) out.push(heading('Why it stopped'), ...prose(whole, w, 'text'));
+  if (isRed(r)) { gap(); out.push(...redRows(r, s, w)); }
+  x?.points.forEach((p, i) => {
+    gap();
+    const kind = clean(p.kind, true);
+    out.push({ l: [seg(`${i + 1}  `, 'accent', true), seg(kind.charAt(0).toUpperCase() + kind.slice(1), 'warn', true), ...(p.where ? [seg(`  ${clean(p.where, true)}`, 'muted')] : [])] }, ...para(clean(p.what, true), w, 'strong', { indent: seg('   ') }), ...labelled('Needs', p.needs));
+  });
+  x?.items.forEach((p, i) => { gap(); out.push(...para(clean(p.item, true), w, 'strong', { indent: seg(`${i + 1}  `, 'accent', true) }), ...labelled('Why', p.why), ...labelled('Needs', p.needs)); });
+  if (f.checkpoint?.kind === 'cp3' && x) {
+    const { total, open, more } = x.criteria; const all = counted(total, 'criterion', 'criteria');
+    if (x.unproven.length) {
+      gap(); out.push(heading('Not proven', open ? `${open} of ${all}${more ? ` + ${more} more` : ''}` : counted(more, 'point'), 'warn'));
+      for (const u of x.unproven) out.push(...para(clean(u.text, true), w, 'strong', { indent: seg('○  ', 'warn', true) }), ...para(`${clean(u.why, true)}${u.deferred ? ' · you deferred it at CP2' : ''}`, w, 'text', { indent: seg('   ') }));
+    }
+    const { n, ids, by } = x.proven;
+    if (n) {
+      gap(); out.push(heading('Proven', `${n} of ${all}`, 'ok'));
+      const rest = n - ids.length;
+      const which = !ids.length ? all.replace(/^\d+/, String(n)) : rest ? `${ids.join(', ')} and ${rest} more` : listed(ids);
+      out.push(...para(`${clean(which, true)}: ${by.length ? listed(by) : 'ticked in the spec'}`, w, 'text', { indent: seg('✓  ', 'ok', true) }));
+    }
+    if (!total && !x.unproven.length) { gap(); out.push(...para('The spec lists no criteria to prove.', w, 'muted')); }
+  }
+  if (x?.findings) { gap(); out.push(...findingRows(f.checkpoint?.kind === 'cp3' ? 'Left aside by the review' : x.items.length ? 'Also open from the review' : 'Open from the review', x.findings, w)); }
+  if (f.checkpoint?.kind === 'cp3') {
+    const sizes = sizeRows(d?.changes, tabNo, w);
+    if (sizes.length) { gap(); out.push(...sizes); }
+    if (x?.time) {
+      const waited = x.time.waitedMs + Math.max(0, Date.now() - Date.parse(f.checkpoint.openedAt) || 0);
+      gap(); out.push(heading('Cost and time', [f.costUsd ? `$${f.costUsd.toFixed(2)}` : '', `${spanOf(x.time.workMs)} of work`, `${spanOf(waited)} waiting on you`].filter(Boolean).join(' · ')));
+    }
+  }
+  const keys = keysOf(r, s);
+  if (keys.length) {
+    gap(); out.push(heading('What each key does'));
+    for (const k of keys) {
+      const rows = para(k.what, w, 'text', { indent: seg(`${k.key}  ${k.name.padEnd(9)}  `), run: () => press(k.key) });
+      rows[0] = { ...rows[0], l: [seg(k.key, 'accent', true), seg(`  ${k.name.padEnd(9)}  `, 'strong', true), ...rows[0].l.slice(1)] };
+      out.push(...rows);
+    }
+  }
+  return out;
+}
+
+const filesIn = (ch: ChangesView | null | undefined): ChangedFile[] => (ch?.groups || []).flatMap((g) => g.files);
+/** The files the ticket changed, by part of the project, one of them under the cursor. `marks[i]`: the line of the i-th. */
+function changesRows(ch: ChangesView | null | undefined, at: number, w: number, open: (i: number) => void): { rows: Row[]; marks: number[] } {
+  if (!ch || ch.error || !ch.files) return { rows: para(!ch ? 'Git is being asked what this ticket changed.' : ch.error ? `The changes could not be read: ${clean(ch.error, true)}.` : 'No file is changed against the default branch.', w, 'muted'), marks: [] };
+  const rows: Row[] = []; const marks: number[] = []; const room = w - 4 - 14;
+  for (const g of ch.groups) {
+    if (rows.length) rows.push(BLANK);
+    rows.push({ l: [seg(clean(g.name, true), 'strong', true), seg(`  ${counted(g.files.length, 'file')}`, 'muted')], r: [delta(g.plus, '+', 6), delta(g.minus, '−')] });
+    for (const f of g.files) {
+      const i = marks.length; const on = i === at; const name = clean(f.path, true);
+      let shown = name; while (widthOf(shown) > room - 1) shown = shown.slice(Math.max(1, widthOf(shown) - room + 1));
+      marks.push(rows.length);
+      rows.push({ bg: on ? 'sel' : undefined, run: () => open(i), l: [seg(on ? '▌ ' : '  ', 'accent', true), seg(`${f.status} `, f.status === 'A' ? 'ok' : f.status === 'D' ? 'bad' : 'warn'), seg(shown === name ? name : `…${shown}`, on ? 'strong' : 'text', on)],
+        r: f.binary ? [seg('binary', 'muted')] : f.uncounted ? [seg('large', 'muted')] : [delta(f.plus, '+', 6), delta(f.minus, '−')] });
+    }
+  }
+  if (ch.more) rows.push(BLANK, ...para(`The list stops here: ${counted(ch.more, 'more file')} changed.`, w, 'muted'));
+  return { rows, marks };
+}
+/** One file's diff: the numbers before and after, each line whole. */
+function diffRows(d: FileDiff, w: number): Row[] {
+  const out: Row[] = [];
+  const digits = Math.max(4, ...d.lines.map((x) => ('s' in x ? String(Math.max(x.o || 0, x.n || 0)).length : 0)));
+  const num = (v: number | null) => String(v ?? '').padStart(digits); const pad = 2 * digits + 4;
+  for (const x of d.lines) {
+    if ('hunk' in x) { if (out.length) out.push(BLANK); out.push({ l: [seg(codeLine(x.hunk), 'accent')] }); continue; }
+    if ('note' in x) { out.push({ l: [seg(`${' '.repeat(pad)}${clean(x.note, true)}`, 'muted')] }); continue; }
+    const c: Tone = x.s === '+' ? 'ok' : x.s === '-' ? 'bad' : 'text';
+    chop(codeLine(x.t), w - pad).forEach((t, i) => out.push({ l: [seg(i ? ' '.repeat(2 * digits + 1) : `${num(x.o)} ${num(x.n)}`, 'muted'), seg(i ? '   ' : ` ${x.s === '-' ? '−' : x.s} `, c, true), seg(t, c)] }));
+  }
+  if (d.note) { if (out.length) out.push(BLANK); out.push(...para(clean(d.note, true), w, 'muted')); }
+  return out;
+}
+
 /** The question, whole: every choice with what it means. `marks[i]`: the line the i-th choice starts on. */
 function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number, pick: (i: number) => void): { rows: Row[]; marks: number[] } {
   const q = ask.questions[form.at];
@@ -246,12 +377,23 @@ function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number,
 }
 
 const HELP: [string, string][] = [
-  ['↑ ↓', 'choose a ticket; in the details, scroll or choose an answer'], ['→  ←', 'go into the details, back to the list'], ['Enter', 'the answer the flow waits for'],
-  ['1 2 3', 'a tab of the details; Tab does too, outside one project'], ['PgUp PgDn', 'scroll the details a page; Space does too'], ['mouse', 'click a ticket, a tab, an answer or an action; the wheel scrolls'],
+  ['↑ ↓', 'choose a ticket; in the details, scroll, or choose an answer or a file'], ['→  ←', 'go into the details, back to the list'], ['Enter', 'the answer the flow waits for; in Changes, opens the file'],
+  ['1 2 3 …', 'a tab of the details; Tab does too, outside one project'], ['PgUp PgDn', 'scroll the details a page; Space does too'], ['mouse', 'click a ticket, a tab, an answer or an action; the wheel scrolls'],
   ['n', 'a new ticket: the product owner writes it with you'], ['g', 'the project of the selected ticket, or back to them all'], ['Tab', 'in one project: the next one (Shift-Tab: the one before)'],
   ['G', 'every project of the profile, or back to what you opened'], ['h', 'show or hide the done tickets'], ['u', 'pull the tickets from your tracker'],
   ['?', 'this help'], ['q', 'quit: what runs goes on in the background'],
 ];
+
+/** What waits on you, counted: the red PRs first, those to merge, then what asks for an answer. */
+function waitingSegs(s: Snapshot, wide: boolean): Seg[] {
+  const w = waitsOf(s.rows); const n = w.red + w.merge + w.answer;
+  if (!n) {
+    const prs = s.rows.filter((r) => !isEpic(r) && groupOf(r) === 'pr');
+    return [seg('nothing waits on you', 'muted'), ...(prs.length ? [seg(` · ${counted(prs.length, 'PR')} ${prs.every((r) => prOf(r) === 'checks') ? 'in checks' : 'open'}`, 'muted')] : [])];
+  }
+  const parts = [...(w.red ? [seg(`${counted(w.red, 'PR')} red`, 'bad', true)] : []), ...(w.merge ? [seg(`${w.merge} to merge`, 'warn')] : []), ...(w.answer && (w.red || w.merge) ? [seg(`${w.answer} to answer`, 'warn')] : [])];
+  return [seg(`${n} waiting on you`, 'warn', true), ...(wide && parts.length ? [seg(': ', 'muted'), ...parts.flatMap((x, i) => (i ? [seg(', ', 'muted'), x] : [x]))] : [])];
+}
 
 export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; onExit: (e: Exit) => void; everyMs?: number; bg?: Rgb | null }) {
   const { exit } = useApp();
@@ -272,7 +414,9 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const [detail, setDetail] = useState<Detail | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const listFrom = useRef(0);
+  const [file, setFile] = useState<string | null>(null); // the file under the cursor in Changes
+  const [reading, setReading] = useState<{ on: string; path: string; diff: FileDiff | null } | null>(null); // the one that is open
+  const listFrom = useRef(0); const filesFrom = useRef(0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const asked = useRef<string[]>([]);
   const awaited = useRef<string | null>(null); // a row asked for that the next snapshots will bring (COH-65)
@@ -338,16 +482,35 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   // ---- the details: what they are on ----
   const ask = (row?.feature?.asks || row?.talk?.asks || []).find((a) => a.here && a.questions.length);
   const epic = !!row && isEpic(row);
-  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), 'Activity', ...(row?.talk ? [] : ['Plan' as const]), 'Ticket'];
+  // a ticket that waits for a decision opens on what there is to decide, and shows what it changed
+  const deciding = !!row?.feature && !row.feature.lost && ((isRed(row) && !!row.feature.red) || (['cp2', 'cp3'].includes(row.feature.checkpoint?.kind || '') && !!row.feature.decide));
+  const tabs: Tab[] = epic ? ['Tickets', 'Ticket'] : [...(ask ? ['Question' as const] : []), ...(deciding ? ['Decide' as const] : []), 'Activity', ...(row?.talk ? [] : ['Plan' as const]), ...(deciding ? ['Changes' as const] : []), 'Ticket'];
   const nameOfTab = (t: Tab) => (epic && t === 'Ticket' ? 'Goal' : t);
-  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : row?.talk ? 'Activity' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
+  const natural: Tab = epic ? 'Tickets' : ask ? 'Question' : deciding ? 'Decide' : row?.talk ? 'Activity' : !row?.feature || row.feature.phase === 'abandoned' ? 'Ticket' : row.feature.checkpoint?.kind === 'cp1' ? 'Plan' : 'Activity';
   const tab = picked && tabs.includes(picked) ? picked : natural;
   const askKey = ask ? `${ask.runId}/${ask.requestId}` : '';
   const now: Form = form && form.key === askKey ? form : { key: askKey, at: 0, cursor: 0, picked: [], answers: {} };
   // something new waits on the developer: the details go to it, whatever tab was open
-  const waitsFor = row && groupOf(row) === 'you' ? `${rowKey}|${askKey}|${row.feature?.phase || ''}|${row.feature?.checkpoint?.openedAt || ''}` : '';
+  const waitsFor = row && groupOf(row) === 'you' ? `${rowKey}|${askKey}|${row.feature?.phase || ''}|${row.feature?.checkpoint?.openedAt || ''}|${prOf(row) || ''}` : '';
   useEffect(() => { if (waitsFor && rowKey === sel) { setPicked(null); setScroll(null); } }, [waitsFor]); // eslint-disable-line react-hooks/exhaustive-deps
-  const openTab = (t: Tab) => { setScroll(null); setPicked(t); };
+  const openTab = (t: Tab) => { setScroll(null); setPicked(t); setReading(null); };
+  const files = filesIn(detail?.changes); const fileAt = Math.max(0, files.findIndex((x) => x.path === file));
+  const inFiles = focus === 'detail' && tab === 'Changes' && files.length > 0;
+  // a diff is of the ticket it was opened on, while that ticket waits: anything else closes it
+  const diff = reading && reading.on === rowKey && tab === 'Changes' && mode.kind === 'list' ? reading : null;
+  const closeDiff = () => { setReading(null); setScroll(null); };
+  useEffect(() => { if (reading && (reading.on !== rowKey || tab !== 'Changes')) setReading(null); }, [reading, rowKey, tab]);
+  useEffect(() => { setFile(null); filesFrom.current = 0; }, [rowKey]);
+  const openFile = (i: number) => {
+    const x = files[i];
+    if (!x || !row || !rowKey) return;
+    setFile(x.path); setFocus('detail');
+    if (!host.fileDiff) return;
+    setScroll(null); setMsg(null); setReading({ on: rowKey, path: x.path, diff: null });
+    const got = (d: FileDiff) => setReading((was) => (was && was.on === rowKey && was.path === x.path ? { ...was, diff: d } : was));
+    host.fileDiff(row.projectId, row.id, x.path).then(got, (e) => got({ path: x.path, state: '', lines: [], note: `It could not be read: ${errorText(e)}.` }));
+  };
+  const moveFile = (k: number) => { const x = files[Math.max(0, Math.min(files.length - 1, fileAt + k))]; if (x) { setFile(x.path); setScroll(null); } };
   const openQuestion = () => { openTab('Question'); setFocus('detail'); };
 
   const start = (a: Action) => {
@@ -396,12 +559,15 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   };
 
   // ---- layout ----
-  const wide = size.cols >= 96;
+  const roomy = size.cols >= 96;
+  const wide = roomy && !diff; // a file is read on the whole width
   const inner = (cols: number) => cols - 4; // borders and one column of padding each side
   const listCols = wide ? Math.max(42, Math.min(48, Math.floor(size.cols * 0.36))) : size.cols;
   const detailCols = wide ? size.cols - listCols - 1 : size.cols;
   const LW = inner(listCols); const DW = inner(detailCols);
-  const footH = mode.kind === 'input' || mode.kind === 'words' || mode.kind === 'need' ? 3 : 2;
+  // a confirmation says all it confirms: on a narrow terminal it takes a second line, never an ellipsis
+  const confirming = mode.kind === 'confirm' ? para(mode.action.confirm, size.cols - 2, 'warn').slice(0, 3) : [];
+  const footH = confirming.length ? 1 + confirming.length : mode.kind === 'input' || mode.kind === 'words' || mode.kind === 'need' ? 3 : 2;
   const paneH = Math.max(6, size.rows - 1 - 1 - footH); // the last terminal line stays free: drawing on it scrolls
   const bodyH = paneH - 2;
   const tight = size.rows < 26;
@@ -446,7 +612,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
       }
       const { label } = stepOf(r); const short = shortOf(r);
       listRows.push({ at, row: { ...base, l: [mark, seg(title, 'strong', true)], r: [...kind, many ? seg(cut(name, 16), 'muted') : seg(clean(r.ticket?.key || '', true), 'muted')] } });
-      listRows.push({ row: { ...base, l: [mark, ...(r.talk ? [seg('✎ ', c)] : [...bar(r, c), seg('  ')]), seg(`${label}${short ? ` · ${short}` : ''}`, c)] } });
+      listRows.push({ row: { ...base, l: [mark, ...(r.talk ? [seg('✎ ', c)] : [...bar(r, isRed(r) ? 'bad' : c), seg('  ')]), seg(`${label}${short ? ` · ${short}` : ''}`, isRed(r) ? 'bad' : c)] } });
     }
   }
   const selAt = Math.max(0, listRows.findIndex((x) => x.at === index));
@@ -457,7 +623,14 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   // ---- the details ----
   const head: Row[] = []; let whyCut = false;
   let body: Row[] = []; let marks: number[] = [];
-  if (row) {
+  const read = useMemo(() => (diff?.diff ? diffRows(diff.diff, DW) : null), [diff?.diff, DW]);
+  if (row && diff) {
+    const at = files.findIndex((x) => x.path === diff.path); const x = files[at];
+    const group = detail?.changes?.groups.find((g) => g.files.some((y) => y.path === diff.path));
+    head.push({ l: [seg(clean(diff.path, true), 'strong', true)], r: x ? [...(x.binary || x.uncounted ? [] : [seg(`+${x.plus}`, x.plus ? 'ok' : 'muted'), seg(` −${x.minus}`, x.minus ? 'bad' : 'muted')]), seg(`   file ${at + 1} of ${files.length}`, 'muted')] : [] },
+      { l: [seg([titleOf(row), clean(group?.name || '', true), clean(diff.diff?.state || '', true)].filter(Boolean).join(' · '), 'muted')] });
+    body = read || para('Git is being asked.', DW, 'muted');
+  } else if (row) {
     const t = row.ticket;
     const why = whyOf(row, snap);
     const cost = row.feature?.costUsd || row.talk?.costUsd || 0;
@@ -479,6 +652,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (!tight) head.push(BLANK);
     if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
     else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
+    else if (tab === 'Decide') body = decideRows(row, detail, snap, DW, tabs.indexOf('Changes') + 1, whyCut && !isRed(row) ? row.feature?.checkpoint?.reason || why.text : '', (k) => { const a = actions.find((y) => y.key === k); if (a) start(a); });
+    else if (tab === 'Changes') ({ rows: body, marks } = changesRows(detail?.changes, fileAt, DW, openFile));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
     if (whyCut && tab === 'Activity') body = [...body, BLANK, { l: [seg('Why it stopped', 'strong', true)] }, ...prose(why.text, DW, 'warn')];
   }
@@ -487,8 +662,11 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const follows = tab === 'Activity'; // always read from its end
   const live = follows && !!row && groupOf(row) === 'running';
   // a choice and what it means stay in view under the cursor
-  const kept = marks.length ? scrollTo(Math.min(body.length - 1, (marks[now.cursor + 1] ?? marks[now.cursor] + 2) - 1), scrollTo(marks[now.cursor], 0, contentH, body.length), contentH, body.length) : 0;
-  const top = Math.min(scroll ?? (follows ? last : tab === 'Question' ? kept : 0), last);
+  const kept = tab === 'Question' && marks.length ? scrollTo(Math.min(body.length - 1, (marks[now.cursor + 1] ?? marks[now.cursor] + 2) - 1), scrollTo(marks[now.cursor], 0, contentH, body.length), contentH, body.length) : 0;
+  const inList = tab === 'Changes' && !diff && marks.length > 0;
+  const onFile = inList ? scrollTo(marks[fileAt], scrollTo(fileAt ? marks[fileAt] - 1 : 0, filesFrom.current, contentH, body.length), contentH, body.length) : 0;
+  const top = Math.min(scroll ?? (follows ? last : tab === 'Question' ? kept : onFile), last);
+  if (inList) filesFrom.current = top;
   const scrollBy = (k: number) => { const to = Math.max(0, top + k); setScroll(to >= last ? (follows ? null : last) : to); };
   const place = body.length > contentH ? (live && scroll === null ? 'live' : `${top + 1}–${Math.min(body.length, top + contentH)} of ${body.length}${top < last ? ' ↓' : ''}`) : '';
   const needIn = mode.kind === 'need' ? raw.projects.find((x) => x.id === mode.projectId) : undefined;
@@ -500,7 +678,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const detailShown: Row[] = mode.kind === 'need' ? needRows : mode.kind === 'pick' ? pickRows : mode.kind === 'help'
     ? [{ l: [seg('Keys', 'strong', true)] }, BLANK, ...HELP.flatMap(([k, t]) => para(t, DW, 'text', { indent: seg(k.padEnd(12), 'accent', true) }))].slice(0, bodyH)
     : row ? [...head,
-      { l: tabs.flatMap((t, i) => [seg(`${i + 1} ${nameOfTab(t)}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
+      { l: diff ? [seg(`${tabs.indexOf('Changes') + 1} Changes › one file`, 'muted', false, closeDiff)] : tabs.flatMap((t, i) => [seg(`${i + 1} ${nameOfTab(t)}`, t === tab ? 'strong' : 'muted', t === tab, () => openTab(t)), seg('   ')]), r: place ? [seg(place, 'muted')] : [] },
       { l: [seg('─'.repeat(DW), 'line')] }, ...body.slice(top, top + contentH)] : [];
 
   // ---- the foot ----
@@ -511,6 +689,8 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   const yes = () => { if (mode.kind === 'confirm' && holds) run({ name: mode.action.name }, mode.action.label); };
   const no = () => setMode({ kind: 'list' });
   const enter = () => {
+    if (diff) return;
+    if (inFiles) { openFile(fileAt); return; }
     if (inQuestion) { if (multi && now.picked.length && now.cursor < (ask?.questions[now.at].options.length || 0)) sendPicked(); else choose(now.cursor); return; }
     if (ask) { openQuestion(); return; }
     // a plan is read before it is approved: from the list, Enter opens it
@@ -520,27 +700,27 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
   };
   const note = msg || (snap.errors[0] ? { ok: false, text: clean(snap.errors[0], true) } : null);
   const foot: Row[] = [];
-  if (mode.kind === 'confirm') foot.push({ l: [seg(mode.action.confirm || '', 'warn')] }, { l: [...key('y', 'yes', yes), ...key('n', 'no', no)] });
+  if (mode.kind === 'confirm') foot.push(...confirming, { l: [...key('y', 'yes', yes), ...key('n', 'no', no)] });
   else if (mode.kind === 'input') foot.push({ l: [seg(mode.action.input?.prompt || '', 'warn')] });
   else if (mode.kind === 'words') foot.push({ l: [seg('Your answer, in your own words', 'warn')] });
   else if (mode.kind === 'need') foot.push({ l: [...key('Enter', 'send to the product owner'), ...key('Esc', 'cancel', no)] });
   else if (mode.kind === 'pick') foot.push({ l: [seg('A new ticket — for which project?', 'warn')] }, { l: [...raw.projects.slice(0, 9).flatMap((x, i) => key(String(i + 1), clean(x.name, true), () => setMode({ kind: 'need', projectId: x.id }))), ...key('Esc', 'cancel', no)] });
   else {
     const others = actions.filter((a) => a.name !== 'answer');
-    foot.push({ l: inQuestion
+    const back = roomy ? 'back to the list' : 'the list'; const nextOne = files.findIndex((x) => x.path === diff?.path) + 1;
+    foot.push({ l: diff ? [...key('↑↓', 'scroll'), ...key('Space', 'a page'), ...(files[nextOne] ? key('→', 'next file', () => openFile(nextOne)) : []), ...key('←', 'back to the files', closeDiff)] : inQuestion
       ? [...key('↑↓', 'choose'), ...(multi ? key('Space', 'pick') : []), ...key('Enter', multi ? 'send what is picked' : ask && ask.questions.length > now.at + 1 ? 'answer and go on' : 'answer', enter), ...key('←', 'back to the list', () => setFocus('list')), ...others.filter((a) => a.name === 'reply').flatMap((a) => key(a.key, 'reply in your own words', () => start(a)))]
-      : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(focus === 'detail' ? [...key('↑↓', 'scroll'), ...key('←', 'back to the list', () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
+      : [...(ask ? key('Enter', 'answer', enter) : []), ...others.flatMap((a) => key(a.key, a.label, () => start(a))), ...(inFiles && host.fileDiff ? key('Enter', 'open the file', enter) : []), ...(focus === 'detail' ? [...key('↑↓', inFiles ? 'choose' : 'scroll'), ...key('←', back, () => setFocus('list'))] : row ? key('→', 'read the details', () => setFocus('detail')) : [])] });
     foot.push(busy ? { l: [seg(busy, 'accent')] } : note ? { l: [seg(note.text, note.ok ? 'ok' : 'bad')] }
       : { l: focusP
         ? [...key('g', `back to ${clean(raw.scope, true)}`, () => setFocusP(null)), ...(raw.projects.length > 1 ? key('Tab', `next project (${clean(raw.projects.find((x) => x.id === nextProject(raw, focusP, 1))?.name || '', true)})`, () => setFocusP(nextProject(raw, focusP, 1))) : []), ...(host.ask ? key('n', `new ticket in ${clean(snap.focus || '', true)}`, newTicket) : []), ...key('u', 'pull tickets'), ...key('?', 'help'), ...key('q', 'quit')]
         : [...(raw.projects.length > 1 ? key('g', 'project', () => { if (row) setFocusP(row.projectId); }) : key('g', all ? 'back to these projects' : 'all projects', () => setAll((x) => !x))), ...(host.ask ? key('n', 'new ticket', newTicket) : []), ...key('u', 'pull tickets'), ...key('?', 'help'), ...key('q', 'quit')] });
   }
-  const waiting = groups.find((g) => g.group === 'you')?.total || 0;
   const running = groups.find((g) => g.group === 'running')?.total || 0;
   const header: Row = { l: [seg('cohorte', 'strong', true), seg(` ${host.version}   `, 'muted'), ...(snap.focus
     ? [seg(clean(raw.scope, true), 'muted'), seg(' › ', 'muted'), seg(clean(snap.focus, true), 'accent', true), seg(`   g back to ${clean(raw.scope, true)}`, 'muted')]
     : [seg(clean(snap.scope, true)), ...(many ? [seg(`  ${snap.projects.length} projects`, 'muted')] : [])])],
-    r: [waiting ? seg(`${waiting} waiting on you`, 'warn') : seg('nothing waits on you', 'muted'), ...(running ? [seg(' · ', 'muted'), seg(`${running} running`, 'accent')] : [])] };
+    r: [...waitingSegs(snap, roomy), ...(running ? [seg(' · ', 'muted'), seg(`${running} running`, 'accent')] : [])] };
 
   const showList = wide || focus === 'list'; const showDetail = wide || focus === 'detail' || ['help', 'need', 'pick'].includes(mode.kind);
   const detailX = wide ? listCols + 1 : 0;
@@ -573,10 +753,23 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     }
     if (mode.kind !== 'list') return undefined;
     const page = Math.max(1, contentH - 2);
+    if (diff) { // a file is being read: its keys are to read it, never to decide
+      const at = files.findIndex((x) => x.path === diff.path);
+      if (k.rightArrow) return files[at + 1] ? openFile(at + 1) : undefined;
+      if (k.leftArrow || k.escape) return closeDiff();
+      if (k.upArrow || ch === 'k') return scrollBy(-1);
+      if (k.downArrow || ch === 'j') return scrollBy(1);
+      if (k.pageUp || ch === '[') return scrollBy(-page);
+      if (k.pageDown || ch === ']' || ch === ' ') return scrollBy(page);
+      if (!/^[1-9qgGnu?]$/.test(ch)) return undefined;
+    }
     if (k.rightArrow) return row ? setFocus('detail') : undefined;
     if (k.leftArrow || k.escape) return setFocus('list');
     const step = k.upArrow || ch === 'k' ? -1 : k.downArrow || ch === 'j' ? 1 : 0;
     if (step && inQuestion) { setScroll(null); return setForm({ ...now, cursor: Math.max(0, Math.min(ask.questions[now.at].options.length, now.cursor + step)) }); }
+    if (inFiles && step) return moveFile(step);
+    if (inFiles && (k.pageUp || ch === '[')) return moveFile(-page);
+    if (inFiles && (k.pageDown || ch === ']' || ch === ' ')) return moveFile(page);
     if (step) return focus === 'detail' ? scrollBy(step) : move(step);
     if (k.pageUp || ch === '[') return scrollBy(-page);
     if (ch === ' ' && inQuestion && multi) return choose(now.cursor);

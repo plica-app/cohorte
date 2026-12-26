@@ -60,7 +60,7 @@ describe('the screen', () => {
   it('ships only after y', async () => {
     const t = screen([row('ship', 'Ready one', 'checkpoint', CP3)]);
     await t.tick(); await t.press('a');
-    expect(t.frame()).toContain('Ship "Ready one"?');
+    expect(t.frame()).toContain('Ship it? This pushes the branch and opens the PR.');
     await t.press('n'); expect(t.acts).toHaveLength(0);
     await t.press('\r'); expect(t.acts).toHaveLength(0); // Enter opens the question, never answers it
     await t.press('\r'); expect(t.acts).toHaveLength(0);

@@ -122,7 +122,13 @@ function logOf(run, worktree) {
 function createHost({ globalDir, version, scope }) {
   const { engine, tracker, history, runsLib } = flowCli.loadEngine();
   const dist = path.join(__dirname, '..', 'engine', 'dist');
-  const { parseReviewReport } = require(path.join(dist, 'src', 'findings.js'));
+  const lib = (n) => require(path.join(dist, 'src', `${n}.js`));
+  const { parseReviewReport } = lib('findings');
+  const { decideFor, decideStamp } = lib('decide');
+  const { redNext, redOfReport } = lib('prred');
+  const { changesOf, fileDiff } = lib('changes');
+  const { readProfile } = lib('ops');
+  const { policyOf } = lib('settings');
   const eyes = engine.createEngine({ globalDir, by: 'cli', readOnly: true });
   const known = new Set(registry.load(globalDir).map((p) => p.id));
   for (const p of scope.projects) if (!known.has(p.id)) eyes.flow.remember(p);
@@ -138,6 +144,50 @@ function createHost({ globalDir, version, scope }) {
   };
   const find = (pid) => projectsOf(true).find((p) => p.id === pid);
   const nameOf = (p) => { try { return JSON.parse(fs.readFileSync(path.join(p.root, '.claude', 'profile.json'), 'utf8')).name || path.basename(p.root); } catch { return path.basename(p.root); } };
+
+  // ---- what a ticket that waits shows: what there is to decide, what failed on its PR, what it changed ----
+  // the open PRs, looked at as often as an epic's run does; each failing log is read once (prwatch.ts)
+  const watch = new (lib('prwatch').PrWatch)(lib('gitinfo'), Number(process.env.COHORTE_MERGE_POLL_MS) || 60000);
+  const profileOf = (p) => { try { return readProfile(p.root) || {}; } catch { return {}; } };
+  /** `make()` again only when `stamp` moved: the screen asks every second. */
+  const kept = (cache, key, stamp, make) => { const was = cache.get(key); if (was && was.stamp === stamp) return was.value; const value = make(); cache.set(key, { stamp, value }); return value; };
+  const decided = new Map(); const reports = new Map(); const changed = new Map();
+  const decideOf = (p, f) => (f.checkpoint && f.checkpoint.kind !== 'cp1'
+    ? kept(decided, `${p.id}/${f.id}`, `${f.updatedAt}|${f.checkpoint.openedAt}|${decideStamp(f)}`, () => decideFor(f, profileOf(p), eyes.flow.constructor.dodOf)) : null);
+  /** The PR as it is now (the record is only as recent as the last verb that looked), and what is red in it. */
+  const pullOf = (p, f) => {
+    if (f.phase === 'cp2' && f.checkpoint && f.checkpoint.cause === 'pr-checks' && f.pr && f.worktree) {
+      const file = path.join(f.worktree, 'specs', 'reports', `${f.id}.pr-checks.md`);
+      let stamp = null;
+      try { const s = fs.statSync(file); stamp = s.size < 2e6 ? `${s.mtimeMs}:${s.size}` : null; } catch { /* no report: the reason says it */ }
+      const failed = stamp ? kept(reports, `${p.id}/${f.id}`, stamp, () => redOfReport(fs.readFileSync(file, 'utf8'))) : [];
+      return { pr: f.pr, red: { pr: f.pr.number, failed, other: [], passed: null, reading: false, next: 'start', cap: 0, rounds: f.prFix ? f.prFix.rounds : 0, note: '' } };
+    }
+    if (f.phase !== 'pr' || !f.pr || f.pr.state !== 'OPEN' || !f.branch) return { pr: f.pr || null, red: null };
+    const seen = watch.look(p.root, f.branch);
+    const pull = seen && seen.pull.number === f.pr.number ? seen.pull : null;
+    // a job failed and another still runs: the checks have not ended, and nothing starts before they have
+    const checks = pull ? (pull.checks === 'failure' && pull.survey && pull.survey.pending ? 'pending' : pull.checks) : f.pr.checks;
+    // no check at all, some minutes after the last stage: this repository runs none
+    const last = f.stages[f.stages.length - 1];
+    const noChecks = !!pull && !checks && Date.now() - Date.parse((last && last.endedAt) || f.updatedAt) > 300000;
+    const pr = { ...f.pr, checks, ...(noChecks ? { noChecks } : {}) };
+    if (checks !== 'failure') return { pr, red: null };
+    const cap = policyOf(profileOf(p)).prFixRounds; const rounds = f.prFix ? f.prFix.rounds : 0; const set = eyes.flow.settings.get(p.id);
+    const elsewhere = !!(f.prFix && f.prFix.idle && pull && f.prFix.idle === pull.head);
+    return { pr, red: { pr: pr.number, failed: pull ? seen.failed : [], other: pull && pull.survey ? pull.survey.other : [], passed: pull && pull.passed !== undefined ? pull.passed : null, reading: !pull || seen.reading,
+      next: redNext({ survey: pull ? pull.survey : null, cap, rounds, autonomy: set.autonomy, autopilot: set.autopilot, elsewhere }), cap, rounds, note: elsewhere ? f.warning || '' : '' } };
+  };
+  /** What the ticket changed: git is asked in the background, again when it is older than ten seconds. Null: not known yet. */
+  const changesFor = (p, f) => {
+    const key = `${p.id}/${f.id}`;
+    const x = changed.get(key) || { at: 0, view: null, busy: null }; changed.set(key, x);
+    if (!x.busy && Date.now() - x.at > 10000) {
+      x.busy = changesOf(f.worktree, profileOf(p)).catch((e) => ({ base: '', groups: [], files: 0, more: 0, error: String((e && e.message) || e) }))
+        .then((view) => { x.view = view; x.at = Date.now(); x.busy = null; return view; });
+    }
+    return x;
+  };
 
   const featureOf = (p, f, runs) => {
     const { flow } = eyes;
@@ -159,10 +209,11 @@ function createHost({ globalDir, version, scope }) {
     }
     if (!driven) for (const k of f.questions || []) if (!k.answers) asks.push({ runId: k.runId, requestId: k.requestId, stage: k.stage, questions: k.questions, kept: true, here: true });
     const control = flow.controlRequest(p.id, f.id);
+    const { pr, red } = pullOf(p, f);
     return { id: f.id, title: f.title, phase: f.phase, checkpoint: f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
       lastStage: f.stages.length ? f.stages[f.stages.length - 1].stage : null, reviews: f.stages.filter((x) => x.stage === 'review' && x.status !== 'stopped').length,
       stage: stage ? stage.stage : null, model: stage ? stage.model : null, since: stage ? stage.startedAt : null, driven, lost: !!lost, pausing: control ? control.action : null,
-      asks, permission, pr: f.pr || null, pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
+      asks, permission, pr, red, decide: decideOf(p, f), pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
   };
 
   /** The detached drive of a verb, as an outcome. */
@@ -243,7 +294,7 @@ function createHost({ globalDir, version, scope }) {
         const said = [...run.events].reverse().find((e) => e.kind === 'text' && !e.sub);
         return { says: said ? String(said.text).trim() : '', log: logOf(run, null), plan: null, worktree: null, stages: [], findings: [], deferred: [], decided: [] };
       }
-      const f = eyes.flow.features.get(pid, id);
+      const p = find(pid); const f = eyes.flow.features.get(pid, id);
       if (!f) return null;
       const lastStage = f.stages[f.stages.length - 1];
       const run = eyes.runs.get(f.currentRunId || '') || (lastStage && eyes.runs.get(lastStage.runId)) || (f.leadRunId && eyes.runs.get(f.leadRunId)) || null;
@@ -257,7 +308,15 @@ function createHost({ globalDir, version, scope }) {
         stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '', startedAt: s.startedAt, endedAt: s.endedAt || null })),
         findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
         decided: f.decisions.filter((d) => d.by !== 'human' && !d.contested).map((d) => ({ question: d.question, chosen: d.chosen })),
+        ...(f.worktree && ((f.checkpoint && f.checkpoint.kind !== 'cp1') || (p && pullOf(p, f).red)) ? { changes: changesFor(p || { id: pid, root: f.worktree }, f).view } : {}),
       };
+    },
+
+    async fileDiff(pid, id, file) {
+      const p = find(pid); const f = p && eyes.flow.features.get(pid, id);
+      if (!f || !f.worktree) return { path: file, state: '', lines: [], note: 'Its worktree is gone.' };
+      const x = changesFor(p, f);
+      return fileDiff(f.worktree, x.view || await x.busy, file);
     },
 
     async act(pid, id, req) {

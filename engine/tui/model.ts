@@ -4,12 +4,16 @@
 
 import stringWidth from 'string-width';
 import type { Checkpoint, FeatureView, KeptQuestion, PendingQuestion, Ticket } from '../shared/api';
+import type { ChangesView, DecideView, RedView } from '../shared/decide';
 
 export interface QuestionAsk { runId: string; requestId: string; stage: string; questions: PendingQuestion[]; /** Its run has stopped: the answer is kept for the next stage. */ kept: boolean; /** May be answered from here (a security or cost question of a live run is answered where it runs). */ here: boolean; advice?: string }
 export interface TuiFeature extends Pick<FeatureView, 'id' | 'title' | 'phase' | 'checkpoint' | 'costUsd' | 'error' | 'warning'> {
   stage: string | null; /** The last stage that ran, running or not; how many reviews there were. */ lastStage: string | null; reviews: number; model: string | null; since: string | null; driven: boolean; lost: boolean;
   pausing: 'pause' | 'cancel' | null; asks: QuestionAsk[]; permission: string | null;
-  pr: FeatureView['pr']; pendingStage: string | null; sessionLead: boolean; leadBusy: boolean;
+  /** `noChecks`: the forge runs none on it — nothing to wait for before the merge. */
+  pr: (NonNullable<FeatureView['pr']> & { noChecks?: boolean }) | null; pendingStage: string | null; sessionLead: boolean; leadBusy: boolean;
+  /** At CP2 and CP3: what there is to decide, read from the reports. With a red PR: what failed. */
+  decide?: DecideView | null; red?: RedView | null;
 }
 /** An epic driven by `cohorte run`: its orchestrator's state, as the run's file says. `orchestrator`: who drives it —
  *  `running`, or why nobody does (`gone`, `rested`: nobody asked · `cancelled`, `interrupted`: the developer did). */
@@ -29,6 +33,8 @@ export interface Detail {
   says: string;
   plan: FeatureView['plan']; findings: { severity: string; where: string; problem: string }[]; deferred: { severity: string; where: string; problem: string }[];
   decided: { question: string; chosen: string }[]; worktree: string | null;
+  /** What the ticket changed, while it waits on the developer; null: git is being asked. */
+  changes?: ChangesView | null;
 }
 
 export type Group = 'you' | 'running' | 'pr' | 'todo' | 'done';
@@ -53,6 +59,28 @@ export function clean(s: unknown, line = false): string {
 const OVER = ['done', 'abandoned'];
 const live = (f: TuiFeature): boolean => !OVER.includes(f.phase) && f.phase !== 'failed';
 
+/** The CP2 its red checks opened: the PR is still there, and still red. */
+const atRedChecks = (f: TuiFeature): boolean => f.phase === 'cp2' && f.checkpoint?.cause === 'pr-checks';
+/**
+ * Where a ticket's open PR stands: its checks ended (`red`, `green`: it waits on the developer) or run (`checks`);
+ * `open`: nothing is known of them; `closed`: without being merged. Null: no PR to speak of, or something else first.
+ */
+export function prOf(r: TuiRow): 'red' | 'green' | 'checks' | 'open' | 'closed' | null {
+  const f = r.feature;
+  if (!f || f.lost || f.permission || f.asks.length || (f.pendingStage && !f.driven)) return null;
+  if (atRedChecks(f)) return 'red';
+  if (f.phase !== 'pr') return null;
+  if (f.pr?.state === 'CLOSED') return 'closed';
+  const c = f.pr?.checks;
+  return c === 'failure' ? 'red' : c === 'success' || f.pr?.noChecks ? 'green' : c === 'pending' ? 'checks' : 'open';
+}
+/** What waits on the developer among these tickets: the red PRs, those to merge, everything else that asks something. */
+export function waitsOf(rows: TuiRow[]): { red: number; merge: number; answer: number } {
+  const n = { red: 0, merge: 0, answer: 0 };
+  for (const r of rows) if (!isEpic(r) && groupOf(r) === 'you') n[prOf(r) === 'red' ? 'red' : prOf(r) === 'green' ? 'merge' : 'answer'] += 1;
+  return n;
+}
+
 export function groupOf(r: TuiRow): Group {
   if (r.talk) return r.talk.writing ? 'running' : 'you';
   const f = r.feature;
@@ -62,7 +90,7 @@ export function groupOf(r: TuiRow): Group {
     if (f.phase === 'framing' && !f.leadBusy) return 'you';
     if (f.pendingStage && !f.driven) return 'you';
     if (f.phase === 'autopilot' && !f.driven) return 'you'; // nothing moves it any more
-    if (f.phase === 'pr') return 'pr';
+    if (f.phase === 'pr') return ['red', 'green'].includes(prOf(r) || '') ? 'you' : 'pr';
     return 'running';
   }
   if (f && f.phase === 'failed') return 'you';
@@ -113,7 +141,9 @@ export function listOf(s: Snapshot, o: { allDone: boolean }): { group: Group; la
   const many = s.projects.length > 1;
   return GROUPS.map(({ key, label }) => {
     const all = rows.filter((r) => groupOf(r) === key);
-    all.sort((a, b) => (key === 'todo' ? (many ? a.project.localeCompare(b.project) : 0) || nextUp(a, b, s) : 0)
+    // what waits on you goes by what it holds up: a red PR, one to merge, then the rest
+    const urgent = (r: TuiRow) => ({ red: 0, green: 1 } as Record<string, number>)[prOf(r) || ''] ?? 2;
+    all.sort((a, b) => (key === 'you' ? urgent(a) - urgent(b) : 0) || (key === 'todo' ? (many ? a.project.localeCompare(b.project) : 0) || nextUp(a, b, s) : 0)
       || (b.ticket?.updated || '').localeCompare(a.ticket?.updated || '') || a.id.localeCompare(b.id));
     if (key !== 'todo') return { group: key, label, rows: key === 'done' && !o.allDone ? [] : all, total: all.length };
     const epics = s.rows.filter((r) => isEpic(r) && !epicIsDone(r, s)).sort((a, b) => (many ? a.project.localeCompare(b.project) : 0) || keyNo(a.ticket) - keyNo(b.ticket) || a.id.localeCompare(b.id));
@@ -135,7 +165,7 @@ export function stepOf(r: TuiRow): { at: number; state: 'you' | 'run' | 'todo' |
   const at = (n: number, label: string = STEPS[n]) => ({ at: n, state, label }) as const;
   if (['provisioning', 'framing', 'cp1', 'freezing'].includes(f.phase)) return at(1);
   if (['cp3', 'shipping'].includes(f.phase)) return at(5);
-  if (['pr', 'merging'].includes(f.phase)) return at(6);
+  if (['pr', 'merging'].includes(f.phase) || atRedChecks(f)) return at(6);
   if (f.phase === 'closing') return at(6, 'Journal');
   const last = f.stage || f.lastStage;
   const round = f.reviews > 1 ? ` ${f.reviews}` : '';
@@ -155,6 +185,13 @@ export function lasted(from: string | null | undefined, to: string | null | unde
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
 }
 
+/** A length of time, short: `40s`, `57m`, `3h 05m`. */
+export function spanOf(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+}
+const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
+
 /** What is said beside the stage in the list. */
 export function shortOf(r: TuiRow, now = Date.now()): string {
   if (r.talk) {
@@ -168,12 +205,41 @@ export function shortOf(r: TuiRow, now = Date.now()): string {
   const n = f.asks.reduce((k, a) => k + a.questions.length, 0);
   if (n) return `${n} question${n > 1 ? 's' : ''}`;
   if (f.permission) return 'asks a permission';
+  const pr = prOf(r);
+  if (pr) return { red: 'checks red', green: f.pr?.noChecks ? 'no checks' : 'checks green', checks: 'in checks', closed: 'closed', open: `PR #${f.pr?.number ?? '?'}` }[pr];
   if (f.checkpoint) return { cp1: 'to approve', cp2: 'needs you', cp3: 'ready' }[f.checkpoint.kind];
   if (f.phase === 'framing' && !f.leadBusy) return 'waits for you';
-  if (f.phase === 'pr') return f.pr?.checks ? `checks ${f.pr.checks}` : `PR #${f.pr?.number ?? '?'}`;
   if (f.pausing) return f.pausing === 'pause' ? 'pausing' : 'stopping';
   if (f.phase === 'autopilot' && !f.driven) return 'idle';
   return lasted(f.since, null, now);
+}
+
+/** A CP2 in one sentence: what it is about. The Decide tab says the rest; with no report to read, the reason as it was given. */
+function stopText(f: TuiFeature): string {
+  const d = f.decide;
+  if (d?.kind === 'reservations') return `The build is done, but the spec left ${many(d.points.length, 'point')} open for you.`;
+  if (d?.kind === 'out-of-reach') return d.items.length === 1 ? '1 check needs you: no stage can do it from here.' : `${d.items.length} checks need you: no stage can do them from here.`;
+  return `It stopped: ${f.checkpoint?.reason || 'no reason recorded'}`;
+}
+/** CP3 in one sentence: what is proven, never more. */
+function shipText(f: TuiFeature): string {
+  const d = f.decide;
+  if (d?.kind !== 'ready') return `Ship it? ${f.checkpoint?.reason || ''}`.trim();
+  const { total, open, more } = d.criteria;
+  if (open) return `Ready to ship? Review clean, but ${open} of ${many(total, 'criterion', 'criteria')} ${open === 1 ? 'is' : 'are'} not proven.`;
+  if (more) return `Ready to ship? Review clean, but ${many(more, 'point is', 'points are')} still open.`;
+  if (total) return total === 1 ? 'Ready to ship? Review clean, and its criterion is proven.' : `Ready to ship? Review clean, and the ${total} criteria are proven.`;
+  return 'Ready to ship? Review and verification are clean.';
+}
+/** A red PR in one sentence: the job that failed and its first error, once its log is read. */
+function redText(f: TuiFeature): string {
+  const n = `PR #${f.pr?.number ?? f.red?.pr ?? '?'}`; const x = f.red;
+  const again = /still red after (\d+) fix rounds?/.exec(f.checkpoint?.reason || '');
+  const stop = again ? ` Still red after ${many(Number(again[1]), 'fix round')}: cohorte stopped there.` : /the last fix round pushed nothing new/.test(f.checkpoint?.reason || '') ? ' The last fix round pushed nothing new.' : '';
+  if (!x || (!x.failed.length && !x.other.length)) return `The checks of ${n} are red.${stop}`;
+  if (!x.failed.length) return `The checks of ${n} are red, but no job failed on the code: ${x.other[0].name}, ${x.other[0].conclusion}${x.other.length > 1 ? `, and ${x.other.length - 1} more` : ''}.`;
+  const first = x.failed.find((c) => c.errors.length); const rest = x.failed.length - 1;
+  return `The checks of ${n} are red: ${(first || x.failed[0]).name}${rest ? ` and ${rest} more` : ''} failed${first ? ` — ${first.errors[0]}` : x.reading ? '. Its log is being read.' : '.'}${stop && first ? ` —${stop}` : stop}`;
 }
 
 /** Why it stands where it stands, in a sentence: what the details open on. */
@@ -190,7 +256,12 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
     if (!kids.length) return { text: 'This epic has no ticket yet.', tone: 'muted' };
     if (done === kids.length) return { text: 'Every ticket of this epic is merged.', tone: 'ok' };
     const where = `${done} of ${kids.length} tickets merged${you ? `, ${you} waiting on you` : ''}`;
-    if (r.run?.running) return r.run.paused ? { text: `Its run is paused · ${where}`, tone: 'warn' } : { text: `The epic is running · ${where}`, tone: you ? 'warn' : 'accent' };
+    if (r.run?.running && !r.run.paused && you) {
+      const w = waitsOf(kids);
+      const said = [w.red ? `${many(w.red, 'PR')} red` : '', w.merge ? `${many(w.merge, 'PR')} to merge` : '', w.answer ? `${w.answer} to answer` : ''].filter(Boolean).join(', ');
+      return { text: `The epic waits on you: ${said} · ${done} of ${kids.length} merged`, tone: 'warn' };
+    }
+    if (r.run?.running) return r.run.paused ? { text: `Its run is paused · ${where}`, tone: 'warn' } : { text: `The epic is running · ${where}`, tone: 'accent' };
     const left = unstartedOf(r, s).length; const wont = `${left} ticket${left > 1 ? 's' : ''} will not start`;
     const run = runOf(r, s);
     if (run === 'stopped') return { text: `Its run has stopped: nothing drives it, ${wont}. Press r to start it again · ${where}`, tone: 'bad' };
@@ -207,13 +278,19 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
     if (ask) return warn(`The ${ask.stage} stage asks a question. Only the terminal that runs it may answer.`);
     if (f.permission) return warn(`It asks a permission: ${f.permission}. Answer it in the terminal that runs it.`);
     if (f.checkpoint?.kind === 'cp1') return warn(f.checkpoint.reason === 'the plan is ready' ? 'The plan is ready. Read it, then approve it or reply.' : `About the plan: ${f.checkpoint.reason}`);
-    if (f.checkpoint?.kind === 'cp2') return warn(`It stopped: ${f.checkpoint.reason}`);
-    if (f.checkpoint) return warn(`Ship it? ${f.checkpoint.reason}`);
+    if (prOf(r) === 'red') return { text: redText(f), tone: 'bad' };
+    if (f.checkpoint?.kind === 'cp2') return warn(stopText(f));
+    if (f.checkpoint) return warn(shipText(f));
     if (f.phase === 'framing' && !f.leadBusy) {
       if (f.sessionLead) return warn('You frame it in your Claude Code session.');
       return warn(f.error ? `${f.error === 'the lead run stopped' ? 'The lead was stopped before it finished.' : `The lead stopped: ${f.error}.`} Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
     }
-    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red. Resume it: cohorte reads what failed and opens the fix.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
+    if (f.phase === 'pr') {
+      const n = `PR #${f.pr?.number ?? '?'}`; const pr = prOf(r);
+      if (pr === 'closed') return warn(`${n} was closed without being merged.`);
+      if (pr === 'checks') return { text: `${n} is open, its checks are running.`, tone: 'accent' };
+      return warn(pr === 'green' ? `${n} is open ${f.pr?.noChecks ? 'and has no checks' : 'and its checks are green'}. Merge it?` : `${n} is open; its checks are not known yet. Merge it?`);
+    }
     if (f.phase === 'autopilot' && !f.driven) return warn('Nothing drives it any more. Resume it to go on.');
     const what = f.phase === 'framing' ? 'The lead is framing the ticket' : f.phase === 'provisioning' ? 'Its worktree is being created' : f.phase === 'freezing' ? 'The lead is freezing the spec' : `${stepOf(r).label} is running`;
     const more = [f.model, lasted(f.since, null, now), f.pausing === 'pause' ? 'it stops when this stage ends' : f.pausing ? 'stopping' : ''].filter(Boolean).join(' · ');
@@ -248,8 +325,17 @@ export interface Action {
 function cp2(cp: Checkpoint): ActionName[] {
   if (cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
-  if (cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
+  if (cp.cause === 'out-of-reach') return ['defer', 'correct', 'reframe', 'abandon']; // continue would do what defer does, without saying so
   return ['continue', 'correct', 'reframe', 'abandon'];
+}
+
+/** How many things no stage can do its CP2 names. */
+const outOfReachIn = (f: TuiFeature): number => f.decide?.items.length || Number(/^no stage can do these (\d+) items/.exec(f.checkpoint?.reason || '')?.[1] || 1);
+const together = (n: number): string => (n === 1 ? 'it' : n === 2 ? 'both' : `all ${n}`);
+function shipConfirm(f: TuiFeature): string {
+  if (f.pr && f.pr.state === 'OPEN') return `Ship it? This pushes the branch to PR #${f.pr.number}, already open.`;
+  const open = f.decide?.kind === 'ready' ? f.decide.criteria.open : 0;
+  return `Ship it? This pushes the branch and opens the PR.${open ? ` The ${open === 1 ? 'criterion not proven is' : `${open} criteria not proven are`} listed in it.` : ''}`;
 }
 
 /** What the developer may do on this row now. The first one is the expected answer (Enter). */
@@ -261,7 +347,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     correct: { key: 'c', name: 'correct', label: 'correct', input: { prompt: 'What must change?', required: true } },
     reframe: { key: 'f', name: 'reframe', label: 'reframe', input: { prompt: 'What should the lead change in the plan?', required: true } },
     continue: { key: 'o', name: 'continue', label: 'continue', input: { prompt: 'A note for the next stage (Enter: none)', required: false } },
-    defer: f?.checkpoint?.cause === 'out-of-reach' ? { key: 'd', name: 'defer', label: 'defer to CP3', confirm: 'Leave it open until CP3 and go on with the rest?' }
+    defer: f?.checkpoint?.cause === 'out-of-reach' ? { key: 'd', name: 'defer', label: 'defer to CP3', confirm: `Leave ${together(outOfReachIn(f))} open until CP3 and go on with the rest?` }
       : { key: 'd', name: 'defer', label: 'defer the rest', confirm: 'Park the remaining findings and go on to verify?' },
     reply: { key: 'c', name: 'reply', label: 'reply to the lead', input: { prompt: 'Your reply to the lead', required: true } },
     resume: { key: 'o', name: 'resume', label: 'resume' },
@@ -289,7 +375,7 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     if (f.checkpoint?.kind === 'cp1') return f.sessionLead ? [A.abandon]
       : [{ key: 'a', name: 'approve', label: 'approve the plan', input: { prompt: 'Approve the plan. Anything to add? (Enter: nothing)', required: false } }, A.reply, A.abandon];
     if (f.checkpoint?.kind === 'cp2') return [...answer, ...cp2(f.checkpoint).map((n) => A[n])];
-    if (f.checkpoint?.kind === 'cp3') return [{ key: 'a', name: 'approve', label: 'ship', confirm: `Ship ${name}? This pushes the branch and opens the PR.` }, A.correct, A.abandon];
+    if (f.checkpoint?.kind === 'cp3') return [{ key: 'a', name: 'approve', label: 'ship', confirm: shipConfirm(f) }, A.correct, A.abandon];
     if (answer.length) return f.phase === 'framing' && !f.leadBusy ? [...answer, A.reply] : answer;
     if (f.phase === 'framing') return f.leadBusy || f.sessionLead ? [] : [A.reply];
     if (f.phase === 'autopilot') {
@@ -299,7 +385,8 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       return [{ key: 'p', name: 'pause', label: 'pause after this stage' }, { key: 's', name: 'cancel', label: 'stop now', confirm: `Stop the stage in flight on ${name}?` }];
     }
     // red checks: the existing resume (a drive of `cohorte autopilot`) reads what failed — the fix round, or its CP2 here
-    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? [{ ...A.resume, label: 'read what failed' }] : [{ key: 'm', name: 'merge', label: 'merge', confirm: `Merge PR #${f.pr?.number ?? '?'} (${clean(f.pr?.state || '', true).toLowerCase()}${f.pr?.checks ? `, checks ${f.pr.checks}` : ', checks unknown'})?` }];
+    if (f.phase === 'pr' && f.pr?.checks === 'failure') return ['off', 'other', 'elsewhere'].includes(f.red?.next || '') ? [] : [{ ...A.resume, label: 'read what failed' }];
+    if (f.phase === 'pr') return [{ key: 'm', name: 'merge', label: 'merge', confirm: `Merge PR #${f.pr?.number ?? '?'} (${clean(f.pr?.state || '', true).toLowerCase()}${f.pr?.checks ? `, checks ${f.pr.checks}` : f.pr?.noChecks ? ', no checks' : ', checks unknown'})?` }];
     return [];
   }
   if (f && f.phase === 'done') return [];
@@ -317,6 +404,45 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       ...(status === 'backlog' && (!f || f.phase === 'abandoned') ? [{ key: 'r', name: 'reject' as const, label: 'reject', confirm: `Reject ${name}? It leaves the backlog.` }] : [])];
   }
   return [];
+}
+
+/** What each key of the footer would do on a ticket that waits, for its Decide tab: the same actions, in the same order. */
+export function keysOf(r: TuiRow, s: Snapshot): { key: string; name: string; what: string }[] {
+  const f = r.feature;
+  if (!f) return [];
+  const actions = actionsOf(r, s).filter((a) => a.name !== 'answer');
+  if (f.phase === 'pr') {
+    const x = f.red;
+    const what = x && x.next !== 'start' ? `cohorte reads the whole log, then asks you before a fix round starts${x.rounds ? ` (${many(x.rounds, 'round')} already pushed to this PR)` : ''}`
+      : `cohorte reads the whole log and starts a fix round: reviewed, verified, then pushed to this same PR${x ? ` (${many(x.cap, 'round')} at most)` : ''}`;
+    return prOf(r) === 'red' ? actions.map((a) => ({ key: a.key, name: 'read', what })) : [];
+  }
+  if (f.checkpoint?.kind !== 'cp2') return [];
+  const cause = f.checkpoint.cause; const n = f.decide?.points.length || 0; const k = outOfReachIn(f);
+  const says: Record<string, string> = {
+    continue: cause === 'not-converging' ? 'a fresh budget of fix rounds: a fix, then the review again' : cause === 'not-ready' ? 'the readiness check runs again, on the spec as it is'
+      : cause === 'environment' ? 'the same stage runs again, once you repaired what it lacked' : cause === 'conflict' ? 'once you resolved the conflicts yourself: the rest goes on'
+      : cause === 'pr-checks' ? 'a fix round: reviewed, verified, then pushed to this same PR'
+      : n ? `the review starts, ${n === 1 ? 'the point left as it was built' : `the ${n} points left as they were built`}` : 'the autopilot goes on from where it stopped',
+    correct: cause === 'out-of-reach' ? 'you type what you saw or give; a fix run tries again' : cause === 'not-ready' ? 'you type what is missing; the lead completes the spec'
+      : cause === 'conflict' ? 'you type how; a fix run resolves the conflicts' : cause === 'pr-checks' ? 'the same with your note; you approve it before it is pushed'
+      : 'you type what must change; a fix run does it, then review',
+    defer: cause === 'out-of-reach' ? `${k === 1 ? 'it stays' : `${together(k)} stay`} open${f.decide?.findings ? ', the findings wait too' : ''}; CP3 lists ${k === 1 && !f.decide?.findings ? 'it' : 'them'}` : 'the findings left are parked; verify comes next, CP3 lists them',
+    reframe: 'you type what the plan must say; the lead rewrites it',
+    abandon: f.pr ? 'this ticket stops here; its PR is left as it is' : 'this ticket stops here; nothing is shipped',
+  };
+  return actions.map((a) => ({ key: a.key, name: a.name, what: says[a.name] || a.label }));
+}
+
+/** The tickets nobody can start before this one is merged, the first to start first; `all`: everything its epic has left to start. */
+export function heldBy(r: TuiRow, s: Snapshot): { rows: TuiRow[]; all: boolean } {
+  const todo = s.rows.filter((x) => x.projectId === r.projectId && !isEpic(x) && !x.feature && groupOf(x) !== 'done');
+  const held = new Set<string>([r.id]);
+  for (let grew = true; grew;) { grew = false; for (const x of todo) if (!held.has(x.id) && (x.ticket?.dependsOn || []).some((d) => held.has(d))) { held.add(x.id); grew = true; } }
+  const rows = todo.filter((x) => held.has(x.id)).sort((a, b) => blockedBy(a, s).filter((d) => d !== r.id).length - blockedBy(b, s).filter((d) => d !== r.id).length || nextUp(a, b, s));
+  const epic = epicOf(r, s);
+  const mine = epic ? unstartedOf(epic, s) : [];
+  return { rows, all: mine.length === rows.length && mine.every((x) => held.has(x.id)) };
 }
 
 /** What Enter does: the answer the flow waits for. Never a pause, a stop or an epic's run — nothing is expected of you there. */
@@ -356,6 +482,24 @@ export function wrap(text: string, width: number): string[] {
     }
     out.push(line);
   }
+  return out;
+}
+
+/** A line of code safe to draw: tabs go to the next stop, and no carriage return breaks it. */
+export function codeLine(s: string, stop = 4): string {
+  const parts = s.replace(/\r/g, '').split('\t').map((x) => clean(x).replace(/\n/g, ' '));
+  let out = parts[0];
+  for (const x of parts.slice(1)) out += ' '.repeat(stop - (widthOf(out) % stop)) + x;
+  return out;
+}
+/** Cuts a text in lines of `width` columns, nothing left out: code has no words to break on. */
+export function chop(text: string, width: number): string[] {
+  const w = Math.max(8, width); const out: string[] = [];
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7f]*$/.test(text)) { for (let i = 0; i < text.length; i += w) out.push(text.slice(i, i + w)); return out.length ? out : ['']; }
+  let line = ''; let n = 0;
+  for (const ch of text) { const c = widthOf(ch); if (n + c > w) { out.push(line); line = ''; n = 0; } line += ch; n += c; }
+  out.push(line);
   return out;
 }
 
@@ -402,8 +546,8 @@ export interface Alert { title: string; body: string; sound: 'request' | 'done';
 function waitOf(r: TuiRow): { kind: string; at: string; asks: string[] } | null {
   const g = groupOf(r);
   const f = r.feature;
-  if (g === 'pr') return f?.pr?.checks === 'success' || f?.pr?.checks === 'failure' ? { kind: `pr ${f.pr.checks}`, at: String(f.pr.number), asks: [] } : null;
   if (g !== 'you') return null;
+  if (f?.phase === 'pr' && prOf(r)) return { kind: `pr ${prOf(r)}`, at: String(f.pr?.number), asks: [] };
   const asks = (f?.asks || r.talk?.asks || []).map((a) => a.requestId);
   return { kind: asks.length ? 'questions' : shortOf(r), at: f?.checkpoint?.openedAt || f?.error || '', asks };
 }

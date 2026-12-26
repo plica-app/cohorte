@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Checkpoint, Ticket } from '../shared/api';
-import { actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
+import type { DecideView, RedView } from '../shared/decide';
+import { chop, codeLine, heldBy, keysOf, prOf, spanOf, waitsOf, actionsOf, alertsOf, answerOf, settledAlerts, focusOn, nextProject, titleOf, clean, backgroundOf, childrenOf, cut, epicOf, expected, groupOf, keptAsks, lasted, listOf, mouseOf, paletteOf, runOf, scrollTo, shortOf, stepOf, whyOf, widthOf, wrap, type Snapshot, type TuiFeature, type TuiRow } from './model';
 
 const ticket = (id: string, o: Partial<Ticket> = {}): Ticket => ({ id, title: id, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null,
   conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...o });
@@ -9,6 +10,7 @@ const feature = (o: Partial<TuiFeature> = {}): TuiFeature => ({ id: 'a', title: 
 const row = (f: TuiFeature | null, t: Partial<Ticket> = {}, id = 'a'): TuiRow => ({ projectId: 'p', project: 'app', id, ticket: ticket(id, t), feature: f });
 const snap = (...rows: TuiRow[]): Snapshot => ({ rows, projects: [], errors: [], notice: null, scope: 'app' });
 const cp = (kind: Checkpoint['kind'], cause?: Checkpoint['cause']): Partial<TuiFeature> => ({ phase: kind, driven: false, stage: null, checkpoint: { kind, reason: 'why', openedAt: '', cause } });
+const pr = (checks: 'success' | 'failure' | 'pending' | null): Partial<TuiFeature> => ({ phase: 'pr', driven: false, stage: null, lastStage: 'ship', pr: { number: 7, url: '', state: 'OPEN', checks } });
 const names = (r: TuiRow, s = snap(r)) => actionsOf(r, s).map((a) => a.name);
 
 describe('clean', () => {
@@ -31,7 +33,13 @@ describe('groups and states', () => {
     ['a dead driver', row(feature({ driven: false, lost: true })), 'you', 'Build · stopped'],
     ['the lead at work', row(feature({ phase: 'framing', leadBusy: true })), 'running', 'Plan'],
     ['the lead waiting', row(feature({ phase: 'framing', driven: false })), 'you', 'Plan · waits for you'],
-    ['an open PR', row(feature({ phase: 'pr', driven: false, pr: { number: 7, url: '', state: 'OPEN', checks: 'success' } })), 'pr', 'Merge · checks success'],
+    ['a PR whose checks are green', row(feature(pr('success'))), 'you', 'Merge · checks green'],
+    ['a PR whose checks are red', row(feature(pr('failure'))), 'you', 'Merge · checks red'],
+    ['a PR in its checks', row(feature(pr('pending'))), 'pr', 'Merge · in checks'],
+    ['a PR whose checks are not known', row(feature(pr(null))), 'pr', 'Merge · PR #7'],
+    ['a PR of a repository with no checks', row(feature({ ...pr(null), pr: { number: 7, url: '', state: 'OPEN', checks: null, noChecks: true } })), 'you', 'Merge · no checks'],
+    ['a PR closed on the forge', row(feature({ ...pr(null), pr: { number: 7, url: '', state: 'CLOSED', checks: 'success' } })), 'pr', 'Merge · closed'],
+    ['the CP2 its red checks opened', row(feature({ ...cp('cp2', 'pr-checks'), pr: pr('failure').pr })), 'you', 'Merge · checks red'],
     ['done', row(feature({ phase: 'done', driven: false })), 'done', 'Merged'],
     ['abandoned: back to its ticket', row(feature({ phase: 'abandoned', driven: false })), 'todo', 'Plan'],
     ['CP0', row(null, { status: 'validate' }), 'you', 'Ticket · to validate'],
@@ -83,7 +91,7 @@ describe('actions', () => {
     expect(childrenOf(e, s).map((r) => r.id)).toEqual(['d', 'w', 'i']); expect(epicOf(done, s)).toBe(e);
     expect(whyOf(e, s).text).toBe('1 of 3 tickets merged, 1 waiting on you.');
     expect(actionsOf(e, s).map((a) => a.name)).toEqual(['run']); expect(actionsOf(e, s)[0].confirm).toMatch(/2 open tickets.*1 must be validated/); expect(expected(actionsOf(e, s))).toBeUndefined();
-    e.run = { state: 'running', running: true, paused: false }; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['pause', 'cancel']); expect(whyOf(e, s).text).toMatch(/^The epic is running/);
+    e.run = { state: 'running', running: true, paused: false }; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['pause', 'cancel']); expect(whyOf(e, s)).toEqual({ text: 'The epic waits on you: 1 to answer · 1 of 3 merged', tone: 'warn' }); expect(whyOf(e, snap(e, done, doing))).toEqual({ text: 'The epic is running · 1 of 2 tickets merged', tone: 'accent' });
     e.run.paused = true; expect(actionsOf(e, s).map((a) => a.name)).toEqual(['resume', 'cancel']); expect(runOf(e, s)).toBe('paused');
     // nobody drives it any more, and the developer did not ask for that: stopped — r starts it again (one ticket is not started yet)
     for (const orchestrator of ['gone', 'rested']) {
@@ -127,9 +135,10 @@ describe('actions', () => {
   it('a security finding is never continued; a review that does not converge may be deferred', () => {
     expect(names(row(feature(cp('cp2', 'security'))))).toEqual(['correct', 'reframe', 'abandon']);
     expect(names(row(feature(cp('cp2', 'not-converging'))))[0]).toBe('defer');
-    // an item no stage can do: correct first (once what is missing is given), or defer it to CP3
+    // an item no stage can do: left open until CP3, or corrected once what is missing is given — never `continue`,
+    // which would leave it open too without saying so
     const r = row(feature(cp('cp2', 'out-of-reach')));
-    expect(names(r)).toEqual(['correct', 'defer', 'continue', 'reframe', 'abandon']);
+    expect(names(r)).toEqual(['defer', 'correct', 'reframe', 'abandon']);
     expect(actionsOf(r, snap(r)).find((a) => a.name === 'defer')).toMatchObject({ label: 'defer to CP3', confirm: 'Leave it open until CP3 and go on with the rest?' });
   });
   it('ship, merge, validate and stop are confirmed; a correction needs words', () => {
@@ -289,4 +298,120 @@ describe('one project at a time (COH-65)', () => {
   it('Tab and Shift-Tab go round the projects', () => {
     expect([nextProject(three, 'p', 1), nextProject(three, 'z', 1), nextProject(three, 'p', -1)]).toEqual(['q', 'p', 'z']);
   });
+});
+
+const view = (o: Partial<DecideView>): DecideView => ({ kind: 'stopped', points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, time: null, ...o });
+const red = (o: Partial<RedView> = {}): RedView => ({ pr: 7, failed: [{ name: 'rust (windows)', tookMs: 206_000, errors: ['error: unused import'], why: '' }], other: [], passed: 15, reading: false, next: 'start', cap: 2, rounds: 0, note: '', ...o });
+const point = { kind: 'risk', where: 'core', what: 'w', needs: 'n' }; const item = { item: 'i', why: 'w', needs: 'n' };
+
+describe('what there is to decide, in a sentence', () => {
+  const say = (f: Partial<TuiFeature>) => { const r = row(feature(f)); return whyOf(r, snap(r)).text; };
+  const cp3 = (total: number, open: number, more = 0, o: Partial<TuiFeature> = {}) => ({ ...cp('cp3'), decide: view({ kind: 'ready', criteria: { total, open, more } }), ...o });
+
+  it('CP2: what it is about, never the whole reason when the tab has its parts', () => {
+    expect(say({ ...cp('cp2'), decide: view({ kind: 'reservations', points: [point, point, point] }) })).toBe('The build is done, but the spec left 3 points open for you.');
+    expect(say({ ...cp('cp2'), decide: view({ kind: 'reservations', points: [point] }) })).toBe('The build is done, but the spec left 1 point open for you.');
+    expect(say({ ...cp('cp2', 'out-of-reach'), decide: view({ kind: 'out-of-reach', items: [item, item] }) })).toBe('2 checks need you: no stage can do them from here.');
+    expect(say({ ...cp('cp2', 'out-of-reach'), decide: view({ kind: 'out-of-reach', items: [item] }) })).toBe('1 check needs you: no stage can do it from here.');
+    expect(say({ ...cp('cp2'), decide: view({}) })).toBe('It stopped: why');
+  });
+
+  it('CP3: "clean" never hides what is not proven; the confirmation says it too', () => {
+    expect(say(cp3(17, 5))).toBe('Ready to ship? Review clean, but 5 of 17 criteria are not proven.');
+    expect(say(cp3(17, 1, 2))).toBe('Ready to ship? Review clean, but 1 of 17 criteria is not proven.');
+    expect(say(cp3(17, 0))).toBe('Ready to ship? Review clean, and the 17 criteria are proven.');
+    expect(say(cp3(17, 0, 2))).toBe('Ready to ship? Review clean, but 2 points are still open.');
+    expect(say(cp3(1, 1))).toBe('Ready to ship? Review clean, but 1 of 1 criterion is not proven.');
+    expect(say(cp3(0, 0))).toBe('Ready to ship? Review and verification are clean.');
+    expect(say({ ...cp('cp3'), decide: view({ kind: 'held' }) })).toBe('Ship it? why');
+    const confirm = (f: Partial<TuiFeature>) => { const r = row(feature(f)); return actionsOf(r, snap(r))[0].confirm; };
+    expect(confirm(cp3(17, 5))).toBe('Ship it? This pushes the branch and opens the PR. The 5 criteria not proven are listed in it.');
+    expect(confirm(cp3(17, 1))).toBe('Ship it? This pushes the branch and opens the PR. The criterion not proven is listed in it.');
+    expect(confirm(cp3(17, 0))).toBe('Ship it? This pushes the branch and opens the PR.');
+    expect(confirm({ ...cp3(17, 5), pr: pr('failure').pr })).toBe('Ship it? This pushes the branch to PR #7, already open.');
+  });
+
+  it('a red PR: the job and its first error; what is known while its log is read, or when no log says anything', () => {
+    const of = (x: RedView | null, f: Partial<TuiFeature> = pr('failure')) => say({ ...f, red: x });
+    expect(of(red())).toBe('The checks of PR #7 are red: rust (windows) failed — error: unused import');
+    expect(of(red({ failed: [{ name: 'a', tookMs: null, errors: [], why: 'expired' }, ...red().failed, { name: 'c', tookMs: null, errors: [], why: '' }] }))).toBe('The checks of PR #7 are red: rust (windows) and 2 more failed — error: unused import');
+    expect(of(red({ reading: true, failed: [{ name: 'a', tookMs: null, errors: [], why: '' }] }))).toBe('The checks of PR #7 are red: a failed. Its log is being read.');
+    expect(of(red({ failed: [{ name: 'a', tookMs: null, errors: [], why: 'expired' }] }))).toBe('The checks of PR #7 are red: a failed.');
+    expect(of(red({ failed: [], other: [{ name: 'a', conclusion: 'cancelled' }, { name: 'b', conclusion: 'timed out' }], next: 'other' }))).toBe('The checks of PR #7 are red, but no job failed on the code: a, cancelled, and 1 more.');
+    expect(of(null)).toBe('The checks of PR #7 are red.');
+    const cap = { ...cp('cp2', 'pr-checks'), pr: pr('failure').pr, checkpoint: { kind: 'cp2' as const, cause: 'pr-checks' as const, openedAt: '', reason: 'the checks of PR #7 are red: x — still red after 2 fix rounds pushed to the PR (autopilot.pr_fix_rounds)' } };
+    expect(of(red(), cap)).toBe('The checks of PR #7 are red: rust (windows) failed — error: unused import — Still red after 2 fix rounds: cohorte stopped there.');
+  });
+  it('a green PR, one in its checks, one closed', () => {
+    expect(say(pr('success'))).toBe('PR #7 is open and its checks are green. Merge it?');
+    expect(say(pr('pending'))).toBe('PR #7 is open, its checks are running.');
+    expect(say(pr(null))).toBe('PR #7 is open; its checks are not known yet. Merge it?');
+    expect(say({ ...pr(null), pr: { ...pr(null).pr!, noChecks: true } })).toBe('PR #7 is open and has no checks. Merge it?');
+    expect(say({ ...pr(null), pr: { ...pr(null).pr!, state: 'CLOSED' } })).toBe('PR #7 was closed without being merged.');
+  });
+});
+
+describe('what each key does', () => {
+  const keys = (f: Partial<TuiFeature>) => { const r = row(feature(f)); return { said: keysOf(r, snap(r)), foot: actionsOf(r, snap(r)).filter((a) => a.name !== 'answer').map((a) => a.key) }; };
+  it('at every CP2, the keys of the footer and nothing else, each with a meaning', () => {
+    for (const cause of [undefined, 'security', 'not-converging', 'environment', 'not-ready', 'conflict', 'out-of-reach', 'pr-checks'] as const) {
+      const { said, foot } = keys({ ...cp('cp2', cause), decide: view({}) });
+      expect(said.map((k) => k.key), String(cause)).toEqual(foot);
+      for (const k of said) expect(k.what, `${cause} ${k.name}`).toMatch(/ .* /);
+    }
+    expect(keys(cp('cp3')).said).toEqual([]);
+  });
+  it('says how many are left open, and that the findings wait too', () => {
+    const at = (n: number, findings: DecideView['findings'] = null) => keys({ ...cp('cp2', 'out-of-reach'), decide: view({ kind: 'out-of-reach', items: Array(n).fill(item), findings }) }).said[0].what;
+    expect([at(1), at(2), at(3)]).toEqual(['it stays open; CP3 lists it', 'both stay open; CP3 lists them', 'all 3 stay open; CP3 lists them']);
+    expect(at(2, { counts: [], first: 'x' })).toBe('both stay open, the findings wait too; CP3 lists them');
+    const r = row(feature({ ...cp('cp2', 'out-of-reach'), decide: view({ items: [item, item] }) }));
+    expect(actionsOf(r, snap(r))[0].confirm).toBe('Leave both open until CP3 and go on with the rest?');
+    r.feature!.decide = null; r.feature!.checkpoint!.reason = 'no stage can do these 3 items: (1) x'; expect(actionsOf(r, snap(r))[0].confirm).toBe('Leave all 3 open until CP3 and go on with the rest?');
+    expect(keys({ ...cp('cp2'), decide: view({ kind: 'reservations', points: [point, point] }) }).said[0].what).toBe('the review starts, the 2 points left as they were built');
+  });
+  it('on a red PR, `o` says what follows; when cohorte would do nothing it is not offered', () => {
+    const at = (o: Partial<RedView>) => keys({ ...pr('failure'), red: red(o) });
+    expect(at({}).said).toEqual([{ key: 'o', name: 'read', what: 'cohorte reads the whole log and starts a fix round: reviewed, verified, then pushed to this same PR (2 rounds at most)' }]);
+    expect(at({ next: 'ask', rounds: 1 }).said[0].what).toBe('cohorte reads the whole log, then asks you before a fix round starts (1 round already pushed to this PR)');
+    for (const next of ['off', 'other', 'elsewhere'] as const) expect(at({ next })).toEqual({ said: [], foot: [] });
+  });
+});
+
+describe('what waits on you, counted', () => {
+  const s = snap(row(feature(cp('cp1')), { updated: '3' }, 'plan'), row(feature(pr('success')), { updated: '2' }, 'green'), row(feature(pr('failure')), { updated: '1' }, 'red'), row(feature(pr('pending')), {}, 'checks'), row(feature(), {}, 'run'), row(null, { status: 'validate', type: 'epic' }, 'e'));
+  it('the red PRs, those to merge, the rest; a PR in its checks waits on nobody', () => {
+    expect(waitsOf(s.rows)).toEqual({ red: 1, merge: 1, answer: 1 });
+    expect(listOf(s, { allDone: false })[0].rows.map((r) => r.id)).toEqual(['red', 'green', 'plan']); // in that order in the list too
+  });
+  it('a PR that asks something else first is not counted as one', () => {
+    for (const o of [{ lost: true }, { permission: 'x' }, { pendingStage: 'merge' }]) expect(prOf(row(feature({ ...pr('success'), ...o })))).toBeNull();
+  });
+  it('is told when the checks end, and again when they open a question', () => {
+    const at = (f: Partial<TuiFeature>) => snap(row(feature(f)));
+    expect(alertsOf(at(pr('pending')), at(pr('failure'))).map((a) => a.body)).toEqual(['app — The checks of PR #7 are red.']);
+    expect(alertsOf(at(pr('failure')), at({ ...pr('failure'), red: red() }))).toEqual([]); // its log was read: the same wait
+    expect(alertsOf(at(pr('failure')), at({ ...cp('cp2', 'pr-checks'), pr: pr('failure').pr, checkpoint: { kind: 'cp2', reason: 'x', openedAt: 'now', cause: 'pr-checks' } }))).toHaveLength(1);
+  });
+});
+
+describe('what waits for a PR', () => {
+  it('everything that depends on it, near or far, the first to start first', () => {
+    const e = row(null, { type: 'epic' }, 'e'); const a = row(feature(pr('failure')), { parent: 'e', key: 'T-1' }, 'a');
+    const t = (id: string, key: string, dependsOn: string[], o: Partial<Ticket> = {}) => row(null, { parent: 'e', key, dependsOn, ...o }, id);
+    const s = snap(e, a, t('c', 'T-3', ['b']), t('b', 'T-4', ['a']), t('two', 'T-2', ['a', 'z']), row(feature(), { parent: 'e' }, 'z'));
+    expect(heldBy(a, s)).toMatchObject({ all: true, rows: [{ id: 'b' }, { id: 'two' }, { id: 'c' }] });
+    expect(heldBy(a, snap(...s.rows, t('free', 'T-9', [])))).toMatchObject({ all: false }); // one of the epic's does not wait for it
+    expect(heldBy(s.rows[5], snap(a, s.rows[5]))).toEqual({ rows: [], all: true });
+  });
+});
+
+describe('code and lengths of time', () => {
+  it('a line of code: tabs to the next stop, nothing that drives the terminal, cut with nothing lost', () => {
+    expect(codeLine('\tif x {\r')).toBe('    if x {'); expect(codeLine('ab\tc\t\td')).toBe('ab  c       d');
+    expect(codeLine('a\x1b[2J\x1b]0;t\x07b\u202e\rc')).toBe('abc');
+    expect(chop('abcdefghijkl', 8)).toEqual(['abcdefgh', 'ijkl']); expect(chop('', 8)).toEqual(['']);
+    const wide = chop('日本語日本語', 8); expect(wide.join('')).toBe('日本語日本語'); for (const l of wide) expect(widthOf(l)).toBeLessThanOrEqual(8);
+  });
+  it('a length of time, short', () => { expect([40_000, 57 * 60_000, 3 * 3600_000 + 5 * 60_000, 0, -5].map(spanOf)).toEqual(['40s', '57m', '3h 05m', '0s', '0s']); });
 });
