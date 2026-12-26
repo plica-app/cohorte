@@ -572,6 +572,11 @@ console.log("sync and doctor — agents that still call the .sh scripts");
   write(join(d, ".claude/agents/backend.md"), agent("cjs", "node "));
   const again = cli(sb, "sync", d);
   check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
+  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\ncommands:\n  security:\n    - \"bash ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch | gitleaks stdin --redact\"\n    - \"node ~/.claude/cohorte/pipeline/scripts/secret-scann.cjs gitleaks\"\n```\n");
+  const cmds = cli(sb, "sync", d);
+  check("a command of the profile that calls one is named too, with the line to write",
+    cmds.status === 0 && cmds.out.includes("commands.security[0] to `node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch | gitleaks stdin --redact`"), cmds.out);
+  check("…and a script that does not exist", /commands\.security\[1\] calls secret-scann\.cjs, which cohorte does not ship/.test(cmds.out), cmds.out);
 }
 
 // ── H1d. sync — a project a teammate moved to a newer version ─────────────────
