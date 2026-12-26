@@ -64,8 +64,14 @@ try {
       mkdirSync(dirname(bat));
       writeFileSync(bat, `@echo off\r\n"${NODE}" "${echo}" %*\r\n`);
       const viaCmd = nasty.filter((a) => a !== "");
-      const w = L.run(bat, viaCmd);
-      check("Windows: a .cmd in a folder with a space gets every argument intact", w.status === 0 && w.stdout === JSON.stringify(viaCmd), w);
+      const unquoted = viaCmd.filter((a) => !a.includes('"')); const plain = viaCmd.filter((a) => !/[&|<>^%()]/.test(a));
+      for (const [what, args] of [["the ones without a double quote", unquoted], ["the ones without & | < > ^ % ( )", plain]]) {
+        const w = L.run(bat, args);
+        check(`Windows: a .cmd in a folder with a space gets every argument intact — ${what}`, args.length > 1 && w.status === 0 && w.stdout === JSON.stringify(args), w);
+      }
+      const mixed = L.run(bat, viaCmd);
+      check("…a double quote in one and an `&` in another: refused, nothing run", unquoted.length < viaCmd.length && plain.length < viaCmd.length
+        && mixed.status !== 0 && mixed.stdout === "" && /double quote/.test(mixed.stderr), mixed);
       const npm = L.run("npm", ["--version"], { trim: true });
       check("Windows: `npm` (npm.cmd) runs by its bare name", npm.status === 0 && /^\d+\./.test(npm.stdout), npm);
     }
