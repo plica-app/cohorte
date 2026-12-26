@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.9.1 — 2026-12-26
+
+- **The report on a PR's red checks shows the error.** On its first real use it named `CACHE_ON_FAILURE: false` as the
+  first error and quoted eighty lines of downloads: the environment the runner prints before a step was read as
+  output, and colour codes came in a notation the filter did not know. Both are gone from the excerpt, so the CP2
+  and the fix start from the failing lines.
+
 ## 1.9.0 — 2026-12-23
 
 - **A PR whose checks go red is no longer left alone.** When a job fails, cohorte writes what failed (the
