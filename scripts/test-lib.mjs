@@ -507,6 +507,17 @@ console.log("design — the server the stages read designs through");
       check("the server is not signed in ⇒ bad, with the login command", c.status === "bad" && /not signed in/.test(c.detail) && /claude mcp login figma/.test(c.fix), `${c.status} — ${c.detail}`);
       process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
       c = await design(d, false);
+      check("…naming the Claude profile it asked: a sign-in belongs to one", /signed in for the Claude profile ~\/\.claude(?![\w-])/.test(c.detail) || !!process.env.CLAUDE_CONFIG_DIR, c.detail);
+      const cfg = process.env.CLAUDE_CONFIG_DIR;
+      try {
+        process.env.CLAUDE_CONFIG_DIR = join(isolatedHome, ".claude-other");
+        check("…CLAUDE_CONFIG_DIR's when it is set", /signed in for the Claude profile ~\/\.claude-other/.test((await design(d, false)).detail));
+        process.env.COHORTE_CLAUDE_BIN = fake("! Needs authentication");
+        c = await design(d, false);
+        check("…and the sign-in command says which one it is for", /not signed in for the Claude profile ~\/\.claude-other/.test(c.detail) && /CLAUDE_CONFIG_DIR=~\/\.claude-other/.test(c.fix), `${c.detail} — ${c.fix}`);
+      } finally { if (cfg === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = cfg; }
+      process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
+      c = await design(d, false);
       check("signed in ⇒ ok, and it says so", c.status === "ok" && /signed in/.test(c.detail) && !/not checked/.test(c.detail), c.detail);
       process.env.COHORTE_CLAUDE_BIN = fake("⏸ Pending approval (run `claude` here and approve when asked)");
       c = await design(d, false);
