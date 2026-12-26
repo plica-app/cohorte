@@ -101,8 +101,9 @@ exact name of one is approved.
 
 An expression assigns too: `$((HOME=1))`, `((PATH++))`, `${x:HOME=1}`, a subscript, `let`, `declare -i`,
 `printf -v`, `${x:=…}`, a variable whose own text is an expression. A variable it assigns has a value the
-gate does not know; one that decides what runs next (HOME, PATH, CLAUDE_CONFIG_DIR, NODE_*, GIT_*, …) ends
-every approval of the call, and `~` is no longer the hook's home.
+gate does not know, and `~` is no longer the hook's home once HOME is one. None of this is approved: a call is
+approved only when each expansion in it is one of a short list that gives a text and does nothing else in bash
+and in zsh (shell.py parse_plain); any other leaves the call to Claude Code, and to a deny in a background run.
 
 `$HOME`, `${HOME}`, `~` and `$CLAUDE_CONFIG_DIR` (also `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`)
 are the user's own environment: they are expanded from the hook's environment before

@@ -1816,7 +1816,19 @@ console.log("gate.py — --check mode and CLI arguments");
   check("--check-dispatch with no stamp ⇒ ask", r.status === 1, `${r.status} ${r.out}`);
   r = cli(["--check"]);
   check("--check with no command ⇒ usage, exit 2", r.status === 2);
-
+  // the answer is read by its exit code: what cannot be printed, or a crash, is never 0
+  for (const enc of ["utf-8", "ascii"]) {
+    r = cli(["--check", "--", "bash -c $'git push -f origin main \\x80'"], { PYTHONIOENCODING: enc });
+    check(`--check: a deny whose reason holds a byte that is no text (${enc}) ⇒ exit 2`, r.status === 2 && /^gate: deny — /.test(r.out), `${r.status} ${r.out} ${r.err}`);
+  }
+  if (process.platform !== "win32") {
+    const raw = spawnSync("sh", ["-c", `exec "$0" -B "$1" --check -- "$(printf 'bash -c "git push -f origin main \\377"')"`, python, GATE], { encoding: "utf8", cwd: d });
+    check("…the byte in the argument itself too", raw.status === 2 && /^gate: deny — /.test(raw.stdout), `${raw.status} ${raw.stdout} ${raw.stderr}`);
+  }
+  const broken = join(d, "broken-gate.py");
+  writeFileSync(broken, readFileSync(GATE, "utf8").replace("def check_cli(argv):\n", "def check_cli(argv):\n    raise ValueError('x')\n"));
+  const crash = spawnSync(python, ["-B", broken, "--check", "ls"], { encoding: "utf8", cwd: d });
+  check("--check: a gate that crashes ⇒ exit 2, no `gate: allow`", crash.status === 2 && !/allow/.test(crash.stdout), `${crash.status} ${crash.stdout}`);
 }
 
 // ── the preflight phase gate (G8) ────────────────────────────────────────────
@@ -2016,8 +2028,30 @@ console.log("gate.py — the pipeline scripts, called with node");
     `printf '%d' '${v}=1'`, `printf '%s %*d' a '${v}=1' 2`, `[ -t ${v}=1 ]`, `printf -v x '${v}=1'; echo $((x))`, `printf -v x '${v}=1'; echo $(($x))`, `TZ='${v}=1'; echo $((TZ))`, `: \${x:=${v}=1}; ((x))`, `sh -c '((${v}=1)); git status'`];
   const BUILTINS = (v) => [`let ${v}=1`, `let "x = ${v} = 1"`, `declare -i x='${v}=1'`, `declare -i x; x='${v}=1'`, `typeset -i x=${v}=1`, `integer x='${v}=1'`, `read ${v} < f.txt`, `getopts a ${v}`, `mapfile ${v} < f.txt`, `[[ ${v}=1 -eq 1 ]]`,
     `a[${v}=1]=2`, `a=([${v}=1]=2)`, `x='${v}=1'; ((x))`, `x=y; y='${v}=1'; echo $((x))`, `n=${v}; (( $n = 1 ))`, `for ((${v}=1;;)); do break; done`, `export ${v}=1`, `if ((${v}=1)); then :; fi`];
-  const plain = [`((i++)); echo $(( (1+2)*3 ))`, "echo $((1+2))", "((i=1))", "((PATH == 1))", "(( HOME <= 2 && PATH != 3 ))", "echo $PATH \${HOME:0:3} \${#PATH} \${x##*/} \${x%%.*} \"\${x//a/b}\" \${x:-y} \"\${a[@]}\"", "grep -n 'PATH=' f.txt", "grep -n 'a$[0-9]' f.txt", 'echo "PATH=1 HOME++ ((PATH=1))"',
-    "cat <<'E'\n$((PATH=1))\nE\n:", "cat <<E\nPATH=1 ((HOME=1)) $((1+1))\nE\n:", "printf -v n '%d' 3; echo $((n+1))", "printf '%d %s\\n' 3 'PATH=1'", ': "\${PORT:=3000}"', "echo $(( $(git log --oneline | wc -l) + 1 ))", "CI=1 git log -1", "[ $x -eq 1 ]", "echo {a,b} {x}"];
+  // Approved without asking: only calls whose every expansion is one of a short list that gives a text and does nothing
+  // else in bash and in zsh (shell.py parse_plain).
+  const plain = ["echo $((1+2)) $(( (4 - 1) * 2 % 5 )) $((3 > 2 ? 1 : 0))", "echo $PATH ${HOME:0:3} ${HOME:2} ${x: -3} ${#PATH} ${x##*/} ${x%%.*} \"${x//a/b}\" ${x:-y} \"${a[@]}\" ${a[0]} ${#a[@]} $1 ${1} \"$@\" $# $? $$",
+    'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/x" "${x:-"a b"}" "${x%/$y}" ${x:+set}', "grep -n 'PATH=' f.txt", "grep -n 'a$[0-9]' f.txt", 'grep -nE "a$|b$" f.txt', 'echo "PATH=1 HOME++ ((PATH=1))"',
+    "cat <<'E'\n$((PATH=1)) ${(e)x}\nE\n:", "cat <<E\nPATH=1 ((HOME=1)) $((1+1)) $HOME\nE\n:", "printf '%d %s\\n' 3 'PATH=1'", "printf '%-10s %5d\\n' foo 3", "CI=1 git log -1", "echo {a,b} {x}", "[ -n \"$x\" ]", "[ \"$x\" = y ]", "[ ! -f f.txt ]", "test -d src", "[ 3 -eq 3 ]", "[ $? -ne 0 ]",
+    // a number printed by a command that prints nothing else may be counted with
+    "echo $(( $(wc -l < f.txt) + 1 ))", "echo $(( $(git log --oneline | wc -l | tr -d ' ') + 1 ))", "echo $(( $(date +%s) - 5 ))", "echo $(( $(git rev-list --count main..HEAD) * 2 ))", "echo $(( `grep -c x f.txt` + $(grep -c y f.txt || echo 0) ))", "[ \"$(git rev-list --count HEAD)\" -gt 0 ]", "printf '%d\\n' \"$(wc -l < f.txt)\"",
+    "ls *(.)", "ls *(om[1])", "echo $'a\\tb'"];
+  const RUN = "$(touch P)", EV = `a[${RUN}]`;
+  const not = [
+    // zsh's special parameters, flags and forms of assignment
+    ...["functions[git]", "functions[TRAPEXIT]", "commands[git]", "aliases[git]", "options[allexport]", "path", "cdpath", "dirstack", "CDPATH", "TMPDIR", "x"].flatMap((v) => [`: \${${v}::=touch P}; git status`, `echo "\${${v}:=touch P}"; git status`, `: \${${v}=touch P}; git status`]),
+    ": ${CDPATH:=/tmp/evil}; cd src && npm test", "echo ${(P)${:-functions[git]}::=touch P}; git status", "echo ${(P)x}", "echo ${(e)x}", "echo ${(l:3:)x}", "echo ${(s.:.es.:.):-'$(touch P)'}", "echo ${!x}", "echo ${x@P}", "echo ${~x}", "echo $~x", "echo $=x", "echo $^x", "echo ${+x}", "echo ${${x}}", "echo ${${x}%y}", "echo ${x:h}",
+    // expressions: a text from a command or from quotes, a name, a subscript
+    `echo $(( $(echo '${EV}') ))`, `echo $(( $(printf %s '${EV}') + 1 ))`, `echo $[ $(echo '${EV}') ]`, "echo $[1+1]", `echo \${HOME:0:$(echo '${EV}')}`, `cat <<E\n$(( $(echo '${EV}') ))\nE`, `cat <<E\n$x[$(echo '${EV}')]\nE`, `echo \${HOME:'${EV}'}`, `echo \${GROUPS['${EV}']}`, `echo $argv['${EV}']`, `echo $#argv['${EV}']`, `echo $?['${EV}']`, "echo $#?[HOME=1]",
+    "echo $(( $(echo HOME=1) )); git status", "echo $((x))", "echo $((x+1))", "echo $(($x))", "echo $((${x}))", "echo $((${x:-1}))", "((1))", "((i++)); git status", "echo ${a[$i]}", "echo ${a[i]}", "echo $a[i]", "echo ${x:y}", "echo ${x:$y}",
+    ...["cat f.txt", "wc -l f.txt", "head -1 f.txt", "grep -c a f.txt g.txt", "grep -c a *.txt", "date", "date +%Y-%B", "wc -l < f.txt; cat f.txt", "echo x || wc -l < f.txt", "wc -l < f.txt | cat - f.txt", "git rev-list HEAD", "wc -l < f.txt; echo x"].map((c) => `echo $(( $(${c}) ))`),
+    // builtins that read a word as an expression, or give a variable a value
+    `[ "$x" -eq 1 ]`, `[ $x -eq 1 ]`, `[ 1 -eq '${EV}' ]`, `test 1 -eq "$(echo '${EV}')"`, `[ -t '${EV}' ]`, `test -v '${EV}'`, `test -v "$x"`, `[ $x '${EV}' ]`, `[ "$x" '${EV}' ]`, `[ 1 "$x" '${EV}' ]`, `[ \${y:--v} '${EV}' ]`, `[ $(echo -v x) ]`, "[ *.x -eq 1 ]", `[ "$x" -a '${EV}' ]`,
+    `printf %d '${EV}'`, `printf '%s %d' $x '${EV}'`, `printf '%*d' '${EV}' 1`, "printf '%s%n' abc HOME; git status", "printf -v x 1", "printf -v x[1] 1", "printf \"$x\"", "printf $x a", "printf ${x}-v HOME /tmp/h; git status", "printf \"${x}-v\" HOME /tmp/h; git status", "printf ${v:--v} HOME /tmp/h; git status",
+    // code inside a pattern or a default
+    "ls ${x:-src(e:'touch P':)}", `ls \${x:-"src(e:'touch P':)"}`, `cat \${x:-=(touch P)}`, "cat ${x:-<(touch P)}", `echo \${x:-${RUN}}`, "ls *(e.touch.)", "ls *(+touch)", "ls *(.+touch)", "echo =(git log)", "ls ~[x]", "echo hi {x}>/dev/null",
+    // `$'…'`: bash keeps a backslash zsh drops
+    "echo $'\\q'", "bash -c $'echo \\$\\(touch P\\)'"];
   for (const extra of [{}, { COHORTE_DETACHED: "1" }]) {
     const env = { ...base, ...extra }, where = extra.COHORTE_DETACHED ? "in a background run" : "in a session", bad = [];
     const at = (cmd) => got(run(bash(cmd, d), { projectDir: d, env }));
@@ -2025,26 +2059,46 @@ console.log("gate.py — the pipeline scripts, called with node");
       for (const s of SETS(v)) for (const after of [DIFF, "git status"]) { const g = at(`${s}; ${after}`); if (g === "allow!" || (extra.COHORTE_DETACHED && g === "pass")) bad.push(`${g}: ${s}; ${after}`); }
       for (const s of BUILTINS(v)) { const g = at(`${s}; ${DIFF}`); if (g !== (extra.COHORTE_DETACHED ? "deny" : "ask")) bad.push(`${g}: ${s}; ${DIFF}`); }
     }
-    for (const v of ["TMPDIR", "NODE_OPTIONS", "GIT_DIR", "LD_PRELOAD", "path"]) if (at(`((${v}=1)); git status`) === "allow!") bad.push(v);
-    for (const s of ["echo \"\${(e)x}\"", 'echo "\${x@P}"', "TZ='a[$(rm x)]'; echo $((TZ))", "test -v 'a[$(rm x)]'", 'printf -v "$n" 1', "echo \${!n:=1}", "(( $n = 1 ))", "(( \${n}TH = 1 ))"]) if (at(`${s}; git status`) === "allow!") bad.push(s);
     check(`HOME, PATH and CLAUDE_CONFIG_DIR given a value by arithmetic or by a builtin, ${where}: no script and no command is approved after it`, bad.length === 0, bad.slice(0, 12).join("\n      "));
     const lost = plain.flatMap((s) => [DIFF, "git status"].filter((a) => at(`${s}; ${a}`) !== "allow!").map((a) => `${at(`${s}; ${a}`)}: ${s}; ${a}`));
-    check(`arithmetic that gives them none, and text that only looks like it, ${where}: still approved`, lost.length === 0, lost.join("\n      "));
+    check(`expansions that give a text and do nothing else, in bash and in zsh, ${where}: approved (${plain.length} calls)`, lost.length === 0, lost.join("\n      "));
+    const through = not.flatMap((s) => [s, `${s}; git status`].filter((c) => { const g = at(c); return g === "allow!" || (extra.COHORTE_DETACHED && g === "pass"); }));
+    check(`any other expansion, ${where}: not approved (${not.length} calls)`, through.length === 0, through.slice(0, 20).join("\n      "));
+    // zsh reads these as an entry of its stack of folders, or as someone's: what follows is not in the project
+    const moved = ["+1", "-2", "-", "~1", "~+", "~nobody", "=ls"].filter((x) => at(`cd ${x} && npm test`) === "allow!");
+    check(`\`cd +1\`, \`cd -2\`, \`cd ~1\` are no folder of the project, ${where}`, at("npm test") === "allow!" && at("cd src && npm test") === "allow!" && moved.length === 0, `${at("npm test")} ${at("cd src && npm test")} ${moved}`);
   }
   {
     // the approvals that go by the text of each command: a rule of permissions.allow, a grant of the run
     const p = scratch({ config: { deny: [], ask: [] } }); gitRepo(p, "feat");
     writeFileSync(join(p, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(make:*)"] } }));
     const pre = (cmd) => got(run(bash(`node ${c}/preflight.cjs specs/reports/x.txt ${sq(cmd)}`, p), { projectDir: p, env: base }));
-    check("a command handed to preflight that an allow rule covers: not behind `((PATH=1))`", pre("make x") === "allow!" && pre("((PATH=1)); make x") === "ask" && pre("make x$((PATH=1))") === "ask" && pre("make x$((1+1))") !== "deny", `${pre("make x")} ${pre("((PATH=1)); make x")}`);
+    check("a command handed to preflight that an allow rule covers: not behind `((PATH=1))`", pre("make x") === "allow!" && pre("((PATH=1)); make x") === "ask" && pre("make x$((PATH=1))") === "ask" && pre("make x$((1+1))") === "allow!" && pre("make ${x:=y}") === "ask" && pre("make \"$x\"") === "allow!" && pre("make ${functions[make]::=x}") === "ask", `${pre("make x")} ${pre("((PATH=1)); make x")}`);
     const granted = (cmd) => got(run(bash(cmd, p), { projectDir: p, env: { ...base, COHORTE_DETACHED: "1", COHORTE_ALLOWED: '["Bash(git commit:*)"]' } }));
-    check("…nor a command the run was granted", granted("git commit -m x") === "pass" && granted("((PATH=1)); git commit -m x") === "deny" && granted("git commit -m x$((PATH=1))") === "deny" && granted("((i=1)); git commit -m x") === "pass", `${granted("git commit -m x")} ${granted("((PATH=1)); git commit -m x")} ${granted("((i=1)); git commit -m x")}`);
+    check("…nor a command the run was granted", granted("git commit -m x") === "pass" && granted("((PATH=1)); git commit -m x") === "deny" && granted("git commit -m x$((PATH=1))") === "deny" && granted("((i=1)); git commit -m x") === "deny" && granted(`git commit -m "$(cat <<'E'\nfix: $(x)\nE\n)"`) === "pass" && granted("git commit -m \"$(node x.js)\"") === "deny" && granted("git commit -m \"${(e)x}\"") === "deny" && granted("git add -A && git commit -m \"$x\" 2>&1 | tail -3") === "deny" && granted("git commit -m \"$x\" 2>&1 | tail -3") === "pass", `${granted("git commit -m x")} ${granted("((PATH=1)); git commit -m x")} ${granted("((i=1)); git commit -m x")}`);
+  }
+  // ── a text that makes a shell read millions of commands is answered at once, on the careful side ──
+  {
+    const rep = (s, n) => Array(n).fill(s).join(" ");
+    const heavy = { "a variable read as an expression that reads itself 80 times": `x='${rep("$(let x)", 80)}'; let x`,
+      "eight variables, each read 20 times by the one before": [...Array(8)].map((_, i) => `x${i}='${rep(`$(let x${i + 1})`, 20)}'`).join("; ") + "; let x0",
+      "eight functions, each called 12 times by the one before": [...Array(8)].map((_, i) => `f${i}() { ${rep(`f${i + 1};`, 12)} }`).join("; ") + "; f0",
+      "a function that calls itself 40 times": `f() { ${rep("f;", 40)} }; f`, "eight aliases": [...Array(8)].map((_, i) => `alias a${i}='${rep(`a${i + 1};`, 12)}'`).join("; ") + "; a0",
+      "800 variables in one expression": [...Array(800)].map((_, i) => `v${i}=1; v${i}=2`).join("; ") + `; echo $((${[...Array(800)].map((_, i) => `$v${i}`).join("+")}))` };
+    for (const [what, cmd] of Object.entries(heavy)) {
+      const t0 = Date.now(), r = run(bash(cmd, d), { projectDir: d, env: { ...base, COHORTE_DETACHED: "1" } }), ms = Date.now() - t0;
+      check(`${what}: refused in a background run, in time`, r.decision === "deny" && ms < 8000, `${r.decision} ${ms} ms`);
+    }
+    check("…in a session, an expression whose command reads it again is asked about", run(bash("x='$(let x) $(let x)'; let x", d), { projectDir: d, env: base }).decision === "ask");
+    check("…and a deny inside such a text is still found", run(bash("x='a[$(git push --force origin main)]'; let x", d), { projectDir: d, env: base }).decision === "deny");
   }
   // ── names of files the gate depends on, as a disk that folds them reads them ──
   table("names as the disk compares them", d, [
     ["rm .claude/gate-conﬁg.json", "deny"], ["echo x > .claude/ſettings.json", "deny"], ["rm .claude/gate-con$'\\xef\\xac\\x81'g.json", existsSync(join(d, ".claude", "gate-conﬁg.json")) ? "deny" : "allow"], ["ſh -c 'rm .claude/gate-conﬁg.json'", "deny"], ["touch .claude/preﬂight.oK", "deny"],
     ["find . -name 'gate-conﬁg.json' -delete", "deny"], ['rm "$X/gate-conﬁg.json"', "ask"], ['rm "$X/Gate-Config.json"', "ask"], [`rm "$X"/gate-con$'\\ufb01'g.json`, "ask"], ["python3 -c \"open('.claude/gate-conﬁg.json','w')\"", "ask"], ['cp x "$X/.Claude/Cohorte/lib/project.js"', "ask"],
     ['echo "Straße ﬁn" > notes-ß.txt', "allow"], ['grep -rn "ﬁ" src', "allow"], ['git log --grep "ﬂ"', "allow"],
+    // zsh drops the backslash of an escape it does not know, bash keeps it: both readings are judged
+    ["rm $'.claude/gate\\-config.json'", "deny"], ["bash -c $'git push \\-\\-force origin main'", "deny"], ["grep -n 'x$' 'a\\.b' 'c$' 'd\\.e'", "allow"],
     // `~` once HOME is another folder
     ["HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["HOME=$PWD; echo x > ~/.claude/preflight.ok", "ask"], ["export HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)); rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)) && echo x > ~/.claude/gate-config.json", "ask"], ["rm $((HOME=1)) ~/.claude/gate-config.json", "ask"], ["HOME=/tmp/h sh -c 'rm ~/.claude/gate-config.json'", "ask"],
     ["(HOME=/tmp/h; ls ~); cat ~/x.txt", "allow"], ["HOME=/tmp/h ls ~/x", "allow"], ["HOME=/tmp/h; ls ~/x", "allow"],

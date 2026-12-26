@@ -394,6 +394,19 @@ SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b"
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
+# an escape of `$'…'` that bash and zsh do not read alike: zsh drops the backslash of one it does not know
+ANSI_ODD_RE = re.compile(r"\\(?:[abeEfnrtv0-7\\'\"?]|x[0-9a-fA-F]|[uU][0-9a-fA-F]|(.))", re.S)
+ANSI_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
+
+
+def zsh_ansi(text):
+    """`text` with each `$'…'` written as zsh reads it (`$'\\-f'` is `-f`; bash keeps the backslash)."""
+    if "$'" not in text or "\\" not in text:
+        return text
+    return ANSI_SPAN_RE.sub(lambda m: "$'" + ANSI_ODD_RE.sub(
+        lambda e: e.group(1) if e.group(1) and e.group(1) not in "xuUCM" else e.group(), m.group()[2:]), text)
+
+
 def ansi_c(s):
     """The value of `$'…'`. A NUL (`\\0`, `\\x00`, `\\c@`) is kept as it is: bash cuts the word
     there and zsh keeps it, so the word is not a literal either way. The bytes of `\\xef\\xac\\x82`
@@ -449,7 +462,8 @@ class Lexer(object):
 
     def __init__(self, src, env=None, budget=None):
         self.s = src
-        self.budget = [0, 0] if budget is None else budget   # words and segments read so far
+        # words and segments read so far; is every expansion plain (PLAIN_BRACE_RE)?
+        self.budget = [0, 0, True] if budget is None else budget
         self.n = len(src)
         self.i = 0
         self.pending = []      # heredocs waiting for the end of the line
@@ -458,6 +472,11 @@ class Lexer(object):
         self.no_brace = False  # lexing one result of a brace expansion: it expands no further
         self.groups = [0]      # the last subshell id given (shared with nothing: one text)
         self.maths = []        # the `((…))` read since the last command: the next one runs after them
+
+    def odd(self):
+        """An expansion was read that may do more than give a text: nothing in this call is approved
+        without asking (parse_plain)."""
+        self.budget[2] = False
 
     def peek(self, k=0):
         j = self.i + k
@@ -616,6 +635,7 @@ class Lexer(object):
                         w = Word(DYN, "((")
                         w.dynamic = True
                         if self._scan_arith(w):
+                            self.odd()                  # (a command, not a word that is given a number)
                             self.maths = self.maths + w.maths
                             if w.substs:
                                 # its command substitutions run: a segment of its own, headed
@@ -642,6 +662,7 @@ class Lexer(object):
                     self.i += 2
                     if not self._scan_arith(w):
                         raise ParseError("unexpected `(`")
+                    self.odd()
                     seg.words.append(w)
                     continue
                 fwords = seg.words[1:] if (seg.words and not seg.words[0].quoted
@@ -663,6 +684,7 @@ class Lexer(object):
                 continue
             if self.peek() in ("<", ">") and re.match(r"^\{[A-Za-z_][A-Za-z0-9_]*\}\Z", w.raw):
                 w.gives.append((w.raw[1:-1], DYN))      # `{fd}> file` gives `fd` the descriptor's number
+                self.odd()
             for w in (w.alts if w.alts is not None else (w,)):
                 if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
                         and not seg.funcdef and not seg.in_test
@@ -725,6 +747,7 @@ class Lexer(object):
         start = self.i
         self.i += 2
         self.depth += 1
+        self.odd()
         inner = self.parse_list(")", False)
         self.depth -= 1
         w = Word(DYN, self.s[start:self.i])
@@ -805,6 +828,8 @@ class Lexer(object):
         body = s[self.i + 1:j]
         if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
             raise ParseError("unexpected `(`")
+        if "|" not in body and re.search(r"[e+]", body):
+            self.odd()              # zsh may read qualifiers there, and `e.cmd.`, `+cmd` run a command
         # judged as `*`, which matches every name the group can match
         buf[-1] = "*"
         w.glob = True
@@ -818,6 +843,8 @@ class Lexer(object):
         consumed and False is returned: the caller parses `( (…) … )` as commands."""
         s = self.s
         save = self.i
+        plain = self.budget[2]
+        cuts = []               # (start, end, the lists it runs) of each expansion
         t = Word()
         d = 2
         try:
@@ -836,11 +863,10 @@ class Lexer(object):
                     self.i += 1
                     self._read_dq(t, [], '"')
                     continue
-                if c == "$":
-                    self._read_dollar(t, [], True)
-                    continue
-                if c == "`":
-                    self._read_backtick(t, [], True)
+                if c in "$`":
+                    at, k = self.i, len(t.substs)
+                    (self._read_dollar if c == "$" else self._read_backtick)(t, [], True)
+                    cuts.append((at, self.i, t.substs[k:]))
                     continue
                 self.i += 1
                 if c == "(":
@@ -852,11 +878,14 @@ class Lexer(object):
                             self.i += 1
                             self._runs(w, t)
                             w.maths.append(math_text(s[save:self.i - 2]))
+                            if not plain_math(s, save, self.i - 2, cuts):
+                                self.odd()
                             return True
                         break
         except ParseError:
             pass                    # not arithmetic as far as it can be read
         self.i = save
+        self.budget[2] = plain
         return False
 
     @staticmethod
@@ -873,8 +902,11 @@ class Lexer(object):
         if j < 0:
             if self.n > at + SUBSCRIPT_MAX:
                 w.gives.append((None, ""))  # (too far to look)
+                self.odd()
         elif re.match(to, self.s[j + 1:j + 3]):
             w.maths.append(math_text(self.s[at + 1:j]))
+            if to or not PLAIN_SUBSCRIPT_RE.match(self.s[at:j + 1]):
+                self.odd()
 
     def _brace_sets(self, w, body):
         """What `${body}` itself assigns: `${x:=…}`, zsh's `${x::=…}`, and the expressions of a
@@ -956,6 +988,8 @@ class Lexer(object):
                 self.i += 1
                 self._runs(w, t)
                 self._brace_sets(w, body)
+                if not PLAIN_BRACE_RE.match(body):
+                    self.odd()
                 return body
             if ch == "'" and sq:
                 k = s.find("'", self.i + 1)
@@ -987,6 +1021,8 @@ class Lexer(object):
         start = self.i
         buf = []
         s = self.s
+        if s.startswith("~[", start):
+            self.odd()                      # zsh asks a function of the user's for that folder
         plain_end = -1      # index just after the last unquoted ordinary character
         marks = []          # (offset in the raw word, B_OPEN|B_CLOSE|B_COMMA): unquoted `{` `}` `,`
         while self.i < self.n:
@@ -997,6 +1033,7 @@ class Lexer(object):
                 if c == "(" and buf and buf[-1].endswith("=") and plain_end == self.i:
                     if self.i - start == 1:
                         # zsh `=(cmd)`: the command runs, the word is a temporary file's name
+                        self.odd()
                         self.i += 1
                         self.depth += 1
                         w.substs.append(self.parse_list(")", False))
@@ -1171,6 +1208,8 @@ class Lexer(object):
             if j >= self.n:
                 raise ParseError("unterminated $'…'")
             val = ansi_c(s[self.i + 2:j])
+            if any(m.group(1) for m in ANSI_ODD_RE.finditer(s, self.i + 2, j)):
+                self.odd()
             if DYN in val:
                 w.dynamic = True        # a NUL: not a literal word (see ansi_c)
             buf.append(val)
@@ -1191,6 +1230,8 @@ class Lexer(object):
                     j += 1
             name = s[self.i + 1:j]
             self.i = j
+            if not name.isascii():
+                self.odd()                  # (a name in zsh, text in bash)
             if s[j:j + 1] == "[":
                 self._subscript(w, j)       # (zsh reads one without braces)
             if self.env.get(name) or (name in self.env and in_dq):
@@ -1203,12 +1244,17 @@ class Lexer(object):
             return
         if nx and nx in "@*#?$!-":
             self.i += 2
+            if self.peek() == "[" or (nx == "#" and re.match(r"(?:[@*#?$!-]|\w+)\[", s[self.i:self.i + SUBSCRIPT_MAX])):
+                self.odd()                  # zsh: a subscript, of `$#name` and `$#?` too
             buf.append(DYN)
             w.dynamic = True
             w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
         if nx == "[":
             self._subscript(w, self.i + 1)  # `$[…]`, the old spelling of `$((…))`
+            self.odd()
+        elif nx and nx in "~=^+:":
+            self.odd()                      # zsh: `$~x` reads the value as a pattern, `$=x`, `$^x`, `$+x`
         buf.append("$")
         self.i += 1
 
@@ -1260,18 +1306,20 @@ class Lexer(object):
 def expansions_in(text, env=None, budget=None):
     """What an unquoted heredoc body runs and assigns when it expands, as a word that holds it."""
     w = Word()
+    budget = [0, 0, True] if budget is None else budget
     runs = "$(" in text or "`" in text
-    if runs or "${" in text or "$[" in text:
+    if runs or "$" in text:
         try:
             Lexer(text, env, budget)._read_dq(w, [], None)
         except ParseError:
             if runs:
                 raise               # what can't be read is not ignored
             w.gives.append((None, ""))
+            budget[2] = False
     return w
 
 
-def parse_command(text, env=None):
+def parse_command(text, env=None, budget=None):
     """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end (and
     a carriage return that ends the text) is read as a line end — any other carriage return is
     an ordinary word character, as in bash and zsh. Only ParseError leaves the lexer."""
@@ -1279,9 +1327,113 @@ def parse_command(text, env=None):
     if text.endswith("\r"):
         text = text[:-1]
     try:
-        return Lexer(text, env).parse()
+        return Lexer(text, env, budget).parse()
     except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
         raise ParseError("nested too deep")
+
+
+# ── the expansions an approval may rest on ────────────────────────────────────
+# A call is approved without asking only when each of its expansions is one of these, which give a
+# text and do nothing else in bash and in zsh: `$NAME`, `$1`, `$?`…; `${NAME}`, `${#NAME}`, `${NAME[1]}`,
+# `${NAME[@]}`; a default, an alternative, an error text, a removed or replaced pattern written in
+# plain characters, `$NAME` and `${NAME}`; `${NAME:0:7}` in digits; `$(…)`, judged like the call; and
+# `$((…))` over digits, `$?`, `$#`, `${#NAME}` and a `$(…)` that prints a number — no name: a variable's
+# text is evaluated there. The lexer marks a call that holds any other one (Lexer.odd): what is not
+# listed is not approved. A form is added here with what it does in both shells, never one refused.
+_REF = r"\$[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_\[])|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+_LIT = r"[A-Za-z0-9_./@%+,:=~*? -]"
+_WORD = r"(?:%s|%s)*" % (_LIT, _REF)
+_PAT = r"(?:%s|[\[\]!^\"]|%s)*" % (_LIT, _REF)
+_SUB = r"\[(?:-?[0-9]+|[@*])\]"
+PLAIN_SUBSCRIPT_RE = re.compile(_SUB + r"\Z")
+PLAIN_BRACE_RE = re.compile(
+    r"(?:[#?$!]|#?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:%s)?|"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:%s)?"
+    r"(?::?[-+?](?:%s|\"%s\"|'%s*')|(?:##?|%%%%?|//?[#%%]?)%s|:(?: ?-?[0-9]+)?(?::-?[0-9]+)?|\^\^?|,,?))\Z"
+    % (_SUB, _SUB, _WORD, _WORD, _LIT, _PAT))
+PLAIN_NUMBER_RE = re.compile(r"\$(?:[?#$]|\{(?:[?#$]|#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?)\})\Z")
+PLAIN_MATH_RE = re.compile(r"[\s0-9()+\-*/%&|^~?:,<>!=]*\Z")
+
+
+def parse_plain(text):
+    """(the segments of `text`, whether every expansion in it is plain)."""
+    budget = [0, 0, True]
+    return parse_command(text, None, budget), budget[2]
+
+
+def plain_math(s, start, end, cuts):
+    """Is the expression `s[start:end]` made of digits, operators and numbers alone? `cuts`: its
+    expansions."""
+    out, at = [], start
+    for a, b, substs in cuts:
+        text = s[a:b]
+        if not (PLAIN_NUMBER_RE.match(text) or text.startswith("$((")      # (that one is judged on its own)
+                or (text[:2] == "$(" or text[:1] == "`") and len(substs) == 1 and prints_number(substs[0])):
+            return False
+        out += [s[at:a], "0"]
+        at = b
+    return bool(PLAIN_MATH_RE.match("".join(out) + s[at:end]))
+
+
+def prints_number(segs):
+    """Does the command list print integers and nothing else — each of its pipelines ends with
+    `wc -l` (one count, of its input), `grep -c`, `date +%s`, `git rev-list --count` or `echo 0`?"""
+    fed = None                  # does what the pipe brings hold integers only?
+    for s in segs:
+        num = number_seg(s, fed)
+        if s.sep in ("|", "|&"):
+            fed = num and s.sep == "|"
+        elif not num or s.sep == "&":
+            return False
+        else:
+            fed = None
+    return bool(segs) and segs[-1].sep not in ("|", "|&")
+
+
+GIT_COUNT_OPTS = {"--count", "--all", "--no-merges", "--merges", "--first-parent"}
+
+
+def number_seg(s, fed):
+    if s.subshell or s.funcdef or s.maths or any(w.dynamic or w.glob for w in s.words):
+        return False
+    for r in s.redirs:
+        if not (r.op == "<" and r.fd is None
+                or r.op == ">" and r.fd == "2" and r.target.value == "/dev/null" and not r.target.dynamic):
+            return False
+    v = [w.value for w in s.words]
+    name, args = v[0] if v else "", v[1:]
+    if name == "echo":
+        return len(args) == 1 and args[0].isdigit()
+    if name == "wc":
+        return len(args) == 1 and args[0] in ("-l", "-c", "-w", "-m")
+    if name == "date":
+        return len(args) == 1 and re.match(r"\+(?:%[YmdHMSsju]|[0-9])+\Z", args[0]) is not None
+    if name == "grep":
+        k = 0
+        while k < len(args) and re.match(r"-[ciEFvwx]+\Z", args[k]):
+            k += 1
+        rest = args[k:]
+        return any("c" in a for a in args[:k]) and 1 <= len(rest) <= 2 and not any(a.startswith("-") for a in rest)
+    if name == "tr":
+        return bool(fed) and len(args) == 2 and args[0] == "-d"
+    if name == "git":
+        if args[:1] == ["-C"]:
+            args = args[2:]
+        opts = [a for a in args[1:] if a.startswith("-")]
+        return args[:1] == ["rev-list"] and "--count" in opts and set(opts) <= GIT_COUNT_OPTS
+    return False
+
+
+def number_word(w):
+    """Is the word one integer, written out or printed by an expansion?"""
+    if not w.dynamic:
+        return re.match(r"-?[0-9]+\Z", w.value) is not None
+    raw = w.raw[1:-1] if len(w.raw) > 1 and w.raw[0] == w.raw[-1] == '"' else w.raw
+    if w.value != DYN:
+        return False
+    if PLAIN_NUMBER_RE.match(raw) or raw.startswith("$(("):
+        return True
+    return (raw.startswith("$(") or raw.startswith("`")) and len(w.substs) == 1 and prints_number(w.substs[0])
 
 
 # ── command normalisation ────────────────────────────────────────────────────
@@ -1330,17 +1482,6 @@ def harmless_assign(text):
     """Is `NAME=value` one of them with a plain value (`CI=1`, `LC_ALL=en_US.UTF-8`) — not a path?"""
     val = text.partition("=")[2]
     return bool(HARMLESS_VAR_RE.match(text) and HARMLESS_VALUE_RE.match(val)) and ".." not in val
-
-
-# Variables that decide which program, code or file the commands after them use
-DECIDING_VAR_RE = re.compile(r"^(HOME|PATH|path|PWD|TMPDIR|IFS|ENV|SHELL|SHELLOPTS|BASHOPTS|ZDOTDIR|PAGER|EDITOR|VISUAL|"
-                             r"BROWSER|(CLAUDE|COHORTE|GIT|GH|NODE|NPM|npm|LD|DYLD|PYTHON|BASH|XDG)_.*)$")
-
-
-def decides(names):
-    """May giving a value to one of the variables `names` (None: unknown) change what runs next?"""
-    return any(n is None or DECIDING_VAR_RE.match(n) or (n in os.environ and not HARMLESS_VAR_RE.match(n + "="))
-               for n in names)
 
 
 MATH_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
@@ -1407,6 +1548,63 @@ def command_math(name, args):
         if k > 0 and VAR_NAME_RE.match(v[:k]):
             out.append(v[k + 1:closing(v, k)])
     return out
+
+
+PRINTF_PLAIN_RE = re.compile(r"(?:[^%]|%(?:%|[-+ #0']*[0-9]*(?:\.[0-9]*)?(?:hh?|ll?|[jzt])?[sbcqdiouxXeEfFgGaA]))*\Z", re.S)
+PRINTF_ONE_RE = re.compile(r"%[-+ #0'0-9.hljzt]*([A-Za-z])")
+TEST_UNARY = {"-" + flag for flag in "nzfdesrwxLhpSbcgkuGON"}
+TEST_BINARY = {"=", "==", "!=", "<", ">", "=~", "-nt", "-ot", "-ef"}
+
+
+def plain_builtin(name, args):
+    """Does the builtin `name` only read its words? Some evaluate one as an expression (`[ x -eq 1 ]`,
+    `printf %d x`, `test -v 'a[…]'`), or give a variable a value (`printf -v`, `%n`): approved are the
+    forms written out below. True for any other command."""
+    if name == "printf":
+        a = args[1:] if args and args[0].value == "--" and not args[0].dynamic else args
+        if not a or a[0].dynamic or a[0].glob or (a is args and a[0].value.startswith("-")):
+            return False
+        fmt = a[0].value
+        # (the format is read again for the operands left over; an unquoted expansion may be several)
+        takes = [c not in "sbcq" for c in PRINTF_ONE_RE.findall(fmt.replace("%%", ""))]
+        return PRINTF_PLAIN_RE.match(fmt) is not None and (not any(takes) or all(
+            number_word(w) or not (takes[k % len(takes)] or w.split or w.glob or w.alts) for k, w in enumerate(a[1:])))
+    if name in ("test", "[", "[["):
+        return plain_test(name, args)
+    if name in NAMING:
+        return name in ("export", "readonly", "declare", "typeset", "local") and not any(
+            w.elems is not None or not re.match(r"(?:-[gprx]+|[A-Za-z_][A-Za-z0-9_]*(?:=.*)?)\Z", w.raw, re.S) for w in args)
+    return name != "let"
+
+
+def plain_test(name, args):
+    a = list(args)
+    if name != "test":
+        a = a[:-1]                      # its `]`
+    if name != "[[" and any(w.glob or (w.dynamic and w.split and not number_word(w)) for w in a):
+        return False                    # (several words, an operator among them)
+    joins = {"&&", "||", "(", ")"} if name == "[[" else {"-a", "-o"}
+    parts = [[]]
+    for w in a:
+        if not w.dynamic and not w.quoted and w.value in joins:
+            parts.append([])
+        else:
+            parts[-1].append(w)
+    if name != "[[" and len(parts) > 1 and any(w.dynamic for w in a):
+        return False                    # (`-a` may be an operand there)
+    for p in parts:
+        while p and p[0].value == "!" and not p[0].dynamic:
+            p = p[1:]
+        ops = [None if w.dynamic else w.value for w in p]
+        if len(p) <= 1 or len(p) == 2 and ops[0] in TEST_UNARY or len(p) == 3 and ops[1] in TEST_BINARY:
+            continue
+        if len(p) == 2 and (ops[0] == "-t" and number_word(p[1])
+                            or ops[0] == "-v" and VAR_NAME_RE.match(p[1].value)):
+            continue
+        if len(p) == 3 and ops[1] in MATH_TESTS and number_word(p[0]) and number_word(p[2]):
+            continue
+        return False
+    return True
 
 
 def is_flag_word(w):

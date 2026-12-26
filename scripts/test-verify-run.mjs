@@ -714,6 +714,16 @@ else {
   rmSync(join(d, ".claude/settings.local.json"));
   rmSync(join(d, ".claude/profile.json"));
 
+  // A gate that crashed while printing its refusal ended with 0 (before 1.13.0): exit 0 without `gate: allow` is a deny.
+  const own = readFileSync(join(d, ".claude/hooks/cohorte-gate.py"), "utf8");
+  for (const [what, body] of [["nothing", ""], ["another answer", 'print("{\\"permissionDecision\\": \\"deny\\"}")\n']]) {
+    rmSync(join(d, "db.log"), { force: true });
+    writeFileSync(join(d, ".claude/hooks/cohorte-gate.py"), `# feature-diff.cjs preflight.cjs secret-scan.cjs verify-run.cjs\n${body}`);
+    r = run(d, ["run", "x", "--check", "smoke=node migrate.js smoke", "--confirmed"], iso);
+    check(`a gate that exits 0 and prints ${what} ⇒ the command does not run, --confirmed or not`, !existsSync(join(d, "db.log")) && r.status !== 0, r.status + r.stdout + r.stderr);
+  }
+  writeFileSync(join(d, ".claude/hooks/cohorte-gate.py"), own);
+
   // From a linked worktree the gate still finds the main checkout's config.
   writeFileSync(join(d, ".claude/gate-config.json"), JSON.stringify({
     deny: [], ask: ["node migrate.js up"], ask_on_default_branch: [], default_branch: "main" }));

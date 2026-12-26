@@ -561,10 +561,12 @@ async function runCmd(args, io) {
   // ── ask the gate about every command, before running any ──
   let gate = path.join(top, '.claude', 'hooks', 'cohorte-gate.py');
   if (!isFile(gate)) gate = path.join(mainCheckout(top), '.claude', 'hooks', 'cohorte-gate.py');
-  const gateVerdict = (cmd) => { // allow|ask|deny — only exit 0 is an allow; 3 (defer) is an ask, python3 missing too
+  // allow|ask|deny — an allow is exit 0 and the word: a gate that crashed on its refusal ended with 0 (before 1.13.0).
+  // 3 (defer) is an ask, python3 missing too.
+  const gateVerdict = (cmd) => {
     if (!isFile(gate)) return 'allow';
-    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: io.env, stdout: 'ignore', stderr: 'ignore', timeout: 60000 });
-    return r.status === 0 ? 'allow' : r.status === 2 ? 'deny' : 'ask';
+    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: io.env, stderr: 'ignore', timeout: 60000 });
+    return r.status === 0 ? (/^gate: allow\s*$/.test(r.stdout) ? 'allow' : 'deny') : r.status === 2 ? 'deny' : 'ask';
   };
   const denied = new Set(); let asks = '';
   const consider = (name, cmd) => {

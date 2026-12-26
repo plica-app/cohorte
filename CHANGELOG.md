@@ -47,8 +47,16 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **Security: the gate knows cohorte's scripts by their file, not by how their name is written.** On a Mac, a name spelled
   another way that the disk reads as the same one was approved without its commands being judged. The files the gate
   protects are compared the same way everywhere. Earlier versions have this problem too: update.
-- **Security: a call that changes `HOME`, `PATH` or another variable that decides what runs is no longer approved by itself,**
-  however it changes it. The gate saw the usual ways only. Earlier versions have this problem too: update.
+- **Security: the gate approves a call by itself only when it knows what each of its expansions does, in bash and in zsh.**
+  Some forms of `${…}`, `$((…))`, `printf` and `[` run code or set a variable while the shell reads them, and calls that
+  held one were approved, in a session and in a background run. Earlier versions have this problem too: update.
+- **So a few ordinary forms are no longer approved without asking:** arithmetic on a variable (`$((n + 1))`, `((i++))`),
+  `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `printf -v`. In a session Claude Code's own permissions decide; a background run
+  refuses the call. `$((1 + 2))` and `$(( $(wc -l < file) + 1 ))` still pass. The list is in `docs/reference/gate.md`.
+- **Security: `--check` never ends with 0 on a refusal.** A command with a byte that is no text made the gate crash while it
+  printed its answer, and `verify-run` and `cohorte ui` read that as an approval. Earlier versions have this problem too.
+- **A command whose functions, aliases or variables call each other without end is answered at once:** the gate asks, or
+  refuses it in a background run. It could run for minutes.
 - **`secret-scan.cjs` reads the text files git takes for binary** (a line of `.gitattributes`, a UTF-16 file): a secret there
   passed as "no leaks found". What is not text, an image for one, is named in one line.
 - **`secret-scan.cjs` also scans what the feature adds under `specs/` and `.claude/`:** both are committed. What it cannot
