@@ -589,9 +589,8 @@ The variables that only say something about the output need no declaration when 
 `NO_COLOR`, `FORCE_COLOR`, `COLUMNS`, `TERM`, `TZ`, `LANG`, `LANGUAGE`, `LC_*` (`CI=1 node …/preflight.cjs …`).
 
 A script is known by its file, whatever name or link leads to it, and **allowed** without asking only under its exact name in
-`<core>/pipeline/scripts/`. No command is allowed without asking in a call that may give another value to a variable that
-decides what runs (`HOME`, `PATH`, `CLAUDE_CONFIG_DIR`, `NODE_*`, `GIT_*`, `TMPDIR`, …), however it does so: an expression
-(`$((…))`, `((…))`, a subscript, `${x:…}`) and `printf -v` count like `NAME=…`.
+`<core>/pipeline/scripts/`. No command is allowed without asking in a call that holds an expansion outside
+[the short list](#expansions-in-a-command-the-gate-allows), so none that gives a variable a value while it expands.
 
 `verify-run.cjs`'s own `--confirmed` flag changes none of this: the agent can set it. Its first argument must be
 `run`, `stop` or `rollback-check`: any other is a **deny**, and one built at run time an **ask**.
@@ -613,6 +612,7 @@ be `node ace migration:fresh`, but `node "$S/smoke.mjs"` can't. An unquoted expa
 Some cases can't be judged statically:
 
 - a computed command name (`$x push`, `$DIR/tool` unquoted)
+- functions, aliases or variables read as expressions that call each other more than the gate follows
 - `… | base64 -d | sh`
 - `eval "$CMD"`
 - running or sourcing a file written earlier in the same command
@@ -787,6 +787,29 @@ a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
 (or `/cohorte-update`) copies the new gate into each project.
 
+### Expansions in a command the gate allows
+
+Since 1.13.0 a call is allowed without asking (by the list above, a `permissions.allow` rule the gate applies, or a run's
+grants) only when **every** expansion in it is one of these. They give a text and do nothing else, in bash and in zsh:
+
+- `$NAME`, `${NAME}`, `$1`, `$@`, `$#`, `$?`, `$$`, `$!`, `${#NAME}`; a subscript that is an integer, `@` or `*`;
+- `${NAME:-text}` (and `-`, `:+`, `+`, `:?`, `?`), `${NAME#text}`, `%`, `/`, `^`, `,`, and `${NAME:1:3}` with integers. The
+  text is plain characters, `$NAME` or `${NAME}`;
+- `$(…)` and backticks whose own commands are allowed;
+- `$((…))` made of integers and operators, `$?`, `$#`, `${#NAME}`, and a `$(…)` that can only print a number: it ends with
+  `wc -l` (or `-c`, `-w`, `-m`) of its input, `grep -c` in at most one file, `date +%s`, `git rev-list --count` or `echo 0`,
+  with or without `| tr -d ' '`;
+- `$'…'` with escapes both shells know; `~`, `{a,b}` and file-name patterns, with a zsh qualifier that runs nothing (`*(.)`).
+
+Some builtins read a word as an expression, or set a variable. `printf` is allowed with a literal format and no `-v` or
+`%n`, its `%d` with a number as above; `[`/`test` with `-eq` and the like between two such numbers, or with a text test on
+quoted words.
+
+Anything else ends the approval of the whole call, not only of the command that holds it: a name in an expression
+(`$((n + 1))`, `((i++))`), `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `${x@Q}`, `${a[$i]}`, zsh flags (`${(f)x}`), `=(…)`, `<(…)`.
+The gate does not deny these: with a person there, Claude Code's own permissions decide; in a background run the call is
+refused. To count in a background run, print the numbers and let the agent add them.
+
 ### Detached drives (1.5.4)
 
 A detached drive (`--detach`, `cohorte run`) has nobody to answer a permission prompt, which used to stop the
@@ -881,7 +904,8 @@ cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 ```
 
 It prints one line (`gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …`)
-and exits 0 / 1 / 2 / 3, so `&&` stops on anything but a clean allow. Allow means the gate
+and exits 0 / 1 / 2 / 3, so `&&` stops on anything but a clean allow. A gate that crashes exits 2 (before 1.13.0 it could
+exit 0 on a reason it could not print, so cohorte's scripts also read the word `gate: allow`). Allow means the gate
 approves the command: no rule denies or asks, and it is a command of `.claude/profile.json` or
 covered by a `permissions.allow` rule (see [Commands handed to pipeline scripts](#commands-handed-to-pipeline-scripts)),
 or the gate is inert there. Defer means no gate rule matched, so only Claude Code's own
