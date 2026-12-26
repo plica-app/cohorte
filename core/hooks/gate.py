@@ -13035,10 +13035,11 @@ def approval(payload):
 
 
 def _utf8_streams():
-    """Claude Code reads hook output as UTF-8; Windows consoles default to a code page."""
+    """Claude Code reads hook output as UTF-8; Windows consoles default to a code page. A byte
+    that is no UTF-8 (a lone surrogate in a reason) is written escaped, never a crash."""
     for s in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(encoding="utf-8")
+            s.reconfigure(encoding="utf-8", errors="backslashreplace")
         except Exception:
             pass
 
@@ -13065,6 +13066,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as e:   # last resort: a crash must not read as "allow"
+        if sys.argv[1:2] in (["--check"], ["--check-dispatch"]):
+            os._exit(2)          # (read by its exit code: 0 would be "allow")
         try:
             emit("deny", "Cohorte gate crashed (%s: %s) — refused for safety." % (type(e).__name__, e))
         except Exception:

@@ -37,6 +37,8 @@ export function gateVerdict(root: string, command: string, cwd?: string): Verdic
   // 3 = defer: no gate rule matched. Every command this server runs is its own (the profile's
   // commands.dev, the isolation scripts, a fixed docker/git invocation), never client-supplied, so
   // a defer is not a reason to ask; for pipeline scripts running handed commands it is (verify-run.cjs).
+  // Exit 0 without the word is a gate that crashed on its refusal (before 1.13.0).
+  if (r.status === 0 && reason !== 'gate: allow') return { verdict: 'deny', reason: reason || 'the gate gave no answer' };
   return { verdict: r.status === 0 || r.status === 3 ? 'allow' : r.status === 2 ? 'deny' : 'ask', reason };
 }
 
