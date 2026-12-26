@@ -53,7 +53,7 @@ import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, 
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
-  AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, PullInfo, Ticket, TicketProposal, TicketStatus, TicketType,
+  AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, PullInfo, StageRecord, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
@@ -1299,6 +1299,24 @@ export class Flow {
   // -------------------------------------------------------------------------------------------------------------
   // Autopilot
 
+  /** The builds of this plan (or of this attempt), and whether one ended: a stop at the readiness check built nothing. */
+  private static builds(f: Feature): StageRecord[] { return f.stages.slice(f.epoch || 0).filter((x) => x.stage === 'build'); }
+  private static buildEnded(x: StageRecord): boolean { return x.status === 'done' && !x.notReady; }
+  /**
+   * Whether the plan was built: by a build of ours that ended, or outside the autopilot — a build report written since
+   * the plan was approved and since our last build stopped. A feature followed with no plan of ours (adopted) is built
+   * too when a review stamped its spec or its PR is open: the reports stay on the machine that wrote them.
+   */
+  private isBuilt(f: Feature): boolean {
+    const mine = Flow.builds(f);
+    if (mine.some(Flow.buildEnded)) return true;
+    const wt = f.worktree as string; const last = mine[mine.length - 1];
+    let at = 0;
+    try { at = fs.statSync(path.join(wt, 'specs', 'reports', `${f.id}.build.json`)).mtimeMs; } catch { /* none */ }
+    if (at && !(f.planAt && at < Date.parse(f.planAt)) && (!last || (!!last.endedAt && at > Date.parse(last.endedAt)))) return true;
+    return !f.planAt && !last && (!!f.pr || !!stampOf(path.join(wt, 'specs', `${f.id}.md`)));
+  }
+
   private signals(f: Feature, spec: { id: string; status?: string; kind?: string }): Signals {
     const wt = f.worktree as string;
     Flow.staleReadiness(f, false); // COH-53: a NOT-READY verdict older than the spec says nothing about this spec
@@ -1312,7 +1330,7 @@ export class Flow {
       outOfReach: { fix: fixFresh ? outOfReachOf(rep.fix) : [], review: outOfReachOf(rep.verdict) },
       raised: f.raised || [],
       open: first ? `${first.file ? `${first.file} · ` : ''}${first.problem}`.slice(0, 200) : null,
-      pipeline: pipelineOf(wt, spec), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
+      unbuilt: !this.isBuilt(f), pipeline: pipelineOf(wt, spec, !Flow.builds(f).some(Flow.buildEnded) && this.isBuilt(f)), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
       // COH-52: a PASS that never ran the e2e the profile declares is INCOMPLETE — verify again, never CP3 on it
@@ -1356,7 +1374,7 @@ export class Flow {
       const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0), answered: this.answered(f) };
       // COH-53: a ticket that waited for its dependency starts its build on today's default branch (fast-forward when it
       // has nothing of its own; a conflict is a CP2 that lists the files, never a NOT-READY of the lead)
-      if (!mem.stages.some((x) => x.stage === 'build' && x.status === 'done' && !x.notReady)
+      if (!this.isBuilt(f)
         && containsDefault(f.worktree as string, this.defaultBranch(p)) === false) {
         const r = this.syncBase(p, f, 'before the build', 'cp2');
         if (r.status === 'conflict') return;
@@ -1364,6 +1382,8 @@ export class Flow {
       }
       // the merge, its commit's hooks, the project's checks: minutes, in which a pause or a cancel may have been filed
       if (this.obeyed(p, f)) return;
+      // a spec still marked shipped here is one a fix run (or a merge) wrote back: read as done, it hid what is still due
+      if (Flow.specStatus(f, 'in-review', ['shipped'])) spec.status = 'in-review';
       const sig = this.signals(f, spec);
       const policy = policyOf(this.profileOf(p.root));
       const step = nextStep(f.id, sig, mem, s, policy);
@@ -1399,6 +1419,7 @@ export class Flow {
       // the first fix of a PR fix round, started again (it stopped, it died): its brief is still the CI's report
       if (step.stage === 'fix' && f.prFix?.active && !mem.stages.some((x) => x.stage === 'review' && x.status === 'done' && x.startedAt >= (f.prFix?.at || '')))
         step.args = `${f.id} ${fixBrief(f.id, f.prFix.pr, f.prFix.jobs, '')} (${step.args.split(' ').slice(1).join(' ') || 'started again'})`;
+      if (step.stage === 'build' && sig.unbuilt) { Flow.staleReview(f); Flow.staleVerify(f); } // what they said was of another plan, or of nothing
       if (step.stage === 'fix') {
         f.rounds += 1;
         // audit lastblocking-self-compare: what this round starts from, kept for the review AFTER it to be compared
@@ -2298,6 +2319,7 @@ export class Flow {
       f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `conflicts resolved — ${fin.detail}` });
       f.warning = `the conflicts with ${this.defaultRef(p, f)} are resolved: ${fin.detail}`;
       Flow.staleReview(f); Flow.staleVerify(f);
+      if (!this.isBuilt(f)) Flow.staleReadiness(f, true); // a "dependency missing" verdict was about the old base
       this.features.save(f);
       return true;
     }
@@ -2372,7 +2394,7 @@ export class Flow {
    */
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0; f.outOfReachOpen = undefined; f.outOfReachNamed = undefined;
-    f.pending = null; f.shipOnClean = null; f.shipNote = null; // an approval of the attempt before never ships this one
+    f.pending = null; f.shipOnClean = null; f.shipNote = null; f.planAt = null; // an approval of the attempt before never ships this one
     f.freezeOpen = false; f.prFix = null; f.reviewed = null; f.recheck = null; f.classed = []; f.classedTree = null; f.raised = [];
   }
 
@@ -2441,6 +2463,7 @@ export class Flow {
 
   /** COH-53: a new plan was approved (CP1): the autopilot's memory starts afresh — stages, failures, rounds. */
   static newPlan(f: Feature): void {
+    f.planAt = now(); // nothing built before that is this plan's
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0; f.outOfReachOpen = undefined; f.outOfReachNamed = undefined;
     if (f.prFix) f.prFix.active = false; // a new plan is no repair of the red checks: what it builds is approved at CP3
     f.reviewed = null; f.recheck = null; f.classed = []; f.classedTree = null; f.raised = [];

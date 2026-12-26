@@ -29,6 +29,8 @@ export type Feature = FeatureView & {
   classed?: Classed[]; classedTree?: string | null; raised?: Raised[];
   /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */
   reviewed?: { base: string; digest: string } | null;
+  /** When the plan being built was approved (CP1): a build report older than that is another plan's (flow.ts isBuilt). */
+  planAt?: string | null;
   /** The note a person typed with their CP3 approve, for the ship it starts: their words, never a relayed or an agent's. */
   shipNote?: string | null;
   /** How many stages the record held at the person's last `continue` at CP2 (next.ts verifiesInARow). */

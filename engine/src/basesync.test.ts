@@ -1107,6 +1107,86 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
   });
 });
 
+describe('nothing is reviewed, verified or offered to ship before a build of the plan ended', () => {
+  type F = NonNullable<ReturnType<Flow['features']['get']>>;
+  const rec = (stage: string, over: Partial<StageRecord> = {}): StageRecord => ({ stage, runId: `${stage}-0`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), ...over });
+  const report = (wt: string, name: string, body: unknown): void => write(path.join(wt, 'specs', 'reports', name), JSON.stringify(body));
+  const spec = (wt: string, id: string, status = 'frozen'): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: ${status}\n---\n# ${id}\n`);
+  const SHIP = { verdict: 'SHIP', unreviewed: [], blocking: 0, severity: { HIGH: 0, MEDIUM: 0 } };
+  const run = async (id: string, go: (x: { r: ReturnType<typeof repos>; flow: Flow; project: ReturnType<typeof flowFor>['project']; wt: string; f: F; ran: () => string[]; end: (status?: string) => Promise<void>; next: () => Promise<void> }) => Promise<void>): Promise<void> => {
+    const r = repos(); const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree(id); spec(wt, id);
+      const f = flow.features.create(project.id, id, id) as F; f.worktree = wt; f.branch = `feature/${id}`;
+      const next = async (): Promise<void> => { flow.features.phase(f, 'autopilot'); await flow.advance(project, f); };
+      const end = async (status = 'done'): Promise<void> => {
+        const s = f.stages[f.stages.length - 1]; s.status = status as StageRecord['status']; s.endedAt = iso(); f.currentRunId = null; flow.features.save(f);
+        if (status === 'done') await next();
+      };
+      await go({ r, flow, project, wt, f, ran: () => started.map((x) => x.stage), end, next });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  };
+  const settle = (): Promise<unknown> => new Promise((res) => setTimeout(res, 50));
+
+  it.each([['the engine commits the merge', false], ['the fix committed it itself', true]])('a fix that resolved the conflict found before the build leads to the build — %s', (_, itself) => run('k', async ({ r, flow, project, wt, f, ran, end, next }) => {
+    write(path.join(wt, 'app.txt'), 'one\nTWO from k\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'k');
+    r.landOnMain({ 'app.txt': 'one\nTWO from dep\nthree\n' }, 'dependency merged');
+    await next();
+    expect(f.checkpoint).toMatchObject({ cause: 'conflict' });
+    flow.checkpoint(project.id, 'k', { action: 'correct', text: 'keep both' });
+    write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n');
+    if (itself) { git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'merge main'); }
+    await end();
+    expect(ran()).toEqual(['fix', 'build']);
+  }));
+
+  it.each(['review', 'verify'])('a %s stopped on a plan never built: continue builds', (stage) => run('c', async ({ flow, project, f, ran }) => {
+    f.stages.push(rec('fix'), rec(stage, { status: 'stopped' }));
+    flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'you cancelled it', openedAt: iso() });
+    flow.checkpoint(project.id, 'c', { action: 'continue' }); await settle();
+    expect(ran()).toEqual(['build']);
+  }));
+
+  it('correct after a build that was stopped: the fix, then the build — a report that build left counts for nothing', () => run('s', async ({ flow, project, wt, f, ran, end }) => {
+    report(wt, 's.build.json', { surfaces: { api: 'ok' } });
+    f.stages.push(rec('build', { status: 'stopped', endedAt: new Date(Date.now() + 5).toISOString() }));
+    flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'you stopped the build run', openedAt: iso() });
+    flow.checkpoint(project.id, 's', { action: 'correct', text: 'use the other table' });
+    await end();
+    expect(ran()).toEqual(['fix', 'build']);
+  }));
+
+  it('a new plan is built, whatever the reports of the plan before say; those are set aside', () => run('n', async ({ wt, f, ran, next }) => {
+    report(wt, 'n.build.json', { surfaces: { api: 'ok' } }); report(wt, 'n.verdict.json', SHIP); report(wt, 'n.verify.json', { verdict: 'PASS' });
+    await settle();
+    f.stages.push(rec('build'), rec('review'), rec('verify')); Flow.newPlan(f);
+    await next();
+    expect(ran()).toEqual(['build']);
+    expect(['verdict', 'verify'].filter((x) => fs.existsSync(path.join(wt, 'specs', 'reports', `n.${x}.json`)))).toEqual([]);
+  }));
+
+  it('built outside the autopilot counts: a report written since the plan, a PR already open', () => run('o', async ({ wt, f, ran, end, next }) => {
+    Flow.newPlan(f); await settle(); report(wt, 'o.build.json', { surfaces: { api: 'ok' } });
+    await next();
+    expect(ran()).toEqual(['review']);
+    fs.rmSync(path.join(wt, 'specs', 'reports'), { recursive: true });
+    f.stages = [rec('fix')]; f.epoch = 0; f.planAt = null; f.pr = { number: 3, url: '', state: 'OPEN', checks: null } as unknown as F['pr'];
+    await next();
+    expect(ran()).toEqual(['review', 'review']);
+    report(wt, 'o.verdict.json', SHIP);
+    await end();
+    expect(ran()).toEqual(['review', 'review', 'verify']); // never a build of a PR that is open
+  }));
+
+  it('an open PR whose conflict was fixed: `shipped` written back by the fix hides neither the review nor the verify', () => run('p', async ({ wt, f, ran, next }) => {
+    report(wt, 'p.build.json', { surfaces: { api: 'ok' } }); spec(wt, 'p', 'shipped');
+    f.stages.push(rec('build'), rec('fix'), rec('sync', { note: 'conflicts resolved — merged' })); f.pr = { number: 334, url: '', state: 'OPEN', checks: null } as unknown as F['pr'];
+    await next();
+    expect(f.phase).toBe('autopilot'); expect(ran()).toEqual(['review']);
+    expect(fs.readFileSync(path.join(wt, 'specs', 'p.md'), 'utf8')).toContain('status: in-review');
+  }));
+});
+
 describe('COH-53 — the NOT-READY dead end', () => {
   it('a NOT-READY verdict older than the spec is stale; continue checks again; correct goes to the lead; CP1 approve resets the memory', async () => {
     const r = repos();

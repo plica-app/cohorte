@@ -33,6 +33,8 @@ export interface Signals {
   /** What that verify did not prove, in plain words (verifyplan.ts notChecked): CP3 says it, nothing stops on it. */
   notChecked?: string[];
   buildDead: boolean;
+  /** No build of this plan has ended (flow.ts isBuilt): nothing to review, verify or ship yet, whatever the reports say. */
+  unbuilt?: boolean;
   /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
   reservations?: string[];
   /** The items no stage can do (outofreach.ts): what the last fix run reported, what the last review's verdict carries. */
@@ -133,6 +135,7 @@ export function verifiesInARow(stages: StageRecord[], answered = 0): { count: nu
   return { count, moved };
 }
 const MAX_VERIFIES = 3;
+const UNBUILT = 'nothing was built for this plan yet';
 
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
@@ -144,9 +147,13 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   };
   const last = lastStage(mem.stages);
 
+  const build = (note: string): Step => ({ kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note });
+
   // 1. the stage that just ended did not finish
   if (last && last.status !== 'done' && last.stage !== 'ship') {
     if (last.status === 'stopped') return cp2(`you stopped the ${last.stage} run`);
+    // a review or a verify of a plan nobody built had nothing to read: it is not run again, the build is
+    if (sig.unbuilt && ['review', 'verify'].includes(last.stage) && sig.readiness !== 'NOT-READY') return build(UNBUILT);
     // COH-45: the person answered the stop with continue — the same stage again, on the same model
     if (last.retrySame && ['build', 'review', 'fix', 'verify'].includes(last.stage)) {
       const st = last.stage as Stage;
@@ -175,9 +182,11 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     // the fix run said an item cannot be done here: a review would only find it open again, and send it to another fix
     const stop = outOfReach(sig.outOfReach?.fix || []);
     if (stop) return stop;
+    if (sig.unbuilt) return build(UNBUILT); // it resolved a conflict, or answered a correction, before the build
     // it changed no code: a review of the same digest would only say the same again. Its verdict stands, and routes below
     if (!lastDone.unchanged || !sig.verdict || sig.verdict.aborted) return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
   }
+  if (sig.unbuilt) return build(mem.stages.some((x) => x.stage !== 'sync') ? UNBUILT : '');
   // COH-53: a build that stopped at its readiness check built nothing — it is not a done build
   const builtDone = (x: StageRecord): boolean => x.stage === 'build' && x.status === 'done' && !x.notReady;
   // a review that aborted certifies nothing: a red preflight is a fix round, anything else a human's call
