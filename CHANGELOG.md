@@ -26,6 +26,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **`cohorte checkpoint <id> reframe` or `correct`, typed without `--note`, asks for your words.** `reframe --detach` runs
   the lead's turn in the background.
 - **A sibling's merge no longer covers the question a ticket waits on:** `main` is taken in once you have answered.
+- **Closing the terminal of a running ticket leaves it at rest, ready to resume,** not "lost": the terminal may signal
+  twice, and the second one quit before the ticket was put down.
 - **A search with a stray backquote no longer stops a background stage:** it is refused, with how to write it.
 - **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
   you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.

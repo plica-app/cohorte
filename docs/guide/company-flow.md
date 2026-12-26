@@ -60,7 +60,8 @@ files a merge of the default branch left conflicting: `correct` starts a fix sta
 `continue` goes on once you resolved them yourself. Before the first build, both lead to the build: nothing is reviewed,
 verified or offered to ship until a build of the approved plan has ended (yours counts, when it wrote its build report).
 Two tickets that each added a line at the same place of `specs/_decisions.md` or `specs/refactor-backlog.md` are no
-conflict: both lines are kept, main's first.
+conflict: both lines are kept, main's first. A ticket that waits for your answer to a question takes main only once you
+have answered.
 
 **Background stages ask nothing (1.5.6, COH-51).** A detached ship and closing run without a permission prompt:
 work files (the commit message, the PR body) go under the worktree's `specs/reports/`, never `/tmp`; the main
