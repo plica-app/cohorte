@@ -14,6 +14,7 @@ from .shell import (
     static_basename, static_word, wildcard_word,
 )
 from .findings import short
+from .runtime import expand_home
 
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
@@ -346,6 +347,8 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
+        if self.COHORTE_SCRIPT_RE.match(name) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], name, args, state)
         if self.pipeline_script(name, args, state, depth):
             return
         if name == "eval":
@@ -358,6 +361,7 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
+            state.exported["what `%s %s` sets" % (name, short(args[0].raw, 60) if args else "")] = None      # (any variable)
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
@@ -639,11 +643,55 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
+        self.front_vars(script, cmd_name(script.value), sargs, state)
         self.pipeline_script(cmd_name(script.value), sargs, state, depth)
 
     # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
     # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
     PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
+    COHORTE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move|feature-diff|ship-check|phase-clock|"
+                                   r"journal-count|secret-scan)\.(cjs|sh)$")
+
+    def front_vars(self, word, name, args, state):
+        """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
+        every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
+        its value — like --env; anything else is a question."""
+        if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
+            return
+        ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
+        for var, values in sorted(dict(state.exported, **state.front).items()):
+            if values is not None and all(self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+                continue
+            said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
+            if " " in var:
+                said = var
+            # (nobody answers in a background run: refused there, with what to do instead)
+            (self.deny if os.environ.get("COHORTE_DETACHED") == "1" else self.ask)(
+                "%s would run with %s in its environment, which verify.e2e_env of the project's profile "
+                "(.claude/profile.json) does not declare with that value — a variable can make a program "
+                "run anything; take it out, or declare it in PIPELINE.md, then `cohorte sync`" % (name, said))
+
+    def cohorte_script(self, word, state):
+        """Is it in a cohorte core's folder (a script of the project may have the same name)? A path
+        the gate cannot tell may be."""
+        words = [word] if not word.dynamic else self.known_words(word, state)
+        for w in words or []:
+            p = expand_home(w.value)
+            if not os.path.isabs(p):
+                if not state.cwd_known:
+                    return True
+                p = os.path.join(state.cwd, p)
+            d = os.path.dirname(os.path.normpath(p))
+            real = os.path.realpath(d)
+            for x in (d, real):
+                if re.search(r"/cohorte/pipeline/scripts$", x.replace("\\", "/"), re.I):
+                    return True
+            for core in self.ctx.core_dirs:
+                if os.path.normcase(os.path.realpath(os.path.join(core, "pipeline", "scripts"))) == os.path.normcase(real):
+                    return True
+        return not words
 
     def pipeline_script(self, name, args, state, depth):
         """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
@@ -673,8 +721,9 @@ class Indirection(object):
         options = bool(args) and args[0].value.startswith("-")
         for k, w in enumerate(args):
             if w is script or (options and script is not None):
-                hit = next((n for n in names(w) if self.PIPELINE_SCRIPT_RE.match(n)), None)
+                hit = next((n for n in names(w) if self.COHORTE_SCRIPT_RE.match(n)), None)
                 if hit:
+                    self.front_vars(w, hit, args[k + 1:], state)
                     self.pipeline_script(hit, args[k + 1:], state, depth)
                     return
             if w is script and not options:
@@ -806,7 +855,11 @@ class Indirection(object):
             return
         if not cmd.strip():
             return
-        self.analyze_text(cmd, state.copy(), depth + 1)
+        inner = state.copy()
+        # (what reaches the script from outside was judged at its own call)
+        inner.exported, inner.front = {}, {}
+        inner.declared = self.ctx.approvals().in_profile(cmd)
+        self.analyze_text(cmd, inner, depth + 1)
         verdict = self.ctx.approvals().judge(cmd)
         if verdict == "allow":
             return

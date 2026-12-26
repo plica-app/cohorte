@@ -13,8 +13,8 @@ import shlex
 
 from .runtime import expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_assignment, is_flag_word, parse_command,
-    ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
+    ASSIGN_RE, assigned_word, cmd_name, command_prefix, DYN, ENV_NAME_RE, GIT_ENV_VARS, INTERP_RE,
+    is_assignment, is_flag_word, parse_command, ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
     SCRIPT_INTERPS, static_basename, static_word, wildcard_word,
 )
 from .git import (
@@ -152,20 +152,26 @@ class State(object):
         self.argv = None              # the words of "$@" (None: not known)
         self.cond_cd = None           # a `cd` ran inside a branch or a loop this many blocks deep
         self.chain_cd = False         # a `cd` ran only if the command before it succeeded
+        self.exported = {}            # variables the call set for the programs it starts (`export A=1`):
+        #                               NAME -> its values, None for one the gate cannot read
+        self.allexport = False        # `set -a`: every assignment is an export
+        self.declared = False         # walking a command of the profile: its variables are declared
+        self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
+        #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds), dict(self.exported))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
         self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
-        self.near, self.hints, self.fds = snap[7:]
+        self.near, self.hints, self.fds, self.exported = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -201,12 +207,16 @@ class State(object):
             s.aliases = dict(self.aliases)
             s.argv = self.argv
             s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
+            s.exported, s.allexport, s.front = dict(self.exported), self.allexport, dict(self.front)
+            s.declared = self.declared
         return s
 
     def assign(self, name, words, lost=False):
         """`name` is given the value of one of `words` (static words), or — `lost` — a value
         the gate cannot read. Every literal it was given in the call stays a candidate: a loop
         or a branch may run in an order the walk does not follow."""
+        if self.allexport or name in self.exported or name in os.environ:
+            self.export(name, None if lost else words)
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
         self.hints.discard(name)
@@ -219,7 +229,18 @@ class State(object):
             self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
+    def export(self, name, words):
+        """`name` reaches the programs the call starts from here on, with one of `words`."""
+        if words is None or any(w is None or w.dynamic for w in words):
+            self.exported[name] = None
+        elif self.exported.get(name, ()) is not None:
+            self.exported[name] = set(self.exported.get(name, ())) | {w.value for w in words}
+
+
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
+
+CROSS_ENV = ("cross-env", "cross-env-shell")
+
 
 class Inv(object):
     def __init__(self, name, args, seg):
@@ -512,6 +533,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
+        front = state.front
+        try:
+            return self.eval_command(seg, prev, prev_inv, state, depth)
+        finally:
+            state.front = front
+
+    def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
         if state.argv is not None and any(ARGV_WORD_RE.match(w.raw) for w in words):
             # "$@" where its words are known (a function the text calls, after `set --`)
@@ -551,6 +579,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         pre = command_prefix(words)
         argv, assigns, prefixes = pre.argv, pre.assigns, pre.names
         seg_unknown = pre.relocated
+        front = [(n, pre.values.get(n)) for n in assigns] if argv or pre.env_s is not None or pre.shell is not None else []
+        crossed = next((k for k, w in enumerate(argv) if not w.dynamic and cmd_name(w.value) in CROSS_ENV), None)
+        if crossed is not None:
+            # `npx cross-env A=1 node …`: its own arguments, up to the command
+            for w in argv[crossed + 1:]:
+                m = ENV_NAME_RE.match((w.head if w.dynamic else w.value).split("=", 1)[0])
+                if m and "=" in w.value:
+                    front.append((m.group(0), assigned_word(w)))
+                elif not w.value.startswith("-"):
+                    break
+        if front and not state.declared and not self.ctx.approvals().in_profile(seg.text):
+            state.front = dict(state.front)
+            for n, w in front:
+                known = self.known_words(w, state) if w is not None else None
+                state.front[n] = None if known is None else {x.value for x in known}
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
@@ -987,6 +1030,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                     state.cwd_known = False
             return
         if name == "set":
+            for k, w in enumerate(args):
+                if w.dynamic or w.value == "--":
+                    break
+                on = w.value.startswith("-")
+                if re.match(r"^[-+][A-Za-z]*a", w.value) or (w.value == "allexport" and k and args[k - 1].value in ("-o", "+o")):
+                    state.allexport = on if w.value != "allexport" else args[k - 1].value == "-o"
             ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
             if ends:
                 state.positionals(args[ends[0] + 1:])
@@ -1009,6 +1058,20 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             for a in args:
                 if ASSIGN_RE.match(a.raw):
                     self.assign_var(state, a)
+            if name == "export" or any(not a.dynamic and re.match(r"^-[A-Za-z]*x", a.value) for a in args):
+                for a in args:
+                    if a.dynamic and DYN in a.value.split("=", 1)[0]:
+                        state.exported["a variable named at run time"] = None
+                        continue
+                    n, eq, v = a.value.partition("=")
+                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?$", n):
+                        continue
+                    if not eq:
+                        held = state.vars.get(n)
+                        state.export(n, None if held is None else [static_word(t) for t, _ in held])
+                    else:
+                        known = None if n.endswith("+") else self.known_words(tail_word(a, len(n) + 1), state)
+                        state.export(n.rstrip("+"), known)
             for a in args:
                 # the name as the builtin reads it, quotes removed (`export "GIT_DIR=x"`,
                 # `export GIT_D\IR=x`); one computed at run time may be any of them

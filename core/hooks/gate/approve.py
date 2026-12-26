@@ -193,6 +193,10 @@ class Approvals(object):
                 return True
         return False
 
+    def in_profile(self, cmd):
+        """Is `cmd` one of the profile's own commands, word for word?"""
+        return norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines)
+
     def judge(self, cmd):
         """("deny"|"ask", why) for a settings deny/ask rule, "allow" when approved, else None."""
         parts = self.simple_commands(cmd)
@@ -204,7 +208,7 @@ class Approvals(object):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
                                       "settings" % (text, rule, kind))
         # (a line break ends a command: `make\nclean` is not the profile's `make clean`)
-        if norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines):
+        if self.in_profile(cmd):
             return "allow"
         if parts and all(plain and any(rule_matches(c, t) for _, c in self.rules["allow"])
                          for t, plain in parts):

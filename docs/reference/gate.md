@@ -579,6 +579,13 @@ answer (`bypassPermissions`, `dontAsk`). A handed command built at run time alwa
 `verify-run.cjs --env NAME=value` is **denied** unless `verify.e2e_env` of `.claude/profile.json` declares that variable
 with that value (`{port}` and `{log}` may already be replaced): a variable can make a program run anything
 (`MAKEFLAGS=--eval=…`). A value built at run time gets ask.
+
+The same variable **in front of the call** reaches the same programs, so the rule is the same, for every script of
+`pipeline/scripts/`: `MAKEFLAGS=… node …/verify-run.cjs …` is an **ask** unless `verify.e2e_env` declares the variable with
+that value, and a **deny** when nobody can answer (`bypassPermissions`, `dontAsk`, a background run). That covers `env A=1`,
+`cross-env A=1`, `export A=1; …`, `set -a`, a file read with `source`, and `A=1 sh -c '…'` around the call. A command of the
+profile that holds its own variable is declared as it is. An `A=1; …` that is not exported does not reach the script.
+
 `verify-run.cjs`'s own `--confirmed` flag changes none of this: the agent can set it. Its first argument must be
 `run`, `stop` or `rollback-check`: any other is a **deny**, and one built at run time an **ask**.
 

@@ -3309,6 +3309,10 @@ class Approvals(object):
                 return True
         return False
 
+    def in_profile(self, cmd):
+        """Is `cmd` one of the profile's own commands, word for word?"""
+        return norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines)
+
     def judge(self, cmd):
         """("deny"|"ask", why) for a settings deny/ask rule, "allow" when approved, else None."""
         parts = self.simple_commands(cmd)
@@ -3320,7 +3324,7 @@ class Approvals(object):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
                                       "settings" % (text, rule, kind))
         # (a line break ends a command: `make\nclean` is not the profile's `make clean`)
-        if norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines):
+        if self.in_profile(cmd):
             return "allow"
         if parts and all(plain and any(rule_matches(c, t) for _, c in self.rules["allow"])
                          for t, plain in parts):
@@ -5918,6 +5922,8 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
+        if self.COHORTE_SCRIPT_RE.match(name) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], name, args, state)
         if self.pipeline_script(name, args, state, depth):
             return
         if name == "eval":
@@ -5930,6 +5936,7 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
+            state.exported["what `%s %s` sets" % (name, short(args[0].raw, 60) if args else "")] = None      # (any variable)
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
@@ -6211,11 +6218,55 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
+        self.front_vars(script, cmd_name(script.value), sargs, state)
         self.pipeline_script(cmd_name(script.value), sargs, state, depth)
 
     # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
     # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
     PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
+    COHORTE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move|feature-diff|ship-check|phase-clock|"
+                                   r"journal-count|secret-scan)\.(cjs|sh)$")
+
+    def front_vars(self, word, name, args, state):
+        """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
+        every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
+        its value — like --env; anything else is a question."""
+        if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
+            return
+        ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
+        for var, values in sorted(dict(state.exported, **state.front).items()):
+            if values is not None and all(self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+                continue
+            said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
+            if " " in var:
+                said = var
+            # (nobody answers in a background run: refused there, with what to do instead)
+            (self.deny if os.environ.get("COHORTE_DETACHED") == "1" else self.ask)(
+                "%s would run with %s in its environment, which verify.e2e_env of the project's profile "
+                "(.claude/profile.json) does not declare with that value — a variable can make a program "
+                "run anything; take it out, or declare it in PIPELINE.md, then `cohorte sync`" % (name, said))
+
+    def cohorte_script(self, word, state):
+        """Is it in a cohorte core's folder (a script of the project may have the same name)? A path
+        the gate cannot tell may be."""
+        words = [word] if not word.dynamic else self.known_words(word, state)
+        for w in words or []:
+            p = expand_home(w.value)
+            if not os.path.isabs(p):
+                if not state.cwd_known:
+                    return True
+                p = os.path.join(state.cwd, p)
+            d = os.path.dirname(os.path.normpath(p))
+            real = os.path.realpath(d)
+            for x in (d, real):
+                if re.search(r"/cohorte/pipeline/scripts$", x.replace("\\", "/"), re.I):
+                    return True
+            for core in self.ctx.core_dirs:
+                if os.path.normcase(os.path.realpath(os.path.join(core, "pipeline", "scripts"))) == os.path.normcase(real):
+                    return True
+        return not words
 
     def pipeline_script(self, name, args, state, depth):
         """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
@@ -6245,8 +6296,9 @@ class Indirection(object):
         options = bool(args) and args[0].value.startswith("-")
         for k, w in enumerate(args):
             if w is script or (options and script is not None):
-                hit = next((n for n in names(w) if self.PIPELINE_SCRIPT_RE.match(n)), None)
+                hit = next((n for n in names(w) if self.COHORTE_SCRIPT_RE.match(n)), None)
                 if hit:
+                    self.front_vars(w, hit, args[k + 1:], state)
                     self.pipeline_script(hit, args[k + 1:], state, depth)
                     return
             if w is script and not options:
@@ -6378,7 +6430,11 @@ class Indirection(object):
             return
         if not cmd.strip():
             return
-        self.analyze_text(cmd, state.copy(), depth + 1)
+        inner = state.copy()
+        # (what reaches the script from outside was judged at its own call)
+        inner.exported, inner.front = {}, {}
+        inner.declared = self.ctx.approvals().in_profile(cmd)
+        self.analyze_text(cmd, inner, depth + 1)
         verdict = self.ctx.approvals().judge(cmd)
         if verdict == "allow":
             return
@@ -9352,20 +9408,26 @@ class State(object):
         self.argv = None              # the words of "$@" (None: not known)
         self.cond_cd = None           # a `cd` ran inside a branch or a loop this many blocks deep
         self.chain_cd = False         # a `cd` ran only if the command before it succeeded
+        self.exported = {}            # variables the call set for the programs it starts (`export A=1`):
+        #                               NAME -> its values, None for one the gate cannot read
+        self.allexport = False        # `set -a`: every assignment is an export
+        self.declared = False         # walking a command of the profile: its variables are declared
+        self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
+        #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds), dict(self.exported))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
         self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
-        self.near, self.hints, self.fds = snap[7:]
+        self.near, self.hints, self.fds, self.exported = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -9401,12 +9463,16 @@ class State(object):
             s.aliases = dict(self.aliases)
             s.argv = self.argv
             s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
+            s.exported, s.allexport, s.front = dict(self.exported), self.allexport, dict(self.front)
+            s.declared = self.declared
         return s
 
     def assign(self, name, words, lost=False):
         """`name` is given the value of one of `words` (static words), or — `lost` — a value
         the gate cannot read. Every literal it was given in the call stays a candidate: a loop
         or a branch may run in an order the walk does not follow."""
+        if self.allexport or name in self.exported or name in os.environ:
+            self.export(name, None if lost else words)
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
         self.hints.discard(name)
@@ -9419,7 +9485,18 @@ class State(object):
             self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
+    def export(self, name, words):
+        """`name` reaches the programs the call starts from here on, with one of `words`."""
+        if words is None or any(w is None or w.dynamic for w in words):
+            self.exported[name] = None
+        elif self.exported.get(name, ()) is not None:
+            self.exported[name] = set(self.exported.get(name, ())) | {w.value for w in words}
+
+
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
+
+CROSS_ENV = ("cross-env", "cross-env-shell")
+
 
 class Inv(object):
     def __init__(self, name, args, seg):
@@ -9712,6 +9789,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
+        front = state.front
+        try:
+            return self.eval_command(seg, prev, prev_inv, state, depth)
+        finally:
+            state.front = front
+
+    def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
         if state.argv is not None and any(ARGV_WORD_RE.match(w.raw) for w in words):
             # "$@" where its words are known (a function the text calls, after `set --`)
@@ -9751,6 +9835,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         pre = command_prefix(words)
         argv, assigns, prefixes = pre.argv, pre.assigns, pre.names
         seg_unknown = pre.relocated
+        front = [(n, pre.values.get(n)) for n in assigns] if argv or pre.env_s is not None or pre.shell is not None else []
+        crossed = next((k for k, w in enumerate(argv) if not w.dynamic and cmd_name(w.value) in CROSS_ENV), None)
+        if crossed is not None:
+            # `npx cross-env A=1 node …`: its own arguments, up to the command
+            for w in argv[crossed + 1:]:
+                m = ENV_NAME_RE.match((w.head if w.dynamic else w.value).split("=", 1)[0])
+                if m and "=" in w.value:
+                    front.append((m.group(0), assigned_word(w)))
+                elif not w.value.startswith("-"):
+                    break
+        if front and not state.declared and not self.ctx.approvals().in_profile(seg.text):
+            state.front = dict(state.front)
+            for n, w in front:
+                known = self.known_words(w, state) if w is not None else None
+                state.front[n] = None if known is None else {x.value for x in known}
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
@@ -10187,6 +10286,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                     state.cwd_known = False
             return
         if name == "set":
+            for k, w in enumerate(args):
+                if w.dynamic or w.value == "--":
+                    break
+                on = w.value.startswith("-")
+                if re.match(r"^[-+][A-Za-z]*a", w.value) or (w.value == "allexport" and k and args[k - 1].value in ("-o", "+o")):
+                    state.allexport = on if w.value != "allexport" else args[k - 1].value == "-o"
             ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
             if ends:
                 state.positionals(args[ends[0] + 1:])
@@ -10209,6 +10314,20 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             for a in args:
                 if ASSIGN_RE.match(a.raw):
                     self.assign_var(state, a)
+            if name == "export" or any(not a.dynamic and re.match(r"^-[A-Za-z]*x", a.value) for a in args):
+                for a in args:
+                    if a.dynamic and DYN in a.value.split("=", 1)[0]:
+                        state.exported["a variable named at run time"] = None
+                        continue
+                    n, eq, v = a.value.partition("=")
+                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?$", n):
+                        continue
+                    if not eq:
+                        held = state.vars.get(n)
+                        state.export(n, None if held is None else [static_word(t) for t, _ in held])
+                    else:
+                        known = None if n.endswith("+") else self.known_words(tail_word(a, len(n) + 1), state)
+                        state.export(n.rstrip("+"), known)
             for a in args:
                 # the name as the builtin reads it, quotes removed (`export "GIT_DIR=x"`,
                 # `export GIT_D\IR=x`); one computed at run time may be any of them
@@ -10949,6 +11068,7 @@ class SafeCommands(object):
             self.gate_patterns(words)
             self.redirs(seg)
             return
+        words = (self.declared_front(words) if here else None) or words
         while words and ASSIGN_RE.match(words[0].raw):
             if not SAFE_ASSIGN_RE.match(words[0].raw):
                 raise NotSafe()
@@ -11539,6 +11659,25 @@ class SafeCommands(object):
             if text.startswith(p + " ") and self.appended_ok(words[len(p.split()):], *self.is_script(p)):
                 return True
         return False
+
+    def declared_front(self, words):
+        """The words of a cohorte script's call without the variables in front of it, when the
+        profile's verify.e2e_env declares each one with its value (indirect.py front_vars)."""
+        i = 1 if words and words[0].value == "env" and not words[0].dynamic else 0
+        given = []
+        while i < len(words) and ASSIGN_RE.match(words[i].raw):
+            if words[i].dynamic or words[i].glob:
+                return None
+            given.append(words[i].value)
+            i += 1
+        rest = words[i:]
+        if not given or not rest or not self.core_script(rest):
+            return None
+        ident = ""
+        for k, w in enumerate(rest[:2]):
+            if cmd_name(w.value).startswith("verify-run.") and len(rest) > k + 2 and not rest[k + 2].dynamic:
+                ident = rest[k + 2].value
+        return rest if all(self.ctx.approvals().env_declared(g, ident) for g in given) else None
 
     def core_script(self, words):
         # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing

@@ -292,13 +292,15 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
   writeProfile(d, {
     commands: { dev: "pnpm dev", dev_ready: "http://localhost:3000/health", smoke: "curl -sf http://localhost:3000/health",
       e2e: "pnpm exec playwright test", migrate: "pnpm db:migrate", migrate_down: "pnpm db:rollback",
-      typecheck: "pnpm -r typecheck", lint: "pnpm -r lint", test: "pnpm -r test", security: ["pnpm audit --prod"] },
+      typecheck: "pnpm -r typecheck", lint: "pnpm -r lint", test: "pnpm -r test", security: ["pnpm audit --prod", "GITLEAKS_CONFIG=.gitleaks.toml node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs --default main -- gitleaks stdin"] },
     surfaces: [{ key: "web", path: "apps/web", agent: "web", test_cmd: "pnpm --filter web test", lint_quiet_cmd: "pnpm --filter web lint --quiet" }],
     verify: { surfaces: { web: { smoke: "node scripts/smoke-web.mjs" } },
       e2e_env: { BROWSER: "none", PYTHONPATH: ".", BASE: "http://localhost:{port}/", MAIL_LOG: "{log}", HEADLESS: true, RETRIES: 2, MAKEFLAGS: "-s" } },
   });
   const V = "node ~/.claude/cohorte/pipeline/scripts/verify-run.cjs run x";
   const P = "node ~/.claude/cohorte/pipeline/scripts/preflight.cjs specs/reports/x.preflight.txt";
+  const S = "~/.claude/cohorte/pipeline/scripts"; const DIFF = `node ${S}/feature-diff.cjs --stat`;
+  const SCAN = `GITLEAKS_CONFIG=.gitleaks.toml node ${S}/secret-scan.cjs --default main -- gitleaks stdin`;
   table("pipeline scripts", d, [
     // the exploit: a smoke check nobody declared, run unprompted
     [`${V} --check "smoke=python3 -c 'import os; print(1)'"`, "ask"],
@@ -339,9 +341,29 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
       "BASE=http://localhost:x/", "MAIL_LOG=/etc/passwd", "MAIL_LOG=../x.verify/dev.log", "MAIL_LOG=/w/y.verify/dev.log"].map((v) => [`${V} --env '${v}' --check "e2e=pnpm exec playwright test"`, "deny"]),
     [`B=none; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "allow"], [`B=x; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "deny"],
     [`${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "ask"],
+    // a variable in front of the call reaches the same programs as --env: the same rule, for every script cohorte ships
+    ...["MAKEFLAGS=--eval=x", "env MAKEFLAGS=--eval=x", "BROWSER=./evil", "BROWSER=none MAKEFLAGS=x", 'BROWSER="$B"', "BROWSER=$(cat x)", "LC_ALL=C", "MAKEFLAGS=-s NODE_OPTIONS=--no-warnings", "export MAKEFLAGS=x;", "export MAKEFLAGS=x &&",
+      "MAKEFLAGS=x; export MAKEFLAGS;", "declare -x MAKEFLAGS=x;", "set -a; MAKEFLAGS=x;", "set -o allexport; MAKEFLAGS=x;", "PATH=.;", "read PATH < x;", ". ./env.sh &&", "MAKEFLAGS=x timeout 60", "npx cross-env MAKEFLAGS=x", "f() { MAKEFLAGS=x echo a; }; MAKEFLAGS=x"]
+      .flatMap((v) => [[`${v} ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "ask"], [`${v} ${P} "pnpm -r lint"`, "ask"]]),
+    ...["feature-diff", "ship-check", "kanban-move", "phase-clock", "journal-count", "secret-scan"].flatMap((n) => [[`MAKEFLAGS=x node ${S}/${n}.cjs a`, "ask"], [`MAKEFLAGS=x sh ${S}/${n}.sh a`, "ask"], [`MAKEFLAGS=x ${S}/${n}.sh a`, "ask"]]),
+    [`MAKEFLAGS=x sh -c '${DIFF}'`, "ask"], [`env -S 'MAKEFLAGS=x ${DIFF}'`, "ask"], [`f() { ${DIFF}; }; MAKEFLAGS=x f`, "ask"], [`echo $(MAKEFLAGS=x ${DIFF})`, "ask"],
+    [`cd ${S} && MAKEFLAGS=x node ./feature-diff.cjs`, "ask"], [`C=${S}; MAKEFLAGS=x node "$C/feature-diff.cjs"`, "ask"],
+    ...["BROWSER=none", "env BROWSER=none", "MAKEFLAGS=-s BROWSER=none", "BASE=http://localhost:4100/", "MAIL_LOG=/w/specs/reports/x.verify/dev.log"].map((v) => [`${v} ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"]),
+    [`BROWSER=none ${DIFF} | tail -3`, "allow"], [`BROWSER=none ${P} "pnpm -r lint"`, "allow"], [`BROWSER=none sh ${S}/feature-diff.sh --stat`, "allow"], [`MAIL_LOG=/w/y.verify/dev.log ${V}`, "ask"],
+    // declared by the command of the profile that holds it
+    [`${P} "${SCAN}"`, "allow"], [SCAN, "allow"], [`${P} "${SCAN} --x"`, "ask"], [`MAKEFLAGS=x ${P} "${SCAN}"`, "ask"],
+    // a variable that does not reach the script, a script of the project with the same name, a mention: no such question
+    ...[`OUT=/tmp/x; ${DIFF} --out "$OUT"`, `(export MAKEFLAGS=x); ${DIFF}`, `MAKEFLAGS=x echo a; ${DIFF}`, "MAKEFLAGS=x node scripts/preflight.cjs a", `echo "MAKEFLAGS=x ${DIFF}"`, `grep -n "MAKEFLAGS=x ${DIFF}" a`].map((c) => [c, "allow"]),
     // --ready runs what does not begin with http(s)://, a leading blank included
     [`${V} --ready " http://localhost:3000/health | node evil.js"`, "ask"],
   ], ISOLATED_USER);
+  // nobody answers in a background run: a variable the profile does not declare is refused, a declared one still passes
+  for (const [how, mode, more] of [["a detached drive", {}, { COHORTE_DETACHED: "1" }], ["dontAsk", { permission_mode: "dontAsk" }, {}], ["bypassPermissions", { permission_mode: "bypassPermissions" }, {}]]) {
+    const at = (c) => run({ ...bash(c, d), ...mode }, { projectDir: d, ...ISOLATED_USER, env: { ...ISOLATED_USER.env, ...more } });
+    for (const [c, want] of [[`MAKEFLAGS=x ${V}`, "deny"], [`export MAKEFLAGS=x; ${V}`, "deny"], [`MAKEFLAGS=x ${DIFF}`, "deny"], [`MAKEFLAGS=x node "$C/feature-diff.cjs"`, "deny"], [`BROWSER=none ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"], [`BROWSER=none ${DIFF}`, "allow"]]) {
+      const r = at(c); check(`${how}: ${c.slice(0, 60)} ⇒ ${want}`, r.decision === want && (want === "allow" || /verify\.e2e_env/.test(r.reason)), `got ${r.decision}: ${r.reason}`);
+    }
+  }
   // the autopilot's own stages run these inside a cohorte run (COHORTE_RUN_ID): its legitimate flow stays unprompted,
   // and the run guard still reaches inside what is handed (a flow verb handed to a pipeline script is denied)
   const IN_RUN = { env: { ...ISOLATED_USER.env, COHORTE_RUN_ID: "r1", COHORTE_RUN_PROJECT: "p1" } };

@@ -90,7 +90,9 @@ local_env:
 - `--env KEY=value` is exported to the dev server and the checks; `{log}` is the dev server's log
   (`specs/reports/<id>.verify/dev.log`, absolute) — where a `MAIL_TRANSPORT=log` server writes the e-mails an e2e
   reads. Only a variable `verify.e2e_env` declares is accepted, with the value declared (in the synced
-  `.claude/profile.json`): a variable can make a program run anything, so the script and the gate refuse any other.
+  `.claude/profile.json`): a variable can make a program run anything, so the script and the gate refuse any other. The
+  gate asks about one put in front of the call (`KEY=value node …/verify-run.cjs …`) by the same rule.
+- A command the profile leaves empty is nothing to run: its check is `SKIPPED` and says so, never a failure.
 - `local_env`: the files a dev server needs and nobody commits. The engine writes each one where it is missing —
   the main checkout from the template (`{random}` is a fresh 32-byte secret), each worktree a copy of the main
   checkout's — and keeps it out of git (`.git/info/exclude`). A file that exists is never rewritten.

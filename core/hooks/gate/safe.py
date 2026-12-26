@@ -542,6 +542,7 @@ class SafeCommands(object):
             self.gate_patterns(words)
             self.redirs(seg)
             return
+        words = (self.declared_front(words) if here else None) or words
         while words and ASSIGN_RE.match(words[0].raw):
             if not SAFE_ASSIGN_RE.match(words[0].raw):
                 raise NotSafe()
@@ -1132,6 +1133,25 @@ class SafeCommands(object):
             if text.startswith(p + " ") and self.appended_ok(words[len(p.split()):], *self.is_script(p)):
                 return True
         return False
+
+    def declared_front(self, words):
+        """The words of a cohorte script's call without the variables in front of it, when the
+        profile's verify.e2e_env declares each one with its value (indirect.py front_vars)."""
+        i = 1 if words and words[0].value == "env" and not words[0].dynamic else 0
+        given = []
+        while i < len(words) and ASSIGN_RE.match(words[i].raw):
+            if words[i].dynamic or words[i].glob:
+                return None
+            given.append(words[i].value)
+            i += 1
+        rest = words[i:]
+        if not given or not rest or not self.core_script(rest):
+            return None
+        ident = ""
+        for k, w in enumerate(rest[:2]):
+            if cmd_name(w.value).startswith("verify-run.") and len(rest) > k + 2 and not rest[k + 2].dynamic:
+                ident = rest[k + 2].value
+        return rest if all(self.ctx.approvals().env_declared(g, ident) for g in given) else None
 
     def core_script(self, words):
         # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
