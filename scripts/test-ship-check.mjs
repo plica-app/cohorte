@@ -9,6 +9,7 @@
 //   node scripts/test-ship-check.mjs
 
 import { spawnSync, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -342,6 +343,7 @@ console.log("check-package-files.sh — scripts/ ships what an installed package
   const noEngine = listed([], ["engine/dist/tui.mjs"]);
   check("the built engine missing ⇒ exit 1", noEngine.status === 1 && /lacks engine\/dist\/tui\.mjs/.test(noEngine.stdout), noEngine.stdout);
   const ciYml = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
+  check("ci.yml's Package contents job (required) builds the docs site", /npm --prefix docs run build/.test(ciYml.slice(ciYml.indexOf("name: Package contents"))));
   check("ci.yml's Package contents job runs it", /^\s+bash scripts\/ci\/check-package-files\.sh$/m.test(ciYml));
 }
 
@@ -400,7 +402,26 @@ console.log("publish.yml — the tested tarball is the published one");
   const offending = runs("publish").split("\n").filter((l) => /\bnpm (ci|run|pack|test|exec)\b|\bnpx\b.*build|build[:-]engine|node scripts\//.test(l));
   check("it runs no build, no `npm ci`, no repository script", offending.length === 0, offending.join(" | "));
   const publishLines = runs("publish").split("\n").filter((l) => /\bnpm publish\b/.test(l));
-  check("`npm publish` is given the packed .tgz, with --ignore-scripts", publishLines.length === 1 && /npm publish "\$RUNNER_TEMP\/pkg\/plica-cohorte-\$VERSION\.tgz" --ignore-scripts /.test(publishLines[0]), publishLines.join(" | "));
+const publishStep = pub.jobs.publish.steps.find((s) => s.name === "Publish to npm");
+  check("`npm publish` is given the packed .tgz, with --ignore-scripts", publishLines.length === 1 && /^\s*npm publish "\$tgz" --ignore-scripts /.test(publishLines[0]) && /^tgz="\$RUNNER_TEMP\/pkg\/plica-cohorte-\$VERSION\.tgz"$/m.test(publishStep.run), publishLines.join(" | "));
+  const order = pub.jobs.publish.steps.map((s) => s.name || "");
+  check("publish, then the smoke test, then the tag — a refused tag leaves a tested publication", order.indexOf("Publish to npm") < order.indexOf("Smoke-test the published package") && order.indexOf("Smoke-test the published package") < order.indexOf("Tag and create GitHub release"), order.join(" | "));
+  {
+    // the step as it is written, with a stand-in `npm`: what a re-run of the job does once the version is on the registry
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-republish-"))); tmps.push(d);
+    W(d, "pkg/plica-cohorte-1.2.3.tgz", "the tested bytes");
+    W(d, "bin/npm", '#!/bin/sh\nif [ "$1" = view ]; then [ -n "$THERE" ] && echo "$THERE"; exit 0; fi\necho "npm $*" >> "$NPM_LOG"\n');
+    spawnSync("chmod", ["+x", join(d, "bin", "npm")]);
+    const ours = "sha512-" + createHash("sha512").update("the tested bytes").digest("base64");
+    const publish = (there) => {
+      rmSync(join(d, "npm.log"), { force: true });
+      const r = spawnSync("bash", ["-e", "-c", publishStep.run.replace(/\$\{\{[^}]*\}\}/g, "latest")], { cwd: d, encoding: "utf8", env: { ...ENV, PATH: `${join(d, "bin")}:${ENV.PATH}`, RUNNER_TEMP: d, VERSION: "1.2.3", THERE: there, NPM_LOG: join(d, "npm.log") } });
+      return `${r.status} ${existsSync(join(d, "npm.log")) ? "published" : "not published"}`;
+    };
+    check("the version is not on the registry ⇒ published", publish("") === "0 published", publish(""));
+    check("it is there with the same bytes (a later step had failed) ⇒ the job goes on, nothing published twice", publish(ours) === "0 not published", publish(ours));
+    check("it is there with other bytes ⇒ the job fails, nothing published", publish("sha512-other") === "1 not published", publish("sha512-other"));
+  }
   check("every `npm install` in that job ignores scripts", runs("publish").split("\n").filter((l) => /\bnpm (install|i)\b/.test(l)).every((l) => l.includes("--ignore-scripts")));
   const up = uses("check", "upload-artifact"), down = uses("publish", "download-artifact");
   check("the tarball goes from the check job to the publish job as one artifact", !!up && !!down && up.with.name === down.with.name && up.with["if-no-files-found"] === "error", JSON.stringify([up, down]));

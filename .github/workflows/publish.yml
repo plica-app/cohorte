@@ -175,36 +175,24 @@ jobs:
           path: ${{ runner.temp }}/pkg
 
       # The file, not the checkout: `npm publish` here would run prepack (a second `npm ci` and
-      # build of the engine) and publish bytes nobody tested.
+      # build of the engine) and publish bytes nobody tested. A re-run of this job after a later step
+      # failed finds the version there: the same bytes are a publication already done, others an error.
       - name: Publish to npm
         env:
           VERSION: ${{ needs.check.outputs.version }}
-        run: npm publish "$RUNNER_TEMP/pkg/plica-cohorte-$VERSION.tgz" --ignore-scripts --provenance --access public --tag "${{ needs.check.outputs.dist-tag }}"
-
-      - name: Tag and create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.check.outputs.version }}
-          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          git fetch --tags --quiet
-          if existing=$(git rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}"); then
-            if [ "$existing" != "$SHA" ]; then
-              echo "::error::tag v$VERSION already exists on $existing, not on $SHA"
+          tgz="$RUNNER_TEMP/pkg/plica-cohorte-$VERSION.tgz"
+          there=$(npm view "@plica/cohorte@$VERSION" dist.integrity 2>/dev/null || true)
+          if [ -n "$there" ]; then
+            ours="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+            if [ "$there" != "$ours" ]; then
+              echo "::error::$VERSION is on the registry with other bytes ($there, not $ours)"
               exit 1
             fi
-            echo "tag v$VERSION already exists on this commit"
-          else
-            git tag "v$VERSION" "$SHA"
-            git push origin "v$VERSION"
+            echo "$VERSION is already on the registry with these bytes — nothing to publish."
+            exit 0
           fi
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "release v$VERSION already exists"
-          else
-            flags=""
-            case "$VERSION" in *-*) flags="--prerelease" ;; esac
-            gh release create "v$VERSION" --title "v$VERSION" --generate-notes $flags
-          fi
+          npm publish "$tgz" --ignore-scripts --provenance --access public --tag "${{ needs.check.outputs.dist-tag }}"
 
       # Install the published package exactly as a user would: from an EMPTY directory (inside this
       # checkout, whose package.json is also named `@plica/cohorte`, npx treats the local project as the
@@ -229,3 +217,34 @@ jobs:
           test "$(cat "$scratch/.claude/cohorte/pipeline/VERSION")" = "$VERSION"
           test -f "$scratch/.claude/commands/cohorte-build.md"
           echo "@plica/cohorte@${VERSION} installs from the registry."
+
+      # Last, because it can fail for a reason that has nothing to do with the package: this token may not
+      # push a tag on a commit whose workflow files differ from those of main's tip, which happens when
+      # main moved on while the publication waited for its approval (1.9.0).
+      - name: Tag and create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          git fetch --tags --quiet
+          if existing=$(git rev-parse --verify --quiet "refs/tags/v$VERSION^{commit}"); then
+            if [ "$existing" != "$SHA" ]; then
+              echo "::error::tag v$VERSION already exists on $existing, not on $SHA"
+              exit 1
+            fi
+            echo "tag v$VERSION already exists on this commit"
+          else
+            git tag "v$VERSION" "$SHA"
+            if ! git push origin "v$VERSION"; then
+              echo "::error::npm has $VERSION, the tag was refused. A maintainer creates it, then re-runs the failed job: gh api repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/v$VERSION -f sha=$SHA"
+              exit 1
+            fi
+          fi
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION already exists"
+          else
+            flags=""
+            case "$VERSION" in *-*) flags="--prerelease" ;; esac
+            gh release create "v$VERSION" --title "v$VERSION" --generate-notes $flags
+          fi
