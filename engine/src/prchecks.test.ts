@@ -73,6 +73,20 @@ describe('what is kept of a failing log', () => {
     expect(firstError('all good\n')).toBeNull();
   });
 
+  it('reads a real `gh run view --log-failed` (colours in caret notation, the step header with its environment)', () => {
+    const real = fs.readFileSync(path.join(__dirname, 'fixtures', 'gh-log-failed.txt'), 'utf8');
+    expect(real).toContain('CACHE_ON_FAILURE: false');
+    expect(firstError(real)).toBe('error: unused import: `crate::tickets::testutil::*`');
+    const e = excerpt(real);
+    expect(e).toContain('--> src\\tickets\\read.rs:122:9');
+    expect(e).toContain('error: unused import: `crate::ipc::ErrorCode`');
+    expect(e).not.toContain('^[[');
+    expect(e).not.toContain('CARGO_HOME');
+    // an error inside a group that is not a step's header still counts; a header that never ends hides nothing
+    expect(firstError('##[group]eslint\nsrc/a.ts: error no-undef\n##[endgroup]')).toBe('src/a.ts: error no-undef');
+    expect(firstError('##[group]Run x\nerror: cut log')).toBe('error: cut log');
+  });
+
   it('bounded: a few lines before the first error, at most EXCERPT_LINES lines and EXCERPT_CHARS characters — never the whole log', () => {
     const noise = Array.from({ length: 5000 }, (_, i) => `job\tstep\t2026-12-23T00:00:00Z compiling crate ${i} ${'x'.repeat(100)}`);
     const long = [...noise, 'job\tstep\t2026-12-23T00:00:01Z error[E0432]: unresolved import', ...noise].join('\n');
