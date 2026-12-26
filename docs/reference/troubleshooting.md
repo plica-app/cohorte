@@ -228,10 +228,17 @@ by itself.
 **I updated cohorte while an epic was running.** Nothing to do: within about fifteen seconds (at once after your answer, when it is asking you something) the orchestrator hands the run to
 a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
 paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a
-version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
+version before 1.8.2 cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
 (`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. Run `/cohorte-update` in
 the project too, when it suits you ([why](installers.md#updating)). The screen (`cohorte`) keeps the code it
 opened with: quit and open it again.
+
+**"this checkout's gate is older than the installed cohorte".** You are on a branch, or in a worktree, whose committed
+gate dates from before 1.13.0. It cannot read the commands handed to `preflight.cjs`, so the preflight asks it about each
+one, and refuses those it does not allow. Run `cohorte sync` there and commit it, or take the default branch in.
+
+**`cohorte sync` says the project was synced with a newer cohorte.** A teammate updated the project before you updated
+your machine: `npm i -g @plica/cohorte@latest && cohorte update`, then go on. Nothing was written.
 
 **A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
 take-over…): type it at a terminal. What a session may relay (CP1 approve, CP2 continue/correct, a reply to the

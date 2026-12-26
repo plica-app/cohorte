@@ -163,9 +163,17 @@ then, in each project, **`/cohorte-update`** — it runs `cohorte sync` and reco
 repo's generated files to the new core (new profile fields at their defaults, surface agents
 re-rendered, permissions patched additively). `cohorte update` itself never touches a project.
 
+**In a team, everyone who works on a project updates their machine before `/cohorte-update` is committed there.** The gate
+and the agents it writes call the scripts of the new version, which an older core does not have. From 1.13.0 on,
+`cohorte sync` refuses to put an older gate over a newer one, and `cohorte doctor` says to update the machine; 1.12.0 and
+earlier do neither, and their advice (`cohorte sync`) would commit the older gate. To go back to an older version on
+purpose: `cohorte uninstall --project`, then `cohorte sync` with that version.
+
 Until a project is synced, its gate and its allow rules are the ones of the version it was synced with. The scripts
-became Node files in this version, which such a gate does not know: at a terminal, Claude Code asks before each
-pipeline script; a background run (`cohorte autopilot`, `cohorte run`) is told to call the deprecated `.sh` names
+became Node files in 1.13.0, which such a gate does not know: at a terminal, Claude Code asks before each
+pipeline script, unless your `.claude/settings.local.json` already allows them (a project synced, then an older branch
+checked out). `preflight.cjs` then asks that gate about each command it was handed, and refuses the ones it does not
+allow. A background run (`cohorte autopilot`, `cohorte run`) is told to call the deprecated `.sh` names
 instead, which that gate judges as before. That works on macOS and Linux, and for this version only: run
 `/cohorte-update` in each project and commit what it writes. A feature worktree opened before gets the new gate when
 the branch follows `main`.
@@ -228,7 +236,7 @@ What a healthy report shows, and what to do when a line is not `ok`:
 | Core & pointer | `core <version>` | not installed ⇒ `cohorte install`; pointer behind ⇒ `cohorte sync` and commit |
 | Profile (PIPELINE.md) | surfaces counted | missing ⇒ `/cohorte-setup` |
 | Profile cache (.claude/profile.json) | `matches PIPELINE.md` | missing, stale (PIPELINE.md edited since the last sync) or differing ⇒ `cohorte sync` and commit; not committed ⇒ `git add .claude/profile.json` |
-| Profile commands | every one runs without a shell, or the ones that work here through bash but not on Windows, with the line to write for every OS | there is no bash here (Windows), a command uses `;`, `\|\|`, `>`… and the next review or verify would stop on it ⇒ write the line the row gives in `PIPELINE.md`, then `cohorte sync` ([what a command may use](scripts.md#commands)) |
+| Profile commands | every one runs without a shell, or the ones that work here through bash but not on Windows, with the line to write for every OS | a command calls a pipeline script by its old `.sh` name, or one that does not exist; or there is no bash here (Windows), a command uses `;`, `\|\|`, `>`… and the next review or verify would stop on it ⇒ write the line the row gives in `PIPELINE.md`, then `cohorte sync` ([what a command may use](scripts.md#commands)) |
 | Surfaces ↔ agents | every surface has its `.claude/agents/<agent>.md`, no orphans | missing, or an agent still calls the `.sh` scripts ⇒ `/cohorte-update` re-renders |
 | Gate config | `gate-config.json` mirrors the profile | missing or drifted ⇒ regenerate it from the profile's `gate` block (doctor prints the command) |
 | Gate hook | `registered once (Bash\|Task\|Agent + Write\|Edit\|MultiEdit\|NotebookEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/settings.json`; missing ⇒ `cohorte sync` |

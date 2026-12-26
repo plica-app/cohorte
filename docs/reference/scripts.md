@@ -18,12 +18,12 @@ the codes above 2 are each script's own.
 
 ### The `.sh` names {#sh-wrappers}
 
-Up to 1.11.0 seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
+Up to 1.12.0 seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
 `verify-run.sh`, `kanban-move.sh`, `phase-clock.sh`, `journal-count.sh`). Those names are still installed, for
 **one version**: each is a small wrapper that runs the `.cjs` beside it with the same arguments, on macOS and
 Linux, called through a symlink too. They keep alive the surface agents rendered into a project before the change, and a stage that was running
-while cohorte was updated. `cohorte sync` and `cohorte doctor` name the agents that still call them;
-`/cohorte-update` renders those agents again.
+while cohorte was updated. `cohorte sync` and `cohorte doctor` name the agents that still call them, which
+`/cohorte-update` renders again, and the commands of your profile that do, with the line to write.
 
 ### How your commands are run {#commands}
 

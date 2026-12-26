@@ -9,6 +9,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 
 ## 1.13.0 — 2026-12-26
 
+- **In a team, everyone on a project updates before `/cohorte-update` is committed there.** The new gate and agents call
+  scripts that 1.12.0 does not have, and its `cohorte doctor` would advise a sync that commits the older gate. From this
+  version on, `cohorte sync` refuses to put an older gate over a newer one, and says how to update your machine.
 - **The scripts cohorte ships are Node files, on every OS.** `preflight`, `feature-diff`, `ship-check`, `verify-run`,
   `kanban-move`, `phase-clock` and `journal-count` no longer need bash, nor Git Bash on Windows:
   `node <core>/pipeline/scripts/<name>.cjs`.
@@ -17,7 +20,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   a bash on Windows too. Without them it makes a plain worktree and needs none.
 - **Nothing here was tried on a real Windows machine.** The Windows job of cohorte's CI is what proves it.
 - **The `.sh` names stay for one version,** as wrappers of the Node files (macOS, Linux). `cohorte doctor` and `cohorte sync`
-  name the agents of your project that still call them; `/cohorte-update` renders them again.
+  name the agents of your project that still call them; `/cohorte-update` renders them again. They also name the commands
+  of your profile that do, or that call a script that does not exist, with the line to write.
+- **An older branch keeps its rules.** Where the committed gate is from before this version, `preflight.cjs` asks it about
+  each command and refuses what it does not allow; a background run there is allowed the `.sh` names only.
+- **Updating while a review runs no longer changes the script under it,** and `cohorte uninstall --project` removes the
+  old `.sh` rules whatever your config folder is called.
 - **Your profile's commands run as before on macOS and Linux.** One written with words, quotes, variables, `&&` and `|` is
   started without a shell; any other goes to bash. On Windows, or without bash, that other one is refused before anything
   runs, with the line to write instead. `cohorte doctor` lists them (row *Profile commands*).
