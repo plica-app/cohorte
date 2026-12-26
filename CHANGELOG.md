@@ -7,6 +7,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## Unreleased
+
+- **A verification counts only for the code it ran on.** After a correction at CP3 and its fix, an item left open at CP2
+  led straight back to "review and verification are clean — ready to ship" on the verification of the older code. The
+  app is now verified again before CP3, whichever answer brought the ticket there, and also when you changed the code
+  by hand.
+- **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
+  you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.
+
 ## 1.10.0 — 2026-12-26
 
 - **The screen says what there is to decide.** A ticket that waits on you opens on a `Decide` tab: the open points and

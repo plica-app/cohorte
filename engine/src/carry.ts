@@ -128,6 +128,22 @@ export function restampVerify(file: string, from: Certificate, to: Certificate):
   return true;
 }
 
+/**
+ * Whether the verification on file ran on the code the worktree holds now: its digest says so. A report without one (a
+ * spec with no review stamp yet), or whose base git no longer has: no build or fix changed the code after it.
+ */
+export function verifyCovers(wt: string, id: string, stages: { stage: string; status: string; startedAt: string; unchanged?: boolean }[]): boolean {
+  const file = path.join(wt, 'specs', 'reports', `${id}.verify.json`);
+  let v: { digest?: unknown; digest_base?: unknown } | null; let at = 0;
+  try { v = JSON.parse(fs.readFileSync(file, 'utf8')); at = fs.statSync(file).mtimeMs; } catch { return true; } // none: nothing to set aside
+  if (typeof v?.digest === 'string' && typeof v.digest_base === 'string' && SHA.test(v.digest_base)) {
+    const d = featureDiff(wt, v.digest_base);
+    if (d) return d.digest === v.digest;
+  }
+  const i = stages.map((x) => x.stage === 'verify' && x.status === 'done').lastIndexOf(true);
+  return !stages.some((x, k) => (x.stage === 'build' || x.stage === 'fix') && !x.unchanged && (i >= 0 ? k > i : Date.parse(x.startedAt) > at));
+}
+
 const str = (v: unknown): string => (typeof v === 'string' && v.trim() && !v.trim().startsWith('<') ? v.trim() : '');
 /** The checks /cohorte-review §0 runs before any reviewer, in its order: the profile's own commands. */
 export function checkCommands(profile: { commands?: Record<string, unknown> } | null | undefined): string[] {

@@ -332,3 +332,82 @@ describe('specDigest', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe('a verification counts only for the code it ran on', () => {
+  const FIGMA = { item: 'compare the rendered screens with the frames', why: 'no design tool', needs: 'a person', id: 'OOR-1' };
+  type T = ReturnType<typeof reviewed>;
+  /** A stage of this feature ended: a fix that changed the code, the review that certifies it (`oor`: its out_of_reach). */
+  const ran = (t: T, stage: string, o: Partial<StageRecord> = {}): void => { const f = t.get(); f.stages.push({ stage, runId: `${stage}-${f.stages.length}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), ...o }); t.flow.features.save(f); };
+  const review = (t: T, oor: unknown[] = []): void => {
+    const base = git(t.wt, 'merge-base', 'origin/main', 'HEAD');
+    restamp(path.join(t.wt, 'specs', 'f.md'), { base, digest: featureDiff(t.wt, base)!.digest });
+    write(t.report('verdict'), JSON.stringify({ verdict: 'SHIP', blocking: 0, severity: {}, out_of_reach: oor }));
+    ran(t, 'review');
+  };
+  const verify = (t: T, o: Record<string, unknown> = {}): void => {
+    const base = git(t.wt, 'merge-base', 'origin/main', 'HEAD'); const digest = featureDiff(t.wt, base)!.digest;
+    write(t.report('verify'), JSON.stringify({ verdict: 'PASS', digest, digest_base: base, ...o })); ran(t, 'verify');
+  };
+  const go = async (t: T): Promise<void> => { const f = t.get(); f.currentRunId = null; t.flow.features.phase(f, 'autopilot'); await t.flow.advance(t.project, f); };
+
+  it('corrected at CP3, fixed, reviewed, then an item left open at CP2: the verify runs again before CP3', async () => {
+    const t = reviewed();
+    try {
+      write(path.join(t.wt, 'mine.txt'), 'the feature, corrected\n'); ran(t, 'fix'); review(t, [{ ...FIGMA, id: undefined }]);
+      await go(t);
+      expect(t.get()).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'out-of-reach' } });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'defer' });
+      await t.rest();
+      expect(t.started).toEqual(['verify']);
+      expect(fs.existsSync(t.report('verify'))).toBe(false); // the old one is set aside, for whoever reads the reports
+      const f = t.get(); f.stages.pop(); t.flow.features.save(f); verify(t);
+      await go(t);
+      expect(t.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(/^review and verification are clean/) } });
+      // a second correction: the item left open comes back with its id, in other words — it stops nothing
+      write(path.join(t.wt, 'mine.txt'), 'corrected twice\n'); ran(t, 'fix'); write(t.report('fix'), JSON.stringify({ out_of_reach: [{ ...FIGMA, item: 'visual match against Figma' }] }));
+      review(t, [{ ...FIGMA, item: 'the visual match with the design is still open' }]);
+      await go(t);
+      expect(t.started).toEqual(['verify', 'verify']);
+    } finally { t.done(); }
+  });
+
+  it('continue and a resumed drive go the same way; a fix that changed nothing leaves the verification standing', async () => {
+    const t = reviewed();
+    try {
+      ran(t, 'fix', { unchanged: true });
+      await go(t);
+      expect(t.get().phase).toBe('cp3');
+      write(path.join(t.wt, 'mine.txt'), 'x\n'); ran(t, 'fix'); review(t);
+      t.flow.features.phase(t.get(), 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' });
+      await t.rest();
+      expect(t.started).toEqual(['verify']);
+    } finally { t.done(); }
+  });
+
+  it('a report with no digest: the order of the stages says it', async () => {
+    const t = reviewed();
+    try {
+      write(t.report('verify'), JSON.stringify({ verdict: 'PASS', digest: null }));
+      await go(t);
+      expect(t.get().phase).toBe('cp3');
+      ran(t, 'fix'); review(t);
+      await go(t);
+      expect(t.started).toEqual(['verify']);
+    } finally { t.done(); }
+  });
+
+  it('the code changed by hand since: verified again, once — code that changes at every verify is said at CP3, never "clean"', async () => {
+    const t = reviewed();
+    try {
+      write(path.join(t.wt, 'mine.txt'), 'by hand\n');
+      await go(t);
+      expect(t.started).toEqual(['verify']);
+      const f = t.get(); f.stages.pop(); t.flow.features.save(f);
+      verify(t); write(path.join(t.wt, 'late.txt'), 'written after the verify\n');
+      await go(t);
+      expect(t.started).toEqual(['verify']);
+      expect(t.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(/not everything was checked: the code as it is now \(it changed after the verification\)/) } });
+    } finally { t.done(); }
+  });
+});

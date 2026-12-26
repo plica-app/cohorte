@@ -48,7 +48,7 @@ import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
-import { checkCommands, hasTests, runsApp, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
+import { checkCommands, hasTests, runsApp, verifyCovers, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
 import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isBehind, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
@@ -1312,7 +1312,8 @@ export class Flow {
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
       // COH-52: a PASS that never ran the e2e the profile declares is INCOMPLETE — verify again, never CP3 on it
       verify: verifySignal(this.profileOf(this.project(f.projectId).root), rep.verify),
-      notChecked: notChecked(rep.verify, readText(path.join(wt, 'specs', `${f.id}.md`))),
+      notChecked: [...notChecked(rep.verify, readText(path.join(wt, 'specs', `${f.id}.md`))),
+        ...(rep.verify && !verifyCovers(wt, f.id, f.stages.slice(f.epoch || 0)) ? ['the code as it is now (it changed after the verification)'] : [])],
       buildDead: Array.isArray(rep.build?.dead) && rep.build.dead.length > 0,
       // COH-49: only a reservation of substance stops the line; the engine checks the migration's way back itself
       reservations: substantiveReservations(rep.readiness, rollbackCheckFile(path.join(wt, 'specs', `${f.id}.md`))),
@@ -1345,6 +1346,7 @@ export class Flow {
       // or unmerged files left are a fix stage "resolve conflicts", then a CP2 that lists them (never CP3)
       if (!this.settled(p, f)) return;
       if (f.recheck && !(await this.recheck(p, f))) return;
+      this.verifyOfNow(f);
       const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0) };
       // COH-53: a ticket that waited for its dependency starts its build on today's default branch (fast-forward when it
       // has nothing of its own; a conflict is a CP2 that lists the files, never a NOT-READY of the lead)
@@ -1405,6 +1407,26 @@ export class Flow {
       this.release(p.id, f.id);
       this.changed(p.id);
     }
+  }
+
+  static readonly CODE_MOVED = 'the code changed after the last verification — verified again';
+  /**
+   * A verification speaks for the code it ran on. After a fix, or a change made by hand, the one on file is set aside
+   * before anything reads it: verify is due again, whichever answer brought the feature here. A failed one stays: its
+   * route is a fix, or verify again after one. Code that changes once more right after a verify started for that reason
+   * is not verified in a loop — CP3 says it (signals: notChecked).
+   */
+  private verifyOfNow(f: Feature): void {
+    const wt = f.worktree as string; const mine = f.stages.slice(f.epoch || 0);
+    const v = reportsOf(wt, f.id).verify;
+    if (!v || v.verdict === 'FAIL' || verifyCovers(wt, f.id, mine)) return;
+    const done = mine.filter((x) => x.status === 'done');
+    if (done[done.length - 1]?.stage === 'verify') { // no stage changed it: by hand
+      if (done[done.length - 2]?.note === Flow.CODE_MOVED) return;
+      f.stages.push({ stage: 'sync', runId: `moved-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: now(), endedAt: now(), note: Flow.CODE_MOVED });
+    }
+    Flow.staleVerify(f);
+    this.features.save(f);
   }
 
   /** Paused (or cancelled between two stages): the feature rests at CP2 instead of starting the next one. */

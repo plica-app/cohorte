@@ -90,6 +90,10 @@ with what is still open, in the review's own words (`1 HIGH finding still open �
 rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a
 security BLOCK, `continue` is not offered: it would only open the same CP2 again — correct the finding, or abandon.
 
+A verification counts only for the code it ran on. After a fix, or a change you made by hand, it is set aside
+(`specs/reports/<id>.verify.stale.json`) and the app is verified again before CP3, whichever answer (`defer`,
+`continue`, `correct`, a resumed drive) brought the ticket there.
+
 A fix round that changes no code (it found nothing to change, or the correction was a question) starts no new review:
 the last verdict stands and the round's line says so. What is next runs — the verify again when it was the verify that
 failed, CP3 when all is clean — and what was still open goes to CP2 instead of a second fix round on the same code.
@@ -109,7 +113,7 @@ it needs \<what\> — give what is missing, then correct; or defer it to CP3*. `
 it: one fix run tries again (and says so again if it still cannot). `defer` leaves it open: the
 rest goes on, and CP3 names it beside "ready to ship" (`cohorte checkpoint <id> continue` is accepted and does the
 same, but no screen offers it). The item gets an id (`OOR-1`) that the next fix and review carry back, so it is
-recognised however a review words it; only another item opens CP2 again, and names that one alone. No model is
+recognised however a review words it (a report that drops the id *and* changes the words is asked about once more); only another item opens CP2 again, and names that one alone. No model is
 escalated for it, no second round is paid.
 
 **Model escalation is capped (1.5).** A failed stage is retried once, at most `autopilot.max_escalation` models
