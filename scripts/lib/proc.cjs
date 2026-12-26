@@ -204,25 +204,30 @@ function sameProcess(pid, start) {
 }
 
 // ── process trees ───────────────────────────────────────────────────────────────────────────────────────────────
-/** Every live descendant pid of `root` (POSIX; on Windows taskkill walks the tree itself). */
-function descendants(root) {
-  const kids = new Map();
-  const link = (pid, ppid) => { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); };
+/** Every process there is: { pid, ppid, pgid, zombie } (POSIX) · [] when the OS will not say. */
+function processes() {
+  const out = [];
   if (process.platform === 'linux') {
     let names = [];
     try { names = fs.readdirSync('/proc'); } catch { /* no /proc */ }
     for (const n of names) {
       if (!/^\d+$/.test(n)) continue;
       const f = linuxStat(n);
-      if (f) link(Number(n), Number(f[1]));
+      if (f) out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), zombie: f[0] === 'Z' });
     }
   } else if (!WIN) {
-    const r = run('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { timeout: 5000 });
+    const r = run('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat='], { timeout: 5000 });
     for (const l of r.stdout.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(l);
-      if (m) link(Number(m[1]), Number(m[2]));
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)/.exec(l);
+      if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), zombie: m[4].startsWith('Z') });
     }
   }
+  return out;
+}
+/** Every live descendant pid of `root` (POSIX; on Windows taskkill walks the tree itself). */
+function descendants(root) {
+  const kids = new Map();
+  for (const { pid, ppid } of processes()) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); }
   const out = [];
   const queue = [root];
   while (queue.length) for (const k of kids.get(queue.pop()) || []) { out.push(k); queue.push(k); }
@@ -256,9 +261,13 @@ function finishTree(pid, tree) {
   signal(-pid, 'SIGKILL'); signal(pid, 'SIGKILL');
   for (const p of tree) signal(p, 'SIGKILL');
 }
-// An unreaped leader keeps its group "alive": then only the leader and the known descendants are waited for
-// (whatever else is left in the group gets the SIGKILL below, without the grace).
-const treeRunning = (pid, tree) => running(pid) || tree.some(pidAlive) || (signal(-pid, 0) && !isZombie(pid) && pidAlive(pid));
+/** Does a process still run in group `g`, its leader gone or not? (A zombie nobody reaped yet does not.) */
+function groupRunning(g) {
+  if (!signal(-g, 0)) return false;
+  const all = processes();
+  return !all.length || all.some((p) => p.pgid === g && !p.zombie);
+}
+const treeRunning = (pid, tree) => running(pid) || tree.some(pidAlive) || groupRunning(pid);
 const validPid = (pid) => Number.isInteger(pid) && pid > 1;
 
 /**

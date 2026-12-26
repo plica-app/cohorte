@@ -155,6 +155,24 @@ setInterval(()=>{},1000);\n`);
     L.killTreeSync(s4.pid, { graceMs: 2000 });
     check("killTreeSync (for an exit handler) stops the tree without the event loop", await until(() => p4.every((p) => !L.pidAlive(p)), 4000), p4.map((p) => L.pidAlive(p)));
 
+    if (!WIN) {
+      // The leader ends (before the stop, or on it); a program it started takes 700 ms to clean up on SIGTERM.
+      const slow = join(d, "slow.cjs");
+      writeFileSync(slow, `const fs=require('fs'),cp=require('child_process');const [dir,role]=process.argv.slice(2);
+if(role){process.on('SIGTERM',()=>setTimeout(()=>{fs.writeFileSync(dir+'/cleaned','');process.exit(0)},700));fs.writeFileSync(dir+'/pid.'+role,String(process.pid));setInterval(()=>{},1000);}
+else{cp.spawn(process.execPath,[__filename,dir,'child'],{stdio:'ignore'}).unref();setInterval(()=>{if(fs.existsSync(dir+'/leave'))process.exit(0)},50);}\n`);
+      for (const [name, sync, ended] of [["killTree, its leader ended before", false, true], ["killTree, its leader ending on the stop", false, false], ["killTreeSync, its leader not reaped", true, false]]) {
+        const dir = join(d, `slow-${name.replace(/\W+/g, "-")}`); mkdirSync(dir);
+        const s = L.spawnTree(NODE, [slow, dir]);
+        await started(dir, 1);
+        if (ended) { writeFileSync(join(dir, "leave"), ""); await s.done; }
+        const t = Date.now();
+        if (sync) L.killTreeSync(s.pid, { graceMs: 8000 }); else await L.killTree(s.pid, { graceMs: 8000 });
+        const ms = Date.now() - t;
+        check(`${name}: what is left in its group has the grace period to clean up, and no more than it needs`, existsSync(join(dir, "cleaned")) && ms < 7000 && pids(dir).every((p) => !L.pidAlive(p)), `${ms} ms, cleaned: ${existsSync(join(dir, "cleaned"))}`);
+      }
+    }
+
     const quick = await L.spawnTree(NODE, ["-e", "process.exit(7)"]).done;
     check("a program that ends by itself reports its status", quick.status === 7 && quick.signal === null, quick);
     const none = await L.spawnTree("cohorte-no-such-command-xyz", []).done;

@@ -533,6 +533,28 @@ c.unref(); setTimeout(() => process.exit(0), 600);
   const pid = serverPid(d);
   check("a check that exits 0 and leaves a child running: PASS, and the child is stopped", r.status === 0 && pid > 0 && await gone([pid]), `${r.status} pid ${pid} ${r.stdout}${r.stderr}`);
 
+  // A check that cleans up when it is stopped (a test database, a container) has the time to, however it is stopped.
+  writeFileSync(join(d, "tidy.js"), `
+const fs = require("fs");
+if (process.argv[2] === "leave") { require("child_process").spawn(process.execPath, ["tidy.js"], { stdio: "ignore" }).unref(); setInterval(() => { if (fs.existsSync("server.pid")) process.exit(0); }, 50); return; }
+process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync("specs/reports/cleaned", ""); process.exit(0); }, 700));
+fs.writeFileSync("server.pid", String(process.pid)); setInterval(() => {}, 1000);
+`);
+  const cleaned = join(d, "specs/reports/cleaned");
+  for (const [how, cmd, want] of [["that timed out", "tidy.js", 1], ["that passed and left a program running", "tidy.js leave", 0]]) {
+    rmSync(join(d, "server.pid"), { force: true }); rmSync(cleaned, { force: true });
+    const r = run(d, ["run", "x", "--check", `smoke=node ${cmd}`, "--check-timeout", want ? "3" : "60"]);
+    check(`a check ${how}: its clean-up on SIGTERM is waited for`, r.status === want && existsSync(cleaned) && await gone([serverPid(d)]), `${r.status} ${r.stdout}${r.stderr}`);
+  }
+  rmSync(join(d, "server.pid"), { force: true }); rmSync(cleaned, { force: true });
+  const cut = spawn(NODE, [PORT, "run", "x", "--check", "smoke=node tidy.js", "--check-timeout", "60"], { cwd: d, stdio: "ignore" });
+  const cutEnded = new Promise((res) => cut.on("exit", (c, sig) => res(c === null ? sig : c)));
+  for (let i = 0; i < 300 && !serverPid(d); i++) await pause(100);
+  cut.kill("SIGINT");
+  const cutCode = await cutEnded;
+  check("…and one interrupted by Ctrl-C too", cutCode === 130 && existsSync(cleaned) && await gone([serverPid(d)]), String(cutCode));
+  rmSync(join(d, "server.pid"), { force: true });
+
   // The server ignores SIGTERM, so stopping it takes the whole grace period: the interrupt lands in there.
   const port = await freePort();
   writeFileSync(join(d, "stubborn.js"), `
