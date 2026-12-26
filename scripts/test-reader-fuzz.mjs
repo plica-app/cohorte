@@ -119,13 +119,15 @@ const line = () => {
 // ── both sides ──
 // "command not found", "No such file": bash words them its own way, and `2>&1` puts them on stdout.
 const tidy = (b) => b.toString("latin1").split("\n").filter((l) => !/command not found|No such file or directory|[Nn]ot a directory|[Ii]s a directory|Permission denied|without a `#!`/.test(l)).join("\n");
+// A new file each time: a job an earlier line left running (`show &`) still writes into the one it was given.
+const fresh = (out) => { rmSync(out, { force: true }); return openSync(out, "wx"); };
 const inBash = (text, at, env, out) => new Promise((resolve) => {
-  const fd = openSync(out, "w");
+  const fd = fresh(out);
   const c = spawn("bash", ["-o", "pipefail", "-c", text], { cwd: at, env, stdio: ["ignore", fd, "ignore"] });
   c.on("exit", (code) => { closeSync(fd); resolve({ code, out: tidy(readFileSync(out)) }); });
 });
 const inReader = async (text, at, env, out) => {
-  const fd = openSync(out, "w"); const nul = openSync("/dev/null", "w");
+  const fd = fresh(out); const nul = openSync("/dev/null", "w");
   const r = await L.runCommandLine(text, { cwd: at, fullEnv: env, out: fd, err: nul });
   closeSync(fd); closeSync(nul);
   return { refused: r.unsupported, code: r.status, out: tidy(readFileSync(out)) };
