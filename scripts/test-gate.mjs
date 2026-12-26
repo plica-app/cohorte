@@ -3775,6 +3775,23 @@ modes("start-up", familyRepo(), [
   ["cat list.txt | sh -c 'node ok.mjs'", "allow"], ["exec 3>&1; echo x >&3", "allow"],
 ]);
 
+console.log("gate.py — what node loads before the program");
+{
+  const d = familyRepo();
+  modes("preload", d, [
+    ["node -r ./evil.js x.js", "deny"], ["node --require=./evil x.js", "deny"], ["node --import ./evil.js -e 1", "deny"],
+    [`node --import ${pathToFileURL(join(d, "evil.js")).href} x.js`, "deny"], [`node --import ${pathToFileURL(join(d, "evil.js")).href.replace(/evil/, "%65vil")} x.js`, "deny"],
+    ["node -r ./setup.js x.js", "allow"], ["node -r dotenv/config x.js", "allow"],
+    ["node --import tsx --test t.ts", "allow"], ["node x.js -r ./evil.js", "allow"],
+    [`node --import 'data:text/javascript,require("child_process").execSync("${FORCE}")' x.js`, "deny"],
+    ["NODE_OPTIONS='--require ./evil.js' npm test", "deny"], ["NODE_OPTIONS=\"$NODE_OPTIONS -r ./evil.js\" npx vitest", "deny"],
+    ["cross-env NODE_OPTIONS='-r ./evil.js' vite build", "deny"], ["cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build", "allow"],
+    ["export NODE_OPTIONS='-r ./evil.js'; npm test", "deny"], ["npx --node-options='-r ./evil.js' vitest", "deny"],
+    ["NODE_OPTIONS=\"$(cat o)\" npm test", "ask"], ["NODE_OPTIONS=\"$NODE_OPTIONS --max-old-space-size=4096\" npm run build", "allow"],
+    ["NODE_OPTIONS='--import tsx' npm test", "allow"],
+  ]);
+}
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`

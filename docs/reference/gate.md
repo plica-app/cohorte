@@ -517,6 +517,10 @@ The gate follows indirection when the inner text is static:
   already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
   `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
+- what node loads before the program: `-r`/`--require`, `--import`, `--loader` (and bun's `--preload`),
+  `NODE_OPTIONS` in front of any command or exported, npm's `--node-options`. A file is read like
+  `node <file>`, a `data:` URL like `node -e`; a package named by its name (`tsx`,
+  `dotenv/config`) is dependency code
 - a shell's start-up files, read like a script it runs: `BASH_ENV` (in front of any command, or
   exported), `ENV` for an interactive `sh`, `ZDOTDIR`, `--rcfile`, `--init-file`. `ENV=production
   npm start` names no file
@@ -902,8 +906,8 @@ agent that runs it directly.
   `settings.local.json`), `tar -x`/`unzip`/`patch` into `.claude/`, and a script that does the
   write itself.
 - **Known families the gate does not read yet** (silent today): a list read from a file on disk
-  (`while read f; do rm "$f"; done < list.txt`); preloaded code (`node -r ./x.js`, `--require`,
-  `--import`, `NODE_OPTIONS`); other languages and tools that run commands (lua, Rscript, `pwsh
+  (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first (`RUBYOPT`, `PERL5OPT`,
+  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (lua, Rscript, `pwsh
   -c`, `osascript -e 'do shell script …'`, `make --eval`, `php -r pcntl_exec`, `at now`, `curl
   -K`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
   git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
