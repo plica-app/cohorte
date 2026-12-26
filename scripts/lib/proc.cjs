@@ -91,14 +91,15 @@ function winEscapeArg(arg, twice) {
 const BIN_SHIM = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i;
 // Any other batch file (npm.cmd, pnpm.cmd, a global playwright.cmd, a project's own .cmd) hands its arguments on in a
 // way nobody can know from here — `%*`, `%1`, through `call`, inside a `( … )` block — so how often cmd reads them
-// again is unknown. Escaped once, an argument is safe there as long as it stays inside its quotes; one that holds a
-// `"` leaves them on the second reading, and what follows (`& del …`) would be a command. Refused, never guessed.
+// again is unknown. Escaped once, an argument is safe there as long as it stays inside its quotes; a `"` leaves them
+// on the second reading, and cmd carries that state to the end of the line: after `x"`, the `&` of a LATER argument is
+// a command. So the arguments are judged together: a quote in one, such a character in any. Refused, never guessed.
 const BATCH_BREAKOUT = /[&|<>^%()]/;
-/** Why `arg` cannot be handed to batch file `file` · null when it can. */
-function winBatchRefusal(file, arg) {
-  const a = String(arg); const name = path.win32.basename(file);
-  if (/[\r\n]/.test(a)) return `an argument with a line break cannot be passed to ${name} (a batch file)`;
-  if (!BIN_SHIM.test(file) && a.includes('"') && BATCH_BREAKOUT.test(a)) return `an argument with a double quote and one of & | < > ^ % ( ) cannot be passed safely to ${name} (a batch file: cmd.exe would read what follows the quote as a command) — run the program with \`node <its script>\`, or from node_modules/.bin, or put the command in a script`;
+/** Why `args` cannot be handed to batch file `file` · null when they can. */
+function winBatchRefusal(file, args) {
+  const all = args.map(String); const name = path.win32.basename(file);
+  if (all.some((a) => /[\r\n]/.test(a))) return `an argument with a line break cannot be passed to ${name} (a batch file)`;
+  if (!BIN_SHIM.test(file) && all.some((a) => a.includes('"')) && all.some((a) => BATCH_BREAKOUT.test(a))) return `arguments with a double quote and one of & | < > ^ % ( ), in the same argument or in two, cannot be passed safely to ${name} (a batch file: cmd.exe would read what follows the quote as a command) — run the program with \`node <its script>\`, or from node_modules/.bin, or put the command in a script`;
   return null;
 }
 /** The text after `cmd.exe /d /s /c` that runs batch file `file` with `args`, each argument arriving intact. */
@@ -115,10 +116,8 @@ function spawnPlan(cmd, args, opts = {}) {
   const resolved = resolveCommand(cmd, { ...opts, platform, env });
   if (!resolved) return { file: cmd, args, options: { windowsHide: true } }; // spawn reports ENOENT itself
   if (/\.(cmd|bat)$/i.test(resolved)) {
-    for (const a of args) {
-      const why = winBatchRefusal(resolved, a);
-      if (why) return { error: Object.assign(new Error(why), { code: 'EINVAL' }) };
-    }
+    const why = winBatchRefusal(resolved, args);
+    if (why) return { error: Object.assign(new Error(why), { code: 'EINVAL' }) };
     return {
       file: envGet(env, 'ComSpec') || 'cmd.exe',
       args: ['/d', '/s', '/c', winCommandLine(resolved, args)],

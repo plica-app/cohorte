@@ -35,13 +35,25 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **`nohup` no longer keeps a script alive when the terminal closes:** Node resets the signal it ignores. Use `tmux`, or
   `setsid` on Linux.
 - **A project whose `.gitignore` ignores `.claude/` as a whole gets its diff.** `feature-diff` ended with exit 3 there, and
-  the preflight stamped no digest.
+  the preflight stamped no digest, nor did the gate find one.
 - **An empty command of the profile is nothing to run:** skipped, and said, by the preflight and by verify.
 - **`verify-run --env` takes only what `verify.e2e_env` declares.** A variable in front of a cohorte script
   (`MAKEFLAGS=… node …/verify-run.cjs`) follows the same rule: the gate asks you, and refuses it in a background run.
 - **`commands.dev_ready` over `https`:** on this machine any certificate is accepted. On another host it is verified
   without the system's list of authorities: for one of your own, set `NODE_EXTRA_CA_CERTS`. A probe that is never ready
   says what the app answered.
+- **A variable that only changes the output is let through in front of a cohorte script:** `CI=1`, `NO_COLOR=1`,
+  `FORCE_COLOR=0`, `LC_ALL=C` and the like, with a plain value.
+- **Security: the gate knows cohorte's scripts by their file, not by how their name is written.** On a Mac, a name spelled
+  another way that the disk reads as the same one was approved without its commands being judged. The files the gate
+  protects are compared the same way everywhere. Earlier versions have this problem too: update.
+- **Security: a call that changes `HOME`, `PATH` or another variable that decides what runs is no longer approved by itself,**
+  however it changes it. The gate saw the usual ways only. Earlier versions have this problem too: update.
+- **`secret-scan.cjs` reads the text files git takes for binary** (a line of `.gitattributes`, a UTF-16 file): a secret there
+  passed as "no leaks found". What is not text, an image for one, is named in one line.
+- **`secret-scan.cjs trufflehog` no longer prints the secret it found** into the preflight report: it gives the kind and the line.
+- **Windows: the arguments of a batch file (`npm.cmd`, `pnpm.cmd`) are judged together.** A double quote in one
+  and an `&` in another are refused, with what to do instead.
 - **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;
   `cohorte autopilot <id> --status` prints it.
 

@@ -48,7 +48,12 @@ process.stdin.on("data", (c) => chunks.push(c)).on("end", () => {
   const input = Buffer.concat(chunks);
   fs.writeFileSync(process.env.SCAN_SEEN, JSON.stringify({ name: process.argv[2], argv: process.argv.slice(3), stdin: input.toString("base64"), cwd: process.cwd() }));
   const hit = input.includes("SECRET_TOKEN=");
-  console.log(process.argv[2] + (hit ? ": leak SECRET_TOKEN" : ": no leaks"));
+  if (process.argv.includes("--json")) { // as trufflehog 3 does: a result per line, its log on stderr
+    const raws = [...input.toString("latin1").matchAll(/SECRET_TOKEN=(\\S*)/g)].map((m) => m[1]);
+    for (const Raw of raws) console.log(JSON.stringify({ SourceName: "trufflehog - stdin", DetectorName: "Fake", Verified: Raw.startsWith("live"), VerificationError: Raw.startsWith("odd") ? "Get https://example.invalid/" + Raw : undefined, Raw, RawV2: Raw + ":pair", SecretParts: { key: Raw } }));
+    if (process.env.SCAN_NOISE) { console.log("Raw result: " + raws[0]); console.error("panic near " + raws[0]); }
+    console.error(JSON.stringify({ level: "info-0", msg: "finished scanning" }) + "\\n" + JSON.stringify({ level: "error", msg: "error verifying " + raws[0], error: "Get https://example.invalid/bot" + raws[0] }));
+  } else console.log(process.argv[2] + (hit ? ": leak SECRET_TOKEN" : ": no leaks"));
   process.exitCode = hit ? Number(process.env.SCAN_HIT_CODE || 1) : 0;
 });\n`);
 for (const name of ["gitleaks", "trufflehog"]) {
@@ -119,8 +124,16 @@ try {
     const leak = repo({ "a.ts": "SECRET_TOKEN=1\n" });
     let r = scan(leak, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183" });
     const s = sawWhat();
-    check("trufflehog is given: stdin --fail --no-update --results=verified,unknown", s && s.name === "trufflehog" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--fail", "--no-update", "--results=verified,unknown"]), s && s.argv);
+    check("trufflehog is given: stdin --fail --no-update --results=verified,unknown --json", s && s.name === "trufflehog" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--fail", "--no-update", "--results=verified,unknown", "--json"]), s && s.argv);
     check("…and its exit code on a result (183) is passed on, the files kept", r.status === 183 && left(leak).length === 2 && /trufflehog exited 183/.test(r.stderr), `${r.status} ${r.stderr}`);
+    // It has no --redact: its results are said without the secret, whatever stream it wrote one to
+    const three = repo({ "a.ts": "x\nSECRET_TOKEN=live-Invented0001\nSECRET_TOKEN=odd-Invented0002\nSECRET_TOKEN=Invented0003\n" });
+    r = scan(three, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183", SCAN_NOISE: "1" });
+    check("trufflehog's results: the detector, its verdict and the line — never the secret, on stdout or stderr", r.status === 183 && !/Invented/.test(r.stdout + r.stderr)
+      && /^trufflehog: Fake — verified: it works — 17 characters, line 3 of specs\/reports\/security-scan\.patch\.added\ntrufflehog: Fake — could not be verified — 16 characters, line 4 .*\ntrufflehog: Fake — not verified — 12 characters, line 5 /.test(r.stdout), `${r.status} ${r.stdout} ${r.stderr}`);
+    check("…a line that is no result is counted, not shown; its log keeps the messages, masked", /1 line of its output not shown/.test(r.stdout) && /trufflehog: error: error verifying \*\*\*\n/.test(r.stderr) && /panic near \*\*\*/.test(r.stderr) && !/finished scanning|example\.invalid/.test(r.stderr), r.stderr);
+    r = scan(repo({ "a.ts": "ok\n" }), ["trufflehog", "--default", "main"]);
+    check("…and a clean feature says so", r.status === 0 && r.stdout === "trufflehog: no secret found\n", `${r.status} ${r.stdout}`);
     const base = git(leak, "rev-parse", "main");
     r = scan(leak, ["gitleaks", "--base", base]);
     check("--base <sha> instead of --default <branch>", r.status === 1 && sawWhat().stdin.includes("+SECRET_TOKEN=1"));
@@ -143,6 +156,36 @@ try {
     const bin = repo({ "notes.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a, 0x53, 0x45, 0x43, 0x52, 0x45, 0x54, 0x5f, 0x54, 0x4f, 0x4b, 0x45, 0x4e, 0x3d, 0x31, 0x0a]), "blob.bin": Buffer.from([0, 1, 2, 255, 0, 10]) });
     const r = scan(bin, ["gitleaks", "--default", "main"]);
     check("a file that is not UTF-8 is scanned as it is (a Latin-1 line, then the secret); a binary file does not hide it", r.status === 1 && sawWhat().stdin.includes(Buffer.from([0x2b, 0x63, 0x61, 0x66, 0xe9, 0x0a])), `${r.status}`);
+  }
+
+  section("secret-scan.cjs — what git calls binary: text is scanned, the rest is named");
+  {
+    const u16 = (s, { be = false, bom = true } = {}) => { const b = Buffer.from((bom ? "\ufeff" : "") + s, "utf16le"); return be ? b.swap16() : b; };
+    const u32 = (s) => Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), ...[...s].map((c) => { const b = Buffer.alloc(4); b.writeUInt32LE(c.codePointAt(0)); return b; })]);
+    const S = "A=1\nSECRET_TOKEN=abc\n";
+    const noise = (n, seed = 1) => { const b = Buffer.alloc(n); let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) % 2147483648; b[i] = x >> 16; } return b; };
+    const png = (k) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), noise(4000, k)]);
+    const hit = (what, files, committed = {}, want = 1) => { const r = scan(repo(files, committed), ["gitleaks", "--default", "main"]); const s = sawWhat(); check(`${what} ⇒ ${want ? "found" : "green"}`, r.status === want && !/not scanned/.test(r.stderr), `${r.status} ${r.stderr} ${s && s.stdin}`); return s; };
+    for (const attr of ["c.py -diff", "*.py binary", "* -text -diff", "c.py diff=x\n[attr]x binary\nc.py x"]) hit(`.gitattributes says \`${attr.split("\n")[0]}\``, { ".gitattributes": `${attr}\n`, "c.py": S });
+    const s = hit("…the lines keep the name of their file", { ".gitattributes": "*.py binary\n", "dir é/c d.py": S });
+    check("…in what the scanner reads", s.stdin.toString().includes("+++ b/dir é/c d.py\n+A=1\n+SECRET_TOKEN=abc\n"), s.stdin.toString());
+    hit("UTF-16 with its mark (little-endian, as PowerShell's > writes a .env)", { ".env.sample": u16("A=é\r\nSECRET_TOKEN=abc\r\n") });
+    hit("UTF-16 big-endian", { ".env.sample": u16(S, { be: true }) });
+    hit("UTF-16 without a mark", { "a.txt": u16(S, { bom: false }) }); hit("…big-endian", { "a.txt": u16(S, { bom: false, be: true }) });
+    hit("UTF-32", { "a.txt": u32(S) });
+    hit("a text with one NUL in it", { "c.py": `x = 1\n\0\n${S}${"y = 2\n".repeat(20)}` });
+    hit("a changed file: its new line", { "c.py": `a\n${S}` }, { ".gitattributes": "*.py binary\n", "c.py": "a\n" });
+    hit("…a secret that was there already", { "c.py": `new\n${S}` }, { ".gitattributes": "*.py binary\n", "c.py": S }, 0);
+    hit("…or that moved with its file", { "old.py": null, "new.py": `${S}${"line\n".repeat(20)}more\n` }, { ".gitattributes": "*.py binary\n", "old.py": `${S}${"line\n".repeat(20)}` }, 0);
+    hit("…or that is removed, or gone with its file", { "c.py": "a\n", "d.py": null }, { ".gitattributes": "*.py binary\n", "c.py": `a\n${S}`, "d.py": S }, 0);
+    let r = scan(repo({ "logo.png": png(1), "data.bin": noise(3000, 7) }), ["gitleaks", "--default", "main"]);
+    check("real binaries: the scan passes, one line names them, none of their bytes reach the scanner", r.status === 0 && r.stderr === "secret-scan: note — could not be read as text, so not scanned: data.bin, logo.png\n" && !sawWhat().stdin.includes(Buffer.from([0x89, 0x50])), `${r.status} ${r.stderr}`);
+    r = scan(repo(Object.fromEntries([...Array(200)].map((_, k) => [`img/${k}.png`, png(k + 1)]).concat([["key.der", noise(1200, 3)]]))), ["gitleaks", "--default", "main"]);
+    check("200 images: counted, still one line; what is no image keeps its name", r.status === 0 && r.stderr === "secret-scan: note — could not be read as text, so not scanned: key.der, 200 .png\n", r.stderr);
+    const conf = repo({ "conv.txt": S }); W(conf, ".gitattributes", "*.txt diff=conv\n"); git(conf, "config", "diff.conv.textconv", "echo nothing here #");
+    check("a textconv of the git config does not stand in for the text", scan(conf, ["gitleaks", "--default", "main"]).status === 1);
+    r = scan(repo({ ".gitattributes": ".gitleaks.toml binary\n", ".gitleaks.toml": "[allowlist]\n" }), ["gitleaks", "--default", "main"]);
+    check("a scanner's config that git is told is binary is still said to have changed", /\.gitleaks\.toml is changed by this feature/.test(r.stderr), r.stderr);
   }
 
   section("secret-scan.cjs — nothing scanned is exit 2, never a pass");
@@ -197,7 +240,7 @@ try {
         r.status === 0 && stamped(c) && sawWhat() && sawWhat().name === name && SAY.test(r.stderr) && SAY.test(report(c)) && left(c).length === 0, `${r.status} ${r.stderr}`);
       const l = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
       r = preOld(l, old(flags));
-      check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && /leak SECRET_TOKEN/.test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
+      check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && (name === "gitleaks" ? /leak SECRET_TOKEN/ : /trufflehog: Fake — not verified/).test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
     }
     const lost = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
     r = preOld(lost, old(undefined, "no-such-branch"));

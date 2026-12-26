@@ -585,6 +585,13 @@ The same variable **in front of the call** reaches the same programs, so the rul
 that value, and a **deny** when nobody can answer (`bypassPermissions`, `dontAsk`, a background run). That covers `env A=1`,
 `cross-env A=1`, `export A=1; …`, `set -a`, a file read with `source`, and `A=1 sh -c '…'` around the call. A command of the
 profile that holds its own variable is declared as it is. An `A=1; …` that is not exported does not reach the script.
+The variables that only say something about the output need no declaration when their value is a plain word: `CI`,
+`NO_COLOR`, `FORCE_COLOR`, `COLUMNS`, `TERM`, `TZ`, `LANG`, `LANGUAGE`, `LC_*` (`CI=1 node …/preflight.cjs …`).
+
+A script is known by its file, whatever name or link leads to it, and **allowed** without asking only under its exact name in
+`<core>/pipeline/scripts/`. No command is allowed without asking in a call that may give another value to a variable that
+decides what runs (`HOME`, `PATH`, `CLAUDE_CONFIG_DIR`, `NODE_*`, `GIT_*`, `TMPDIR`, …), however it does so: an expression
+(`$((…))`, `((…))`, a subscript, `${x:…}`) and `printf -v` count like `NAME=…`.
 
 `verify-run.cjs`'s own `--confirmed` flag changes none of this: the agent can set it. Its first argument must be
 `run`, `stop` or `rollback-check`: any other is a **deny**, and one built at run time an **ask**.

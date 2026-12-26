@@ -211,7 +211,8 @@ const lineCount = (file) => {
 /**
  * Runs the command; returns the exit code. `io`: { cwd, out(text or Buffer), err(text) } — injectable for tests and
  * for a port that calls this one in process. Without io.out the diff goes from git straight to this process's
- * stdout; with it, out() receives the diff as one Buffer (git's bytes, not decoded).
+ * stdout; with it, out() receives the diff as one Buffer (git's bytes, not decoded). `io.diffFlags`: more options for
+ * `git diff`, for a caller in process (secret-scan.cjs); no command line sets them.
  */
 function main(argv, io = {}) {
   const cwd = io.cwd || process.cwd();
@@ -238,13 +239,13 @@ function main(argv, io = {}) {
   };
   // Anything unforeseen (a full disk, a scratch file that cannot be read back) is exit 3 with its reason — "no diff
   // was computed" — never a stack trace and exit 1, and never an exception thrown at a port that calls main().
-  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done }); } catch (e) {
+  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done, more: io.diffFlags || [] }); } catch (e) {
     err(`feature-diff: ${e && e.message ? e.message : e}\n`);
     return done(3);
   }
 }
 
-function compute(a, top, scratch, st, { out, err, piped, done }) {
+function compute(a, top, scratch, st, { out, err, piped, done, more }) {
   let outRel = '';
   /** The answer, to the --out file when there is one, else to stdout. */
   const answer = (text) => { if (st.outFd !== null) fs.writeSync(st.outFd, text); else out(text); };
@@ -292,7 +293,7 @@ function compute(a, top, scratch, st, { out, err, piped, done }) {
   if (failed) { if (failed.message) err(failed.message); return done(failed.code); }
 
   const pathspecs = [...(a.paths.length ? a.paths : ['.']), ...EXCLUDES];
-  const args = ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', ...DIFF_FLAGS[a.mode], base, '--', ...pathspecs];
+  const args = ['-c', 'core.quotepath=off', 'diff', '--cached', '--no-color', '--no-ext-diff', ...DIFF_FLAGS[a.mode], ...more, base, '--', ...pathspecs];
   // Where git writes: the --out file, this process's own stdout, or a scratch file (to hash, or to hand to io.out).
   const direct = a.mode !== '--digest' && (st.outFd !== null || !piped);
   const patchFile = path.join(scratch, 'patch');

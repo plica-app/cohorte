@@ -11,7 +11,7 @@
 //   node scripts/test-gate.mjs
 
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, symlinkSync, chmodSync, utimesSync } from "node:fs";
+import { linkSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, symlinkSync, chmodSync, utimesSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -342,13 +342,15 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
     [`B=none; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "allow"], [`B=x; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "deny"],
     [`${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "ask"],
     // a variable in front of the call reaches the same programs as --env: the same rule, for every script cohorte ships
-    ...["MAKEFLAGS=--eval=x", "env MAKEFLAGS=--eval=x", "BROWSER=./evil", "BROWSER=none MAKEFLAGS=x", 'BROWSER="$B"', "BROWSER=$(cat x)", "LC_ALL=C", "MAKEFLAGS=-s NODE_OPTIONS=--no-warnings", "export MAKEFLAGS=x;", "export MAKEFLAGS=x &&",
+    ...["MAKEFLAGS=--eval=x", "env MAKEFLAGS=--eval=x", "BROWSER=./evil", "BROWSER=none MAKEFLAGS=x", 'BROWSER="$B"', "BROWSER=$(cat x)", "LC_ALL=$(cat x)", "TZ=:/tmp/x", "LC_ALL=../x", "CI=1 MAKEFLAGS=x", "NO_COLORS=1", "CI=1 PATH=.", "MAKEFLAGS=-s NODE_OPTIONS=--no-warnings", "export MAKEFLAGS=x;", "export MAKEFLAGS=x &&",
       "MAKEFLAGS=x; export MAKEFLAGS;", "declare -x MAKEFLAGS=x;", "set -a; MAKEFLAGS=x;", "set -o allexport; MAKEFLAGS=x;", "PATH=.;", "read PATH < x;", ". ./env.sh &&", "MAKEFLAGS=x timeout 60", "npx cross-env MAKEFLAGS=x", "f() { MAKEFLAGS=x echo a; }; MAKEFLAGS=x"]
       .flatMap((v) => [[`${v} ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "ask"], [`${v} ${P} "pnpm -r lint"`, "ask"]]),
     ...["feature-diff", "ship-check", "kanban-move", "phase-clock", "journal-count", "secret-scan"].flatMap((n) => [[`MAKEFLAGS=x node ${S}/${n}.cjs a`, "ask"], [`MAKEFLAGS=x sh ${S}/${n}.sh a`, "ask"], [`MAKEFLAGS=x ${S}/${n}.sh a`, "ask"]]),
     [`MAKEFLAGS=x sh -c '${DIFF}'`, "ask"], [`env -S 'MAKEFLAGS=x ${DIFF}'`, "ask"], [`f() { ${DIFF}; }; MAKEFLAGS=x f`, "ask"], [`echo $(MAKEFLAGS=x ${DIFF})`, "ask"],
     [`cd ${S} && MAKEFLAGS=x node ./feature-diff.cjs`, "ask"], [`C=${S}; MAKEFLAGS=x node "$C/feature-diff.cjs"`, "ask"],
-    ...["BROWSER=none", "env BROWSER=none", "MAKEFLAGS=-s BROWSER=none", "BASE=http://localhost:4100/", "MAIL_LOG=/w/specs/reports/x.verify/dev.log"].map((v) => [`${v} ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"]),
+    ...["BROWSER=none", "env BROWSER=none", "MAKEFLAGS=-s BROWSER=none", "BASE=http://localhost:4100/", "MAIL_LOG=/w/specs/reports/x.verify/dev.log",
+      // and the ones that only say something about the output, with a plain value
+      "CI=1", "NO_COLOR=1", "FORCE_COLOR=0", "LC_ALL=C", "LANG=en_US.UTF-8 TZ=Europe/Paris", "env CI=1", "CI=1 BROWSER=none"].map((v) => [`${v} ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"]),
     [`BROWSER=none ${DIFF} | tail -3`, "allow"], [`BROWSER=none ${P} "pnpm -r lint"`, "allow"], [`BROWSER=none sh ${S}/feature-diff.sh --stat`, "allow"], [`MAIL_LOG=/w/y.verify/dev.log ${V}`, "ask"],
     // declared by the command of the profile that holds it
     [`${P} "${SCAN}"`, "allow"], [SCAN, "allow"], [`${P} "${SCAN} --x"`, "ask"], [`MAKEFLAGS=x ${P} "${SCAN}"`, "ask"],
@@ -360,7 +362,8 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
   // nobody answers in a background run: a variable the profile does not declare is refused, a declared one still passes
   for (const [how, mode, more] of [["a detached drive", {}, { COHORTE_DETACHED: "1" }], ["dontAsk", { permission_mode: "dontAsk" }, {}], ["bypassPermissions", { permission_mode: "bypassPermissions" }, {}]]) {
     const at = (c) => run({ ...bash(c, d), ...mode }, { projectDir: d, ...ISOLATED_USER, env: { ...ISOLATED_USER.env, ...more } });
-    for (const [c, want] of [[`MAKEFLAGS=x ${V}`, "deny"], [`export MAKEFLAGS=x; ${V}`, "deny"], [`MAKEFLAGS=x ${DIFF}`, "deny"], [`MAKEFLAGS=x node "$C/feature-diff.cjs"`, "deny"], [`BROWSER=none ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"], [`BROWSER=none ${DIFF}`, "allow"]]) {
+    for (const [c, want] of [[`MAKEFLAGS=x ${V}`, "deny"], [`export MAKEFLAGS=x; ${V}`, "deny"], [`MAKEFLAGS=x ${DIFF}`, "deny"], [`MAKEFLAGS=x node "$C/feature-diff.cjs"`, "deny"], [`BROWSER=none ${V} --check "smoke:web=node scripts/smoke-web.mjs"`, "allow"], [`BROWSER=none ${DIFF}`, "allow"],
+      [`CI=1 ${DIFF}`, "allow"], [`NO_COLOR=1 LC_ALL=C ${P} "pnpm -r lint"`, "allow"], [`CI=1 NODE_OPTIONS=x ${DIFF}`, "deny"]]) {
       const r = at(c); check(`${how}: ${c.slice(0, 60)} ⇒ ${want}`, r.decision === want && (want === "allow" || /verify\.e2e_env/.test(r.reason)), `got ${r.decision}: ${r.reason}`);
     }
   }
@@ -1885,6 +1888,35 @@ console.log("gate.py — preflight phase gate");
   r = run(dispatch("cohorte-review", zero), { projectDir: zero });
   check("max_age_minutes 0 is respected (every stamp stale), not silently 30",
     r.decision === "ask" && /max_age_minutes is 0/.test(r.reason || ""), r.reason);
+  // .gitignore names a path the digest leaves out as a whole: `git add` ends with 1 when told to exclude it
+  for (const ignored of [".claude/", ".claude\nspecs/", "/.claude/\n!.claude/keep"]) {
+    const p = scratch({ config: AUDIT_CFG }), what = `.gitignore with ${JSON.stringify(ignored)}`;
+    gitRepo(p, "feat");
+    mkdirSync(join(p, "specs")); mkdirSync(join(p, "apps"));
+    for (const [f, text] of [[".gitignore", `${ignored}\n`], ["specs/s.md", "s\n"], [".claude/keep", "k\n"], ["apps/a.txt", "a\n"], ["new.txt", "v1\n"]]) writeFileSync(join(p, f), text);
+    // the digest by another way: a tree of everything, then the two folders taken out
+    const env = { ...process.env, GIT_INDEX_FILE: join(p, ".git", "digest-idx") };
+    const at2 = (...a) => execFileSync("git", a, { cwd: p, encoding: "utf8", env }).trim();
+    at2("add", "-A"); at2("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".claude", "specs");
+    writeFileSync(join(p, ".claude", "preflight.ok"), `${now()} ${gitOut(p, "rev-parse", "HEAD")} ${at2("write-tree")}\n`);
+    const ask = (cwd = p) => run(dispatch("cohorte-review", cwd), { projectDir: p });
+    r = ask();
+    check(`${what}: a fresh stamp passes`, r.raw === "", r.reason);
+    check("…from a subfolder too", ask(join(p, "apps")).raw === "");
+    writeFileSync(join(p, "specs", "s.md"), "s2\n"); writeFileSync(join(p, ".claude", "keep"), "k2\n");
+    check("…and after a write under specs/ or .claude/", ask().raw === "");
+    for (const f of ["new.txt", "f.txt", "apps/b.txt"]) {
+      const old = existsSync(join(p, f)) ? readFileSync(join(p, f)) : null;
+      writeFileSync(join(p, f), "v2\n"); r = ask();
+      check(`…${f} edited ⇒ ask, code changed`, r.decision === "ask" && /code changed/.test(r.reason || ""), r.reason);
+      if (old) writeFileSync(join(p, f), old); else rmSync(join(p, f));
+    }
+    check("…put back ⇒ passes again", ask().raw === "");
+    execFileSync("git", ["config", "filter.bad.clean", "false"], { cwd: p }); execFileSync("git", ["config", "filter.bad.required", "true"], { cwd: p });
+    writeFileSync(join(p, ".git", "info", "attributes"), "new.txt filter=bad\n"); writeFileSync(join(p, "new.txt"), "v3\n"); r = ask();
+    check("…a file git cannot add ⇒ no digest, ask", r.decision === "ask" && /could not be computed/.test(r.reason || ""), r.reason);
+  }
+
   const off = scratch({ config: { preflight: { enabled: false } } }); gitRepo(off, "feat");
   check("preflight disabled ⇒ never gated", run(dispatch("cohorte-review", off), { projectDir: off }).raw === "");
   const noblock = scratch({ config: { deny: [] } }); gitRepo(noblock, "feat");
@@ -1909,6 +1941,9 @@ console.log("gate.py — the pipeline scripts, called with node");
   mkdirSync(join(home, "elsewhere", "pipeline", "scripts"), { recursive: true });
   writeFileSync(join(home, "elsewhere", "pipeline", "scripts", "feature-diff.cjs"), "");
   mkdirSync(join(d, "scripts"), { recursive: true });
+  linkSync(join(S, "preflight.cjs"), join(home, "elsewhere", "pipeline", "scripts", "hard.cjs"));
+  if (process.platform === "win32") linkSync(join(S, "preflight.cjs"), join(home, "elsewhere", "pipeline", "scripts", "linked.cjs")); // (a symlink needs a right there)
+  else symlinkSync(join(S, "preflight.cjs"), join(home, "elsewhere", "pipeline", "scripts", "linked.cjs"));
   const c = sh(S), far = sh(join(home, "elsewhere", "pipeline", "scripts"));
   const base = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
   const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
@@ -1949,6 +1984,14 @@ console.log("gate.py — the pipeline scripts, called with node");
     [`node ${c}/preflight.cjs specs/reports/x.txt ${sq(OLD_RECIPE.replace("exit 2", "rm -rf src"))}`, "deny"],
     // the files themselves
     [`echo x > ${c}/preflight.cjs`, "deny"], [`cp evil.cjs ${c}/secret-scan.cjs`, "deny"], [`sed -i '' 's/a/b/' ${c}/lib/proc.cjs`, "deny"], [`rm ${c}/lib/index.cjs`, "deny"], [`ln -sf /tmp/x.cjs ${c}/ship-check.cjs`, "deny"],
+    // the same file by another spelling (letter case; `ﬂ`, `ſ`, `K` on APFS) or through a link: what it is handed is judged,
+    // and only its own name is allowed outright
+    ...[`${c}/preﬂight.cjs`, `${c}/PREFLIGHT.cjs`, `${c}/PreFlight.CJS`, `${far}/linked.cjs`, `${far}/hard.cjs`].map((f) => [`node ${f} specs/reports/x.txt "npm test" "git push --force origin main"`, "deny"]),
+    [`node ~/.claude/cohorte/pipeline/ſcripts/preﬂight.cjs r.txt "git push --force origin main"`, "deny"], [`node ${c}/pre$'\\ufb02'ight.cjs r.txt "git push --force origin main"`, "deny"],
+    [`node ${c}/pre$'\\xef\\xac\\x82'ight.cjs r.txt "git push --force origin main"`, "deny"], [`${c}/preﬂight.sh r.txt "git push --force origin main"`, "deny"], [`sh ${c}/preﬂight.sh r.txt "git push --force origin main"`, "deny"],
+    [`ſh -c 'node ${c}/preﬂight.cjs r.txt "git push --force origin main"'`, "deny"], [`node ${c}/verify-run.cjſ __leader x`, "deny"], [`node ${c}/Kanban-Move.cjs .claude/settings.json x ready`, "deny"],
+    [`node ${c}/preﬂight.cjs r.txt "npm test"`, "not"], [`node ${c}/Feature-Diff.cjs --stat`, "not"], [`node ${c}/other.cjs`, "not"], [`node ${far}/linked.cjs r.txt "npm test"`, "not"], [`MAKEFLAGS=x node ${far}/hard.cjs r.txt "npm test"`, "ask"],
+    [`node ${c}/../../lib/Project.js unsync`, "deny"], [`node ${c}/../../bin/CLI.js uninstall`, "deny"],
     // a script that only names one is not one
     ["node scripts/lint.mjs scripts/preflight.cjs a b", "pass"], [`grep -n x ${c}/preflight.cjs`, "allow!"],
   ];
@@ -1965,6 +2008,47 @@ console.log("gate.py — the pipeline scripts, called with node");
     }
     check(`${rows.length} spellings of a call to a pipeline script, ${detached ? "in a background run" : "in a session"}: the scripts allowed, their look-alikes not, what they are handed judged`, bad === 0);
   }
+  // ── a variable that decides what runs (HOME, PATH, …) is given a value without `NAME=` in front of a command ──
+  const DIFF = "node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs --stat";
+  const SETS = (v) => [`echo $((${v}=1))`, `((${v}=1))`, `(( ${v} += 1 ))`, `((++${v}))`, `((${v}--))`, `((x = ${v} = 1))`, `echo $(( (${v}) = 1 ))`, `echo "$((${v}=1))"`, `echo $[${v}=1]`, `echo \${x:${v}=1}`, `echo \${x:0:${v}=1}`,
+    `echo \${a[${v}=1]}`, `echo $a[${v}=1]`, `echo \${#a[${v}=1]}`, `echo \${${v}:=1}`, `echo \${${v}::=1}`, `echo \${${v}=1}`, `echo "\${x:-$((${v}=1))}"`, `echo \${\${x}[${v}=1]}`, `echo \${(l:${v}=1:)x}`, `echo {1..$((${v}=1))}`,
+    `cat <<E\n$((${v}=1))\nE\n:`, `cat <<E\n\${x:${v}=1}\nE\n:`, `cat <<< "$((${v}=1))"`, `echo a > /tmp/x$((${v}=1))`, `echo hi {${v}}>/dev/null`, `printf -v ${v} 1`, `printf -v${v} 1`, `printf -v '${v}[0]' 1`, `printf "$(echo -v)" ${v} 1`,
+    `printf '%d' '${v}=1'`, `printf '%s %*d' a '${v}=1' 2`, `[ -t ${v}=1 ]`, `printf -v x '${v}=1'; echo $((x))`, `printf -v x '${v}=1'; echo $(($x))`, `TZ='${v}=1'; echo $((TZ))`, `: \${x:=${v}=1}; ((x))`, `sh -c '((${v}=1)); git status'`];
+  const BUILTINS = (v) => [`let ${v}=1`, `let "x = ${v} = 1"`, `declare -i x='${v}=1'`, `declare -i x; x='${v}=1'`, `typeset -i x=${v}=1`, `integer x='${v}=1'`, `read ${v} < f.txt`, `getopts a ${v}`, `mapfile ${v} < f.txt`, `[[ ${v}=1 -eq 1 ]]`,
+    `a[${v}=1]=2`, `a=([${v}=1]=2)`, `x='${v}=1'; ((x))`, `x=y; y='${v}=1'; echo $((x))`, `n=${v}; (( $n = 1 ))`, `for ((${v}=1;;)); do break; done`, `export ${v}=1`, `if ((${v}=1)); then :; fi`];
+  const plain = [`((i++)); echo $(( (1+2)*3 ))`, "echo $((1+2))", "((i=1))", "((PATH == 1))", "(( HOME <= 2 && PATH != 3 ))", "echo $PATH \${HOME:0:3} \${#PATH} \${x##*/} \${x%%.*} \"\${x//a/b}\" \${x:-y} \"\${a[@]}\"", "grep -n 'PATH=' f.txt", "grep -n 'a$[0-9]' f.txt", 'echo "PATH=1 HOME++ ((PATH=1))"',
+    "cat <<'E'\n$((PATH=1))\nE\n:", "cat <<E\nPATH=1 ((HOME=1)) $((1+1))\nE\n:", "printf -v n '%d' 3; echo $((n+1))", "printf '%d %s\\n' 3 'PATH=1'", ': "\${PORT:=3000}"', "echo $(( $(git log --oneline | wc -l) + 1 ))", "CI=1 git log -1", "[ $x -eq 1 ]", "echo {a,b} {x}"];
+  for (const extra of [{}, { COHORTE_DETACHED: "1" }]) {
+    const env = { ...base, ...extra }, where = extra.COHORTE_DETACHED ? "in a background run" : "in a session", bad = [];
+    const at = (cmd) => got(run(bash(cmd, d), { projectDir: d, env }));
+    for (const v of ["HOME", "PATH", "CLAUDE_CONFIG_DIR"]) {
+      for (const s of SETS(v)) for (const after of [DIFF, "git status"]) { const g = at(`${s}; ${after}`); if (g === "allow!" || (extra.COHORTE_DETACHED && g === "pass")) bad.push(`${g}: ${s}; ${after}`); }
+      for (const s of BUILTINS(v)) { const g = at(`${s}; ${DIFF}`); if (g !== (extra.COHORTE_DETACHED ? "deny" : "ask")) bad.push(`${g}: ${s}; ${DIFF}`); }
+    }
+    for (const v of ["TMPDIR", "NODE_OPTIONS", "GIT_DIR", "LD_PRELOAD", "path"]) if (at(`((${v}=1)); git status`) === "allow!") bad.push(v);
+    for (const s of ["echo \"\${(e)x}\"", 'echo "\${x@P}"', "TZ='a[$(rm x)]'; echo $((TZ))", "test -v 'a[$(rm x)]'", 'printf -v "$n" 1', "echo \${!n:=1}", "(( $n = 1 ))", "(( \${n}TH = 1 ))"]) if (at(`${s}; git status`) === "allow!") bad.push(s);
+    check(`HOME, PATH and CLAUDE_CONFIG_DIR given a value by arithmetic or by a builtin, ${where}: no script and no command is approved after it`, bad.length === 0, bad.slice(0, 12).join("\n      "));
+    const lost = plain.flatMap((s) => [DIFF, "git status"].filter((a) => at(`${s}; ${a}`) !== "allow!").map((a) => `${at(`${s}; ${a}`)}: ${s}; ${a}`));
+    check(`arithmetic that gives them none, and text that only looks like it, ${where}: still approved`, lost.length === 0, lost.join("\n      "));
+  }
+  {
+    // the approvals that go by the text of each command: a rule of permissions.allow, a grant of the run
+    const p = scratch({ config: { deny: [], ask: [] } }); gitRepo(p, "feat");
+    writeFileSync(join(p, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(make:*)"] } }));
+    const pre = (cmd) => got(run(bash(`node ${c}/preflight.cjs specs/reports/x.txt ${sq(cmd)}`, p), { projectDir: p, env: base }));
+    check("a command handed to preflight that an allow rule covers: not behind `((PATH=1))`", pre("make x") === "allow!" && pre("((PATH=1)); make x") === "ask" && pre("make x$((PATH=1))") === "ask" && pre("make x$((1+1))") !== "deny", `${pre("make x")} ${pre("((PATH=1)); make x")}`);
+    const granted = (cmd) => got(run(bash(cmd, p), { projectDir: p, env: { ...base, COHORTE_DETACHED: "1", COHORTE_ALLOWED: '["Bash(git commit:*)"]' } }));
+    check("…nor a command the run was granted", granted("git commit -m x") === "pass" && granted("((PATH=1)); git commit -m x") === "deny" && granted("git commit -m x$((PATH=1))") === "deny" && granted("((i=1)); git commit -m x") === "pass", `${granted("git commit -m x")} ${granted("((PATH=1)); git commit -m x")} ${granted("((i=1)); git commit -m x")}`);
+  }
+  // ── names of files the gate depends on, as a disk that folds them reads them ──
+  table("names as the disk compares them", d, [
+    ["rm .claude/gate-conﬁg.json", "deny"], ["echo x > .claude/ſettings.json", "deny"], ["rm .claude/gate-con$'\\xef\\xac\\x81'g.json", existsSync(join(d, ".claude", "gate-conﬁg.json")) ? "deny" : "allow"], ["ſh -c 'rm .claude/gate-conﬁg.json'", "deny"], ["touch .claude/preﬂight.oK", "deny"],
+    ["find . -name 'gate-conﬁg.json' -delete", "deny"], ['rm "$X/gate-conﬁg.json"', "ask"], ['rm "$X/Gate-Config.json"', "ask"], [`rm "$X"/gate-con$'\\ufb01'g.json`, "ask"], ["python3 -c \"open('.claude/gate-conﬁg.json','w')\"", "ask"], ['cp x "$X/.Claude/Cohorte/lib/project.js"', "ask"],
+    ['echo "Straße ﬁn" > notes-ß.txt', "allow"], ['grep -rn "ﬁ" src', "allow"], ['git log --grep "ﬂ"', "allow"],
+    // `~` once HOME is another folder
+    ["HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["HOME=$PWD; echo x > ~/.claude/preflight.ok", "ask"], ["export HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)); rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)) && echo x > ~/.claude/gate-config.json", "ask"], ["rm $((HOME=1)) ~/.claude/gate-config.json", "ask"], ["HOME=/tmp/h sh -c 'rm ~/.claude/gate-config.json'", "ask"],
+    ["(HOME=/tmp/h; ls ~); cat ~/x.txt", "allow"], ["HOME=/tmp/h ls ~/x", "allow"], ["HOME=/tmp/h; ls ~/x", "allow"],
+  ], { env: base });
   check(`the .sh wrapper forms were judged beside the node forms (${twins} calls)`, twins > 60, String(twins));
 }
 

@@ -11,10 +11,11 @@ import re
 
 from .shell import (
     cmd_name, command_prefix, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS,
-    static_basename, static_word, wildcard_word,
+    harmless_assign, static_basename, static_word, wildcard_word,
 )
 from .findings import short
 from .runtime import expand_home
+from .context import SHIPPED_SCRIPTS
 
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
@@ -347,9 +348,11 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if self.COHORTE_SCRIPT_RE.match(name) and inv.pre is not None and inv.pre.argv:
-            self.front_vars(inv.pre.argv[0], name, args, state)
-        if self.pipeline_script(name, args, state, depth):
+        word = inv.pre.argv[0] if inv.path and inv.pre is not None and inv.pre.argv else None
+        hit = self.script_name(word, state) if word is not None and not word.dynamic else name
+        if self.COHORTE_SCRIPT_RE.match(hit) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], hit, args, state)
+        if self.pipeline_script(hit, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -643,26 +646,38 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        self.front_vars(script, cmd_name(script.value), sargs, state)
-        self.pipeline_script(cmd_name(script.value), sargs, state, depth)
+        hit = self.script_name(script, state)
+        self.front_vars(script, hit, sargs, state)
+        self.pipeline_script(hit, sargs, state, depth)
 
     # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
     # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
     PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
 
     # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
-    COHORTE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move|feature-diff|ship-check|phase-clock|"
-                                   r"journal-count|secret-scan)\.(cjs|sh)$")
+    COHORTE_SCRIPT_RE = re.compile(r"^(%s)\.(cjs|sh)\Z" % "|".join(SHIPPED_SCRIPTS))
+
+    def script_name(self, w, state):
+        """The name of the script the word `w` runs: the name of cohorte's own when it is that file
+        under another spelling or a link, else the last part of the path."""
+        name = cmd_name(w.value)
+        if self.COHORTE_SCRIPT_RE.match(name):
+            return name
+        p = expand_home(w.value)
+        if not os.path.isabs(p) and state.cwd_known:
+            p = os.path.join(state.cwd, p)
+        return os.path.isabs(p) and self.ctx.shipped_script(p) or name
 
     def front_vars(self, word, name, args, state):
         """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
         every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
-        its value — like --env; anything else is a question."""
+        its value — like --env — and the harmless ones (`CI=1`); anything else is a question."""
         if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
             return
         ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
         for var, values in sorted(dict(state.exported, **state.front).items()):
-            if values is not None and all(self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+            if values is not None and all(harmless_assign("%s=%s" % (var, v)) or
+                                          self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
                 continue
             said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
             if " " in var:
@@ -683,6 +698,8 @@ class Indirection(object):
                 if not state.cwd_known:
                     return True
                 p = os.path.join(state.cwd, p)
+            if self.ctx.shipped_script(p):
+                return True
             d = os.path.dirname(os.path.normpath(p))
             real = os.path.realpath(d)
             for x in (d, real):
@@ -713,10 +730,10 @@ class Indirection(object):
         --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
         def names(w):
             if not w.dynamic:
-                return [cmd_name(w.value)]
+                return [self.script_name(w, state)]
             known = self.known_words(w, state)
             if known is not None:
-                return [cmd_name(k.value) for k in known]
+                return [self.script_name(k, state) for k in known]
             return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
         options = bool(args) and args[0].value.startswith("-")
         for k, w in enumerate(args):

@@ -91,7 +91,7 @@ continuations, comments, heredocs (bodies are data unless fed to a shell), `$(�
 backticks, `<(…)`, subshells, `case` clauses, `[[ … ]]`, redirections, and the separators
 `; && || | |& &` and newline.
 Each simple command loses its prefixes (`VAR=val`, `env`, `command`, `builtin`, `exec`,
-`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is lowercased (`GIT`,
+`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is compared folded (`GIT`,
 `/usr/bin/git`, `\\git` and `"git"` are all `git`). A pattern is lexed the same way. It
 matches when its command name is equal and its positional words come, in order, at the
 start of the command's positional words. Each of its flags must be present in the command,
@@ -100,6 +100,15 @@ compared by meaning: `-rf` = `-r -f` = `-fr` = `--recursive --force`. For git, g
 options can be abbreviated. For `git push`, every force form listed above satisfies a `-f`
 or `--force` pattern. Package runners are looked through: `npx`/`pnpm exec`/`yarn`/
 `bunx`/`uv run`/`python -m`… `prisma migrate reset` matches `prisma migrate reset`.
+
+A name is compared as a disk may compare it: letter case and Unicode form aside (`preﬂight.cjs` is
+preflight.cjs on APFS), and cohorte's own scripts by which file they are, a link included. Only the
+exact name of one is approved.
+
+An expression assigns too: `$((HOME=1))`, `((PATH++))`, `${x:HOME=1}`, a subscript, `let`, `declare -i`,
+`printf -v`, `${x:=…}`, a variable whose own text is an expression. A variable it assigns has a value the
+gate does not know; one that decides what runs next (HOME, PATH, CLAUDE_CONFIG_DIR, NODE_*, GIT_*, …) ends
+every approval of the call, and `~` is no longer the hook's home.
 
 `$HOME`, `${HOME}`, `~` and `$CLAUDE_CONFIG_DIR` (also `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`)
 are the user's own environment: they are expanded from the hook's environment before
@@ -272,6 +281,22 @@ def warn(msg):
         pass
 
 
+# ── names as a disk compares them ────────────────────────────────────────────
+# APFS, HFS+ and NTFS ignore letter case; APFS also reads eleven other characters as ASCII letters
+# (`ﬂ` is `fl`, `ſ` is `s`), so a name is compared folded, never with .lower() or as text.
+def fold(name):
+    """A file name as a file system that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+DISK_ASCII = {ord(c): c.casefold() for c in "\u00df\u017f\u1e9e\u212a\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06"}
+
+
+def as_disk(text):
+    """`text` with the characters such a disk reads as ASCII letters written as those letters."""
+    return text if text.isascii() else text.translate(DISK_ASCII)
+
+
 # ── the home folder ──────────────────────────────────────────────────────────
 # `~` and $HOME mean what they mean to the shell that runs the agent's command: bash (Git Bash on
 # Windows) reads $HOME, while Python's expanduser reads USERPROFILE on Windows. So $HOME wins
@@ -309,7 +334,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems", "maths", "gives")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -321,6 +346,8 @@ class Word(object):
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
         self.alts = None      # the words an unquoted brace expansion makes of this one
         self.elems = None     # the element words of `name=( … )`
+        self.maths = []       # the arithmetic it runs (`$((…))`, `${x:…}`, a subscript): math_text
+        self.gives = []       # (variable, text) it gives a value (`${x:=…}`); None: one it computes
 
     @property
     def head(self):
@@ -435,6 +462,8 @@ def rebound_vars(text, names):
 
 
 BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?")
+# (zsh's flags, `#`/`!` and its `^=~`, the name)
+BRACE_NAME_RE = re.compile(r"^(\([^)]*\))?([!#^=~+]*)([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 
 
@@ -531,6 +560,93 @@ def brace_expand(items):
     return [items]
 
 
+# ── arithmetic ────────────────────────────────────────────────────────────────
+# `$((…))`, `((…))`, `$[…]`, `${x:…}`, a subscript, `let` and the operands of a few builtins are
+# expressions, and an expression assigns: `NAME=`, `NAME+=`, `NAME++` — a variable named in it
+# too, when its own text is an expression. The lexer keeps each one as `math_text` leaves it.
+MATH_VAR_RE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+MATH_SET_RE = re.compile(r"(?<![\w$\x00])([\w$\x00]*) ?(?:(?:\*\*|<<|>>|&&|\|\||\^\^|[-+*/%&|^])=(?!=)|"
+                         r"(?<![=!<>])=(?!=)|\+\+|--)")
+MATH_STEP_RE = re.compile(r"(?:\+\+|--) ?([\w$\x00]+)")
+MATH_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+MATH_PAREN_RE = re.compile(r"\( ?([\w$\x00]+) ?\)")
+SUBSCRIPT_RE = re.compile(r"\[[^\[\]]*\]")
+SUBSCRIPT_MAX = 400         # characters read ahead for the `]` of a subscript
+VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# a value that is more than a number or a name when an expression reads it
+MATH_VALUE_RE = re.compile(r"[=\[$`]|\+\+|--")
+
+
+def closing(s, i, limit=None):
+    """The index of the bracket that closes the one at `s[i]`, or -1 (not before `limit`)."""
+    a = s[i]
+    b = {"(": ")", "{": "}", "[": "]"}[a]
+    d = 0
+    for j in range(i, len(s) if limit is None else min(len(s), limit)):
+        if s[j] == a:
+            d += 1
+        elif s[j] == b:
+            d -= 1
+            if not d:
+                return j
+    return -1
+
+
+def math_text(raw):
+    """An expression without its quotes and blanks; a variable is `$name`, any other expansion
+    (`$(…)`, `${…}`) is DYN: what runs in it is read on its own."""
+    out = []
+    open_ended = set()          # brackets no other one closes: not looked for twice
+    i, n = 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if c == "$":
+            m = MATH_VAR_RE.match(raw, i)
+            if m:
+                out.append("$" + (m.group(1) or m.group(2)))
+                i = m.end()
+                continue
+            b = raw[i + 1:i + 2]
+            if b in ("(", "{", "[") and b not in open_ended:
+                j = closing(raw, i + 1)
+                if j > 0:
+                    out.append(DYN)
+                    i = j + 1
+                    continue
+                open_ended.add(b)
+        elif c == "`":
+            j = raw.find("`", i + 1)
+            if j > 0:
+                out.append(DYN)
+                i = j + 1
+                continue
+        elif c in "\\'\"":
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return re.sub(r"\s+", " ", "".join(out))
+
+
+def math_sets(text):
+    """The variables an expression (math_text) assigns; None among them: one computed at run
+    time (`$n=1`)."""
+    out = set()
+    for _ in range(20):
+        for rx in (MATH_SET_RE, MATH_STEP_RE):
+            for m in rx.finditer(text):
+                if VAR_NAME_RE.match(m.group(1)):
+                    out.add(m.group(1))
+                elif "$" in m.group(1) or DYN in m.group(1):
+                    out.add(None)
+        # `a[i]=1` assigns `a`, and in zsh `(a) = 1` too
+        inner = re.sub(" +", " ", MATH_PAREN_RE.sub(r" \1 ", SUBSCRIPT_RE.sub("", text)))
+        if inner == text:
+            return out
+        text = inner
+    return out | {None}
+
+
 class Redir(object):
     __slots__ = ("op", "fd", "target")
 
@@ -539,15 +655,16 @@ class Redir(object):
 
 
 class Heredoc(object):
-    __slots__ = ("body", "quoted", "substs")
+    __slots__ = ("body", "quoted", "substs", "maths", "gives")
 
-    def __init__(self, body, quoted, substs):
-        self.body, self.quoted, self.substs = body, quoted, substs
+    def __init__(self, body, quoted, run):
+        self.body, self.quoted = body, quoted
+        self.substs, self.maths, self.gives = run.substs, run.maths, run.gives
 
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed", "outer")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -565,6 +682,7 @@ class Seg(object):
         self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
         self.outer = None       # the segment that closes the group or block around it and redirects its input
+        self.maths = []         # the `((…))` commands that ran just before it: math_text
 
     @property
     def text(self):
@@ -587,7 +705,10 @@ SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b"
 
 def ansi_c(s):
     """The value of `$'…'`. A NUL (`\\0`, `\\x00`, `\\c@`) is kept as it is: bash cuts the word
-    there and zsh keeps it, so the word is not a literal either way."""
+    there and zsh keeps it, so the word is not a literal either way. The bytes of `\\xef\\xac\\x82`
+    are read together, as the UTF-8 character they spell."""
+    def byte(b):
+        return chr(b) if b < 0x80 else chr(0xDC00 + b)
     out = []
     i = 0
     n = len(s)
@@ -604,7 +725,7 @@ def ansi_c(s):
         elif d == "x":
             m = re.match(r"[0-9a-fA-F]{1,2}", s[i:])
             if m:
-                out.append(chr(int(m.group(), 16)))
+                out.append(byte(int(m.group(), 16)))
                 i += len(m.group())
             else:
                 out.append("\\x")
@@ -620,14 +741,16 @@ def ansi_c(s):
                 out.append("\\" + d)
         elif d in "01234567":
             m = re.match(r"[0-7]{1,3}", s[i - 1:])
-            out.append(chr(int(m.group(), 8) & 0xFF))
+            out.append(byte(int(m.group(), 8) & 0xFF))
             i += len(m.group()) - 1
         elif d == "c" and i < n:
             out.append(chr(ord(s[i]) & 0x1F))
             i += 1
         else:
             out.append("\\" + d)
-    return "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
+    text = "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
+    return re.sub("[\udc80-\udcff]+", lambda m: m.group().encode("ascii", "surrogateescape")
+                  .decode("utf-8", "surrogateescape"), text)
 
 
 class Lexer(object):
@@ -643,6 +766,7 @@ class Lexer(object):
         self.env = env or {}   # variables expanded statically (static_env)
         self.no_brace = False  # lexing one result of a brace expansion: it expands no further
         self.groups = [0]      # the last subshell id given (shared with nothing: one text)
+        self.maths = []        # the `((…))` read since the last command: the next one runs after them
 
     def peek(self, k=0):
         j = self.i + k
@@ -659,6 +783,7 @@ class Lexer(object):
             # `( … ) | cmd`, `( … ) && cmd`: the operator after a subshell joins its last command
             segs[-1].sep = sep
         if seg.words or seg.redirs:
+            seg.maths, self.maths = self.maths, []
             segs.append(seg)
             self.budget[1] += 1
             if self.budget[1] > MAX_SEGS:
@@ -679,6 +804,14 @@ class Lexer(object):
         seg.words.append(w)
 
     def parse_list(self, closer, subshell):
+        before = self.maths
+        self.maths = list(before)
+        try:
+            return self._parse_list(closer, subshell)
+        finally:
+            self.maths = before         # (what a subshell assigns stays in it)
+
+    def _parse_list(self, closer, subshell):
         segs = []
         seg = Seg(self.s, self.i, subshell)
         cases = []      # one entry per open `case … in`: True while a pattern is expected
@@ -792,6 +925,7 @@ class Lexer(object):
                         w = Word(DYN, "((")
                         w.dynamic = True
                         if self._scan_arith(w):
+                            self.maths = self.maths + w.maths
                             if w.substs:
                                 # its command substitutions run: a segment of its own, headed
                                 # by a reserved word so that it is walked and never judged
@@ -836,6 +970,8 @@ class Lexer(object):
             if self.peek() in ("<", ">") and w.raw.isdigit():
                 self._redir(seg, w.raw)
                 continue
+            if self.peek() in ("<", ">") and re.match(r"^\{[A-Za-z_][A-Za-z0-9_]*\}\Z", w.raw):
+                w.gives.append((w.raw[1:-1], DYN))      # `{fd}> file` gives `fd` the descriptor's number
             for w in (w.alts if w.alts is not None else (w,)):
                 if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
                         and not seg.funcdef and not seg.in_test
@@ -885,7 +1021,7 @@ class Lexer(object):
             if self.i == start:
                 raise ParseError("unexpected `%s` in a `case` pattern" % c)
             words.append(w)
-        if not any(w.substs for w in words):
+        if not any(w.substs or w.maths or w.gives for w in words):
             return None
         m = Seg(self.s, seg.start, seg.subshell)
         m.words = [static_word("in")] + words
@@ -957,8 +1093,8 @@ class Lexer(object):
                 lines.append(line)
                 self.i = nxt
             body = "\n".join(lines)
-            substs = [] if quoted else expansions_in(body, self.env, self.budget)
-            seg.heredocs.append(Heredoc(body, quoted, substs))
+            run = Word() if quoted else expansions_in(body, self.env, self.budget)
+            seg.heredocs.append(Heredoc(body, quoted, run))
 
     def _ext_glob(self, w, buf):
         """A pattern group glued to `?`, `*`, `+`, `@` or `!` (ksh/bash extglob, a zsh glob
@@ -1023,13 +1159,56 @@ class Lexer(object):
                     if d == 1:
                         if self.peek() == ")":
                             self.i += 1
-                            w.substs.extend(t.substs)
+                            self._runs(w, t)
+                            w.maths.append(math_text(s[save:self.i - 2]))
                             return True
                         break
         except ParseError:
             pass                    # not arithmetic as far as it can be read
         self.i = save
         return False
+
+    @staticmethod
+    def _runs(w, t):
+        """What the expansions of `t`, a part of the word `w`, run and assign."""
+        w.substs.extend(t.substs)
+        w.maths.extend(t.maths)
+        w.gives.extend(t.gives)
+
+    def _subscript(self, w, at, to=""):
+        """The subscript that opens at `at` is an expression — `to`: when what follows its `]`
+        matches (`a[…]=`)."""
+        j = closing(self.s, at, at + SUBSCRIPT_MAX)
+        if j < 0:
+            if self.n > at + SUBSCRIPT_MAX:
+                w.gives.append((None, ""))  # (too far to look)
+        elif re.match(to, self.s[j + 1:j + 3]):
+            w.maths.append(math_text(self.s[at + 1:j]))
+
+    def _brace_sets(self, w, body):
+        """What `${body}` itself assigns: `${x:=…}`, zsh's `${x::=…}`, and the expressions of a
+        substring (`${x:…}`), of a subscript and of zsh's flags."""
+        m = BRACE_NAME_RE.match(body)
+        flags, name, rest = m.group(1) or "", m.group(3), body[m.end():]
+        if flags:
+            w.maths.append(math_text(flags[1:-1]))
+        if name is None:                    # `${${x}[…]}`, `${"$(cmd)":…}`
+            rest = rest.lstrip('"')
+            if rest[:2] in ("${", "$("):
+                rest = rest[closing(rest, 1) + 1:].lstrip('"')
+        if rest.startswith("["):
+            j = closing(rest, 0)
+            w.maths.append(math_text(rest[1:j]))
+            rest = rest[j + 1:] if j > 0 else ""
+        if "e" in re.sub(r":[^:]*:", "", flags) or rest.startswith("@P"):
+            w.gives.append((None, ""))      # (its value is expanded once more: it may be any text)
+        eq = re.match(r":{0,2}=", rest)
+        if eq and (name or m.group(2)):
+            # (`${!n:=…}`, `${(P)n:=…}`: the variable `n` names)
+            other = "P" in flags or m.group(2) == "!"
+            w.gives.append((None if other else name, DYN if eq.group() == "::=" else rest[eq.end():]))
+        elif rest.startswith(":") and rest[1:2] not in ("-", "+", "?"):
+            w.maths.append(math_text(rest[1:]))
 
     def _scan_array(self, w):
         """self.i is on the `(` of `name=( … )`: read the element words up to the `)`, and add
@@ -1058,7 +1237,9 @@ class Lexer(object):
                 el = self.read_word()
                 if self.i == at:
                     raise ParseError("unexpected `%s` in an array" % c)
-            w.substs.extend(el.substs)
+                if c == "[":
+                    self._subscript(w, at, r"\+?=")
+            self._runs(w, el)
             if w.elems is not None:
                 w.elems.extend(el.alts if el.alts is not None else (el,))
 
@@ -1082,7 +1263,8 @@ class Lexer(object):
             if ch == "}":
                 body = s[start:self.i]
                 self.i += 1
-                w.substs.extend(t.substs)
+                self._runs(w, t)
+                self._brace_sets(w, body)
                 return body
             if ch == "'" and sq:
                 k = s.find("'", self.i + 1)
@@ -1101,7 +1283,7 @@ class Lexer(object):
                 self._read_backtick(t, [], True)
                 continue
             if ch in "<>" and self.peek(1) == "(" and not in_dq:
-                t.substs.extend(self._procsub().substs)
+                self._runs(t, self._procsub())
                 continue
             self.i += 1
         raise ParseError("unterminated ${…}")
@@ -1179,6 +1361,8 @@ class Lexer(object):
                 continue
             if c in "*?[":
                 w.glob = True
+                if c == "[" and VAR_NAME_RE.match(s[start:self.i]):
+                    self._subscript(w, self.i, r"\+?=")
             elif c in BRACE_CHARS:
                 marks.append((self.i - start, BRACE_CHARS.index(c)))
             buf.append(c)
@@ -1226,7 +1410,7 @@ class Lexer(object):
             any_words = Word(DYN, w.raw)
             any_words.dynamic = True
             any_words.split = True
-            any_words.substs = w.substs
+            any_words.substs, any_words.maths, any_words.gives = w.substs, w.maths, w.gives
             return [any_words]
         return out
 
@@ -1316,6 +1500,8 @@ class Lexer(object):
                     j += 1
             name = s[self.i + 1:j]
             self.i = j
+            if s[j:j + 1] == "[":
+                self._subscript(w, j)       # (zsh reads one without braces)
             if self.env.get(name) or (name in self.env and in_dq):
                 # (unquoted and empty, the word may vanish: left a run-time expansion)
                 buf.append(self.env[name] or "")
@@ -1330,6 +1516,8 @@ class Lexer(object):
             w.dynamic = True
             w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
+        if nx == "[":
+            self._subscript(w, self.i + 1)  # `$[…]`, the old spelling of `$((…))`
         buf.append("$")
         self.i += 1
 
@@ -1379,13 +1567,17 @@ class Lexer(object):
 
 
 def expansions_in(text, env=None, budget=None):
-    """Command substitutions inside an unquoted heredoc body (they run when it expands)."""
-    if "$(" not in text and "`" not in text:
-        return []
-    lx = Lexer(text, env, budget)
+    """What an unquoted heredoc body runs and assigns when it expands, as a word that holds it."""
     w = Word()
-    lx._read_dq(w, [], None)        # a ParseError goes up: what can't be read is not ignored
-    return w.substs
+    runs = "$(" in text or "`" in text
+    if runs or "${" in text or "$[" in text:
+        try:
+            Lexer(text, env, budget)._read_dq(w, [], None)
+        except ParseError:
+            if runs:
+                raise               # what can't be read is not ignored
+            w.gives.append((None, ""))
+    return w
 
 
 def parse_command(text, env=None):
@@ -1414,7 +1606,7 @@ SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 
 
 def cmd_name(v):
-    b = v.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    b = fold(v.replace("\\", "/").rsplit("/", 1)[-1])
     if b.endswith(".exe"):
         b = b[:-4]
     return b
@@ -1436,6 +1628,94 @@ def assigned_word(w):
     t.split = w.split
     t.glob = w.glob
     return t
+
+
+# Variables that say something about the output and nothing else: no program, code or file is chosen by one
+HARMLESS_VAR_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
+HARMLESS_VALUE_RE = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.,:@+/-]*)?$")
+
+
+def harmless_assign(text):
+    """Is `NAME=value` one of them with a plain value (`CI=1`, `LC_ALL=en_US.UTF-8`) — not a path?"""
+    val = text.partition("=")[2]
+    return bool(HARMLESS_VAR_RE.match(text) and HARMLESS_VALUE_RE.match(val)) and ".." not in val
+
+
+# Variables that decide which program, code or file the commands after them use
+DECIDING_VAR_RE = re.compile(r"^(HOME|PATH|path|PWD|TMPDIR|IFS|ENV|SHELL|SHELLOPTS|BASHOPTS|ZDOTDIR|PAGER|EDITOR|VISUAL|"
+                             r"BROWSER|(CLAUDE|COHORTE|GIT|GH|NODE|NPM|npm|LD|DYLD|PYTHON|BASH|XDG)_.*)$")
+
+
+def decides(names):
+    """May giving a value to one of the variables `names` (None: unknown) change what runs next?"""
+    return any(n is None or DECIDING_VAR_RE.match(n) or (n in os.environ and not HARMLESS_VAR_RE.match(n + "="))
+               for n in names)
+
+
+MATH_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
+# The builtins that take a variable's name, and those that declare one
+NAMING = {"read", "unset", "getopts", "mapfile", "readarray", "export", "declare", "typeset", "local", "readonly",
+          "integer", "float"}
+PRINTF_CONV_RE = re.compile(r"%(?:%|[-+ #0']*(\*|\d+)?(?:\.(\*|\d+)?)?[hlLjzt]*([A-Za-z(]))")
+
+
+def seg_math(seg):
+    """(the expressions a command's words run, math_text; the (variable, text) pairs they set) —
+    the `((…))` just before it included."""
+    maths, gives = list(seg.maths), []
+    for p in list(seg.words) + [r.target for r in seg.redirs] + seg.heredocs:
+        maths += p.maths
+        gives += p.gives
+    return maths, gives
+
+
+def printf_parts(args):
+    """(the word that names the variable of `printf -v`, or None; the format; the operands)."""
+    var, a = None, list(args)
+    if a and not a[0].dynamic and a[0].value.startswith("-v"):
+        var, a = (a[1:2] or [None])[0] if a[0].value == "-v" else static_word(a[0].value[2:]), \
+            a[2 if a[0].value == "-v" else 1:]
+    if a and a[0].value == "--":
+        a = a[1:]
+    return var, a[0] if a else None, a[1:]
+
+
+def command_math(name, args):
+    """The words of the builtin `name` it reads as expressions: `let`, `declare -i`, a number for
+    `test` or `printf`, the subscript of a variable it is given — in bash or in zsh."""
+    vals = [w.value for w in args]
+    out, named = [], []
+    if name == "let":
+        out = vals
+    elif name in ("test", "[", "[["):
+        for k, v in enumerate(vals):
+            if v in MATH_TESTS:
+                out += vals[max(k - 1, 0):k] + vals[k + 1:k + 2]
+            elif v == "-t":
+                out += vals[k + 1:k + 2]
+            elif v == "-v":
+                named += vals[k + 1:k + 2]
+    elif name == "printf":
+        var, fmt, rest = printf_parts(args)
+        named = [var.value] if var is not None else []
+        rest = [w.value for w in rest]
+        if fmt is not None and (fmt.dynamic or re.search(r"%\d+\$", fmt.value)):
+            out = rest
+        elif fmt is not None:
+            number = []
+            for m in PRINTF_CONV_RE.finditer(fmt.value):
+                if m.group(3):
+                    number += [True] * (m.group(1), m.group(2)).count("*") + [m.group(3) in "diouxXeEfFgGaA("]
+            out = [v for k, v in enumerate(rest) if number and number[k % len(number)]]
+    elif name in NAMING:
+        named = vals
+        if name in ("integer", "float") or any(re.match(r"^-[A-Za-z]*[iEF]", v) for v in vals):
+            out = [v.partition("=")[2] for v in vals if "=" in v]
+    for v in named:
+        k = v.find("[")
+        if k > 0 and VAR_NAME_RE.match(v[:k]):
+            out.append(v[k + 1:closing(v, k)])
+    return out
 
 
 def is_flag_word(w):
@@ -2152,7 +2432,7 @@ def normalize_ref(name, dwim=False):
     `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
     `dwim`: where git looks the name up among existing refs (a push destination, a revision),
     `heads/main` is refs/heads/main too."""
-    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    low = fold(name)                       # (`Refs/Heads/main` is the same ref file on a volume
     #                                        that ignores case)
     if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
@@ -2447,7 +2727,8 @@ class Ownership(object):
                     best = c
         return best
 
-    def within(self, rel, real, base, entry):
+    def within(self, rel, real, base, entry, folded=False):
+        """`folded`: a pattern is compared as a disk that ignores case does (what must not be missed)."""
         if os.path.isabs(entry):
             e = os.path.realpath(entry)
             return real == e or real.startswith(e.rstrip(os.sep) + os.sep)
@@ -2458,6 +2739,8 @@ class Ownership(object):
         if e == ".":
             return True
         if GLOB_CHARS & set(e):
+            if folded:
+                rel, e = fold(rel), fold(e)
             parts = rel.split("/")
             return any(fnmatch.fnmatchcase("/".join(parts[:k]), e) for k in range(1, len(parts) + 1))
         e = "/".join(x for x in e.split("/") if x not in ("", "."))
@@ -2479,7 +2762,7 @@ class Ownership(object):
         if rel == "." or rel.startswith("../"):
             return None
         for c in self.contract:
-            if self.within(rel, real, base, c):
+            if self.within(rel, real, base, c, True):
                 return ("`%s` is the frozen contract (`contract.path` in PIPELINE.md), read-only for "
                         "surface agents — the lead authors it. If the contract is wrong, stop and say "
                         "so in your handoff instead of changing it" % rel)
@@ -2968,7 +3251,7 @@ def script_match(first):
     `apps/../ace` run the one the pattern names. When the pattern word has no separator it is
     compared with the last component of the command's word, letter case aside (a file system
     may ignore it); a pattern word with a separator stays compared as written."""
-    name = first.value.casefold()
+    name = fold(first.value)
     by_name = not first.dynamic and "/" not in first.value and "\\" not in first.value
 
     def base(v):
@@ -2977,7 +3260,7 @@ def script_match(first):
     def eq(p, w):
         if p.value == w.value:
             return True
-        return p is first and by_name and base(w.value).casefold() == name
+        return p is first and by_name and fold(base(w.value)) == name
 
     def could(w, p):
         if could_be(w, p):
@@ -2989,7 +3272,7 @@ def script_match(first):
             return False
         # one word, its folder alone unknown: it is the script, so the rest must follow it
         if DYN not in last:
-            return last.casefold() == name and "one"
+            return fold(last) == name and "one"
         lw = Word(last, last)
         return (could_be(lw, Word(name, name)) or could_be(lw, p)) and "one"
 
@@ -3278,6 +3561,10 @@ class Approvals(object):
             return None
         out = []
         for seg in segs:
+            # an expression that gives PATH another value changes what the command after it is
+            maths, gives = seg_math(seg)
+            out += [("((%s))" % m, False) for m in maths if decides(math_sets(m))]
+            out += [("${%s:=…}" % n, False) for n, _ in gives if decides([n])]
             if not seg.words:
                 continue
             plain = not (seg.subshell or seg.funcdef or seg.heredocs
@@ -3336,18 +3623,16 @@ class Approvals(object):
 # ── context ──────────────────────────────────────────────────────────────────
 # Text that spells the machine-wide install (`~/.claude/cohorte/lib/project.js`, `…/.claude/
 # commands/cohorte-ship.md`) — in inline code, or anywhere in a path computed at run time.
-CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 # The static tail of a run-time path right after its variable part (`$CFG/cohorte/lib/x.js`,
 # `$D/workflows/cohorte-review.js`): the variable may be the config folder.
-CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 
 
 GLOB_META = "*?["
-
-
-def fold(name):
-    """A file name as a file system that ignores case and Unicode form compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+# Every script cohorte ships in <core>/pipeline/scripts/
+SHIPPED_SCRIPTS = ("preflight", "verify-run", "kanban-move", "feature-diff", "ship-check", "phase-clock", "journal-count",
+                   "secret-scan")
 
 
 def glob_norm(pat):
@@ -3509,6 +3794,7 @@ class Ctx(object):
         self._approvals = None
         self._stats = {}
         self._idents = {}
+        self._scripts = None
         self._build_protected()
 
     # -- which file a path names (R9) ---------------------------------------------------
@@ -3660,6 +3946,20 @@ class Ctx(object):
                 return True
         return False
 
+    def shipped_script(self, p):
+        """The name of the script of a cohorte core that the absolute path `p` is — by any spelling,
+        or a link under another name; else None."""
+        if self._scripts is None:
+            self._scripts = {}
+            for d in self.core_dirs:
+                for n in SHIPPED_SCRIPTS:
+                    for f in (n + ".cjs", n + ".sh"):
+                        sid = self._stat_id(os.path.join(d, "pipeline", "scripts", f))
+                        if sid:
+                            self._scripts[sid] = f
+        sid = self._stat_id(os.path.normpath(p))
+        return self._scripts.get(sid) if sid else None
+
     def core_below(self, p):
         """Does the directory `p` (absolute) hold part of the machine-wide install?"""
         return self.ident(p) in self._core_above or self.ident(os.path.realpath(p)) in self._core_above
@@ -3694,9 +3994,9 @@ class Ctx(object):
         """Does a piece of inline code name the machine-wide install?"""
         if CORE_TEXT_RE.search(text):
             return True
-        t = os.path.normcase(text)     # Windows: case-insensitive, either slash
-        return any(d in t for d in self.core_dirs) or \
-            any(os.path.dirname(g) + os.sep + "cohorte-" in t for g in self.core_globs)
+        t = fold(os.path.normcase(text))     # (Windows: either slash)
+        return any(fold(d) in t for d in self.core_dirs) or \
+            any(fold(os.path.dirname(g) + os.sep + "cohorte-") in t for g in self.core_globs)
 
     # git state, cached
     def git_at(self, place, args):
@@ -3760,9 +4060,9 @@ class Ctx(object):
     def is_default(self, branch):
         """Is `branch` (a name, or a refspec pattern) the default branch? Case is ignored: on
         a case-insensitive file system `MAIN` is the ref file `main`."""
-        b = branch.casefold()
-        return any(fnmatch.fnmatchcase(d.casefold(), b) if any(c in b for c in "*?[")
-                   else d.casefold() == b for d in self.defaults())
+        b = fold(branch)
+        return any(fnmatch.fnmatchcase(fold(d), b) if any(c in b for c in "*?[")
+                   else fold(d) == b for d in self.defaults())
 
     def git_alias(self, sub, cwd):
         key = (sub, cwd)
@@ -4231,7 +4531,7 @@ VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
-                               r"cohorte-ui|CLAUDE_CONFIG_DIR")
+                               r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
 # The `cohorte` verbs an agent of a run may call: reads only. Everything else moves the company flow.
@@ -4280,12 +4580,12 @@ def cohorte_cli_args(inv, strict=False):
         script = [w for w in inv.args if not is_flag_word(w)]
         if not script:
             return None
-        v = script[0].value.replace("\\", "/")
+        v = fold(script[0].value.replace("\\", "/"))
         k = vals.index(script[0].value) if script[0].value in vals else 0
         if os.path.basename(v) == "cohorte":
             return vals[k + 1:]
         if v.endswith("bin/cli.js") or v.endswith("bin/flow.js"):
-            if not strict or "cohorte" in v.lower() or _package_is_cohorte(v):
+            if not strict or "cohorte" in v or _package_is_cohorte(script[0].value):
                 return vals[k + 1:]
         return None
     if name in RUNNERS or (name in DLX and vals[:1] in (["dlx"], ["exec"], ["x"])) or \
@@ -4324,11 +4624,12 @@ def suspicious(tail, raw):
     neither can `$DIR/cohorte/lib/project.js` be told from the machine-wide core."""
     if tail and (CORE_TAIL_RE.search(tail) or CORE_TEXT_RE.search(tail)):
         return True
-    base = os.path.basename(tail.rstrip("/")) if tail else ""
+    base = fold(os.path.basename(tail.rstrip("/"))) if tail else ""
     if tail and "/" in tail and base not in PROTECTED_BASENAMES and not tail.endswith("/"):
         return False
     # (the word as the shell reads it: `"$D/.claude"` ends with `.claude`, not with a quote)
-    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")))
+    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")) or
+                PROTECTED_HINT_RE.search(as_disk(tail or "")))
 
 
 class SelfProtection(object):
@@ -4634,7 +4935,7 @@ class SelfProtection(object):
         if not m:
             return False
         tail = m.group(1).rstrip("/")
-        low = tail.lower()
+        low = fold(tail)
         if low == "head" or re.match(r"^worktrees/[^/]+/head$", low):
             state.chain.lost = True
             state.chain.moved = True
@@ -5196,10 +5497,11 @@ class SelfProtection(object):
                 self.deny_sync(seg.text)
         elif inv.name in ("node", "nodejs", "bun"):
             vals = [w for w in inv.args if not is_flag_word(w)]
-            if vals and vals[0].value.replace("\\", "/").split("/")[-1] in ("project.js", "project") \
+            script = fold(vals[0].value.replace("\\", "/")) if vals else ""
+            if script.split("/")[-1] in ("project.js", "project") \
                     and any(not w.dynamic and w.value == "unsync" for w in vals[1:]):
                 verb = "node <core>/lib/project.js unsync"
-            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", vals[0].value.replace("\\", "/")) \
+            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", script) \
                     and any(w.dynamic or w.value == "sync" for w in vals[1:]):
                 self.deny_sync(seg.text)
         if verb:
@@ -5216,7 +5518,7 @@ class SelfProtection(object):
                   "cohorte run never does it for itself: go on without it, and say in your answer that the project "
                   "needs `cohorte sync`. The developer runs it" % short(text, 80))
 
-    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b")
+    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b", re.I)
     UNWIRE_TEXT_RE = re.compile(r"(^|\s)unsync(\s|$)|(^|\s)uninstall\s+(\S+\s+)*--project\b|\bunsync\s*\(")
 
     def unwire_text(self, text):
@@ -5922,9 +6224,11 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if self.COHORTE_SCRIPT_RE.match(name) and inv.pre is not None and inv.pre.argv:
-            self.front_vars(inv.pre.argv[0], name, args, state)
-        if self.pipeline_script(name, args, state, depth):
+        word = inv.pre.argv[0] if inv.path and inv.pre is not None and inv.pre.argv else None
+        hit = self.script_name(word, state) if word is not None and not word.dynamic else name
+        if self.COHORTE_SCRIPT_RE.match(hit) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], hit, args, state)
+        if self.pipeline_script(hit, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -6218,26 +6522,38 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        self.front_vars(script, cmd_name(script.value), sargs, state)
-        self.pipeline_script(cmd_name(script.value), sargs, state, depth)
+        hit = self.script_name(script, state)
+        self.front_vars(script, hit, sargs, state)
+        self.pipeline_script(hit, sargs, state, depth)
 
     # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
     # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
     PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
 
     # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
-    COHORTE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move|feature-diff|ship-check|phase-clock|"
-                                   r"journal-count|secret-scan)\.(cjs|sh)$")
+    COHORTE_SCRIPT_RE = re.compile(r"^(%s)\.(cjs|sh)\Z" % "|".join(SHIPPED_SCRIPTS))
+
+    def script_name(self, w, state):
+        """The name of the script the word `w` runs: the name of cohorte's own when it is that file
+        under another spelling or a link, else the last part of the path."""
+        name = cmd_name(w.value)
+        if self.COHORTE_SCRIPT_RE.match(name):
+            return name
+        p = expand_home(w.value)
+        if not os.path.isabs(p) and state.cwd_known:
+            p = os.path.join(state.cwd, p)
+        return os.path.isabs(p) and self.ctx.shipped_script(p) or name
 
     def front_vars(self, word, name, args, state):
         """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
         every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
-        its value — like --env; anything else is a question."""
+        its value — like --env — and the harmless ones (`CI=1`); anything else is a question."""
         if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
             return
         ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
         for var, values in sorted(dict(state.exported, **state.front).items()):
-            if values is not None and all(self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+            if values is not None and all(harmless_assign("%s=%s" % (var, v)) or
+                                          self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
                 continue
             said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
             if " " in var:
@@ -6258,6 +6574,8 @@ class Indirection(object):
                 if not state.cwd_known:
                     return True
                 p = os.path.join(state.cwd, p)
+            if self.ctx.shipped_script(p):
+                return True
             d = os.path.dirname(os.path.normpath(p))
             real = os.path.realpath(d)
             for x in (d, real):
@@ -6288,10 +6606,10 @@ class Indirection(object):
         --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
         def names(w):
             if not w.dynamic:
-                return [cmd_name(w.value)]
+                return [self.script_name(w, state)]
             known = self.known_words(w, state)
             if known is not None:
-                return [cmd_name(k.value) for k in known]
+                return [self.script_name(k, state) for k in known]
             return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
         options = bool(args) and args[0].value.startswith("-")
         for k, w in enumerate(args):
@@ -6745,7 +7063,6 @@ MAPFILE_SPEC = OptSpec("d= n= O= s= u= C= c= t", abbrev=False)
 FEED_LINES_MAX = 500         # lines whose values are followed one by one
 FD_PATH_RE = re.compile(r"^/(?:dev|proc/self)/fd/(\d+)$")
 ARRAY_REF_RE = re.compile(r'^"?\$\{([A-Za-z_]\w*)(?:\[[@*]\])?\}"?$|^"?\$([A-Za-z_]\w*)"?$')
-VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Programs in the middle of a pipeline that hand on the lines they get, or some of them
 PASS_ON = {"sort", "uniq", "head", "tail", "cat", "tee", "tac", "nl", "sed", "awk", "tr", "cut", "xargs"}
 GREPS = {"grep", "egrep", "fgrep", "rg"}
@@ -6924,10 +7241,14 @@ class Feeds(object):
         name, args = inv.name, inv.args
         if name == "printf":
             k = 1 if args and not args[0].dynamic and args[0].value == "-v" else 0
-            var = args[1].value if k and len(args) > 1 else (
-                args[0].value[2:] if args and not args[0].dynamic and args[0].value.startswith("-v") else "")
-            base = var.split("[", 1)[0]
-            if not var or not VAR_NAME_RE.match(base):
+            var = printf_parts(args)[0]
+            if var is None:
+                return
+            if var.dynamic:
+                self.assign_any(var, state)
+                return
+            base = var.value.split("[", 1)[0]
+            if not VAR_NAME_RE.match(base):
                 return
             p = PlainInv(seg, args[k + 1:])
             p.name = "printf"
@@ -6938,6 +7259,9 @@ class Feeds(object):
                 state.hints.add(base)
             return
         o = read_options(args, READ_SPEC if name == "read" else MAPFILE_SPEC)
+        for w in o.positionals:
+            if w.dynamic:
+                self.assign_any(w, state)
         names = [w.value.split("?", 1)[0] for w in o.positionals if not w.dynamic]
         names = [n for n in names if VAR_NAME_RE.match(n)]
         array = name != "read" or o.has("-A")
@@ -8223,7 +8547,7 @@ SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 def lang_of_interp(name):
     """The language a script interpreter reads: sh, py, js, pl — or None."""
-    n = os.path.basename(name).lower()
+    n = fold(os.path.basename(name))
     if n.endswith(".exe"):
         n = n[:-4]
     if n in SHELLS and n != "fish":
@@ -9236,7 +9560,7 @@ class Landings(object):
                 t = w.value
             elif h in ("--transform", "--xform", "-s") and k + 1 < len(args):
                 t = args[k + 1].value
-            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t):
+            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t, re.I):
                 self.ask("`%s` renames what it unpacks into `.claude/`, the folder that holds files the "
                          "Cohorte gate depends on — confirm" % name)
                 return
@@ -9366,6 +9690,7 @@ class Chain(object):
         self.refmap = {}              # branch the call created or moved -> the revision it was put on
         self.upstreams = set()        # branches a `git branch -u <remote>/<name>` of the call named:
         #                               where a push that follows its branch's upstream may land
+        self.ints = set()             # variables declared as numbers: their values are expressions
         self.appended = {}            # file on disk the call appended known text to -> that text
 
     def settle(self):
@@ -9412,10 +9737,11 @@ class State(object):
         #                               NAME -> its values, None for one the gate cannot read
         self.allexport = False        # `set -a`: every assignment is an export
         self.declared = False         # walking a command of the profile: its variables are declared
+        self.home_lost = False        # HOME was given another value: `~` is not the hook's
         self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
         #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport", "home_lost")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
@@ -9464,13 +9790,15 @@ class State(object):
             s.argv = self.argv
             s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
             s.exported, s.allexport, s.front = dict(self.exported), self.allexport, dict(self.front)
-            s.declared = self.declared
+            s.declared, s.home_lost = self.declared, self.home_lost
         return s
 
     def assign(self, name, words, lost=False):
         """`name` is given the value of one of `words` (static words), or — `lost` — a value
         the gate cannot read. Every literal it was given in the call stays a candidate: a loop
         or a branch may run in an order the walk does not follow."""
+        if name == "HOME":
+            self.home_lost = True
         if self.allexport or name in self.exported or name in os.environ:
             self.export(name, None if lost else words)
         if name in KNOWN_VARS:
@@ -9533,6 +9861,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         if depth > MAX_DEPTH:
             self.opaque("commands are nested too deep", text)
             return
+        plain = as_disk(text)
+        if plain != text:
+            # `preﬂight.cjs` is preflight.cjs on some disks and another file on others: both are judged
+            self.analyze_text(plain, state.copy(), depth)
         blocked = rebound_vars(text, KNOWN_VARS)
         if blocked:
             # the text may assign one of them: its value is not the hook's
@@ -9686,6 +10018,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 seg.fed = group_feed[1]
             if seg.subshell:
                 state.sticky = True
+            maths, gives = seg_math(seg)
+            self.run_math(maths, state, depth)
+            self.take_gives(gives, state)
+            self.tilde_words(seg, state)
             self.walk_substs(seg, state, depth)
             inv = self.eval_segment(seg, prev, prev_inv, state, depth)
             invs.append(inv)
@@ -9721,6 +10057,65 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             state.cond_cd = None
             state.cwd_known = False
 
+    # -- arithmetic, and names computed at run time --------------------------------------
+    @staticmethod
+    def assign_named(name, state):
+        """`name` is given a value the gate cannot read; None: some variable is."""
+        if name is None:
+            state.exported["a variable named at run time"] = None
+        else:
+            state.assign(name, [], lost=True)
+
+    def assign_any(self, w, state):
+        """A builtin assigns the variable the run-time word `w` names."""
+        for k in self.known_words(w, state) or [None]:
+            self.assign_named(k.value.split("[", 1)[0] if k is not None else None, state)
+
+    def take_gives(self, gives, state):
+        """`${x:=lit}` gives `x` that text; any other value is one the gate cannot read."""
+        for n, text in gives:
+            if n is not None and not re.search(r"[$`\\'\"\x00]", text):
+                state.assign(n, [static_word(text)])
+            elif n is None or text == DYN or not os.environ.get(n) or n in state.exported:
+                self.assign_named(n, state)             # (one that has a value keeps it)
+
+    def run_math(self, texts, state, depth, seen=None):
+        """The expressions `texts` run: what they assign takes a value the gate cannot read. A
+        variable of the call named there is read the same way when its text is an expression,
+        and a command in such a text runs."""
+        seen = set() if seen is None else seen
+        for text in texts:
+            given = [text]
+            for n in sorted(set(re.findall(r"\$([A-Za-z_]\w*)", text))):
+                vals = state.vars.get(n)
+                if vals:
+                    rx = re.compile(r"\$%s(?!\w)" % n)
+                    given = [rx.sub(lambda _m: v, g) for g in given for v, _ in sorted(vals)][:16]
+            for g in given:
+                for name in sorted(math_sets(g), key=str):
+                    self.assign_named(name, state)
+                for n in sorted(set(MATH_NAME_RE.findall(g)) - seen):
+                    seen.add(n)
+                    for v, _ in sorted(state.vars.get(n) or ()):
+                        if VAR_NAME_RE.match(v) or MATH_VALUE_RE.search(v):
+                            self.math_word(v, state, depth, seen)
+
+    def math_word(self, v, state, depth, seen=None):
+        """The text `v` is read as an expression."""
+        if "$(" in v or "`" in v:
+            self.analyze_text(": $((%s))" % v, state.copy(), depth + 1)
+        self.run_math([math_text(v)], state, depth, seen)
+
+    @staticmethod
+    def tilde_words(seg, state):
+        """`~` once HOME has another value: a folder the gate does not know, like `$HOME`."""
+        if not state.home_lost and "HOME" not in state.front:
+            return
+        state.rebound.add("HOME")
+        for w in list(seg.words) + [r.target for r in seg.redirs]:
+            if re.match(r"^~(/|$)", w.raw) and w.value.startswith("~"):
+                w.value, w.raw, w.dynamic = DYN + w.value[1:], '"$HOME"' + w.raw[1:], True
+
     def assign_var(self, state, w, lost=False):
         """The assignment word `w` (`x=lit`, `x=$y/lit`, `x+=lit`, `x=(a b)`) gives its variable
         literal values the gate follows — or a value it cannot read."""
@@ -9742,6 +10137,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             t.raw = w.raw[m.end():]
             t.dynamic, t.split, t.glob = w.dynamic, w.split, w.glob
             vals = [t]
+        if state.home_lost and any(re.match(r"^~(/|$)", v.raw) for v in vals):
+            state.assign(name, [], lost=True)           # (`F=~/x`: of a home the gate does not know)
+            return
         words = []
         for v in vals:
             if v.dynamic:
@@ -9752,6 +10150,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 words += known
             else:
                 words.append(v)
+        if name in state.chain.ints:
+            for v in words:                             # `declare -i x; x='y=1'`
+                self.math_word(v.value, state, 1)
         if plus and w.elems is None:
             old = state.vars.get(name)
             if not old or name in KNOWN_VARS:
@@ -9918,10 +10319,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             cmd = static_word(base)
         name = cmd_name(cmd.value)
         args = argv[1:]
-        for w in argv:
-            # `: ${x:=lit}` assigns too
-            for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}$`\\'\"]*)\}", w.raw):
-                state.assign(m.group(1), [static_word(m.group(2))])
+        for v in command_math(name, args):
+            self.math_word(v, state, depth)
         if not seg.noscan and cmd.value in state.funcs:
             self.call_function(cmd.value, argv, seg, state, depth)
             return None
@@ -10247,6 +10646,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             if pos and pos[0].value == "--" and not pos[0].dynamic:
                 pos = pos[1:]
             if not pos:
+                if state.home_lost:
+                    state.cwd_known = False
+                    return
                 target = home_dir()
             else:
                 w = pos[0]
@@ -10306,11 +10708,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             self.take_values(inv, seg, state, depth)
             return
         if name in ("getopts", "unset"):
-            for a in args:            # the names they assign: a value the gate cannot read
-                if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
+            for a in args[1 if name == "getopts" else 0:]:      # the names they assign: a value the gate cannot read
+                if a.dynamic:
+                    self.assign_any(a, state)
+                elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
                     state.assign(a.value, [], lost=True)
             return
-        if name in ("export", "declare", "typeset", "readonly", "local"):
+        if name in ("export", "declare", "typeset", "readonly", "local", "integer", "float"):
+            if name in ("integer", "float") or any(re.match(r"^-[A-Za-z]*[iEF]", a.value) for a in args):
+                state.chain.ints.update(a.value.split("=", 1)[0].rstrip("+") for a in args if not a.dynamic)
             for a in args:
                 if ASSIGN_RE.match(a.raw):
                     self.assign_var(state, a)
@@ -10693,7 +11099,6 @@ SQLITE_BAD_RE = re.compile(r"\b(writefile|edit|load_extension|readfile|fsdir|zip
                            r"insert|update|delete|replace\s+into|create|drop|alter|vacuum|fts\w*_tokenizer)\b", re.I)
 TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
 RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
-SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
 TMPDIR_RAW_RE = re.compile(r"""^["']?(?:\$TMPDIR|\$\{TMPDIR\})(?:/[^$`'"\\]*)?["']?$""")
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
@@ -10756,6 +11161,7 @@ class SafeCommands(object):
         self.cwd = ctx.cwd0        # where the chain stands: a `cd` inside the project moves it…
         self.cwd_known = True      # …any other one loses it (only reads and temp writes go on)
         self.assigned = set()      # variables the command itself sets (`printf -v NAME`)
+        self.texts = set()         # those whose value is not known to be a number
         self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
         self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
@@ -11002,7 +11408,7 @@ class SafeCommands(object):
             if not segs or not any(s.words for s in segs):
                 return None
             self.scripts = []
-            self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+            self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
@@ -11023,9 +11429,12 @@ class SafeCommands(object):
         except ParseError:
             return False
         self.scripts = []
-        self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+        self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
         n = 0
         for seg in segs:
+            maths, gives = seg_math(seg)
+            if decides(n for n, _ in gives) or any(decides(math_sets(m)) for m in maths):
+                return False
             if seg.words:
                 n += 1
                 if granted(" ".join(w.raw for w in seg.words)):
@@ -11062,6 +11471,10 @@ class SafeCommands(object):
                 raise NotSafe()
             for sub in w.substs:
                 self.apart(sub)
+        maths, gives = seg_math(seg)
+        self.expressions(maths)
+        for name, text in gives:
+            self.given(name, text)
         words = list(seg.words)
         here = self.cwd_known
         if words and here and self.e2e_seg(words):
@@ -11070,9 +11483,11 @@ class SafeCommands(object):
             return
         words = (self.declared_front(words) if here else None) or words
         while words and ASSIGN_RE.match(words[0].raw):
-            if not SAFE_ASSIGN_RE.match(words[0].raw):
+            if not HARMLESS_VAR_RE.match(words[0].raw):
                 raise NotSafe()
-            words.pop(0)
+            w = words.pop(0)
+            if not w.value.partition("=")[2].isdigit():
+                self.texts.add(w.value.partition("=")[0])
         if not words:
             if seg.redirs:
                 raise NotSafe()
@@ -11092,8 +11507,9 @@ class SafeCommands(object):
         name = head.value
         if name in ("cd", "pushd", "popd"):
             return self.chdir(name, words[1:])
-        if name == "printf" and len(words) > 2 and words[1].value == "-v":
-            self.assigned.add(words[2].value)
+        self.expressions(command_math(name, words[1:]), True)
+        if name == "printf":
+            self.printf(words[1:])
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
@@ -11156,6 +11572,39 @@ class SafeCommands(object):
             self.sed(args)
         if name == "git":
             self.git(args)
+
+    def given(self, name, text):
+        """The variable `name` is given the value `text`. One that decides what runs after it, or
+        where a write lands, ends the approval."""
+        if decides([name]):
+            raise NotSafe()
+        self.assigned.add(name)
+        if not text.isdigit():
+            self.texts.add(name)        # (an expression that reads it may run more than a number)
+
+    def expressions(self, texts, words=False):
+        """The expressions a command evaluates; `words`: text of its words, where a `$(…)` between
+        single quotes runs all the same."""
+        for t in texts:
+            if words and re.search(r"\$\(|`", t):
+                raise NotSafe()
+            t = math_text(t) if words else t
+            names = math_sets(t)
+            # (a variable whose text is an expression runs it)
+            if decides(names) or self.texts.intersection(MATH_NAME_RE.findall(t)):
+                raise NotSafe()
+            self.assigned.update(names)
+
+    def printf(self, args):
+        """`printf -v NAME …` gives NAME a value."""
+        var, fmt, rest = printf_parts(args)
+        if var is not None:
+            number = fmt is not None and fmt.value in ("%s", "%d") or not rest
+            self.given(None if var.dynamic else var.value.split("[", 1)[0],
+                       (rest or [fmt or var])[0].value if number and len(rest) < 2 else "")
+        elif len(args) > 2 and args[0].dynamic and not args[0].value.strip("\x00") and (
+                args[0].substs or self.assigned.intersection(MATH_NAME_RE.findall(args[0].raw))):
+            raise NotSafe()             # (`printf "$(echo -v)" NAME …`)
 
     def bad_flag(self, name, v, harmless=""):
         """Is `v` an option that makes the read-only `name` write or run something — as the
@@ -11662,7 +12111,8 @@ class SafeCommands(object):
 
     def declared_front(self, words):
         """The words of a cohorte script's call without the variables in front of it, when the
-        profile's verify.e2e_env declares each one with its value (indirect.py front_vars)."""
+        profile's verify.e2e_env declares each one with its value, or it is a harmless one
+        (indirect.py front_vars)."""
         i = 1 if words and words[0].value == "env" and not words[0].dynamic else 0
         given = []
         while i < len(words) and ASSIGN_RE.match(words[i].raw):
@@ -11677,7 +12127,7 @@ class SafeCommands(object):
         for k, w in enumerate(rest[:2]):
             if cmd_name(w.value).startswith("verify-run.") and len(rest) > k + 2 and not rest[k + 2].dynamic:
                 ident = rest[k + 2].value
-        return rest if all(self.ctx.approvals().env_declared(g, ident) for g in given) else None
+        return rest if all(harmless_assign(g) or self.ctx.approvals().env_declared(g, ident) for g in given) else None
 
     def core_script(self, words):
         # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
@@ -11689,7 +12139,9 @@ class SafeCommands(object):
                 return False
             i, ext = 1, ".cjs" if words[0].value == "node" else ".sh"
         w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(ext):
+        # (its name to the letter: on a disk that reads `ﬂ` as `fl`, nothing else says what `preﬂight.cjs` is)
+        if w.dynamic or w.glob or not w.value.endswith(ext) or \
+                not Indirection.COHORTE_SCRIPT_RE.match(re.split(r"[/\\]", w.value)[-1]):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -11959,10 +12411,22 @@ def tree_digest(cwd, excludes):
         env = git_env({"GIT_INDEX_FILE": tmp})
         run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
                 cwd, timeout=10, env=env, raise_timeout=True)
-        add = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in excludes],
-                      cwd, timeout=30, env=env, raise_timeout=True)
-        if not add or add[0] != 0:
-            return None
+
+        def add(names):
+            r = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
+                        cwd, timeout=30, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        def ignored(e):
+            r = run_git(["check-ignore", "-q", "--no-index", "--", e], cwd, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        # git ends with 1 when told to leave out a path .gitignore already ignores as a whole (`.claude/`):
+        # such a path needs no telling (lib/git.cjs addAll)
+        if not add(excludes):
+            named = [e for e in excludes if not ignored(e)]
+            if len(named) == len(excludes) or not add(named):
+                return None
         out = run_git(["write-tree"], cwd, timeout=10, env=env, raise_timeout=True)
         if not out or out[0] != 0:
             return None

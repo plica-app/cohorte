@@ -24,7 +24,7 @@ import os
 import re
 import time
 
-from .runtime import expand_home, run_git
+from .runtime import expand_home, fold, run_git
 from .shell import SCRIPT_INTERPS, SHELLS, static_word
 from .config import git_top_and_common
 from .indirect import SPAWN_RE
@@ -43,7 +43,7 @@ SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 def lang_of_interp(name):
     """The language a script interpreter reads: sh, py, js, pl — or None."""
-    n = os.path.basename(name).lower()
+    n = fold(os.path.basename(name))
     if n.endswith(".exe"):
         n = n[:-4]
     if n in SHELLS and n != "fish":

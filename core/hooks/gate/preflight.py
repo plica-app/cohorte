@@ -41,10 +41,22 @@ def tree_digest(cwd, excludes):
         env = git_env({"GIT_INDEX_FILE": tmp})
         run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
                 cwd, timeout=10, env=env, raise_timeout=True)
-        add = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in excludes],
-                      cwd, timeout=30, env=env, raise_timeout=True)
-        if not add or add[0] != 0:
-            return None
+
+        def add(names):
+            r = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
+                        cwd, timeout=30, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        def ignored(e):
+            r = run_git(["check-ignore", "-q", "--no-index", "--", e], cwd, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        # git ends with 1 when told to leave out a path .gitignore already ignores as a whole (`.claude/`):
+        # such a path needs no telling (lib/git.cjs addAll)
+        if not add(excludes):
+            named = [e for e in excludes if not ignored(e)]
+            if len(named) == len(excludes) or not add(named):
+                return None
         out = run_git(["write-tree"], cwd, timeout=10, env=env, raise_timeout=True)
         if not out or out[0] != 0:
             return None
