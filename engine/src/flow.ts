@@ -2088,13 +2088,21 @@ export class Flow {
     const titled = /^#{1,3} .*(acceptance criteria|definition of done|\bdod\b)/im.test(spec);
     const out: { done: boolean; text: string }[] = [];
     let inside = !titled;
+    let level = 0; let aside = false; // of the section that decided: a sub-heading below changes nothing ("### On Windows" is still the DoD)
     for (const line of spec.split('\n')) {
-      if (/^#{1,3} /.test(line)) { inside = titled ? /acceptance criteria|definition of done|\bdod\b/i.test(line) : !/remediation/i.test(line); continue; }
+      const h = /^(#{1,6}) /.exec(line);
+      if (h) {
+        if (level && h[1].length > level && (inside || aside) && !/remediation/i.test(line)) continue;
+        aside = /remediation/i.test(line);
+        inside = !aside && (!titled || (h[1].length < 4 && /acceptance criteria|definition of done|\bdod\b/i.test(line)));
+        level = h[1].length > 1 ? h[1].length : 0; // the title of the document holds no section
+        continue;
+      }
       const m = /^\s*[-*] \[( |x|X)\] (.+)$/.exec(line);
       if (!inside || !m || /^(CRITICAL|HIGH|MEDIUM|LOW)\s*·/.test(m[2].trim())) continue;
       out.push({ done: m[1] !== ' ', text: m[2].trim() });
     }
-    return out.slice(0, 60);
+    return out.slice(0, 1000); // counted by who ships: a cut list would say "all proven"
   }
 
   /**

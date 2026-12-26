@@ -120,6 +120,21 @@ Append to `specs/reports/$ARGUMENTS.verify.md`, under `## DoD`, one line per run
 - a ticked item: `- [x] <item> — evidence: <log path>`;
 - an open item: `- [ ] <item> — needs a human eye (evidence: <screenshot paths, or none>)`.
 
+Then write `specs/reports/$ARGUMENTS.unproven.json` with the Write tool (the whole file, overwritten on every run, whatever
+the verdict): why each `- [ ]` still open in the spec's `## 9. Acceptance criteria / DoD` — tagged or not, an `N/A` one left
+out — is not proven. The developer reads it, criterion by criterion, before they ship:
+
+```json
+{ "id": "$ARGUMENTS", "ts": "<ISO>",
+  "unproven": [{ "item": "<the DoD line after its box, verbatim>", "why": "no screenshot was taken: Playwright is not installed here",
+                 "out_of_reach": "<the item of fix.json or verdict.json it rests on, verbatim — left out when there is none>" }] }
+```
+
+- `why` is one short plain sentence in the profile's `ui_language`: what was not run, not looked at or not available. It comes from
+  verify.json (a check's `note`), the review report or an `out_of_reach` item — never from a guess. Nothing written says
+  why ⇒ leave that entry out: the developer is then told that no reason was recorded.
+- Every criterion proven ⇒ `"unproven": []`. Never edit `verify.json` itself: the script owns it.
+
 ## 4. Report
 
 One line for the verdict and one per check (`<name> · <status> · <note>`), then the items you

@@ -146,7 +146,7 @@ const SCHEMAS = {
       ticket: obj({ id: str, title: str, status: { enum: TICKET_STATUS } }, ["id", "status"]),
       item: obj({ kind: str, ref: str, title: str, detail: str, at: str }, ["kind", "ref"]),
       runs: arr({ type: "object" }),
-      run: obj({ key: str, epic: { type: ["object", "null"] }, state: { enum: RUN_STATE }, running: bool, orchestrator: { enum: RUN_ORCHESTRATOR }, order: arr(str),
+      run: obj({ key: str, epic: { type: ["object", "null"] }, state: { enum: RUN_STATE }, running: bool, orchestrator: { enum: RUN_ORCHESTRATOR }, parallel: { type: "integer", minimum: 1 }, order: arr(str),
         tickets: arr(obj({ id: str, state: { type: ["string", "null"] }, phase: { type: ["string", "null"] } }, ["id"])) }, ["key", "state", "tickets"]),
       message: str }, ["schema", "type", "at"]),
   },

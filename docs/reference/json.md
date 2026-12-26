@@ -40,6 +40,14 @@ and checks that not one byte of the state folder, the registry or the project ch
 A writing verb registers the project and recovers stranded features (taking leases, opening CP2) — it is a
 driver starting — but no read does.
 
+Two reports of a ticket's worktree carry what the screen shows at a checkpoint. They are written by agents, so read them
+as optional: a field may be missing, and in a ticket built before 1.10 it always is.
+
+| File | Field |
+|---|---|
+| `specs/reports/<id>.readiness.json` | `needs[]` (`gap`: that line of `gaps`, `needs`: what would settle it) |
+| `specs/reports/<id>.unproven.json` | `unproven[]` (`item`: the criterion still open, `why`: the reason it is not proven) |
+
 ## Verbs that change the state
 
 | Command | Schema |
@@ -85,7 +93,7 @@ and prints one JSON line per change, flushed as it goes:
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
 | `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
 | `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR, a lost driver) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
-| `run` | a `cohorte run` starts, one of its tickets changes state, or its orchestrator comes or goes | `run` (`key`, `epic`, `state`, `running`, `orchestrator`: `running` \| `done` \| `cancelled` \| `interrupted` \| `rested` \| `gone` — as in `cohorte.run/1` —, `order`, `tickets[]`: `id`, `state`, `phase`) |
+| `run` | a `cohorte run` starts, one of its tickets changes state, or its orchestrator comes or goes | `run` (`key`, `epic`, `state`, `running`, `orchestrator`: `running` \| `done` \| `cancelled` \| `interrupted` \| `rested` \| `gone` — as in `cohorte.run/1` —, `parallel`, `order`, `tickets[]`: `id`, `state`, `phase`) |
 | `error` | a project could not be read this tick (the watch goes on) | `message` |
 
 Every line has `schema`, `type`, `at` and (but `hello`) `project` (`id`, `root`). `--project PATH` watches one

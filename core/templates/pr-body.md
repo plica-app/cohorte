@@ -18,6 +18,12 @@
 - <per surface: test runner · coverage>
 - <PIPELINE.md commands.lint · typecheck · test> — green
 
+### Still to prove
+
+> The spec's open DoD items tagged `· pr-checks` or `· post-merge`, and any other item shipped open. Omit the section when there is none.
+
+- [ ] <item> — <proven by this PR's `<job>` check | to try after the merge: what to do, what to see>
+
 ### Review
 
 Verdict: **SHIP** · remediation rounds: <n>

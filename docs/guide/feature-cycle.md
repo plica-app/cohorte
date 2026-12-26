@@ -261,6 +261,7 @@ artifacts `cohorte sync` gitignores ([Installers](/reference/installers)).
 | `specs/reports/<id>.fix.json` | `/cohorte-fix` §3, every run | the autopilot: `out_of_reach`, the items no stage can do (CP2 at once) |
 | `specs/reports/<id>.readiness.json` | `/cohorte-build` §1.6, every build | you on a `NOT-READY`; an external driver |
 | `specs/reports/<id>.verify.json` | `verify-run.cjs` (`/cohorte-verify`), every run | `/cohorte-ship`'s runtime gate; you |
+| `specs/reports/<id>.unproven.json` | `/cohorte-verify` §3, every run | the screen: why each criterion is not proven |
 | `specs/reports/<id>.build.json` | `/cohorte-build` §4, every batch | you; an external driver (dead implementers) |
 | `<state>/pipeline-metrics.jsonl` | `/cohorte-build` `/cohorte-review` `/cohorte-fix` (gitignored) | surface-split decisions (you read it; `cohorte metrics` reads Claude Code's transcripts instead) |
 | `specs/refactor-backlog.md` | `/cohorte-audit` + `/cohorte-review`'s deferred findings | you; `/cohorte-audit` proposes its top items as tickets |

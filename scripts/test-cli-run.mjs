@@ -338,6 +338,13 @@ try {
     const again = cli(["run", ep.id, "--parallel", "1", "--detach", "--json"]);
     check("started again by hand: running, the pause lifted", again.json?.run.running === true && again.json.run.paused === false, again.err);
     cli(["run", ep.id, "--cancel", "--json"]); await dead(again.json?.detached?.pid);
+    // the screen: the epic's row says who drives its run, and "start the run again" starts the run it was (its --parallel)
+    const epicRow = () => host.snapshot(false).rows.find((r) => r.id === ep.id)?.run;
+    check("the screen's host: the epic's run is said cancelled", epicRow()?.running === false && epicRow().orchestrator === "cancelled", JSON.stringify(epicRow()));
+    const ran = await host.act(pid, ep.id, { name: "run" });
+    const s7 = await wait(() => { const s = status(); return s?.running ? s : null; });
+    check("…and its run action starts it again as it was: --parallel 1, not the default", ran.ok && s7?.parallel === 1 && epicRow()?.orchestrator === "running", JSON.stringify([ran, s7?.parallel, epicRow()]));
+    cli(["run", ep.id, "--cancel", "--json"]); await dead(s7?.pid);
 
     // run without a terminal: it ends by design — said, never started behind the caller's back
     const o = make({ title: "One-shot epic", type: "epic", need: "Run from a pipe" });
