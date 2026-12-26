@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.10.0 — 2026-12-26
+
+- **The screen says what there is to decide.** A ticket that waits on you opens on a `Decide` tab: the open points and
+  what each one needs, the criteria that are not proven and why, what the review left aside, cost and time, and what
+  each key does.
+- **What changed is read on the screen.** The `Changes` tab lists the files; Enter opens a diff on the full width.
+- **A red PR shows its first errors** before you press a key, and the screen offers a repair only when one would start.
+- **The header counts what waits on you:** red PRs, PRs to merge, tickets to answer.
+- **An epic whose run has stopped says so,** and `r` starts it again.
+- At an item no stage can do, `continue` is no longer offered: it did the same as `defer`.
+- **Fixed:** criteria under a sub-heading, or past the sixtieth, were left out of the count shown before a ship.
+
 ## 1.9.2 — 2026-12-26
 
 - **The gate reads more ways of hiding a command.** Values that go through `read`, `mapfile` or `printf -v`, shell
