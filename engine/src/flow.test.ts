@@ -642,6 +642,19 @@ describe('design access — a spec that names design files no stage can open say
     } finally { s.done(); }
   });
 
+  it('a spec with a step no background stage may run says so at CP1', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d0', { spec: 'draft' });
+      const file = path.join(f.worktree as string, 'specs', 'd0.md');
+      write(file, `${SPEC('d0', '[]')}\n## 6. Surface tasks\n### lead\n1. Commit and push \`feat/d0\`.\n2. Run \`gh workflow run ci.yml\`.\n`);
+      const co = await planEnds(s, f, { coherence: ['C3 has no task'] });
+      expect(co).toHaveLength(2); expect(co![1]).toMatch(/asks a stage to commit, push or start a CI workflow[\s\S]*pr-checks/);
+      write(file, SPEC('d0', '[]'));
+      expect(await planEnds(s, f)).toEqual([]);
+    } finally { s.done(); }
+  });
+
   it('the server is in the file but the agent lists tools no run loads', async () => {
     const s = setup();
     try {

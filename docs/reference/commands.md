@@ -42,7 +42,8 @@ adopts the spec it froze.
 - **`/cohorte-plan <ticket>`** — framing with the developer. Proposes an approach and asks the decisions
   the developer must own (by class), writes `specs/<ticket>.md` as a draft from `/cohorte-spec`'s
   doctrine, checks the spec holds together (every criterion has a task, nothing beyond the scope, no clash
-  with the conventions, decisions or `PRODUCT.md` — its `coherence` list, never a block), posts a
+  with the conventions, decisions or `PRODUCT.md` — its `coherence` list, never a block; the engine adds the
+  design files no stage can open, and a step no background stage may run: commit, push, start a workflow), posts a
   ` ```cohorte-plan ` block for CP1, and freezes on `CP1 APPROVED`. In a plain session
   it reads the ticket with `cohorte ticket show`, takes it with `cohorte take <id> --no-lead`, and on the
   developer's approval freezes and runs `cohorte checkpoint <id> approve --detach`.

@@ -40,6 +40,7 @@ import { notChecked, ownDb, tickRuntimeDoD, touchedFiles, verifyPlan, verifySign
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
+import { lockedCoherence } from './lockedsteps';
 import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
@@ -886,6 +887,7 @@ export class Flow {
       // the worktree's own copy first: it is the one the build edits, and always readable
       `Product map: ${[f.worktree, p.root].map((d) => path.join(d, 'PRODUCT.md')).find((x) => fs.existsSync(x)) || 'none'}`,
       `Main checkout (read only: its PIPELINE.md, .claude/profile.json, specs/ when this worktree has no copy): ${p.root}`,
+      'No stage before ship may commit, push, open a PR or start a CI workflow (the gate refuses it, nobody can allow it): never plan such a step. What only the CI can show is a §9 line tagged `· pr-checks`.',
       ...designLines(f.worktree),
       '', 'THE TICKET (validated by the business at CP0):', ticketBrief(t),
     ]);
@@ -966,6 +968,9 @@ export class Flow {
       try {
         const line = f.worktree ? designCoherence(f.worktree, readText(path.join(f.worktree, 'specs', `${f.id}.md`)), r.mcpDown) : null;
         if (line && !(plan.coherence || []).some((c) => /design/i.test(c) && /(cannot|can't|not)\b[^.]*\bopen/i.test(c))) plan.coherence = [line, ...(plan.coherence || [])];
+        // …or it has a step the gate refuses to every stage before ship (commit, push, start a workflow)
+        const locked = f.worktree ? lockedCoherence(readText(path.join(f.worktree, 'specs', `${f.id}.md`))) : null;
+        if (locked) plan.coherence = [...(plan.coherence || []), locked];
       } catch { /* a hint, never a reason to lose the plan */ }
       f.plan = plan;
       // audit PLAN-QUESTIONS-NOT-HONOURED: a plan whose `questions` is not empty is still asking (/cohorte-plan) — CP1
