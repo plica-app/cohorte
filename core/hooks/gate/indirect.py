@@ -34,7 +34,11 @@ SPAWN_RE = {
                      r"(?:\bawait|[=(;,]|^)\s*\$`|['\"]zx['\"/]"),
     "pl": re.compile(r"\b(system|exec|spawn)\s*(\(|[\"'`$@\[%])|`|\bqx\b|IO\.popen|Open3|%x[\[({<!/|]|"
                      r"\bpopen\b|\bshell_exec\b|\bpassthru\b|\bproc_open\b|"
-                     r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])"),
+                     r"\bopen\b[^;\n]*[\"'](\||-\||\|-|[^\"'\n]*\|[\"'])|\bpcntl_exec\b"),
+    "lua": re.compile(r"\bos\s*\.\s*execute\b|\bio\s*\.\s*popen\b|\bposix\b|\bffi\b"),
+    "r": re.compile(r"\b(system2?|shell|pipe)\s*\(|\bprocessx\b|\bsys::exec|\bcallr\b"),
+    "as": re.compile(r"do\s+shell\s+script|doShellScript|do\s+script|doScript|run\s+script|NSTask", re.I),
+    "ps": re.compile(r""),               # (PowerShell: every line of it is a command)
 }
 # What `xargs` may hand names to that writes, moves or deletes them (protect.py reads these)
 XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate

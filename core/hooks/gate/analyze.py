@@ -34,6 +34,7 @@ from .startup import StartupFiles
 from .preload import Preloads
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
+from .executors import Executors
 
 
 MAX_DEPTH = 6
@@ -242,8 +243,8 @@ class Feeder(object):
         self.text = seg.text
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, SelfProtection,
-               RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
+               SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -668,6 +669,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         self.shell_startup(inv, state, depth)
         self.node_code(inv, state, depth)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
+        self.executors(inv, seg, prev, prev_inv, state, depth)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)
         if path_cmd is not None:

@@ -3585,7 +3585,7 @@ console.log("gate.py — closing pass: file protection");
     // a program the gate has no reading for, handed a protected file or the install
     ["gzip .claude/settings.json", "ask"], ["patch .claude/settings.json < x.diff", "ask"],
     ["npx prettier --write .claude/settings.json", "ask"], ["npx rimraf .claude", "deny"],
-    ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "ask"],
+    ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "deny"],
     [`npm --prefix ${sh(core)} install`, "ask"], [`make -C ${sh(core)}`, "ask"], [`cd ${sh(core)} && npm install`, "ask"],
     ["jq . .claude/settings.json", "allow"], ["diff .claude/settings.json /tmp/x.json", "allow"],
     ["npx prettier --check .claude/profile.json", "allow"], ["npx jsonlint .claude/gate-config.json", "allow"],
@@ -3791,6 +3791,21 @@ console.log("gate.py — what node loads before the program");
     ["NODE_OPTIONS='--import tsx' npm test", "allow"],
   ]);
 }
+
+console.log("gate.py — other programs that run code");
+modes("executor", familyRepo(), [
+  ["lua evil.lua", "deny"], [`lua -e 'os.execute("${FORCE}")'`, "deny"], ["lua ok.lua", "allow"], ["lua -e 'print(1)'", "allow"],
+  ["Rscript evil.R", "deny"], [`Rscript -e 'system("${FORCE}")'`, "deny"], ["Rscript -e 'print(1)'", "allow"], ["R --version", "allow"],
+  ["php -r 'pcntl_exec(\"/usr/bin/git\", [\"push\", \"--force\", \"origin\", \"main\"]);'", "deny"], ["php -r 'echo 1;'", "allow"],
+  [`osascript -e 'do shell script "${FORCE}"'`, "deny"], ["osascript -e 'do shell script cmd'", "ask"], ["osascript -e 'do shell script \"ls\"'", "allow"],
+  ["osascript -e 'display notification \"done\"'", "allow"], [`osascript <<< 'do shell script "${FORCE}"'`, "deny"],
+  [`osascript -l JavaScript -e 'app.doShellScript("${FORCE}")'`, "deny"],
+  [`make --eval='x:;${FORCE}' x`, "deny"], [`make -f - x <<'E'\nx:\n\t${FORCE}\nE`, "deny"], [`make --eval='x:;$(C)' C='${FORCE}' x`, "deny"],
+  ["make --eval='x:;echo ok' x", "allow"], ["make CC=gcc test", "allow"],
+  [`echo '${FORCE}' | at now`, "deny"], ["at -f evil.sh now", "deny"], ["echo 'echo hi' | at now", "allow"], ["at -l", "allow"],
+  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "ask"], ["pwsh -EncodedCommand abc", "ask"],
+  ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
+]);
 
 console.log("gate.py — source modules (core/hooks/gate/)");
 {

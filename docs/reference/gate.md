@@ -517,6 +517,10 @@ The gate follows indirection when the inner text is static:
   already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
   `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
+- other programs that run code: lua, `Rscript`/`R`, `osascript` (`do shell script "…"` is judged as
+  the command it holds), `make --eval` and `make -f -` (their recipes and `$(shell …)`), `at` and
+  `batch`. PowerShell (`pwsh -c`) is **unsure**, except plain cmdlets that only print
+  (`Get-ChildItem | Select-Object Name`)
 - what node loads before the program: `-r`/`--require`, `--import`, `--loader` (and bun's `--preload`),
   `NODE_OPTIONS` in front of any command or exported, npm's `--node-options`. A file is read like
   `node <file>`, a `data:` URL like `node -e`; a package named by its name (`tsx`,
@@ -907,9 +911,8 @@ agent that runs it directly.
   write itself.
 - **Known families the gate does not read yet** (silent today): a list read from a file on disk
   (`while read f; do rm "$f"; done < list.txt`); code other interpreters load first (`RUBYOPT`, `PERL5OPT`,
-  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (lua, Rscript, `pwsh
-  -c`, `osascript -e 'do shell script …'`, `make --eval`, `php -r pcntl_exec`, `at now`, `curl
-  -K`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
+  `LD_PRELOAD`, an `.npmrc`'s `node-options`); other languages and tools that run commands (`curl -K`, a language the gate
+  has no reading for, `crontab`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
   git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
   `revert`, `read-tree`, `apply`, `stash`) — the gate guards against hand edits, not against
   checking out a reviewed revision.
