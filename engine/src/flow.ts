@@ -23,14 +23,14 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, machineAllow, type Project } from './legacy';
 import { ended, type Jobs, type Job } from './jobs';
-import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
+import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs, WORDS_MAX } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
 import { changedSince, incrementalNote, snapshotTree, writeRound } from './rounds';
 import { autonomyOf } from './autonomy';
 import { Decider, Preferences, conventionsOf, type DeciderContext } from './decider';
-import { lastOf, proposalsOf, slug, toPlan } from '../shared/blocks';
+import { lastOf, proposalsOf, slug, stripBlocks, toPlan } from '../shared/blocks';
 import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
@@ -52,7 +52,7 @@ import { checkCommands, hasTests, runsApp, verifyCovers, featureDiff, preflightH
 import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isBehind, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
-import type {
+import type { CheckpointCause,
   AdoptableSpec, AutonomyReport, ConversationView, FeatureDetail, InboxItem, LearningResponse, ProjectSettings, PullInfo, StageRecord, Ticket, TicketProposal, TicketStatus, TicketType,
 } from '../shared/api';
 
@@ -88,6 +88,15 @@ interface FlowOpts {
 const WEB_STAGES = ['build', 'review', 'fix', 'verify'];
 
 /** COH-65: a conversation with the PO started from the screen (`cohorte ticket ask`). */
+/** What a conversation with the PO shows to a tool that reads it (cohorte 1.12): where its turn stands, what it asks, what it said last. */
+export interface TalkView {
+  runId: string; need: string; at: string; state: 'writing' | 'asks' | 'waits' | 'filed' | 'failed' | 'lost'; since: string;
+  questions: Talk['questions']; message: string | null; error: string | null; tickets: string[]; costUsd: number;
+}
+/** The PO's last words are published bounded: a tool reads them at every tick. */
+const TALK_MESSAGE = 8000;
+/** A turn that just ended is still filing its tickets: until then it is not said to wait. */
+const FILING_MS = 30_000;
 export interface Talk { runId: string; projectId: string; need: string; at: string; questions: { requestId: string; at: string; questions: NonNullable<Pending['questions']> }[]; dropped: boolean }
 
 /** The ship run's brief of what the developer wrote with their CP3 approve: it answers what it names, and nothing that is not theirs to waive there. */
@@ -202,6 +211,7 @@ export class Flow {
     if (!file || !fs.existsSync(file)) return false;
     try { fs.rmSync(file, { force: true }); return true; } catch { return false; }
   }
+  private static controlCause(c: { action: string }): CheckpointCause { return c.action === 'pause' ? 'paused' : 'cancelled'; }
   private static controlReason(c: { action: string; by: string }): string {
     const from = c.by === 'ui' ? 'a host' : 'a terminal';
     return c.action === 'pause' ? `paused from ${from} — resume (continue) to go on` : `cancelled from ${from}: the stage in flight was stopped — continue to run it again`;
@@ -214,14 +224,14 @@ export class Flow {
       const c = this.controlRequest(r.projectId, r.meta.featureId);
       if (!c || c.action !== 'cancel') continue;
       this.clearControl(r.projectId, r.meta.featureId);
-      await this.park(r.projectId, r.meta.featureId, Flow.controlReason(c));
+      await this.park(r.projectId, r.meta.featureId, Flow.controlReason(c), { cause: Flow.controlCause(c) });
     }
     for (const j of [...this.jobs.jobs.values()]) { // the checks after a merge (recheck) are a stage in flight too
       if (j.kind !== 'checks' || !j.tag || !this.jobs.isLive(j)) continue;
       const c = this.controlRequest(j.projectId, j.tag);
       if (!c || c.action !== 'cancel') continue;
       this.clearControl(j.projectId, j.tag);
-      await this.park(j.projectId, j.tag, Flow.controlReason(c));
+      await this.park(j.projectId, j.tag, Flow.controlReason(c), { cause: Flow.controlCause(c) });
     }
   }
 
@@ -310,7 +320,7 @@ export class Flow {
     } else if (['autopilot', 'shipping', 'closing', 'freezing', 'merging', 'provisioning'].includes(f.phase) && !this.mine(p.id, id)) {
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
       f.currentRunId = null;
-      this.features.phase(f, 'cp2', { kind: 'cp2', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} — continue to resume`, openedAt: now() });
+      this.features.phase(f, 'cp2', { kind: 'cp2', reason: `taken over${was ? ` from another process (pid ${was.pid})` : ''} — continue to resume`, openedAt: now(), cause: 'interrupted' });
     } else this.features.save(f);
     this.changed(p.id);
     return { feature: f, was: was ? { pid: was.pid, by: was.by } : null };
@@ -498,7 +508,7 @@ export class Flow {
    * Stops what this process runs for the feature, leaving it where a restart would: an autopilot stage
    * becomes CP2 (`reason`), a lead turn goes back to framing. For a terminal that cannot answer what a run asks.
    */
-  async park(projectId: string, id: string, reason: string, o: { answerAt?: 'terminal' } = {}): Promise<Feature> {
+  async park(projectId: string, id: string, reason: string, o: { answerAt?: 'terminal'; cause?: CheckpointCause } = {}): Promise<Feature> {
     const p = this.project(projectId);
     const f = this.mustFeature(p.id, id);
     this.keepQuestions(f);
@@ -515,7 +525,7 @@ export class Flow {
     if (['autopilot', 'shipping', 'closing'].includes(f.phase)) {
       // the stage in flight is stopped in the same write as the CP2: a reader never sees CP2 over a running stage
       for (const st of f.stages) if (st.status === 'running') st.status = 'stopped';
-      this.features.phase(f, 'cp2', { kind: 'cp2', reason, openedAt: now(), ...(o.answerAt ? { answerAt: o.answerAt } : {}) });
+      this.features.phase(f, 'cp2', { kind: 'cp2', reason, openedAt: now(), ...(o.answerAt ? { answerAt: o.answerAt } : {}), ...(o.cause ? { cause: o.cause } : {}) });
       this.setTicket(p, f.id, { status: 'building' });
     }
     for (const r of this.runs.runs.values()) if (r.projectId === p.id && r.meta.featureId === f.id && r.status === 'running' && r.child) this.runs.stop(r);
@@ -587,7 +597,7 @@ export class Flow {
   startPO(projectId: string, body: { text?: unknown; requester?: unknown; parent?: unknown }): Run {
     const p = this.project(projectId);
     const text = typeof body.text === 'string' ? body.text.trim() : '';
-    if (!text || text.length > 8000) throw new FlowError('a message of 1 to 8000 characters is required');
+    if (!text || text.length > WORDS_MAX) throw new FlowError(`a message of 1 to ${WORDS_MAX} characters is required`);
     const s = this.settings.get(p.id);
     const requester = typeof body.requester === 'string' && body.requester.trim() ? body.requester.trim().slice(0, 80) : s.requester;
     const parent = isTicketId(body.parent) ? body.parent : null;
@@ -629,6 +639,27 @@ export class Flow {
   talk(projectId: string, runId: string): Talk | null {
     try { return JSON.parse(fs.readFileSync(this.talkFile(projectId, runId), 'utf8')) as Talk; } catch { return null; }
   }
+  /** The conversations not dropped, newest first, as they stand — for a tool that reads them (`ticket list`, `watch`). */
+  talkViews(projectId: string): TalkView[] {
+    return this.talks(projectId).filter((t) => !t.dropped).map((t) => {
+      const run = this.runs.get(t.runId);
+      const texts = run ? textsOf(run.events) : [];
+      const tickets = [...new Set(Object.values(run?.tickets || {}))];
+      const ended = run?.endedAt || t.at;
+      const unfiled = !!run && run.status === 'done' && Date.now() - Date.parse(ended) < FILING_MS && proposalsOf(texts).some((x) => !run.tickets[x.ref]);
+      const state: TalkView['state'] = !run ? 'lost' : run.status === 'running' || unfiled ? 'writing' : t.questions.length ? 'asks'
+        : run.status === 'failed' ? 'failed' : run.status === 'stopped' ? 'lost' : tickets.length ? 'filed' : 'waits';
+      // a run whose process died has no end of its own on file: its last event is when it was last seen
+      const last = run?.events[run.events.length - 1];
+      // a turn begins with the person's words
+      const turn = [...(run?.events || [])].reverse().find((e) => e.kind === 'reply');
+      const since = !run ? t.at : state === 'writing' ? (turn ? new Date(turn.t).toISOString() : run.startedAt) : state === 'asks' ? t.questions[t.questions.length - 1].at
+        : state === 'lost' ? (last ? new Date(last.t).toISOString() : run.startedAt) : ended;
+      const said = [...texts].reverse().map((x) => stripBlocks(x).trim()).find(Boolean) || '';
+      return { runId: t.runId, need: t.need, at: t.at, state, since, questions: state === 'asks' ? t.questions : [], message: said ? said.slice(-TALK_MESSAGE) : null,
+        error: state === 'failed' ? String(run?.result?.text || 'its turn failed').slice(0, 500) : null, tickets, costUsd: run?.result?.costUsd || 0 };
+    });
+  }
   private saveTalk(t: Talk): void {
     const f = this.talkFile(t.projectId, t.runId);
     fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -639,6 +670,7 @@ export class Flow {
   /** A need, in the developer's words: the PO's first turn. */
   askPO(projectId: string, text: unknown): Run {
     const run = this.startPO(projectId, { text });
+    this.runs.store?.schedule(run, true); // on file before the conversation that names it: a reader between the two would call it lost
     this.saveTalk({ runId: run.id, projectId: run.projectId, need: String(text).trim(), at: now(), questions: [], dropped: false });
     return run;
   }
@@ -663,6 +695,7 @@ export class Flow {
     if (!run || run.meta.role !== 'po' || run.projectId !== p.id) throw new FlowError('no such conversation with the product owner', 404);
     const err = this.runs.reply(run, text, this.poReplyContext(p, run));
     if (err) throw new FlowError(err, 409);
+    this.runs.store?.schedule(run, true); // running on file before its questions are gone: never seen as waiting in between
     const t = this.talk(p.id, runId);
     this.saveTalk({ runId, projectId: p.id, need: t?.need || run.meta.title || '', at: t?.at || now(), questions: [], dropped: false });
     this.changed(p.id);
@@ -1085,7 +1118,8 @@ export class Flow {
 
   private checkpointHeld(p: Project, id: string, body: { action?: unknown; text?: unknown; relayed?: unknown; defer?: unknown }): Feature {
     const f = this.mustFeature(p.id, id);
-    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 4000) : '';
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (text.length > WORDS_MAX) throw new FlowError(`a note of at most ${WORDS_MAX} characters — nothing was recorded`);
     const action = body.action;
     // a person's answer, on file BEFORE the record moves (another process re-reading it in between finds it there)
     if (body.relayed !== true && typeof action === 'string') {
@@ -1477,7 +1511,7 @@ export class Flow {
     const c = this.controlRequest(p.id, f.id);
     if (!c) return false;
     this.clearControl(p.id, f.id);
-    this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.controlReason(c), openedAt: now() });
+    this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.controlReason(c), openedAt: now(), cause: Flow.controlCause(c) });
     this.setTicket(p, f.id, { status: 'building' });
     return true;
   }
@@ -2874,7 +2908,7 @@ export class Flow {
         f.currentRunId = null;
         f.driver = null;
         if (this.unfrozen(f)) this.features.phase(f, 'cp1', { kind: 'cp1', reason: 'cohorte restarted while the lead was freezing the spec, which is still a draft — approve again, or answer the lead', openedAt: now() });
-        else this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now() });
+        else this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'cohorte restarted while this feature was running — continue to resume', openedAt: now(), cause: 'interrupted' });
         this.leases.release(p.id, f.id);
       }
     }

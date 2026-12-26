@@ -190,6 +190,7 @@ describe('an item no stage can do — CP2 at its first occurrence, never round t
     try {
       const f = built(s, 'figma');
       s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the spec had a reservation', openedAt: iso() });
+      expect(() => s.flow.checkpoint(s.project.id, 'figma', { action: 'correct', text: 'x'.repeat(8001) })).toThrow(/at most 8000 characters — nothing was recorded/);
       s.flow.checkpoint(s.project.id, 'figma', { action: 'correct', text: 'compare the screen with the Figma frames' });
       expect(s.started.map((x) => [x.stage, x.note])).toEqual([['fix', 'correction from the developer at CP2']]);
       reports(f.worktree as string, 'figma')('fix', { id: 'figma', phase: 'fix', out_of_reach: [figma] });

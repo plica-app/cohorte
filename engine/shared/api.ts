@@ -114,7 +114,9 @@ export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
  *  what is missing and corrects, or defers it to CP3. */
 /** `pr-checks`: the checks of the open PR went red on a job that failed — continue (or correct) starts the fix round
  *  that is reviewed, verified and pushed to the same PR. */
-export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach' | 'pr-checks';
+/** `paused`, `cancelled`: a person asked for it. `interrupted`: the process that ran it was closed, or lost it. Those three
+ *  ask no decision about the work: `cohorte run --resume` goes on from them, and from no other (cohorte 1.12). */
+export type CheckpointCause = 'paused' | 'cancelled' | 'interrupted' | 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach' | 'pr-checks';
 export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
 export interface StageRecord {
   stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;
