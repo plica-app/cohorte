@@ -64,8 +64,9 @@ them current (COH-48):
   as it was reviewed: every file still in the diff carries the very patch the review read (a file may have left it,
   because main now holds the same content). The review and the verify then stand, on the new base. If main brought
   anything else, the profile's own checks — typecheck, lint, tests, security scans — run on the merged tree, without
-  a model: green, the feature goes on where it was. The review and the verify start over when a file both sides
-  changed has another patch, when those checks are red, or when the profile declares none.
+  a model: green, the feature goes on where it was — after a new verify when the project has an e2e or a smoke, which
+  those checks do not run. The review and the verify start over when a file both sides changed has another patch, when
+  those checks are red, or when the profile declares no test command (a lint alone says nothing of what main changed).
 - **Conflicts** (1.5.6, COH-53): cohorte runs the merge itself and leaves it **in progress**, its conflict markers
   in the files, then a targeted **fix** stage resolves them with Edit — keeping both sides, regenerating generated
   files (an OpenAPI document, a generated client) with the profile's `generate` command instead of hand-merging

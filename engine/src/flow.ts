@@ -48,7 +48,7 @@ import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
-import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
+import { checkCommands, hasTests, runsApp, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
 import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isBehind, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
@@ -2144,25 +2144,30 @@ export class Flow {
   /**
    * The review stands after a merge, but the default branch brought code this ticket may depend on: the project's own
    * checks (typecheck, lint, tests, security scans — what /cohorte-review runs before any reviewer) run here, on the
-   * merged tree, without a model. Green: the feature goes on where it was — a ship approved at CP3 ships. Red, or
-   * impossible to run (no command in the profile, the gate asks for one, no installed script): review again, as before.
+   * merged tree, without a model. Green: the feature goes on where it was — a ship approved at CP3 ships, after a new
+   * verify when the project has an e2e or a smoke. Red, or impossible to run (no test command in the profile, the gate
+   * asks for one, no installed script): review again, as before.
    * False: stopped on the way (a pause, a cancel) — the feature rests, and the checks run when it goes on.
    */
   private async recheck(p: Project, f: Feature): Promise<boolean> {
     const wt = f.worktree as string;
     const base = f.recheck?.base || '';
-    if (preflightHolds(wt) || !this.certified(f)) { f.recheck = null; this.features.save(f); return true; } // checked since, or changed since: its review is due anyway
+    if (!this.certified(f)) { f.recheck = null; this.features.save(f); return true; } // changed since: its review is due anyway
+    const profile = this.profileOf(p.root) as Parameters<typeof runsApp>[0];
+    const checked = preflightHolds(wt); // the checks ran on this very tree since
     const at = now();
     const cmds = checkCommands(this.profileOf(p.root) as { commands?: Record<string, unknown> });
     const script = preflightScript(this.globalDir);
     let why = '';
-    if (!cmds.length) why = 'the profile declares no check to run';
+    // a lint or a type check says nothing of what the default branch's code does to this ticket's
+    if (!hasTests(profile)) why = 'the profile declares no test command';
+    else if (checked) why = '';
     else if (!script) why = 'the preflight script is not installed';
     else {
       const asked = cmds.find((c) => !c.startsWith(':') && ops.gateVerdict(p.root, c, wt).verdict !== 'allow');
       if (asked) why = `the project's gate does not let \`${asked}\` run by itself`;
     }
-    if (!why && script) {
+    if (!why && script && !checked) {
       this.localEnv(p, f);
       const job = this.jobs.start({ projectId: p.id, kind: 'checks', tag: f.id, label: `checks · ${f.id}`, cwd: wt, file: script.file,
         args: [...script.args, `specs/reports/${f.id}.preflight.txt`, ...cmds], display: `preflight ${cmds.join(' · ')}`, env: { CLAUDE_PROJECT_DIR: p.root } });
@@ -2174,9 +2179,12 @@ export class Flow {
       if (job.status !== 'done') why = `they are red (specs/reports/${f.id}.preflight.txt)`;
     }
     f.recheck = null;
-    if (why) { Flow.staleReview(f); Flow.staleVerify(f); }
+    // the tests do not start the app: what ran on it (an e2e, a smoke) runs again on the merged tree
+    const app = !why && runsApp(profile);
+    if (why) Flow.staleReview(f);
+    if (why || app) Flow.staleVerify(f);
     f.stages.push({ stage: 'sync', runId: `checks-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: now(),
-      note: (why ? `the checks after merging ${base}: ${why} — reviewed again` : `the checks are green after merging ${base} — the review and the verify stand`).slice(0, 200) });
+      note: (why ? `the checks after merging ${base}: ${why} — reviewed again` : `the checks are green after merging ${base} — the review stands${app ? ', the app is verified again' : ' and so does the verify'}`).slice(0, 200) });
     this.features.save(f);
     return true;
   }

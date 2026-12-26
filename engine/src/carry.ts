@@ -137,6 +137,15 @@ export function checkCommands(profile: { commands?: Record<string, unknown> } | 
     .concat(scans.length ? [': cohorte-security-scans', ...scans] : []);
 }
 
+type Checks = { commands?: Record<string, unknown>; verify?: unknown } | null | undefined;
+/** Whether the profile has tests: without them, its checks do not answer for code merged under this ticket's. */
+export const hasTests = (profile: Checks): boolean => !!(str(profile?.commands?.test_quiet) || str(profile?.commands?.test));
+/** Whether verify runs something against the app: an e2e, a smoke, a surface's own smoke. */
+export function runsApp(profile: Checks): boolean {
+  const surfaces = (profile?.verify as { surfaces?: Record<string, { smoke?: unknown } | null> } | undefined)?.surfaces;
+  return !!(str(profile?.commands?.e2e) || str(profile?.commands?.smoke)) || (!!surfaces && typeof surfaces === 'object' && Object.values(surfaces).some((s) => !!str(s?.smoke)));
+}
+
 /** How to run the installed core's preflight script (a Node script, or the shell one of an earlier core). */
 export function preflightScript(globalDir: string): { file: string; args: string[] } | null {
   const dir = path.join(globalDir, 'cohorte', 'pipeline', 'scripts');
