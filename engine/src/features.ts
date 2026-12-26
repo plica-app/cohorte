@@ -29,6 +29,8 @@ export type Feature = FeatureView & {
   classed?: Classed[]; classedTree?: string | null; raised?: Raised[];
   /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */
   reviewed?: { base: string; digest: string } | null;
+  /** How many stages the record held at the person's last `continue` at CP2 (next.ts verifiesInARow). */
+  answered?: number;
   /** The default branch was merged in and left the review standing: the project's own checks (typecheck, lint, tests)
    *  still have to run on the merged tree before the next step — here, without a model. */
   recheck?: { at: string; base: string } | null;

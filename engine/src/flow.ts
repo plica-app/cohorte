@@ -35,7 +35,7 @@ import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { fixLoad, lastStage, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
+import { CODE_MOVED, fixLoad, lastStage, nextStep, reviewed, verifiesInARow, type Memory, type Signals, type Stage } from './next';
 import { notChecked, ownDb, remoteDb, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
@@ -1188,7 +1188,7 @@ export class Flow {
         this.changed(p.id);
         return f;
       } else if (action === 'continue') {
-        f.reservationsAck = true; f.failures = {};
+        f.reservationsAck = true; f.failures = {}; f.answered = f.stages.length;
         // COH-53: continue at "not ready" runs the readiness check again — never re-reads the verdict that stopped it
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
         if (f.checkpoint?.cause === 'out-of-reach') Flow.leaveOpen(f); // go on without it, as defer does
@@ -1347,7 +1347,7 @@ export class Flow {
       if (!this.settled(p, f)) return;
       if (f.recheck && !(await this.recheck(p, f))) return;
       this.verifyOfNow(f);
-      const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0) };
+      const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0), answered: this.answered(f) };
       // COH-53: a ticket that waited for its dependency starts its build on today's default branch (fast-forward when it
       // has nothing of its own; a conflict is a CP2 that lists the files, never a NOT-READY of the lead)
       if (!mem.stages.some((x) => x.stage === 'build' && x.status === 'done' && !x.notReady)
@@ -1409,7 +1409,9 @@ export class Flow {
     }
   }
 
-  static readonly CODE_MOVED = 'the code changed after the last verification — verified again';
+  /** What the person had seen of this attempt at their last `continue` (an index in its stages). */
+  private answered(f: Feature): number { return Math.max(0, (f.answered || 0) - (f.epoch || 0)); }
+
   /**
    * A verification speaks for the code it ran on. After a fix, or a change made by hand, the one on file is set aside
    * before anything reads it: verify is due again, whichever answer brought the feature here. A failed one stays: its
@@ -1420,10 +1422,10 @@ export class Flow {
     const wt = f.worktree as string; const mine = f.stages.slice(f.epoch || 0);
     const v = reportsOf(wt, f.id).verify;
     if (!v || v.verdict === 'FAIL' || verifyCovers(wt, f.id, mine)) return;
-    const done = mine.filter((x) => x.status === 'done');
-    if (done[done.length - 1]?.stage === 'verify') { // no stage changed it: by hand
-      if (done[done.length - 2]?.note === Flow.CODE_MOVED) return;
-      f.stages.push({ stage: 'sync', runId: `moved-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: now(), endedAt: now(), note: Flow.CODE_MOVED });
+    const row = verifiesInARow(mine, this.answered(f));
+    if (row.moved) return;
+    if (mine.filter((x) => x.status === 'done').at(-1)?.stage === 'verify') { // no stage changed it: by hand
+      f.stages.push({ stage: 'sync', runId: `moved-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: now(), endedAt: now(), note: CODE_MOVED });
     }
     Flow.staleVerify(f);
     this.features.save(f);

@@ -1,6 +1,6 @@
 // nextStep's fix loop: what it measures between two reviews (audit BLOCKING-COUNT-VS-FIX-LOOP). Pure, no I/O.
 import { describe, expect, it } from 'vitest';
-import { fixLoad, nextStep, reviewed, stillOpen, type Memory, type Signals } from './next';
+import { CODE_MOVED, fixLoad, nextStep, reviewed, stillOpen, type Memory, type Signals } from './next';
 import { leaveOpen, newItems, outOfReachOf } from './outofreach';
 import { DEFAULTS, POLICY } from './settings';
 import type { StageRecord } from '../shared/api';
@@ -160,5 +160,22 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — a review that aborted 
     expect(nextStep('f', sig(ship(0, 3)), first, DEFAULTS)).toMatchObject({ kind: 'run', stage: 'fix' });
     // …where a second real review defers them (the default threshold after the first round: high)
     expect(nextStep('f', sig(ship(0, 3)), mem({ rounds: 1 }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'verify' });
+  });
+});
+
+describe('verifications one after the other', () => {
+  const clean = ship(0); const moved = { ...st('sync'), note: CODE_MOVED };
+  const at = (stages: StageRecord[], verify: string | null, command = 'cohorte-verify', answered = 0) => nextStep('f', { ...sig(clean, command), verify }, mem({ stages: [st('build'), st('review'), ...stages], answered }), DEFAULTS);
+  it('whatever makes each one due, the third in a row is the last: CP2', () => {
+    expect(at([st('verify'), moved, st('verify'), moved], null)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(at([st('verify'), moved, st('verify'), moved, st('verify'), moved], null)).toMatchObject({ cp: 'cp2', reason: expect.stringMatching(/^the verification ran 3 times in a row, and it is still due/) });
+  });
+  it('a fix, a review, main merged in, or the person\'s continue starts the count again', () => {
+    for (const x of [st('review'), { ...st('sync'), note: 'merged origin/main' }]) expect(at([st('verify'), st('verify'), st('verify'), x], null)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(at([st('verify'), moved, st('verify'), moved, st('verify'), moved], null, 'cohorte-verify', 8)).toMatchObject({ kind: 'run', stage: 'verify' });
+  });
+  it('a PASS without the declared e2e: the record of moved code between two of them hides neither', () => {
+    expect(at([st('verify')], 'INCOMPLETE', 'cohorte-ship')).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(at([st('verify'), moved, st('verify')], 'INCOMPLETE', 'cohorte-ship')).toMatchObject({ cp: 'cp2', reason: expect.stringMatching(/^the verify ran twice without running the e2e/) });
   });
 });

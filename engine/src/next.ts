@@ -49,6 +49,8 @@ export interface Memory {
   outOfReachOpen?: OutOfReach[];
   /** The same from an older record, which kept only how many there were. */
   outOfReachAck?: number;
+  /** How many of `stages` the person had before them at their last `continue`: verifications are counted from there. */
+  answered?: number;
 }
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
@@ -113,6 +115,24 @@ export function lastStage(stages: StageRecord[]): StageRecord | undefined {
   const settled = s?.stage === 'fix' && /^resolve conflicts/.test(s.note || '') ? stages.slice(i + 1).find((x) => /^conflicts resolved/.test(x.note || '')) : undefined;
   return settled || s || stages[stages.length - 1];
 }
+
+/** The note of the record that sets a verification aside: the code moved after it, with no stage to say so. */
+export const CODE_MOVED = 'the code changed after the last verification — verified again';
+/**
+ * The verifications that ended one after the other, with nothing built, fixed, reviewed or merged in between (`moved`:
+ * one of them was run again because the code had changed). What bounds them whatever makes each one due.
+ */
+export function verifiesInARow(stages: StageRecord[], answered = 0): { count: number; moved: boolean } {
+  let count = 0; let moved = false;
+  for (const x of stages.slice(answered).reverse()) {
+    if (x.status !== 'done') continue;
+    if (x.stage === 'verify') count += 1;
+    else if (x.stage === 'sync' && x.note === CODE_MOVED) moved = true;
+    else break;
+  }
+  return { count, moved };
+}
+const MAX_VERIFIES = 3;
 
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
@@ -230,15 +250,16 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     else if (next !== 'cohorte-fix' && dirtyShip) args = `${id} the review passed with HIGH/MEDIUM findings left — fix them (specs/reports/${id}.md)`;
     return { kind: 'run', stage: 'fix', model, args, note: noProgress && model !== modelFor('fix', s) ? 'no progress last round — one model up' : '' };
   }
+  const inARow = verifiesInARow(mem.stages, mem.answered).count;
   if (next === 'cohorte-verify' || next === 'cohorte-verify-again') {
     // a verify that finished without its verify.json would be started again forever: stop the line instead
     if (lastDone?.stage === 'verify' && next === 'cohorte-verify' && !sig.verify) return cp2('the verify run ended without writing its verify.json');
+    if (inARow >= MAX_VERIFIES) return cp2(`the verification ran ${inARow} times in a row, and it is still due — look at specs/reports/${id}.verify.json, and at what changes the code while it runs, then continue`);
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: id, note: '' };
   }
   // COH-52: a verify PASS that never ran the e2e the profile declares proves no flow — verify again; twice, a person looks
   if (next === 'cohorte-ship' && sig.verify === 'INCOMPLETE') {
-    const tail = mem.stages.filter((x) => x.status === 'done').slice(-2);
-    if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
+    if (inARow >= 2) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
   if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `${readyToShip(sig.notChecked || [])}${outOfReachLeft(left)}` };
