@@ -7,7 +7,7 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
-## 1.12.0 — 2026-12-26
+## 1.13.0 — 2026-12-26
 
 - **The scripts cohorte ships are Node files, on every OS.** `preflight`, `feature-diff`, `ship-check`, `verify-run`,
   `kanban-move`, `phase-clock` and `journal-count` no longer need bash, nor Git Bash on Windows:

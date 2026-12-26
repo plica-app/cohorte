@@ -1,4 +1,4 @@
-// 1.12.0: what the lead last said, for a host that shows the conversation: read from the run's file alone. No `claude`.
+// 1.13.0: what the lead last said, for a host that shows the conversation: read from the run's file alone. No `claude`.
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
