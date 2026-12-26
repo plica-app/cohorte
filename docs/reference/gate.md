@@ -221,7 +221,12 @@ the binary, `npx`/`pnpm dlx`/`npm exec`/`bunx cohorte`, `node …/cohorte/bin/cl
 (`$C uninstall --project`), inline code calling `unsync(…)`, or a script that does any of these.
 You run it yourself, in a terminal or as a `! cohorte uninstall --project .` line in Claude Code
 (`!` commands are yours: no hook sees them). `cohorte sync`, `install` and `update` stay
-available (`/cohorte-update` runs `cohorte update`).
+available in your own sessions (`/cohorte-update` runs `cohorte update`).
+
+A **cohorte run** (a stage of the autopilot, a background run) never runs `sync` either, `node <core>/lib/project.js
+sync` included — **denied** even where the project's settings allow it. `sync` turns `PIPELINE.md`, which a stage may
+edit and commit, into `profile.json` and `gate-config.json`: the commands the gate lets through, and whose database is
+shared. A clone where it never ran is wired by you: `cohorte sync`.
 
 ### Scripts the agent may have written
 
@@ -696,8 +701,6 @@ must be one of:
      `$CLAUDE_CONFIG_DIR`, `~/.claude`, and every other `~/.claude*` folder holding a `cohorte/` install — so
      `~/.claude-perso/cohorte/pipeline/scripts/preflight.sh …` (often a symlink to `~/.claude/cohorte`) is allowed even
      when the hook runs without `CLAUDE_CONFIG_DIR` in its environment;
-   - exactly `node <core>/lib/project.js sync`, no option and no folder, from the root of the checkout (it wires a clone
-     where sync never ran; the allow rule for it is one sync writes itself);
    - a redirection, `rm` (never `-r`), `rmdir`, `touch` or `mkdir` whose targets lie under a checkout's
      `specs/reports/` (the gitignored report buffer: `feature-diff.sh … > specs/reports/<id>.api.diff`, the closing's
      `rm -f specs/reports/<id>.verify/*`), never through `..`;

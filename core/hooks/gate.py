@@ -4216,6 +4216,11 @@ PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.
                       ".", ".."}
 
 
+def in_run():
+    """The command comes from a cohorte run: a stage, or anything in a background drive."""
+    return os.environ.get("COHORTE_RUN_ID") is not None or os.environ.get("COHORTE_DETACHED") == "1"
+
+
 def cohorte_cli_args(inv, strict=False):
     """The arguments after the `cohorte` CLI when this invocation runs it — by name (`cohorte`, `/usr/local/bin/
     cohorte`), through a package runner (`npx -y @plica/cohorte@1`, `npx cohorte@4`, `pnpm dlx cohorte`, `npm exec cohorte --`, `bunx`) or
@@ -5141,17 +5146,31 @@ class SelfProtection(object):
             pos = [v for v in rest if not v.startswith("-")]
             if pos and pos[0] == "uninstall":
                 verb = "cohorte uninstall" + (" --project" if "--project" in rest else "")
+            elif pos and pos[0] == "sync" and in_run():
+                self.deny_sync(seg.text)
         elif inv.name in ("node", "nodejs", "bun"):
             vals = [w for w in inv.args if not is_flag_word(w)]
             if vals and vals[0].value.replace("\\", "/").split("/")[-1] in ("project.js", "project") \
                     and any(not w.dynamic and w.value == "unsync" for w in vals[1:]):
                 verb = "node <core>/lib/project.js unsync"
+            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", vals[0].value.replace("\\", "/")) \
+                    and any(w.dynamic or w.value == "sync" for w in vals[1:]):
+                self.deny_sync(seg.text)
         if verb:
             self.deny("`%s` removes the Cohorte gate's wiring (its hook, its pointer or the machine-wide core) — "
                       "an agent never runs it, in any mode. The developer runs it at their own terminal (or as a "
                       "`! %s` command, which no hook sees) when they mean to unwire the project"
                       % (short(seg.text, 80), verb))
 
+    def deny_sync(self, text):
+        """`sync` turns PIPELINE.md — a file any stage may edit, and commit — into what this gate goes by:
+        profile.json (the commands it lets through, whose database is shared) and gate-config.json. From a run
+        it would let the run choose its own permissions, whatever allow rule the project has for it."""
+        self.deny("`%s` rewrites what the gate allows (.claude/profile.json, gate-config.json) from PIPELINE.md — a "
+                  "cohorte run never does it for itself: go on without it, and say in your answer that the project "
+                  "needs `cohorte sync`. The developer runs it" % short(text, 80))
+
+    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b")
     UNWIRE_TEXT_RE = re.compile(r"(^|\s)unsync(\s|$)|(^|\s)uninstall\s+(\S+\s+)*--project\b|\bunsync\s*\(")
 
     def unwire_text(self, text):
@@ -5161,6 +5180,9 @@ class SelfProtection(object):
             self.deny("`%s` looks like `cohorte uninstall --project` / `project.js unsync`, which remove the Cohorte "
                       "gate's wiring — an agent never runs it; the developer does, at their own terminal"
                       % short(text, 80))
+            return True
+        if in_run() and self.SYNC_TEXT_RE.search(text):
+            self.deny_sync(text)
             return True
         return False
 
@@ -11410,23 +11432,12 @@ class SafeCommands(object):
 
     def core_script(self, words):
         i = 0
-        if words[0].value == "node":
-            return len(words) == 3 and words[2].value == "sync" and not words[2].dynamic \
-                and self.in_core(words[1], ("lib",), "project.js") and self.at_top()
         if words[0].value in ("bash", "sh") and len(words) > 1:
             if words[1].value.startswith("-"):
                 return False
             i = 1
-        return self.in_core(words[i], ("pipeline", "scripts"))
-
-    def at_top(self):
-        """The chain stands at the root of its checkout."""
-        top = git_top_and_common(self.cwd)[0] if self.cwd else None
-        return bool(top) and os.path.normcase(os.path.realpath(self.cwd)) == os.path.normcase(top)
-
-    def in_core(self, w, folder, name=None):
-        """The word is the path of a file right in <core>/<folder>: `name`, or any `.sh`."""
-        if w.dynamic or w.glob or not w.value.endswith(".sh" if name is None else "/" + name):
+        w = words[i]
+        if w.dynamic or w.glob or not w.value.endswith(".sh"):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -11439,7 +11450,7 @@ class SafeCommands(object):
         for core in self.ctx.core_dirs:
             if not core.endswith(os.sep + "cohorte"):
                 continue
-            sd = os.path.join(core, *folder)
+            sd = os.path.join(core, "pipeline", "scripts")
             want = {os.path.normcase(sd)}
             if os.name != "nt":
                 want.add(os.path.normcase(os.path.realpath(sd)))
