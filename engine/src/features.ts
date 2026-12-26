@@ -13,6 +13,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import type { Classed, Raised } from './classed';
 import type { OutOfReach } from './outofreach';
 import type { Checkpoint, DecisionRecord, FeaturePhase, FeatureView } from '../shared/api';
 
@@ -22,6 +23,8 @@ export type Feature = FeatureView & {
   /** Items no stage can do (outofreach.ts): the ones the open CP2 names, and the ones the person left open, with their
    *  ids. `outOfReachAck`: how many were left open, in a record written before the items themselves were kept. */
   outOfReachNamed?: OutOfReach[]; outOfReachOpen?: OutOfReach[]; outOfReachAck?: number;
+  /** What the reviews of this feature classed (classed.ts), the tree they read, and what the last one raised with nothing new. */
+  classed?: Classed[]; classedTree?: string | null; raised?: Raised[];
   /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */
   reviewed?: { base: string; digest: string } | null;
   /** The default branch was merged in and left the review standing: the project's own checks (typecheck, lint, tests)

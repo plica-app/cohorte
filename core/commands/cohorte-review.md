@@ -28,7 +28,7 @@ whether the PR's code may run on this machine before anything executes. No `--pr
 
 Everything below this line is the normal pipeline-feature flow.
 
-## Autopilot rounds — when the context block says INCREMENTAL REVIEW or DEFER-REST
+## Autopilot rounds — when the context block says INCREMENTAL REVIEW, ALREADY CLASSED, DEFER-REST or KEEP-CLASS
 
 The autopilot (`cohorte autopilot`, `cohorte run`) tells you in the run's context block when a review is not a
 first one. Absent ⇒ skip this section.
@@ -45,6 +45,16 @@ first one. Absent ⇒ skip this section.
      goes to `## Deferred` with the reason "below the blocking threshold after the first round", is routed
      through §3.5 like any deferred item, and counts in `verdict.json`'s `"parked"` — never in `severity`
      (so `/cohorte-ship` does not send it back to a fix round). Security findings always block.
+- **ALREADY CLASSED** (any review after the first) — earlier reviews classed findings in code that has not changed
+  since; `specs/reports/$ARGUMENTS.classed.md` lists them, each with an id. Add the context's line to every
+  dispatch's variable block. A finding met again keeps its class and ends with `· seen: <id>`, in Findings or in
+  Deferred; its class changes, up or down, only with `· new evidence: <what>` on the same line — evidence the
+  earlier review did not have, never another reading of the same code. Keep both marks when you merge the reports.
+  When a reviewer raised a listed finding with no evidence, put its earlier class back before you count: you hold
+  the list. The small-diff fast path of §2 follows the same rule. Security findings are never in the list.
+- **KEEP-CLASS** (the context names the findings) — no new review: exactly as DEFER-REST below, for **those
+  findings only**, each under the class the context gives it. The reason in `## Deferred` is "classed <class> by an
+  earlier review of the same code, no new evidence", and `verdict.json` carries no `deferred_by`.
 - **DEFER-REST** (the developer chose `defer` at CP2 — "the review is not converging") — no new review:
   move every open non-security finding of `specs/reports/$ARGUMENTS.md` to `## Deferred` ("deferred by the
   developer at CP2"), route them through §3.5, rewrite `verdict.json` (`verdict: SHIP`, `blocking: 0`, `severity`

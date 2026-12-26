@@ -13,7 +13,9 @@ export interface PipelineInfo {
 export type JobStatus = 'starting' | 'running' | 'done' | 'failed' | 'stopped';
 
 
-export interface Finding { severity: string; file: string; line: number | null; category: string; problem: string; fix: string; outOfScope: string }
+export interface Finding { severity: string; file: string; line: number | null; category: string; problem: string; fix: string; outOfScope: string;
+  /** The id of the earlier finding it is (`C2`, classed.ts), and what is new since when its class changed. */
+  seen?: string; evidence?: string }
 export interface FindingsReport { findings: Finding[]; deferred: Finding[]; verdict: string | null }
 
 export interface Command { name: string; description: string; argumentHint: string }

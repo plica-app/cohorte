@@ -46,6 +46,7 @@ import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
+import { classedLines, classedText, classify, stillClassed } from './classed';
 import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff } from './carry';
 import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
@@ -1282,6 +1283,7 @@ export class Flow {
     const first = rep.verdict && !rep.verdict.aborted ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))).findings[0] : null;
     return {
       outOfReach: { fix: fixFresh ? outOfReachOf(rep.fix) : [], review: outOfReachOf(rep.verdict) },
+      raised: f.raised || [],
       open: first ? `${first.file ? `${first.file} · ` : ''}${first.problem}`.slice(0, 200) : null,
       pipeline: pipelineOf(wt, spec), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
@@ -1424,7 +1426,7 @@ export class Flow {
     // COH-37: a fix round's starting tree; the review after it reads what the round changed first
     let tree: string | undefined;
     if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
-    if (stage === 'review' && !/^DEFER-REST\b/.test(text)) {
+    if (stage === 'review' && !/^(DEFER-REST|KEEP-CLASS)\b/.test(text)) {
       const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
       // audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: incremental only over a review that did review. After a review
       // that aborted (preflight red) and its fix, this one is the FIRST: told to read the fix's diff first and to send
@@ -1432,6 +1434,15 @@ export class Flow {
       const first = reviewed(f.stages.slice(f.epoch || 0)).length === 0;
       const round = !first && lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
       if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+      // what earlier reviews classed in code that has not changed since: it keeps its class (classed.ts)
+      const known = f.classed?.length ? stillClassed(f.classed, f.classedTree ? changedSince(f.worktree, f.classedTree)?.files || null : null) : [];
+      f.classed = known;
+      if (known.length) {
+        const file = path.join(f.worktree, 'specs', 'reports', `${f.id}.classed.md`);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, classedText(known));
+        extra += contextBlock(classedLines(f.id));
+      }
       // what the fix run before this review could not do, and no stage can: said to the review, so it never comes back
       // as a finding with a "fix" (which the next fix round could not apply either)
       const oor = lastDone?.stage === 'fix' ? newItems(outOfReachOf(reportsOf(f.worktree, f.id).fix), f.outOfReachOpen || []) : [];
@@ -1499,6 +1510,11 @@ export class Flow {
       const base = v && !rec?.aborted ? mergeBase(f.worktree, this.defaultBranch(p)) : null;
       const d = base ? featureDiff(f.worktree, base) : null;
       f.reviewed = d ? { base: d.base, digest: d.digest } : null; // what this verdict is about (carry.ts)
+      f.raised = [];
+      if (v && !rec?.aborted) {
+        const c = classify(f.classed || [], parseReviewReport(readText(path.join(f.worktree, 'specs', 'reports', `${f.id}.md`))), f.worktree);
+        f.classed = c.classed; f.raised = c.raised; f.classedTree = snapshotTree(f.worktree);
+      }
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);
@@ -2169,7 +2185,7 @@ export class Flow {
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0; f.outOfReachOpen = undefined; f.outOfReachNamed = undefined;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
-    f.freezeOpen = false; f.prFix = null; f.reviewed = null; f.recheck = null;
+    f.freezeOpen = false; f.prFix = null; f.reviewed = null; f.recheck = null; f.classed = []; f.classedTree = null; f.raised = [];
   }
 
   /**
@@ -2231,7 +2247,7 @@ export class Flow {
   static newPlan(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0; f.outOfReachOpen = undefined; f.outOfReachNamed = undefined;
     if (f.prFix) f.prFix.active = false; // a new plan is no repair of the red checks: what it builds is approved at CP3
-    f.reviewed = null; f.recheck = null;
+    f.reviewed = null; f.recheck = null; f.classed = []; f.classedTree = null; f.raised = [];
     Flow.staleReadiness(f, true);
   }
 

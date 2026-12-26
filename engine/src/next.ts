@@ -21,6 +21,7 @@
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 import { reservationsReason } from './reservations';
+import { keepClassArgs, type Raised } from './classed';
 import { newItems, outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
@@ -34,6 +35,8 @@ export interface Signals {
   reservations?: string[];
   /** The items no stage can do (outofreach.ts): what the last fix run reported, what the last review's verdict carries. */
   outOfReach?: { fix: OutOfReach[]; review: OutOfReach[] };
+  /** Findings the last review raised above the class an earlier one gave the same code, with no new evidence (classed.ts). */
+  raised?: Raised[];
   /** The first finding of the last review's report, in its own words — what "not converging" names as still open. */
   open?: string | null;
 }
@@ -49,6 +52,8 @@ export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
   | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** the out-of-reach items it names */ outOfReach?: OutOfReach[] };
 
+/** The note of the review run that puts raised findings back in their class. */
+export const KEPT = 'findings raised with no new evidence keep their class';
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
 /** What the fix → review loop has cost so far (every fix and review run of the feature). */
@@ -180,6 +185,12 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: '' };
   }
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');
+  // all that blocks is an old finding under a higher class: it goes back to its class, no fix round is paid for it. Once:
+  // a review that raises it again after that is read as it is written
+  const raised = (sig.raised || []).filter((r) => r.to === 'HIGH' || t === 'medium');
+  if (dirtyShip && next !== 'cohorte-fix' && sig.verify !== 'FAIL' && sig.verdict && raised.length >= sig.verdict.high + (t === 'medium' ? sig.verdict.medium : 0) && lastDone?.note !== KEPT) {
+    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: `${id} ${keepClassArgs(raised)}`, note: KEPT };
+  }
   if (wantsFix) {
     const open = stillOpen(sig, t);
     const after = `after ${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'}`;

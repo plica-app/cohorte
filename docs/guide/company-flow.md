@@ -85,6 +85,12 @@ with what is still open, in the review's own words (`1 HIGH finding still open �
 rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a
 security BLOCK, `continue` is not offered: it would only open the same CP2 again — correct the finding, or abandon.
 
+**A finding keeps its class.** Each review is a fresh agent, and the same line of code could be MEDIUM for one and HIGH
+for the next, which paid for another fix round. The next review now gets the list of what earlier ones classed in code
+that has not changed since (`specs/reports/<id>.classed.md`): a finding it meets again keeps its class, unless it
+states new evidence. One raised without any does not start a fix round; when nothing else blocks, a short review run
+puts it back among the deferred ones. Security findings, and anything raised to CRITICAL, are never held back.
+
 **An item no stage can do stops at once.** A finding, or a correction you gave, may need something the runs do
 not have: a design file no run can open, an access, a credential, a device, something only you can do. A fix
 round cannot close it, so it is never sent round the fix loop: the fix stage names it in

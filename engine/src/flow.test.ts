@@ -539,6 +539,27 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     } finally { s.done(); }
   });
 
+  it.skipIf(process.platform === 'win32')('any later review gets what the earlier ones classed in code that has not changed since', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('cl'); gitWt(f);
+      f.stages.push(stage('build'));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'held for the test', openedAt: iso() });
+      const rep = (name: string): string => path.join(f.worktree as string, 'specs', 'reports', `cl.${name}`);
+      write(rep('md'), '## Findings\n\n- **[HIGH]** `a.ts:1` · quality · wrong → **Fix:** x\n\n## Deferred\n\n- **[MEDIUM]** `b.ts:2` · quality · slow → **Fix:** y · out of scope: later\n');
+      await endReview(s, f, { id: 'cl', phase: 'review', verdict: 'SHIP', blocking: 0, severity: { HIGH: 1 } });
+      expect(f.classed!.map((c) => `${c.id} ${c.severity} ${c.file}`)).toEqual(['C1 HIGH a.ts', 'C2 MEDIUM b.ts']);
+      write(path.join(f.worktree as string, 'a.ts'), 'export const a = 2;\n'); // the fix round changed a.ts
+      expect(realStart(s, f, 'review')).toMatch(/ALREADY CLASSED — specs\/reports\/cl\.classed\.md[\s\S]*new evidence/);
+      expect(fs.readFileSync(rep('classed.md'), 'utf8')).toMatch(/- C2 · MEDIUM · `b\.ts:2`/);
+      expect(fs.readFileSync(rep('classed.md'), 'utf8')).not.toMatch(/C1/);
+      f.stages.pop();
+      write(rep('md'), '## Findings\n\n- **[HIGH]** `b.ts:2` · quality · blocks everything → **Fix:** y · seen: C2\n');
+      await endReview(s, f, { id: 'cl', phase: 'review', verdict: 'SHIP', blocking: 0, severity: { HIGH: 1 } });
+      expect(f.raised).toMatchObject([{ id: 'C2', from: 'MEDIUM', to: 'HIGH' }]);
+    } finally { s.done(); }
+  });
+
   it('items the developer left open reach the next fix and review with their ids; the fix\'s own list only adds the others', () => {
     const s = setup();
     try {
