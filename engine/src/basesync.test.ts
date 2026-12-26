@@ -10,7 +10,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault } from './basesync';
+import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeRemediation } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -819,6 +819,57 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
       expect(git(wt, 'stash', 'list')).toBe(''); // no autostash entry left behind
       expect(conflictState(wt).markers).toEqual(['app.txt']);
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  describe('two entries of the ticket\'s own Remediation are not a conflict', () => {
+    const SPEC = '---\nfeature_id: w\nstatus: in-review\n---\n# w\n\n## Rollback\nrevert the PR\n\n## Remediation\n';
+    const CHECKS = '\n### 2026-12-25 · pr-checks\n\n- [x] HIGH · ci/test · red on Windows\n'; const MERGE = '\n### 2026-12-26 · merge of origin/main\n\n- 2026-12-26 — 1 finding, fixed\n';
+    /** pr-checks wrote its entry (uncommitted), a sibling conflicts in app.txt, the merge's fix stage writes its own entry. */
+    const played = (put: string, merged: string, base = SPEC) => {
+      const r = repos(); const wt = r.worktree('w'); const spec = path.join(wt, 'specs', 'w.md');
+      write(spec, base); write(path.join(wt, 'app.txt'), 'one\nTWO from w\nthree\n');
+      git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'shipped');
+      write(spec, put);
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' }, 'sibling merged');
+      expect(syncWithDefault(wt, 'main', { spec: 'specs/w.md' })).toMatchObject({ status: 'conflict', inProgress: true, conflicts: ['app.txt'] });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); write(spec, merged);
+      const fin = finishMerge(wt, 'specs/w.md');
+      return { r, wt, spec, fin, text: fs.readFileSync(spec, 'utf8') };
+    };
+    it('the pr-checks entry put aside and the merge\'s own: both kept, in date order, nobody is asked', () => {
+      const { r, wt, fin, text } = played(SPEC + CHECKS, SPEC + MERGE);
+      try {
+        expect(fin).toMatchObject({ clean: true, committed: true, files: [] });
+        expect(text).toBe(SPEC + CHECKS + MERGE);
+        expect(git(wt, 'stash', 'list')).toBe(''); expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+    it('any other hunk of the spec, or an entry both changed, is still a conflict', () => {
+      const over = (t: string, x: string): string => t.replace('revert the PR', x);
+      for (const [put, merged, base] of [
+        [over(SPEC, 'turn the flag off') + CHECKS, over(SPEC, 'restore the backup') + MERGE, SPEC],                       // Rollback too
+        [SPEC + CHECKS.replace('[x]', '[ ]'), SPEC + CHECKS.replace('red on Windows', 'red on Linux'), SPEC + CHECKS],     // the same entry
+      ]) {
+        const { r, wt, fin, text } = played(put, merged, base);
+        try {
+          expect(fin).toMatchObject({ clean: false, files: ['specs/w.md'] });
+          expect(text).toMatch(/^<<<<<<< /m); expect(conflictState(wt).markers).toEqual(['specs/w.md']);
+        } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+      }
+    });
+    it('reads the hunks: the section only, the date when both have one, one copy of the same entry', () => {
+      const hunk = (ours: string, base: string, theirs: string): string => `<<<<<<< a\n${ours}||||||| b\n${base}=======\n${theirs}>>>>>>> c\n`;
+      const R = '# s\n\n## Remediation\n';
+      expect(mergeRemediation(`${R}${hunk('\n### 2026-01-01 · old\n- a\n', '', '\n### 2026-01-02 · new\n- b\n')}`)).toBe(`${R}\n### 2026-01-01 · old\n- a\n\n### 2026-01-02 · new\n- b\n`);
+      expect(mergeRemediation(`${R}${hunk('### Round 2\n- a\n', '', '### Round 1\n- b\n')}`)).toBe(`${R}\n### Round 1\n- b\n\n### Round 2\n- a\n`); // no date: the one put aside is older
+      expect(mergeRemediation(`${R}${hunk('### x\n- a\n', '', '### x\n- a\n### y\n')}`)).toBe(`${R}\n### x\n- a\n\n### y\n`);
+      expect(mergeRemediation(`# s\n${hunk('\n## Remediation\n### x\n', '', '\n## Remediation\n### y\n')}`)).toBe('# s\n\n## Remediation\n\n### y\n\n### x\n'); // the section is new on both sides
+      expect(mergeRemediation(`${R}${hunk('### x\n', '> Filled by /cohorte-fix\n', '### y\n')}`)).not.toBeNull(); // the template's note
+      expect(mergeRemediation(`${R}\n## Notes\n${hunk('a\n', '', 'b\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}${hunk('### x\n## Notes\n', '', '### y\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}${hunk('- [x] a\n', '- [ ] a\n', '- [ ] a — out of reach\n')}`)).toBeNull();
+      expect(mergeRemediation(`${R}<<<<<<< a\n### x\n`)).toBeNull();
+    });
   });
 
   it('audit conflict-marker-false-positive-loop: a file that QUOTES a conflict is not one — no fix stage, no CP2 loop', async () => {

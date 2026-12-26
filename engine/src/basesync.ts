@@ -16,6 +16,7 @@
 // Synchronous and bounded (spawnSync with timeouts, no shell); never throws — the result says what happened.
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 
@@ -44,6 +45,8 @@ export interface SyncOpts {
   migrationsDir?: string | null;
   /** COH-50: the profile's `migrations.pattern` (`NNNN_*.sql`): which files are migrations, where their number is. */
   migrationsPattern?: string | null;
+  /** The ticket's own spec (`specs/<id>.md`): two entries of its `## Remediation` never conflict (mergeRemediation). */
+  spec?: string;
   /** Fetch origin first (default true). */
   fetch?: boolean;
   /** COH-53: abort a conflicting merge instead of leaving it in progress (before the lead: nobody would resolve it). */
@@ -146,14 +149,14 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
       return res;
     }
     if (merging) git(wt, ['merge', '--abort']);
-    if (stashed) unstash(wt);
+    if (stashed) unstash(wt, o.spec);
     res.detail = res.status === 'conflict'
       ? `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}${conflicts.length ? `: ${conflicts.slice(0, 12).join(', ')}` : ''} — the merge was aborted`
       : `git merge ${base} failed: ${(m.err || m.out).trim().split('\n').slice(-3).join(' ')}`;
     return res;
   }
   if (stashed) {
-    const back = unstash(wt);
+    const back = unstash(wt, o.spec);
     if (back.length) {
       res.status = 'conflict'; res.conflicts = back;
       res.detail = `merged ${base}, but the uncommitted work conflicts with it on ${back.length} file${back.length === 1 ? '' : 's'}: ${back.slice(0, 12).join(', ')} — the conflict markers are in the tree`;
@@ -283,18 +286,83 @@ function ownStash(wt: string): string | null {
  * (both sides kept), the index is reset to HEAD (no unmerged entry blocks the next command) and the stash is dropped
  * — nothing is lost, nothing is left behind. Returns the files left with conflict markers.
  */
-function unstash(wt: string): string[] {
+function unstash(wt: string, spec?: string): string[] {
   const ref = ownStash(wt);
   if (!ref) return [];
   const pop = git(wt, ['stash', 'pop', '-q', ref]);
-  const conflicts = unmergedFiles(wt);
-  if (pop.code === 0 && !conflicts.length) return [];
-  if (!conflicts.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
+  const unmerged = unmergedFiles(wt);
+  if (pop.code === 0 && !unmerged.length) return [];
+  // two entries written at the same place of the ticket's own `## Remediation` are not a conflict: both are kept
+  const conflicts = unmerged.filter((f) => !(f === spec && keepBothEntries(wt, f)));
+  if (!unmerged.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
   git(wt, ['reset', '-q']);
   const still = ownStash(wt);
   if (still) git(wt, ['stash', 'drop', '-q', still]);
-  noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
+  if (conflicts.length) noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
   return conflicts;
+}
+
+/**
+ * The spec's `## Remediation` is a log: the fix stages append to it, one entry a round. A fix whose entry is not
+ * committed yet (put aside with the stash) and the fix of a merge, which commits its own at the same place, both wrote
+ * at the end — git calls it a conflict, and a person was asked to choose between two entries that both stand.
+ * `ours` (committed) and `theirs` (the stash, older) merged over `base` with both kept, in date order; null as soon as
+ * one conflicting hunk is anything else: outside that section, or over a line the base had (the template's `>` note aside).
+ */
+export function mergeRemediation(merged: string): string | null {
+  const out: string[] = [];
+  let section = ''; let fence = false;
+  const text = merged.split('\n');
+  const isNote = (l: string): boolean => !l.trim() || /^>/.test(l);
+  const see = (l: string): void => { if (/^\s*(```|~~~)/.test(l)) fence = !fence; else if (!fence && /^#{1,2} /.test(l)) section = l.trim(); };
+  for (let i = 0; i < text.length; i++) {
+    if (!/^<{7}( |$)/.test(text[i])) { see(text[i]); out.push(text[i]); continue; }
+    const side = { ours: [] as string[], base: [] as string[], theirs: [] as string[] };
+    let at: keyof typeof side = 'ours'; let closed = false;
+    for (i++; i < text.length; i++) {
+      if (at === 'ours' && /^\|{7}( |$)/.test(text[i])) at = 'base';
+      else if (at === 'base' && text[i] === '=======') at = 'theirs';
+      else if (at === 'theirs' && /^>{7}( |$)/.test(text[i])) { closed = true; break; }
+      else side[at].push(text[i]);
+    }
+    if (!closed || fence) return null;
+    // neither had the section yet: each side brings its heading
+    const starts = (ls: string[]): number => { const k = ls.findIndex((l) => l.trim()); return k >= 0 && ls[k].trim() === '## Remediation' ? k : -1; };
+    const own = starts(side.ours); const put = starts(side.theirs);
+    if (own >= 0 && put >= 0) { side.ours.splice(0, own + 1); side.theirs.splice(0, put + 1); if (out.length && out[out.length - 1].trim()) out.push(''); out.push('## Remediation'); section = '## Remediation'; }
+    if (section !== '## Remediation' || !side.base.every(isNote)) return null;
+    const both = [...side.theirs, ...side.ours];
+    if (both.some((l) => /^#{1,2} /.test(l) || /^\s*(```|~~~)/.test(l))) return null; // the hunk runs out of the section, or hides where it ends
+    // the older first: the work put aside was written before the merge it waited for
+    const entries = [...entriesOf(side.theirs), ...entriesOf(side.ours)].filter((e, k, all) => all.indexOf(e) === k);
+    const day = (e: string): string => /\b\d{4}-\d{2}-\d{2}\b/.exec(e)?.[0] || '';
+    if (entries.every(day)) entries.sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
+    if (out.length && out[out.length - 1].trim()) out.push('');
+    out.push(...entries.join('\n\n').split('\n'));
+    if (text[i + 1]?.trim()) out.push('');
+  }
+  return out.join('\n');
+}
+/** The entries of a piece of the section: one per `###` heading, the lines before the first one being their own. */
+function entriesOf(ls: string[]): string[] {
+  const all: string[][] = [[]];
+  for (const l of ls) { if (/^### /.test(l)) all.push([]); all[all.length - 1].push(l); }
+  return all.map((e) => e.join('\n').trim()).filter(Boolean);
+}
+/** Resolves a spec git left unmerged when its only conflicts are such entries. False: nothing was touched. */
+function keepBothEntries(wt: string, file: string): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-spec-'));
+  try {
+    const at = (n: number, name: string): string | null => { const b = git(wt, ['show', `:${n}:${file}`]); if (b.code !== 0) return null; const p = path.join(dir, name); fs.writeFileSync(p, b.out); return p; };
+    const [base, ours, theirs] = [at(1, 'base'), at(2, 'ours'), at(3, 'theirs')];
+    if (!base || !ours || !theirs) return false;
+    const m = git(wt, ['merge-file', '-p', '--diff3', ours, base, theirs]); // exits with the number of conflicts
+    if (m.code < 1 || m.code > 127) return false;
+    const text = mergeRemediation(m.out);
+    if (text === null) return false;
+    fs.writeFileSync(path.join(wt, file), text);
+    return true;
+  } catch { return false; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 /**
@@ -348,7 +416,7 @@ export function conflictState(wt: string): { merging: boolean; unmerged: string[
  * files staged), then cohorte's stash is put back (its own conflicts leave markers, never a stash). Markers left: the
  * merge stays in progress. `clean` = nothing conflicts any more.
  */
-export function finishMerge(wt: string): { clean: boolean; committed: boolean; files: string[]; detail: string } {
+export function finishMerge(wt: string, spec?: string): { clean: boolean; committed: boolean; files: string[]; detail: string } {
   let st = conflictState(wt);
   let committed = false;
   if (st.merging) {
@@ -361,7 +429,7 @@ export function finishMerge(wt: string): { clean: boolean; committed: boolean; f
     committed = true;
     dropPreflight(wt);
   }
-  const back = unstash(wt);
+  const back = unstash(wt, spec);
   st = conflictState(wt);
   const files = [...new Set([...back.filter((f) => !f.startsWith('(')), ...st.markers, ...st.unmerged])];
   if (files.length || back.length) return { clean: false, committed, files, detail: files.length ? `conflict markers are left in ${files.slice(0, 12).join(', ')}` : back[0] };

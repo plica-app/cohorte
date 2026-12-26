@@ -1978,7 +1978,7 @@ export class Flow {
   private syncBase(p: Project, f: Feature, why: string, onConflict: 'fix' | 'cp2' = 'fix'): SyncResult {
     const was = f.phase === 'pr' ? null : this.certified(f);
     const green = was ? readText(path.join(f.worktree as string, '.claude', 'preflight.ok')) : ''; // the merge drops it
-    const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
+    const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { spec: `specs/${f.id}.md`, push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
       if (!r.unfetched) f.baseStale = null; // merged from a ref the fetch could not refresh: still marked, tried again
       if (r.status === 'merged' || r.renumbered.length) {
@@ -2127,7 +2127,7 @@ export class Flow {
     if (!wt || f.stages.length || !fs.existsSync(wt)) return;
     try {
       if (containsDefault(wt, this.defaultBranch(p)) !== false) return;
-      const r = syncWithDefault(wt, this.defaultBranch(p), { fetch: false, abortOnConflict: true, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
+      const r = syncWithDefault(wt, this.defaultBranch(p), { spec: `specs/${f.id}.md`, fetch: false, abortOnConflict: true, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
       if (r.status === 'merged') f.warning = `before the lead: ${r.detail}`;
       else if (r.status !== 'current') f.warning = `before the lead: the default branch could not be taken (${r.detail}) — the build checks again`;
       this.features.save(f);
@@ -2152,7 +2152,7 @@ export class Flow {
     if (!f.worktree || !fs.existsSync(f.worktree)) return true;
     const st = conflictState(f.worktree);
     if (!st.merging && !st.unmerged.length && !st.markers.length) return true;
-    const fin = finishMerge(f.worktree);
+    const fin = finishMerge(f.worktree, `specs/${f.id}.md`);
     if (fin.clean) {
       const at = now();
       f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `conflicts resolved — ${fin.detail}` });
