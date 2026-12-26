@@ -150,7 +150,8 @@ this gate and any automated driver, which parses no prose:
 
 ```json
 { "id": "$ARGUMENTS", "phase": "readiness", "ts": "<ISO>", "verdict": "RESERVATIONS",
-  "gaps": ["contract|POST /orders|no 409 case for a duplicate id"],
+  "gaps": ["contract|POST /orders|no 409 case for a duplicate id", "risk|core|the paid quota has no cap"],
+  "needs": [{ "gap": "risk|core|the paid quota has no cap", "needs": "your ok on 100 calls a day, or another figure" }],
   "surfaces": ["backend", "frontend"] }
 ```
 
@@ -160,6 +161,10 @@ this gate and any automated driver, which parses no prose:
   `ambiguity` or `risk` gap — an open product assumption, a declared risk — and names it in its CP2); `<where>` is the contract entry,
   surface key or dependency name (no `:line` — it shifts on every edit); `<what>` is the gap, not the
   fix. `READY` ⇒ `[]`.
+- **`needs`** — one entry per `ambiguity` or `risk` gap, and only those: `gap` is that `gaps` line, copied verbatim;
+  `needs` is what the developer can give to settle it, in one plain phrase that starts with a noun ("your ok on …, or …",
+  "a capture of …"), in the profile's `ui_language`. The screen shows it under the gap when the autopilot stops on it.
+  Nothing precise to ask ⇒ leave the entry out, never a guess: the screen then asks for an ok or a correction.
 - **`NOT-READY` ⇒ STOP: author no contract and spawn NO agent.** Print the gaps and send the human to
   `/cohorte-spec $ARGUMENTS` to patch the contract, then re-run `/cohorte-build`. This abort is the whole point of the
   step — a spec that cannot be built does not get cheaper by being built N times in parallel.

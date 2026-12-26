@@ -223,6 +223,10 @@
             "gone"
           ]
         },
+        "parallel": {
+          "type": "integer",
+          "minimum": 1
+        },
         "order": {
           "type": "array",
           "items": {

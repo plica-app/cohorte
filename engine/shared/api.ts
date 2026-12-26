@@ -60,7 +60,9 @@ export interface GitInfo {
 }
 export interface PullInfo { number: number; state: string; url: string; title: string; draft: boolean; review: string | null; checks: 'success' | 'failure' | 'pending' | null;
   /** The PR's head commit, and its checks sorted into failed / red for another reason / pending (engine/src/prchecks.ts). */
-  head?: string | null; survey?: { failed: { name: string; url: string; runId: string | null; jobId: string | null }[]; other: { name: string; conclusion: string }[]; pending: number } }
+  head?: string | null; survey?: { failed: { name: string; url: string; runId: string | null; jobId: string | null }[]; other: { name: string; conclusion: string }[]; pending: number };
+  /** How many checks passed, and how long each took in ms, by its details URL (engine/src/prred.ts). */
+  passed?: number; took?: Record<string, number> }
 
 // ---- company flow: tickets (business) → features (lead + autopilot) → PR → done ----
 

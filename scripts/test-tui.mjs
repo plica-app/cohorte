@@ -23,7 +23,7 @@ const check = (name, cond, detail = "") => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const { home, globalDir, proj } = standIns("cohorte-tui-");
+const { home, globalDir, proj, gh } = standIns("cohorte-tui-");
 // Ink draws only its last frame under CI, and the screen does not open there
 // the developer's own terminal never gets a notification of the test: only the stand-in herdr below, when asked for
 const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
@@ -120,6 +120,19 @@ try {
     check("continued in the background to CP3, nothing asked again", !!f4 && !(f4.questions || []).length, JSON.stringify(f4?.questions));
     check("…the screen says it is ready", await t.sees(/Ship · ready/));
 
+    console.log("what there is to decide, and what changed");
+    check("it opens on Decide: what is not proven, never a bare \"clean\"", await t.sees(/1 Decide[\s\S]*Not proven[\s\S]*C2 a runtime check[\s\S]*Proven/) && /Ready to ship\? Review clean, but 1 of 2 criteria is/.test(t.text()), t.text());
+    const extra = join(f4.worktree, "api", "seen.ts"); mkdirSync(join(f4.worktree, "api"), { recursive: true });
+    writeFileSync(extra, `export const a = 1;\n\tconst evil = "\x1b]0;owned-by-a-file\x07";\n${Array.from({ length: 80 }, (_, i) => `// line ${i + 1}`).join("\n")}\n`);
+    await t.press("4"); check("Changes lists the files of the ticket", await t.sees(/seen\.ts +\+82/, 30000), t.text());
+    await t.press("\x1b[C"); for (let i = 0; i < 20 && !/▌ A api\/seen\.ts/.test(t.text()); i++) { if (await t.sees(/▌ A api\/seen\.ts/, 700)) break; await t.press("\x1b[B"); }
+    await t.press("\r"); check("Enter opens one, on the whole width", await t.sees(/4 Changes › one file[\s\S]*export const a = 1;[\s\S]*const evil/), t.text());
+    check("an escape sequence in a file never reaches the terminal", !t.raw.includes("owned-by-a-file\x07") && !t.raw.includes("\x1b]0;owned"));
+    await t.press("a"); await sleep(300); check("no key ships from there", !/Ship it\?/.test(t.text()) && feature()?.phase === "cp3", t.text());
+    await t.press(" "); check("Space reads on", await t.sees(/line 30/), t.text());
+    await t.press("\x1b[D"); check("← goes back to the files", await t.sees(/Enter open the file/), t.text());
+    rmSync(extra); // it was only there to be read: what ships is what was reviewed
+
     console.log("closing the screen stops nothing");
     await t.press("q");
     check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), t.code);
@@ -129,8 +142,22 @@ try {
     await t.press("q"); await t.ends();
     check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && f.pr?.number === 7; })));
 
+    console.log("a PR whose checks go red");
+    const ran = feature().stages.length; const branch = feature().branch; const job = (name, conclusion, n) => ({ __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion, startedAt: "2026-12-23T17:41:00Z", completedAt: "2026-12-23T17:44:26Z", detailsUrl: `https://github.com/octo/app/actions/runs/900/job/${n}` });
+    gh.logs({ 77: ["rust (windows)\tCompile\t2026-12-23T17:41:09.0000000Z error: unused import: `x`\x1b]0;owned-by-a-log\x07", "rust (windows)\tCompile\t2026-12-23T17:41:10.0000000Z ##[error]Process completed with exit code 101."].join("\n") });
+    gh.set(branch, { checks: [job("lint", "SUCCESS", 76), job("rust (windows)", "FAILURE", 77)] });
+    t = onTerminal(proj, [], { COHORTE_MERGE_POLL_MS: "1000" });
+    check("it waits on you, in red words: the job and its first error, before any key", await t.sees(/1 PR red/) && await t.sees(/Merge · checks red/) && await t.sees(/error: unused import: `x`/) && await t.sees(/✗ rust \(windows\) +failed after 3m 26s/), t.text());
+    check("…o would read the whole log, a merge is not offered", (await t.press("\x1b[C"), await t.sees(/o read what failed/)) && !/m merge/.test(t.text()), t.text());
+    check("…nothing of the log drives the terminal", !t.raw.includes("\x1b]0;owned"));
+    await sleep(3500); check("…its log is read once, not at every look", (gh.read().logCalls || []).length === 1, JSON.stringify(gh.read().logCalls));
+    check("…looking starts nothing and writes nothing on the record", feature()?.phase === "pr" && feature().stages.length === ran && feature().pr.checks === "success", JSON.stringify(feature()?.pr));
+    gh.set(branch, { checks: null });
+    check("green again: it waits for the merge", await t.sees(/1 to merge/) && await t.sees(/Merge · checks green/), t.text());
+    await t.press("q"); await t.ends();
+
     t = onTerminal(proj);
-    await t.sees(/PR #7/); await t.press("m"); check("a merge is confirmed, with the state of its checks", await t.sees(/Merge PR #7 \(open, checks success\)\?/i), t.text());
+    await t.sees(/PR #7 is open and its checks are green/); await t.press("m"); check("a merge is confirmed, with the state of its checks", await t.sees(/Merge PR #7 \(open, checks success\)\?/i), t.text());
     await t.press("y");
     const f6 = await until("done", () => { const f = feature(); return f?.phase === "done" && f; });
     check("merged, journal written, ticket done", !!f6 && ticket()?.status === "done" && f6.stages.some((s) => s.stage === "learn" && s.status === "done"));
@@ -162,8 +189,28 @@ try {
     const r = await until("the epic's run", () => { const s = state(); return s?.running && s.tickets[0].phase === "cp1" && s; });
     check("it runs in the background, up to the plan that waits for you", r?.epic?.id === "first-epic", JSON.stringify(r));
     check("…the screen says so", await t.sees(/running +0\/1/), t.text());
-    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop the run of/); await t.press("y");
+    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop this run\?/); await t.press("y");
     check("stopped from the screen", !!(await until("the run stopped", () => state()?.running === false)));
+    await t.press("q"); await t.ends();
+
+    // its run, when nobody drives it: said on the epic's line, and r starts it again
+    made(["--title", "Epic later", "--need", "The next part", "--criteria", "it works", "--parent", "first-epic", "--depends-on", kid]);
+    t = onTerminal(proj);
+    const onEpic = async (re) => { for (let i = 0; i < 6; i++) { if (await t.sees(re, 1500)) return true; await t.press("\x1b[B"); } return t.sees(re, 3000); };
+    check("stopped by you: the epic's line says you stopped it, and offers to start the run again", await onEpic(/start the run again/) && /First epic +you stopped +0\/2/.test(t.text()) && /You stopped its run: 1 ticket will not start\./.test(t.text()), t.text());
+    await t.press("r");
+    check("starting it again is confirmed", await t.sees(/Start this run again\? Its 1 ticket not started yet starts in order\./), t.text());
+    await t.press("y");
+    const back = await until("the run started again", () => { const s = state(); return s?.running && s; });
+    check("r starts the same run again, in the background", back?.orchestrator?.state === "running" && back.paused === false, JSON.stringify(back?.orchestrator));
+    check("…the screen says running", await t.sees(/● running +0\/2/), t.text());
+    process.kill(back.pid, "SIGKILL"); // its process dies: nobody asked for that
+    check("its process gone: the epic's line says stopped, and why", await t.sees(/First epic +○ stopped +0\/2/) && /Its run has stopped: nothing drives it, 1 ticket/.test(t.text()), t.text());
+    await t.sees(/start the run again/); await t.press("r"); await t.sees(/Start this run again\?/); await t.press("y");
+    const again = await until("the run started once more", () => { const s = state(); return s?.running && s.pid !== back.pid && s; });
+    check("r starts it again", !!again && await t.sees(/● running +0\/2/), t.text());
+    await t.sees(/stop the run/); await t.press("s"); await t.sees(/Stop this run\?/); await t.press("y");
+    await until("the run stopped again", () => state()?.running === false);
     await t.press("q"); await t.ends();
   }
 

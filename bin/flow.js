@@ -214,14 +214,15 @@ function jiraOf(root) {
   try { const j = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'profile.json'), 'utf8')).tickets.jira || {}; return { jira: { project: typeof j.project === 'string' ? j.project : null, site: typeof j.site === 'string' ? j.site : null } }; } catch { return {}; }
 }
 
-/** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
- *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3). */
-/** Every action a CP2 may take: which ones it does depends on why it is open. */
+/** Every action a CP2 may take: which ones it does depends on why it is open (cp2Actions). */
 const CP2_ACTIONS = ['continue', 'correct', 'defer', 'reframe', 'abandon'];
+/** CP2's actions, by why it opened (COH-37): a security BLOCK takes no continue; a review not converging offers defer;
+ *  an item no stage can do takes correct (once what was missing is given) or defer (left open until CP3) — `continue` is still
+ *  taken from `cohorte checkpoint <id> continue`, and does what defer does, but it is not offered: its name does not say it. */
 function cp2Actions(cp) {
   if (cp && cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp && cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
-  if (cp && cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
+  if (cp && cp.cause === 'out-of-reach') return ['defer', 'correct', 'reframe', 'abandon'];
   return ['continue', 'correct', 'reframe', 'abandon'];
 }
 

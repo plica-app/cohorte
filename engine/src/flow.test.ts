@@ -749,6 +749,14 @@ describe('audit DETAIL-LISTS-MISREAD — the DoD and the assumptions a host read
     expect(Flow.dodOf('# p\n- [ ] the crash is gone\n## Remediation\n- [ ] HIGH · a.ts:1 · quality · x\n- [ ] no severity here\n')).toEqual([{ done: false, text: 'the crash is gone' }]);
   });
 
+  it('the DoD whole: under its sub-headings too, however long, and nothing of the sections after it', () => {
+    const spec = ['# Export', '## 3. Scope', '- [ ] not a criterion', '### Definition of done', '- [x] C0 ok', '## 9. Acceptance criteria / DoD', '- [x] C1 ok', '### On Windows', '- [ ] C2 opens on Windows', '#### In dark mode', '- [ ] C3 readable',
+      '### Remediation', '- [ ] left by a review', '#### Round 2', '- [ ] left again', '## 10. Notes', '- [ ] a note', '### On Windows', '- [ ] another note'].join('\n');
+    expect(Flow.dodOf(spec).map((d) => d.text)).toEqual(['C0 ok', 'C1 ok', 'C2 opens on Windows', 'C3 readable']);
+    const long = `## DoD\n${Array.from({ length: 60 }, (_, i) => `- [x] C${i + 1} ok`).join('\n')}\n- [ ] C61 open\n- [ ] C62 open\n`;
+    expect(Flow.dodOf(long).filter((d) => !d.done).map((d) => d.text)).toEqual(['C61 open', 'C62 open']);
+  });
+
   it('assumptions: the surfaces\' assumptions — not their learnings, the decisions, nor "none"', () => {
     const notes = ['## api · build', 'Assumptions', '- the export is UTF-8', '- none', 'Learnings', '- the test DB needs a seed before each run', '',
       '## web · build', '- Assumptions: the button sits in the toolbar', '- Learnings: vitest needs jsdom here', '',

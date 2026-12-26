@@ -732,7 +732,7 @@ function runsOf(eng, p, history) {
     if (!plan) continue;
     const running = !!plan.pid && history.alive(plan.pid, plan.pidStart);
     outv.push({ key: plan.key, epic: plan.epic, state: running ? plan.state : plan.state === 'running' ? 'stopped' : plan.state, running, order: plan.order,
-      orchestrator: orchestratorState(plan, path.join(dir, n), running),
+      orchestrator: orchestratorState(plan, path.join(dir, n), running), parallel: plan.parallel || 2,
       tickets: (plan.tickets || []).map((t) => ({ id: t.id, state: t.state || null, phase: t.phase || null })) });
   }
   return outv;
