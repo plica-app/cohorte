@@ -234,6 +234,10 @@ console.log("doctor.js — the /cohorte-check port");
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("a lagging pointer is a warn fixed by cohorte sync",
     by(s.checks, "core").status === "warn" && /sync/.test(by(s.checks, "core").fix || ""), by(s.checks, "core").detail);
+  writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.10.0" }));
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("a pointer newer than the installed core ⇒ update the machine, never sync (it would commit an older gate)",
+    by(s.checks, "core").status === "warn" && by(s.checks, "core").fix === "npm i -g @plica/cohorte@latest && cohorte update" && /9\.10\.0/.test(by(s.checks, "core").detail), JSON.stringify(by(s.checks, "core")));
   writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.9.9" }));
 
   rmSync(join(d, ".claude", "agents", "backend.md"));

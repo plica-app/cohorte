@@ -18,7 +18,8 @@ fix only with the human's go-ahead (or hand them the command).
 1. **Core & pointer.** The machine-wide core exists (`<core>/pipeline/VERSION`) and its
    `<core>/manifest.json` too (absent ⇒ ⚠️ a copied-by-hand core; fix `cohorte update`).
    `<state>/pipeline.json` names a `core_version`; one lagging the VERSION file is ⚠️ ⇒ run `<sync>`
-   and commit the pointer. Compare against `npm view @plica/cohorte version` —
+   and commit the pointer; one newer than it is ⚠️ ⇒ `npm i -g @plica/cohorte@latest && cohorte update`, never
+   `<sync>` (it would commit an older gate). Compare against `npm view @plica/cohorte version` —
    behind ⇒ suggest `cohorte update`. Read `<core>/pipeline/CHANGELOG.md` for what they're missing.
    The router commands' step files are present — `<core>/templates/steps/setup/`
    non-empty. **Shipped scripts present** in `<core>/pipeline/scripts/` (Node files, run as

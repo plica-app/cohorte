@@ -111,7 +111,8 @@ Five of the §Reconcile steps matter specifically here, after the profile's own 
 - **Other repos using the global core:** their core is already fresh, but reconcile is per-repo — run
   `/cohorte-update` inside each (it will skip the already-done core update and just reconcile).
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,
-  `.mcp.json` if added) so teammates get them.
+  `.mcp.json` if added) so teammates get them. Say it first: everyone who works on this project updates their machine
+  (`npm i -g @plica/cohorte@latest && cohorte update`) before that commit reaches them — an older core cannot use it.
 - The kanban config is global and user-scoped
   (`<config>`) — never committed. The core update never touches it; only the
   reconcile above seeds the file and writes kanban board links (into that global file, not the repo).

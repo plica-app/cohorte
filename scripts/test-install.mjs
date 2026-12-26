@@ -574,6 +574,26 @@ console.log("sync and doctor — agents that still call the .sh scripts");
   check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
 }
 
+// ── H1d. sync — a project a teammate moved to a newer version ─────────────────
+console.log("sync — never puts an older gate in a project");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  cli(sb, "sync", d);
+  const next = pkg.version.replace(/^(\d+)\.(\d+).*/, (_, a, b) => `${a}.${Number(b) + 1}.0`);
+  write(join(d, ".claude/pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: next }));
+  write(join(d, ".claude/hooks/cohorte-gate.py"), "# the newer gate\n");
+  const before = treeHash(join(d, ".claude"));
+  for (const [how, r] of [["cohorte sync", cli(sb, "sync", d)],
+    ["project.js sync", (() => { const x = spawnSync(process.execPath, [join(sb.g, "cohorte/lib/project.js"), "sync", d], { encoding: "utf8", env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } }); return { status: x.status, out: x.stdout + x.stderr }; })()]]) {
+    check(`${how}: the project's pointer is newer ⇒ exit 1, nothing written, how to update`,
+      r.status === 1 && treeHash(join(d, ".claude")) === before && r.out.includes(next) && r.out.includes("npm i -g @plica/cohorte@latest && cohorte update"), r.out);
+  }
+  write(join(d, ".claude/pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "1.0.0" }));
+  check("…an older pointer is moved up, as before", cli(sb, "sync", d).status === 0 && JSON.parse(read(join(d, ".claude/pipeline.json"))).core_version === pkg.version);
+}
+
 // ── H1e. a config folder with a name of its own ───────────────────────────────
 console.log("uninstall --project — a config folder not named .claude, with a space");
 {
