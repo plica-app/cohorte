@@ -81,6 +81,13 @@ export function containsDefault(wt: string, def: string, fetch = true): boolean 
   return git(wt, ['merge-base', '--is-ancestor', ref, 'HEAD']).code === 0;
 }
 
+/** Where the branch left the default one (its merge base with origin/<default>, else <default>), or null. */
+export function mergeBase(wt: string, def: string): string | null {
+  const ref = defaultRef(wt, def, false);
+  const r = ref ? git(wt, ['merge-base', ref, 'HEAD']) : null;
+  return r && r.code === 0 && r.out.trim() ? r.out.trim() : null;
+}
+
 /** A commit identity for the merge when the worktree has none configured (a fresh CI runner, a test repo). */
 function identity(wt: string): string[] {
   if (git(wt, ['config', 'user.email']).out.trim()) return [];

@@ -20,6 +20,11 @@ export type Feature = FeatureView & {
   v: 1; reservationsAck: boolean; lastBlocking: number | null; failures: Record<string, number>;
   /** Items no stage can do (outofreach.ts): how many the open CP2 names, and how many the person left open (defer). */
   outOfReachSeen?: number; outOfReachAck?: number;
+  /** What the last review that did review certified: the feature's diff, by its base and digest (carry.ts). */
+  reviewed?: { base: string; digest: string } | null;
+  /** The default branch was merged in and left the review standing: the project's own checks (typecheck, lint, tests)
+   *  still have to run on the merged tree before the next step — here, without a model. */
+  recheck?: { at: string; base: string } | null;
   /** Taken from a plain Claude Code session that IS the lead (`cohorte take --no-lead`): no lead run is started, and
    *  CP1 is approved on a spec that session already froze. */
   sessionLead?: boolean;

@@ -1,0 +1,222 @@
+// A merge of the default branch that leaves the ticket's own diff as it was reviewed asks for no new review (carry.ts):
+// real git repos with a bare "origin", the repo's own preflight and feature-diff scripts, stages recorded, not spawned.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFileSync, spawnSync } from 'child_process';
+import { describe, expect, it } from 'vitest';
+import { Flow } from './flow';
+import { Runs } from './runs';
+import { Jobs } from './jobs';
+import { registry } from './legacy';
+import { checkCommands, contentTree, featureDiff, restamp, stampOf } from './carry';
+import type { StageRecord } from '../shared/api';
+
+const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const write = (f: string, s: string): void => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+const read = (f: string): string => fs.readFileSync(f, 'utf8');
+const iso = (): string => new Date().toISOString();
+const SCRIPTS = path.join(__dirname, '..', '..', 'scripts');
+/** A shipped script, whatever its form (a shell script, or a Node one). */
+const script = (name: string): { file: string; args: string[]; base: string } => {
+  const js = ['cjs', 'js', 'mjs'].map((x) => `${name}.${x}`).find((n) => fs.existsSync(path.join(SCRIPTS, n)));
+  return js ? { file: process.execPath, args: [path.join(SCRIPTS, js)], base: js } : { file: 'sh', args: [path.join(SCRIPTS, `${name}.sh`)], base: `${name}.sh` };
+};
+
+/** A project whose feature `f` is reviewed (SHIP) and verified (PASS), at CP3; its work is uncommitted. */
+function reviewed(o: { commands?: Record<string, string>; stamp?: boolean; preflight?: boolean } = {}) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-carry-')));
+  const origin = path.join(base, 'origin.git'); const proj = path.join(base, 'proj'); const wt = path.join(base, 'proj-f');
+  git(base, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(base, 'clone', '-q', origin, proj);
+  for (const [k, v] of [['user.email', 't@t.t'], ['user.name', 'T'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(proj, 'config', k, v);
+  git(proj, 'checkout', '-q', '-b', 'main');
+  write(path.join(proj, 'PIPELINE.md'), '# p\n');
+  write(path.join(proj, 'app.txt'), 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n');
+  write(path.join(proj, '.gitignore'), 'specs/reports/\n.claude/preflight.ok\n.claude/fast\n');
+  git(proj, 'add', '-A'); git(proj, 'commit', '-q', '-m', 'init'); git(proj, 'push', '-q', '-u', 'origin', 'main');
+  write(path.join(proj, '.claude', 'profile.json'), JSON.stringify({ name: 'p', vcs: { default_branch: 'main' }, commands: o.commands ?? { test: 'node check.js' } }));
+  git(proj, 'worktree', 'add', '-q', '--no-track', '-b', 'feature/f', wt, 'origin/main');
+
+  write(path.join(wt, 'mine.txt'), 'the feature\n');
+  write(path.join(wt, 'shared.txt'), 'carried by both\n');
+  write(path.join(wt, 'check.js'), 'process.exit(require("fs").existsSync("broken.txt") ? 1 : 0);\n');
+  const b = git(wt, 'rev-parse', 'HEAD'); const d = featureDiff(wt, b)!;
+  write(path.join(wt, 'specs', 'f.md'), `---\nfeature_id: f\nstatus: frozen\n${o.stamp === false ? '' : `reviewed_base: ${b}\nreviewed_digest: ${d.digest}\n`}---\n# f\n`);
+  for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, severity: {} }, verify: { verdict: 'PASS', digest: d.digest, digest_base: b } }))
+    write(path.join(wt, 'specs', 'reports', `f.${k}.json`), JSON.stringify(v));
+  if (o.preflight !== false) write(path.join(wt, '.claude', 'preflight.ok'), `1 ${b} ${contentTree(wt)}\n`);
+
+  const globalDir = path.join(base, 'claude'); const installed = script('preflight');
+  fs.mkdirSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(SCRIPTS, installed.base), path.join(globalDir, 'cohorte', 'pipeline', 'scripts', installed.base));
+  const { project } = registry.add(globalDir, proj);
+  const flow = new Flow({ globalDir, runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(base, 'data'), by: 'cli' });
+  const started: string[] = [];
+  (flow as unknown as { startStage: unknown }).startStage = (_p: unknown, f: { stages: StageRecord[] }, st: string, model: string) => {
+    started.push(st);
+    f.stages.push({ stage: st, runId: `run-${started.length}`, model, status: 'running', costUsd: null, startedAt: iso(), endedAt: null });
+    return { id: `run-${started.length}` };
+  };
+  const f = flow.features.create(project.id, 'f', 'F'); f.worktree = wt; f.branch = 'feature/f'; f.reservationsAck = true;
+  for (const s of ['build', 'review', 'verify']) f.stages.push({ stage: s, runId: s, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+  flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+  const landOnMain = (files: Record<string, string>): void => {
+    for (const [n, s] of Object.entries(files)) write(path.join(proj, n), s);
+    git(proj, 'add', '-A'); git(proj, 'commit', '-q', '-m', 'sibling'); git(proj, 'push', '-q', 'origin', 'main');
+  };
+  const rest = async (): Promise<void> => { await new Promise((r) => setTimeout(r, 20)); await flow.idle(project.id, 'f'); };
+  return { base, proj, wt, project, flow, started, landOnMain, rest, get: () => flow.features.get(project.id, 'f')!, digest: d.digest,
+    report: (k: string) => path.join(wt, 'specs', 'reports', `f.${k}.json`), done: () => { flow.stop(); fs.rmSync(base, { recursive: true, force: true }); } };
+}
+
+describe('a merge of the default branch after the review', () => {
+  it('brings only what the branch already carried: approved at CP3, it ships — no review, no verify, no check', async () => {
+    const t = reviewed({ commands: { test: 'exit 1' } }); // a check that ran would be red
+    try {
+      t.landOnMain({ 'shared.txt': 'carried by both\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['ship']);
+      expect(t.get()).toMatchObject({ phase: 'shipping', recheck: null, warning: expect.stringMatching(/nothing changed for this ticket: the review stands/) });
+      // what the ship checks holds on the new base: the stamps in the spec, the verify, the preflight
+      const stamp = stampOf(path.join(t.wt, 'specs', 'f.md'))!;
+      expect(stamp.base).toBe(git(t.proj, 'rev-parse', 'HEAD'));
+      expect(stamp.digest).not.toBe(t.digest); // shared.txt left the diff
+      expect(featureDiff(t.wt, stamp.base)!.digest).toBe(stamp.digest);
+      expect(JSON.parse(read(t.report('verify')))).toMatchObject({ verdict: 'PASS', digest: stamp.digest, digest_base: stamp.base, carried_from: { digest: t.digest } });
+      expect(read(path.join(t.wt, '.claude', 'preflight.ok'))).toContain(contentTree(t.wt)!);
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('brings other files: the project\'s checks run on the merged tree without a model; green, the approval ships', async () => {
+    const t = reviewed();
+    try {
+      git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-q', '-m', 'the feature, committed'); // a merge commit, no fast-forward
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['ship']);
+      expect(t.get().stages.filter((s) => s.stage === 'sync').map((s) => s.note)).toEqual([
+        expect.stringMatching(/^merged origin\/main — this ticket's own changes are the ones reviewed: the review stands, the checks run again$/),
+        expect.stringMatching(/^the checks are green after merging origin\/main/)]);
+      expect(read(path.join(t.wt, 'specs', 'reports', 'f.preflight.txt'))).toContain('$ node check.js');
+      expect(read(path.join(t.wt, '.claude', 'preflight.ok'))).toContain(contentTree(t.wt)!);
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('…red: what main brought breaks this ticket — the review starts over, and the approval still ships once it is clean', async () => {
+    const t = reviewed();
+    try {
+      t.landOnMain({ 'broken.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['review']);
+      expect(t.get().shipOnClean).toBeTruthy();
+      expect(t.get().stages.at(-2)!.note).toMatch(/they are red \(specs\/reports\/f\.preflight\.txt\) — reviewed again/);
+      expect(fs.existsSync(t.report('verdict'))).toBe(false);
+      expect(fs.existsSync(t.report('verify'))).toBe(false);
+    } finally { t.done(); }
+  });
+
+  it('no check to run in the profile: nothing answers for what main brought — reviewed again', async () => {
+    const t = reviewed({ commands: {} });
+    try {
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['review']);
+    } finally { t.done(); }
+  });
+
+  it('changed a file this ticket changed too: another patch — reviewed again', async () => {
+    const t = reviewed();
+    try {
+      write(path.join(t.wt, 'app.txt'), 'one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n');
+      const b = git(t.wt, 'rev-parse', 'HEAD'); restamp(path.join(t.wt, 'specs', 'f.md'), featureDiff(t.wt, b)!);
+      t.landOnMain({ 'app.txt': 'ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['review']);
+    } finally { t.done(); }
+  });
+
+  it('code changed since the review: nothing certifies it — reviewed again, whatever the merge brought', async () => {
+    const t = reviewed();
+    try {
+      write(path.join(t.wt, 'mine.txt'), 'edited after the review\n');
+      t.landOnMain({ 'shared.txt': 'carried by both\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['review']);
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('a sibling merged while it rested at CP3: back at CP3 without a stage — and it stays there when nothing changed', async () => {
+    for (const files of [{ 'elsewhere.txt': 'x\n' }, { 'shared.txt': 'carried by both\n' }] as Record<string, string>[]) {
+      const t = reviewed();
+      try {
+        const a = t.flow.features.create(t.project.id, 'a', 'A');
+        t.landOnMain(files);
+        t.flow.syncSiblings(t.project, a);
+        await t.rest();
+        expect(t.started).toEqual([]);
+        expect(t.get()).toMatchObject({ phase: 'cp3', baseStale: null, recheck: null });
+        expect(git(t.wt, 'merge-base', '--is-ancestor', git(t.proj, 'rev-parse', 'HEAD'), 'HEAD')).toBe('');
+      } finally { t.done(); }
+    }
+  });
+
+  it('a review whose verdict left no stamp (findings to fix): its verdict stands too, by what the engine kept of it', async () => {
+    const t = reviewed({ stamp: false });
+    try {
+      const f = t.get(); f.reviewed = { base: git(t.wt, 'rev-parse', 'HEAD'), digest: t.digest };
+      write(t.report('verdict'), JSON.stringify({ verdict: 'REVISE', blocking: 1, severity: { CRITICAL: 1 } }));
+      t.flow.features.phase(f, 'autopilot'); f.baseStale = { at: iso(), after: 'a' }; t.flow.features.save(f);
+      t.landOnMain({ 'shared.txt': 'carried by both\n' });
+      await t.flow.advance(t.project, f);
+      expect(t.started).toEqual(['fix']); // not a second review of the same code
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('cancelled while the checks run: they stop, the feature rests at CP2, and they run again when it goes on', async () => {
+    const t = reviewed({ commands: { test: 'node slow.js' } });
+    try {
+      write(path.join(t.wt, 'slow.js'), 'if (!require("fs").existsSync(".claude/fast")) setTimeout(() => {}, 60000);\n');
+      restamp(path.join(t.wt, 'specs', 'f.md'), featureDiff(t.wt, git(t.wt, 'rev-parse', 'HEAD'))!);
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(t.flow.jobs.find(t.project.id, 'checks', 'f')).not.toBeNull();
+      expect(t.flow.requestControl(t.project.id, 'f', 'cancel')).toBe(true);
+      await t.rest();
+      expect(t.get()).toMatchObject({ phase: 'cp2', recheck: { base: 'origin/main' } });
+      expect(t.started).toEqual([]);
+      write(path.join(t.wt, '.claude', 'fast'), '');
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' });
+      await t.rest();
+      expect(t.get().recheck).toBeNull();
+      expect(t.started).not.toContain('review');
+    } finally { t.done(); }
+  });
+});
+
+describe('the digest and the checks are the pipeline\'s own', () => {
+  it.skipIf(process.platform === 'win32')('featureDiff prints what scripts/feature-diff prints — untracked, renamed, binary and non-ASCII files included', () => {
+    const t = reviewed();
+    try {
+      git(t.wt, 'mv', 'app.txt', 'moved.txt');
+      write(path.join(t.wt, 'résumé.md'), 'é\n'); fs.writeFileSync(path.join(t.wt, 'logo.bin'), Buffer.from([0, 1, 2, 255, 10, 0]));
+      const b = git(t.wt, 'rev-parse', 'HEAD'); const s = script('feature-diff');
+      const r = spawnSync(s.file, [...s.args, '--base', b, '--digest'], { cwd: t.wt, encoding: 'utf8' });
+      expect(featureDiff(t.wt, b)!.digest).toBe(r.stdout.trim());
+      expect(featureDiff(t.wt, b)!.files.size).toBe(7); // app.txt → moved.txt is two files here
+    } finally { t.done(); }
+  });
+
+  it('checkCommands: the quiet forms, no placeholder, the security scans behind their marker', () => {
+    expect(checkCommands({ commands: { typecheck: 'tsc', lint: 'eslint .', lint_quiet: 'eslint --quiet .', test: 'vitest', test_quiet: '<none>', security: ['gitleaks', ''] } }))
+      .toEqual(['tsc', 'eslint --quiet .', 'vitest', ': cohorte-security-scans', 'gitleaks']);
+    expect(checkCommands({})).toEqual([]);
+  });
+});

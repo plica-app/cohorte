@@ -22,7 +22,7 @@
 import fs from 'fs';
 import path from 'path';
 import { registry, doctor, type Project } from './legacy';
-import type { Jobs, Job } from './jobs';
+import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
@@ -46,7 +46,8 @@ import * as gitinfo from './gitinfo';
 import * as ops from './ops';
 import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { outOfReachOf } from './outofreach';
-import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff } from './carry';
+import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
@@ -208,6 +209,13 @@ export class Flow {
       this.clearControl(r.projectId, r.meta.featureId);
       await this.park(r.projectId, r.meta.featureId, Flow.controlReason(c));
     }
+    for (const j of [...this.jobs.jobs.values()]) { // the checks after a merge (recheck) are a stage in flight too
+      if (j.kind !== 'checks' || !j.tag || !this.jobs.isLive(j)) continue;
+      const c = this.controlRequest(j.projectId, j.tag);
+      if (!c || c.action !== 'cancel') continue;
+      this.clearControl(j.projectId, j.tag);
+      await this.park(j.projectId, j.tag, Flow.controlReason(c));
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -262,7 +270,7 @@ export class Flow {
   }
   private mine(projectId: string, id: string): boolean {
     for (const r of this.runs.runs.values()) if (r.projectId === projectId && r.meta.featureId === id && r.status === 'running' && r.child) return true;
-    return !!(this.jobs.find(projectId, 'worktree-create', id) || this.jobs.find(projectId, 'merge', id));
+    return !!(this.jobs.find(projectId, 'worktree-create', id) || this.jobs.find(projectId, 'merge', id) || this.jobs.find(projectId, 'checks', id));
   }
   /** This process has a run or a job of the feature in flight, or hook work that may start one. */
   active(projectId: string, id: string): boolean { return this.inflight > 0 || this.mine(projectId, id); }
@@ -494,6 +502,8 @@ export class Flow {
       this.features.phase(f, 'failed', null, `${reason.split(' — ')[0]} while its worktree was being created — cohorte take ${f.id} starts it again`);
       this.jobs.stop(job);
     }
+    const checks = this.jobs.find(p.id, 'checks', f.id);
+    if (checks) this.jobs.stop(checks); // they run again when the feature goes on (`recheck` stays on the record)
     await this.idle(p.id, f.id);
     if (job) this.release(p.id, f.id); // onJob no longer does: the feature is not provisioning any more
     this.changed(p.id);
@@ -1311,11 +1321,11 @@ export class Flow {
       if (f.baseStale || (f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p)) === false)) {
         const r = this.syncBase(p, f, f.baseStale ? `${f.baseStale.after} merged` : 'before ship');
         if (r.status === 'conflict') return;
-        if (r.status === 'merged' && f.shipOnClean) Flow.staleVerify(f);
       }
       // COH-53: never a step past a conflict — a merge left in progress is committed once no marker is left; markers
       // or unmerged files left are a fix stage "resolve conflicts", then a CP2 that lists them (never CP3)
       if (!this.settled(p, f)) return;
+      if (f.recheck && !(await this.recheck(p, f))) return;
       const mem: Memory = { ...f, stages: f.stages.slice(f.epoch || 0) };
       // COH-53: a ticket that waited for its dependency starts its build on today's default branch (fast-forward when it
       // has nothing of its own; a conflict is a CP2 that lists the files, never a NOT-READY of the lead)
@@ -1485,6 +1495,9 @@ export class Flow {
       const v = reportsOf(f.worktree, f.id).verdict;
       if (rec) rec.verdict = v && typeof v.verdict === 'string' ? v.verdict : null;
       if (rec && v && typeof v.aborted === 'string' && v.aborted) rec.aborted = v.aborted; // it reviewed nothing: not a round (audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW)
+      const base = v && !rec?.aborted ? mergeBase(f.worktree, this.defaultBranch(p)) : null;
+      const d = base ? featureDiff(f.worktree, base) : null;
+      f.reviewed = d ? { base: d.base, digest: d.digest } : null; // what this verdict is about (carry.ts)
     }
     this.features.save(f);
     if (stage === 'ship') return this.onShipEnd(p, f, r);
@@ -1916,22 +1929,27 @@ export class Flow {
    * targeted fix stage resolves them — instead of a CP2.
    */
   private syncBase(p: Project, f: Feature, why: string, onConflict: 'fix' | 'cp2' = 'fix'): SyncResult {
+    const was = f.phase === 'pr' ? null : this.certified(f);
+    const green = was ? readText(path.join(f.worktree as string, '.claude', 'preflight.ok')) : ''; // the merge drops it
     const r = syncWithDefault(f.worktree as string, this.defaultBranch(p), { push: f.phase === 'pr' ? f.branch : null, migrationsDir: this.migrationsDir(p, f), migrationsPattern: this.migrationsPattern(p) });
     if (r.status === 'current' || r.status === 'merged') {
       if (!r.unfetched) f.baseStale = null; // merged from a ref the fetch could not refresh: still marked, tried again
       if (r.status === 'merged' || r.renumbered.length) {
         // on record: the tree every report so far certified is not this one (and a verify after it is not a repeat)
         const at = now();
+        // the review and the verify certified this ticket's own work: they stand when the merge left it as it was
+        const kept = !!was && r.status === 'merged' && !r.renumbered.length && this.carry(p, f, was, green);
+        const said = kept ? (f.recheck ? ' — this ticket\'s own changes are the ones reviewed: the review stands, the checks run again' : ' — nothing changed for this ticket: the review stands') : '';
         // audit sync-push-failure-not-retried: an open PR whose push failed is on record as such (Flow.unpushed): the
         // PR's head is not this tree, and the merge pushes again before it merges anything
         const unpushed = f.phase === 'pr' && !r.pushed;
-        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `${unpushed ? Flow.NOT_PUSHED : ''}${r.detail}`.slice(0, 200) });
-        f.warning = `${why}: ${r.detail}${unpushed ? ' (not pushed)' : ''}`;
-        // COH-53: the review and the verify certified the tree before the merge: both run again (an open PR is shipped)
+        f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `${unpushed ? Flow.NOT_PUSHED : ''}${r.detail}${said}`.slice(0, 200) });
+        f.warning = `${why}: ${r.detail}${said}${unpushed ? ' (not pushed)' : ''}`;
+        // COH-53: otherwise both certified another tree: they run again (an open PR is shipped)
         // (a renumbering alone moves migration files: verify again, the review stands)
-        if (f.phase !== 'pr') { if (r.status === 'merged') Flow.staleReview(f); Flow.staleVerify(f); }
-        if (f.phase === 'cp3' && !f.shipOnClean) {
-          // "ready to ship" was said of the tree before the merge: back to the autopilot, which reviews and verifies again
+        if (f.phase !== 'pr' && !kept) { if (r.status === 'merged') Flow.staleReview(f); else if (was) this.renew(f, was); Flow.staleVerify(f); }
+        if (f.phase === 'cp3' && !f.shipOnClean && !(kept && !f.recheck)) {
+          // "ready to ship" was said of the tree before the merge: back to the autopilot, which checks what it has to
           this.features.phase(f, 'autopilot');
           this.setTicket(p, f.id, { status: 'building' });
           void this.track(Promise.resolve().then(() => this.advance(p, f)), f);
@@ -1948,11 +1966,11 @@ export class Flow {
       // audit sibling-conflict-overrides-cp2: a feature that waits on its developer at CP2 (a pause, a reservation to
       // look at, a stopped stage, a security finding) stays theirs. The conflict joins what the CP2 says — its answers
       // resolve it — and no fix stage starts, nor the autopilot after it, on a decision nobody took
-      const was = phase === 'cp2' ? f.checkpoint : null;
-      if (onConflict === 'cp2' || was) {
-        const before = was ? (was.cause === 'conflict' ? was.reason.split(Flow.WAITED)[1] || '' : was.reason) : '';
+      const open = phase === 'cp2' ? f.checkpoint : null;
+      if (onConflict === 'cp2' || open) {
+        const before = open ? (open.cause === 'conflict' ? open.reason.split(Flow.WAITED)[1] || '' : open.reason) : '';
         this.features.phase(f, 'cp2', { kind: 'cp2', reason: `${Flow.conflictReason(r.base || this.defaultBranch(p), r.conflicts, why)}${before ? `${Flow.WAITED}${before}` : ''}`, openedAt: now(),
-          cause: was?.cause === 'security' ? 'security' : 'conflict', ...(was?.answerAt ? { answerAt: was.answerAt } : {}) });
+          cause: open?.cause === 'security' ? 'security' : 'conflict', ...(open?.answerAt ? { answerAt: open.answerAt } : {}) });
         this.setTicket(p, f.id, { status: 'building' });
         return r;
       }
@@ -1969,6 +1987,81 @@ export class Flow {
       this.features.save(f);
     }
     return r;
+  }
+
+  /** The diff the last review certified, when it is still exactly what the worktree holds — else null (it changed since). */
+  private certified(f: Feature): (FeatureDiff & { stamped: boolean }) | null {
+    if (!f.worktree) return null;
+    const stamp = stampOf(path.join(f.worktree, 'specs', `${f.id}.md`));
+    for (const c of [stamp, f.reviewed]) {
+      const d = c ? featureDiff(f.worktree, c.base) : null;
+      if (d && c && d.digest === c.digest) return { ...d, stamped: c === stamp };
+    }
+    return null;
+  }
+
+  /**
+   * After a clean merge of the default branch: the review and the verify stand when this ticket's own diff is the one
+   * reviewed (carry.ts). Their stamps are renewed for the new base; a verify of other code falls alone. When the merge
+   * brought anything else into the tree, `recheck` asks for the project's checks on it. False: review again.
+   */
+  private carry(p: Project, f: Feature, was: FeatureDiff & { stamped: boolean }, green: string): boolean {
+    const after = this.renew(f, was, stillReviewed);
+    if (!after) return false;
+    f.recheck = preflightHolds(f.worktree as string, green) ? null : { at: now(), base: this.defaultRef(p, f) };
+    return true;
+  }
+
+  /** Renews the certificate `was` for the tree as it is now (when `if` holds). Null: nothing was renewed. */
+  private renew(f: Feature, was: FeatureDiff & { stamped: boolean }, ok: (a: FeatureDiff, b: FeatureDiff) => boolean = () => true): FeatureDiff | null {
+    const wt = f.worktree as string;
+    const base = mergeBase(wt, this.defaultBranch(this.project(f.projectId)));
+    const after = base ? featureDiff(wt, base) : null;
+    if (!after || !ok(was, after)) return null;
+    f.reviewed = { base: after.base, digest: after.digest };
+    if (was.stamped) restamp(path.join(wt, 'specs', `${f.id}.md`), after);
+    if (!restampVerify(path.join(wt, 'specs', 'reports', `${f.id}.verify.json`), was, after)) Flow.staleVerify(f);
+    return after;
+  }
+
+  /**
+   * The review stands after a merge, but the default branch brought code this ticket may depend on: the project's own
+   * checks (typecheck, lint, tests, security scans — what /cohorte-review runs before any reviewer) run here, on the
+   * merged tree, without a model. Green: the feature goes on where it was — a ship approved at CP3 ships. Red, or
+   * impossible to run (no command in the profile, the gate asks for one, no installed script): review again, as before.
+   * False: stopped on the way (a pause, a cancel) — the feature rests, and the checks run when it goes on.
+   */
+  private async recheck(p: Project, f: Feature): Promise<boolean> {
+    const wt = f.worktree as string;
+    const base = f.recheck?.base || '';
+    if (preflightHolds(wt) || !this.certified(f)) { f.recheck = null; this.features.save(f); return true; } // checked since, or changed since: its review is due anyway
+    const at = now();
+    const cmds = checkCommands(this.profileOf(p.root) as { commands?: Record<string, unknown> });
+    const script = preflightScript(this.globalDir);
+    let why = '';
+    if (!cmds.length) why = 'the profile declares no check to run';
+    else if (!script) why = 'the preflight script is not installed';
+    else {
+      const asked = cmds.find((c) => !c.startsWith(':') && ops.gateVerdict(p.root, c, wt).verdict !== 'allow');
+      if (asked) why = `the project's gate does not let \`${asked}\` run by itself`;
+    }
+    if (!why && script) {
+      this.localEnv(p, f);
+      const job = this.jobs.start({ projectId: p.id, kind: 'checks', tag: f.id, label: `checks · ${f.id}`, cwd: wt, file: script.file,
+        args: [...script.args, `specs/reports/${f.id}.preflight.txt`, ...cmds], display: `preflight ${cmds.join(' · ')}`, env: { CLAUDE_PROJECT_DIR: p.root } });
+      this.own(f);
+      this.features.save(f);
+      await ended(job);
+      this.features.get(p.id, f.id);
+      if (job.status === 'stopped' || f.phase !== 'autopilot') return false;
+      if (job.status !== 'done') why = `they are red (specs/reports/${f.id}.preflight.txt)`;
+    }
+    f.recheck = null;
+    if (why) { Flow.staleReview(f); Flow.staleVerify(f); }
+    f.stages.push({ stage: 'sync', runId: `checks-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: now(),
+      note: (why ? `the checks after merging ${base}: ${why} — reviewed again` : `the checks are green after merging ${base} — the review and the verify stand`).slice(0, 200) });
+    this.features.save(f);
+    return true;
   }
 
   /**
@@ -2075,7 +2168,7 @@ export class Flow {
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
-    f.freezeOpen = false; f.prFix = null;
+    f.freezeOpen = false; f.prFix = null; f.reviewed = null; f.recheck = null;
   }
 
   /**
@@ -2137,6 +2230,7 @@ export class Flow {
   static newPlan(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0;
     if (f.prFix) f.prFix.active = false; // a new plan is no repair of the red checks: what it builds is approved at CP3
+    f.reviewed = null; f.recheck = null;
     Flow.staleReadiness(f, true);
   }
 
@@ -2248,8 +2342,7 @@ export class Flow {
     }
     f.shipOnClean = now();
     const r = checked || this.syncBase(p, f, 'before ship');
-    if (r.status === 'merged' || r.status === 'current') {
-      Flow.staleVerify(f);
+    if (r.status === 'merged' || r.status === 'current') { // syncBase dropped the reports the merge outdated
       this.features.phase(f, 'autopilot');
       void this.track(this.advance(p, f), f);
     } else if (r.status === 'error') {
@@ -2521,7 +2614,9 @@ export class Flow {
     while (i >= 0 && f.stages[i].stage !== 'ship') i -= 1;
     const ship = i >= 0 ? f.stages[i] : null;
     if (!ship || ship.status === 'done') return null;
-    const prev = i > 0 ? f.stages[i - 1] : null;
+    let j = i - 1; // a merge of the default branch on the way to the ship (and its checks) is no new thing to approve
+    while (j >= 0 && f.stages[j].stage === 'sync') j -= 1;
+    const prev = j >= 0 ? f.stages[j] : null;
     const floor = prev?.endedAt ? new Date(prev.endedAt).getTime() - 2000 : 0;
     const ceil = new Date(ship.startedAt).getTime() + 2000;
     const ok = this.human.entries(f.projectId, f.id).filter((e) => e.kind === 'cp3-approve' && new Date(e.at).getTime() >= floor && new Date(e.at).getTime() <= ceil);

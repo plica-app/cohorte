@@ -60,9 +60,12 @@ them current (COH-48):
 - **When a ticket of the project merges**, every other open feature (autopilot, CP2, CP3, PR open) gets the new
   default branch **merged** in — never a rebase, never a force-push. A feature with a run in flight takes it
   before its next stage. An open PR gets the merge commit pushed normally.
-- **A clean merge** drops the preflight stamp (the next review or ship runs it again) and is recorded as a `sync`
-  stage. 1.5.6 (COH-53): the review verdict and the verify are set aside — both certified the tree before the merge
-  — so a feature at CP3 goes back to the autopilot, which reviews and verifies the merged tree before CP3 again.
+- **A clean merge** is recorded as a `sync` stage, and asks for no new review when it leaves the ticket's own diff
+  as it was reviewed: every file still in the diff carries the very patch the review read (a file may have left it,
+  because main now holds the same content). The review and the verify then stand, on the new base. If main brought
+  anything else, the profile's own checks — typecheck, lint, tests, security scans — run on the merged tree, without
+  a model: green, the feature goes on where it was. The review and the verify start over when a file both sides
+  changed has another patch, when those checks are red, or when the profile declares none.
 - **Conflicts** (1.5.6, COH-53): cohorte runs the merge itself and leaves it **in progress**, its conflict markers
   in the files, then a targeted **fix** stage resolves them with Edit — keeping both sides, regenerating generated
   files (an OpenAPI document, a generated client) with the profile's `generate` command instead of hand-merging
@@ -80,7 +83,7 @@ them current (COH-48):
   brief reserves its own number (`0009` for one, `0010` for the next), the profile may declare a `pattern`
   (`NNNN_*.sql`), and CP3 checks again before the push — a clash is renamed, recorded, verified again.
 - **Never ship a stale branch**: at CP3 approve, a branch that does not contain the default branch's head takes
-  it first, verify runs again on the merged tree, and the ship starts on that same approval once it passes.
+  it first, as above, and the ship starts on that same approval — at once, or after what had to run again passes.
 - **Never merge a PR behind main** (1.6.5): `cohorte merge` takes main into the branch first — clean, it is pushed
   and the PR merges once its checks are green again; a conflict starts a fix stage that resolves it, then the review,
   the verify and your CP3. A ticket merged while another was opening its PR is caught the same way.
