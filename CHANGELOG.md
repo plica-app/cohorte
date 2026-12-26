@@ -7,7 +7,7 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
-## Unreleased
+## 1.11.0 — 2026-12-26
 
 - **A verification counts only for the code it ran on.** After a correction at CP3 and its fix, an item left open at CP2
   led straight back to "review and verification are clean — ready to ship" on the verification of the older code. The
@@ -15,6 +15,20 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   by hand.
 - **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
   you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.
+- **A new review only when the code changed.** Merging `main` without touching the ticket's own diff, or a fix round
+  that changed no code, keeps the review; the tests, or the app, are checked again instead.
+- **A PR whose checks were red merges only once they are green.** Before, checks running again after the repair, or none
+  on the last commit, let `cohorte merge` through.
+- **Your project's git hooks have ten minutes** instead of one, and are named when they take more or refuse the commit.
+- **A pause or a cancel given during a long wait is obeyed** before the next push, merge or fix.
+- **Verify migrates the database of a fresh worktree** before it starts the app. A shared or remote database is migrated
+  only for a ticket that declares `migrations: true`.
+- **A PASS says what it did not check,** and so does CP3. A criterion that only the PR's checks or the merge can prove is
+  listed in the PR.
+- **Fewer questions:** the decider answers a behaviour question when the spec already does, and learns from what you
+  answer in the TUI or with `--follow`.
+- **`cohorte sync` writes no path of your machine in the committed `.claude/settings.json`.** The rules you wrote stay.
+- **The question a stopped stage asked is put to you at the terminal** before its CP2; `later` leaves it open.
 
 ## 1.10.0 — 2026-12-26
 
