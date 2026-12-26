@@ -120,6 +120,67 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
+  it.skipIf(process.platform === 'win32').each(['pause', 'cancel'] as const)('a %s filed while those checks run is obeyed: no ship starts; continue ships on the approval', async (action) => {
+    const t = reviewed({ commands: { test: 'sleep 1' } });
+    try {
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      const checks = () => t.flow.jobs.find(t.project.id, 'checks', 'f');
+      for (let i = 0; i < 200 && !checks(); i += 1) await new Promise((r) => setTimeout(r, 10));
+      expect(checks()).toBeTruthy();
+      expect(t.flow.requestControl(t.project.id, 'f', action)).toBe(true);
+      await t.rest();
+      expect(t.started).toEqual([]);
+      expect(t.get()).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(action === 'pause' ? /^paused/ : /^cancelled/) } });
+      expect(t.flow.controlRequest(t.project.id, 'f')).toBeNull();
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' });
+      await t.rest();
+      expect(t.started).toEqual(['ship']);
+    } finally { t.done(); }
+  });
+
+  it('a pause filed while the default branch is merged in is obeyed when that merge conflicts: no fix starts until continue', async () => {
+    const t = reviewed();
+    try {
+      git(t.wt, 'add', '-A'); write(path.join(t.wt, 'app.txt'), 'mine\n'); git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-q', '-m', 'mine');
+      t.landOnMain({ 'app.txt': 'theirs\n' });
+      const f = t.get(); t.flow.features.phase(f, 'autopilot'); f.baseStale = { at: iso(), after: 'sib' }; t.flow.features.save(f);
+      expect(t.flow.requestControl(t.project.id, 'f', 'pause')).toBe(true);
+      const seen = vi.spyOn(t.flow, 'controlRequest').mockReturnValueOnce(null); // it was not there when the merge began
+      await t.flow.advance(t.project, f);
+      seen.mockRestore();
+      expect(t.started).toEqual([]);
+      expect(t.get()).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/^paused/) } });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' });
+      await t.rest();
+      expect(t.started).toEqual(['fix']);
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('a lint or a typecheck alone does not answer for what main brought: reviewed again', async () => {
+    const t = reviewed({ commands: { lint: 'true', typecheck: 'true' } });
+    try {
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['review']);
+      expect(t.get().stages.at(-2)!.note).toMatch(/declares no test command — reviewed again/);
+    } finally { t.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32').each(['e2e', 'smoke'])('the project has a %s: the review stands on green tests, the app is run again', async (kind) => {
+    const t = reviewed({ commands: { test: 'node check.js', [kind]: 'true' } });
+    try {
+      t.landOnMain({ 'elsewhere.txt': 'x\n' });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' });
+      await t.rest();
+      expect(t.started).toEqual(['verify']);
+      expect(t.get().shipOnClean).toBeTruthy();
+      expect(fs.existsSync(t.report('verdict'))).toBe(true);
+      expect(t.get().stages.at(-2)!.note).toMatch(/the checks are green after merging origin\/main — the review stands, the app is verified again/);
+    } finally { t.done(); }
+  });
+
   it('no check to run in the profile: nothing answers for what main brought — reviewed again', async () => {
     const t = reviewed({ commands: {} });
     try {

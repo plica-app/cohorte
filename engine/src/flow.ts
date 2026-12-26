@@ -1331,13 +1331,7 @@ export class Flow {
       const spec = this.specOf(f);
       if (!spec) { this.features.phase(f, 'cp2', { kind: 'cp2', reason: `no specs/${f.id}.md in the worktree`, openedAt: now() }); return; }
       if (!s.autopilot) { this.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the autopilot is off for this project — continue to run the next stage', openedAt: now() }); return; }
-      const c = this.controlRequest(p.id, f.id);
-      if (c) { // paused (or cancelled between two stages): rest at CP2 instead of starting the next one
-        this.clearControl(p.id, f.id);
-        this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.controlReason(c), openedAt: now() });
-        this.setTicket(p, f.id, { status: 'building' });
-        return;
-      }
+      if (this.obeyed(p, f)) return;
       // the next stage is another process's to start (said on the record: recover() must not read a dead driver here)
       if (this.yieldStage && this.yieldStage(p.id, f.id)) { f.yielded = { at: now() }; this.features.save(f); return; }
       if (f.yielded) { f.yielded = null; this.features.save(f); }
@@ -1360,6 +1354,8 @@ export class Flow {
         if (r.status === 'conflict') return;
         if (r.status === 'merged') Flow.staleReadiness(f, true); // a "dependency missing" verdict was about the old base
       }
+      // the merge, its commit's hooks, the project's checks: minutes, in which a pause or a cancel may have been filed
+      if (this.obeyed(p, f)) return;
       const sig = this.signals(f, spec);
       const policy = policyOf(this.profileOf(p.root));
       const step = nextStep(f.id, sig, mem, s, policy);
@@ -1376,8 +1372,8 @@ export class Flow {
       }
       if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
         // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
-        f.shipOnClean = null;
         if (this.repush(p, f, 'approved at CP3 — pushed after merging the default branch and verifying again')) return;
+        f.shipOnClean = null;
         this.startStage(p, f, 'ship', s.models.ship, f.id, 'approved at CP3 — shipped after merging the default branch and verifying again');
         this.features.phase(f, 'shipping');
         this.setTicket(p, f.id, { status: 'checkpoint' });
@@ -1409,6 +1405,16 @@ export class Flow {
       this.release(p.id, f.id);
       this.changed(p.id);
     }
+  }
+
+  /** Paused (or cancelled between two stages): the feature rests at CP2 instead of starting the next one. */
+  private obeyed(p: Project, f: Feature): boolean {
+    const c = this.controlRequest(p.id, f.id);
+    if (!c) return false;
+    this.clearControl(p.id, f.id);
+    this.features.phase(f, 'cp2', { kind: 'cp2', reason: Flow.controlReason(c), openedAt: now() });
+    this.setTicket(p, f.id, { status: 'building' });
+    return true;
   }
 
   private startStage(p: Project, f: Feature, stage: Stage | 'ship' | 'learn', model: string, args: string, note: string): Run {
@@ -2094,6 +2100,7 @@ export class Flow {
       }
     } else {
       f.warning = `${why}: the default branch could not be merged in (${r.detail}) — it will be tried again before the next stage`;
+      if (phase === 'autopilot' && this.obeyed(p, f)) return r; // filed while it merged: the markers stay, `continue` starts their fix
       this.features.save(f);
     }
     return r;
@@ -2449,7 +2456,8 @@ export class Flow {
     }
     if (fixed) { fixed.active = false; fixed.look = null; fixed.steered = false; fixed.tree = null; f.warning = `the fix for the red checks was pushed to PR #${f.pr.number}${c.committed ? ` (${c.files.length} file${c.files.length === 1 ? '' : 's'})` : ' — nothing new to commit'}: its checks run again`; }
     this.pushedPR(f);
-    f.error = null;
+    f.error = null; f.shipOnClean = null;
+    this.clearControl(p.id, f.id); // one filed while the push ran: the feature rests at its PR now
     this.features.phase(f, 'pr');
     this.setTicket(p, f.id, { status: 'pr' });
     this.changed(p.id);
@@ -2457,6 +2465,8 @@ export class Flow {
   }
 
   private shipFresh(p: Project, f: Feature, input: string, why: string): void {
+    // the project's commit hooks ran for as long as they do: a pause filed meanwhile holds the push (continue sends it)
+    if (f.phase === 'autopilot' && this.obeyed(p, f)) return true;
     if (this.repush(p, f, why)) return;
     const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
     // COH-50: current, but a migration of the ticket may share its number with one on the default branch — renamed
