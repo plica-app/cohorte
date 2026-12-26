@@ -7,7 +7,7 @@
 import crypto from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import type { JobStatus } from '../shared/api';
-import { descendants } from './proc';
+import { listed, startedBy, stillThere, type Listed } from './proc';
 
 const MAX_LINES = 2000;
 const MAX_LINE = 4000;
@@ -15,19 +15,35 @@ const KILL_GRACE_MS = 4000;
 
 const send = (pid: number, signal: NodeJS.Signals): void => { try { process.kill(pid, signal); } catch { /* already gone */ } };
 
+const isUp = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Not reaped yet: its pid is still its own. */
+const running = (child: ChildProcess | null): child is ChildProcess & { pid: number } => !!child && !!child.pid && child.exitCode === null && !child.signalCode;
+
 /**
- * A SIGTERM goes to the job's group: a job that starts groups of its own (preflight's checks) stops them itself. A
- * SIGKILL leaves it no chance to, so it goes to those groups and to every descendant too — only what is under the job
- * at this moment, read from the OS, never a pid kept from before. (`child` not reaped: its pid is still its own.)
+ * A SIGTERM goes to the job's group: a job that starts groups of its own (preflight's checks) stops them itself.
+ * → what was under the job at that moment, each with its start time: once the job has ended, nothing else says what it left.
  */
-function killTree(child: ChildProcess | null, signal: NodeJS.Signals): void {
-  if (!child || child.exitCode !== null || child.signalCode) return;
-  if (!child.pid) return;
-  if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ } return; }
-  if (signal !== 'SIGKILL') { send(-child.pid, signal); return; }
-  send(-child.pid, 'SIGSTOP'); // it starts nothing more while its tree is read
-  const tree = descendants(child.pid);
-  send(-child.pid, 'SIGKILL');
+function askTree(child: ChildProcess | null): Listed[] {
+  if (!running(child)) return [];
+  if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ } return []; }
+  const tree = startedBy([child.pid], listed());
+  send(-child.pid, 'SIGTERM');
+  return tree;
+}
+/**
+ * A SIGKILL leaves the job no chance to stop its own groups, so it goes to those and to every descendant too: what is
+ * under the job at this moment, and what is left of `before` (askTree) — the same processes, never only the same pids.
+ */
+function killTree(child: ChildProcess | null, before: Listed[] = []): void {
+  if (process.platform === 'win32') { askTree(child); return; }
+  const up = running(child) ? child.pid : null;
+  if (up !== null) send(-up, 'SIGSTOP'); // it starts nothing more while its tree is read
+  const now = listed();
+  const left = stillThere(before, now);
+  // its group outlives it, and keeps its number while a member lives
+  const orphans = up === null && child?.pid && !now.some((p) => p.pid === child.pid) ? now.filter((p) => p.group === child.pid) : [];
+  const tree = [...left, ...orphans, ...startedBy([...(up === null ? [] : [up]), ...[...left, ...orphans].map((p) => p.pid)], now)];
+  if (up !== null) send(-up, 'SIGKILL');
   for (const p of tree) send(p.group === p.pid ? -p.pid : p.pid, 'SIGKILL'); // the group of one that leads it
 }
 
@@ -39,13 +55,15 @@ export interface Job {
   id: string; projectId: string; kind: string; label: string; cwd: string; tag: string | null; command: string;
   status: JobStatus; pid: number | null; startedAt: string; endedAt: string | null; exitCode: number | null;
   lines: string[]; dropped: number; stopping: boolean; child: ChildProcess | null;
+  /** Being stopped: what it started, and the end of that. */
+  left: Listed[]; gone: Promise<void> | null;
 }
 
-/** Resolves once the job is over, whatever its end. */
-export const ended = (job: Job): Promise<void> => new Promise((res) => {
+/** Resolves once the job is over, whatever its end — and, when it was stopped, once nothing it started is left. */
+export const ended = (job: Job): Promise<void> => new Promise<void>((res) => {
   if (!job.child || job.endedAt) return res();
   job.child.once('close', () => res()); job.child.once('error', () => res());
-});
+}).then(() => job.gone || undefined);
 
 export class Jobs {
   jobs = new Map<string, Job>();
@@ -58,7 +76,7 @@ export class Jobs {
       id, projectId: opts.projectId, kind: opts.kind, label: opts.label, cwd: opts.cwd, tag: opts.tag || null,
       command: opts.display || opts.command || [opts.file, ...(opts.args || [])].join(' '),
       status: 'starting', pid: null, startedAt: new Date().toISOString(), endedAt: null, exitCode: null,
-      lines: [], dropped: 0, stopping: false, child: null,
+      lines: [], dropped: 0, stopping: false, child: null, left: [], gone: null,
     };
     const changed = (): void => this.onChange(job);
     const push = (chunk: unknown): void => {
@@ -97,16 +115,29 @@ export class Jobs {
 
   stop(job: Job): boolean {
     if (!this.isLive(job)) return false;
+    if (job.gone) return true; // asked already
     job.stopping = true;
-    killTree(job.child, 'SIGTERM');
-    const t = setTimeout(() => killTree(job.child, 'SIGKILL'), KILL_GRACE_MS);
-    t.unref();
+    job.left = askTree(job.child);
+    job.gone = this.finish(job);
     return true;
   }
 
-  /** `now`: the process is about to exit — no grace period it could wait out, the job's process group is killed outright. */
+  /** Waits for a job that was asked to stop, and for all it had started; kills what is left after the grace period. */
+  private async finish(job: Job): Promise<void> {
+    const end = Date.now() + KILL_GRACE_MS;
+    while (running(job.child) || job.left.some((p) => isUp(p.pid)) || (job.child?.pid && isUp(-job.child.pid))) {
+      if (Date.now() >= end) { killTree(job.child, job.left); break; }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    job.left = [];
+  }
+
+  /** `now`: the process is about to exit — no grace period it could wait out: killed outright, with what a job stopped before has left. */
   stopAll(now = false): void {
-    for (const j of this.jobs.values()) if (this.isLive(j)) { j.stopping = true; killTree(j.child, now ? 'SIGKILL' : 'SIGTERM'); }
+    for (const j of this.jobs.values()) {
+      if (!now) this.stop(j);
+      else if (this.isLive(j) || j.left.length) { j.stopping = true; killTree(j.child, j.left); }
+    }
   }
 }
 

@@ -77,24 +77,45 @@ export function ancestors(max = 40): ProcId[] {
   return out;
 }
 
-/** Every live process under `root`, itself left out, as it is now: { pid, its process group } (POSIX; [] when unknown). */
-export function descendants(root: number): Array<{ pid: number; group: number }> {
-  const kids = new Map<number, Array<{ pid: number; group: number }>>();
-  const add = (pid: number, ppid: number, group: number): void => { kids.set(ppid, [...(kids.get(ppid) || []), { pid, group }]); };
+/** A process as the OS lists it. `start`: epoch seconds, null when not said. */
+export interface Listed { pid: number; parent: number; group: number; start: number | null }
+
+/** Every live process, as it is now (POSIX; empty when unknown). Never cached: a pid may be another process a moment later. */
+export function listed(): Listed[] {
+  const out: Listed[] = [];
   if (process.platform === 'linux') {
     let names: string[] = [];
     try { names = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch { /* no /proc */ }
     for (const n of names) {
-      try { const st = fs.readFileSync(`/proc/${n}/stat`, 'utf8'); const f = st.slice(st.lastIndexOf(')') + 2).split(' '); add(Number(n), Number(f[1]), Number(f[2])); } catch { /* ended */ }
+      try { const st = fs.readFileSync(`/proc/${n}/stat`, 'utf8'); const f = st.slice(st.lastIndexOf(')') + 2).split(' '); if (f[0] !== 'Z') out.push({ pid: Number(n), parent: Number(f[1]), group: Number(f[2]), start: linuxStart(Number(n)) }); } catch { /* ended */ }
     }
   } else if (process.platform !== 'win32') {
-    const r = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], { encoding: 'utf8', timeout: 3000, maxBuffer: 16 * 1024 * 1024 });
-    for (const l of (r.stdout || '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(l); if (m) add(Number(m[1]), Number(m[2]), Number(m[3])); }
+    const r = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: 3000, maxBuffer: 16 * 1024 * 1024 });
+    for (const l of (r.stdout || '').split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l);
+      if (m && !m[4].startsWith('Z')) out.push({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), start: Math.round(Date.parse(m[5]) / 1000) || null });
+    }
   }
-  const out: Array<{ pid: number; group: number }> = [];
-  const queue = [root];
-  while (queue.length) for (const k of kids.get(queue.pop() as number) || []) { out.push(k); queue.push(k.pid); }
   return out;
+}
+
+/**
+ * What the processes `roots` started, themselves left out: their descendants, and who is left in a group that one of them
+ * leads (its parent may have ended).
+ */
+export function startedBy(roots: number[], all: Listed[]): Listed[] {
+  const under = new Set(roots); const out: Listed[] = [];
+  for (let before = -1; before !== out.length;) {
+    before = out.length;
+    for (const p of all) if (!under.has(p.pid) && (under.has(p.parent) || under.has(p.group))) { under.add(p.pid); out.push(p); }
+  }
+  return out;
+}
+
+/** Those of `then` that are still the process they were: a pid that ended may be somebody else's by now. */
+export function stillThere(then: Listed[], now: Listed[]): Listed[] {
+  const at = new Map(now.map((p) => [p.pid, p]));
+  return then.flatMap((p) => { const n = at.get(p.pid); return n && n.start !== null && p.start !== null && Math.abs(n.start - p.start) <= 1 ? [n] : []; });
 }
 
 /** Whether a record names this very process. */

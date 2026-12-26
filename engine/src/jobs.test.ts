@@ -6,6 +6,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { afterAll, expect, it } from 'vitest';
 import { ended, Jobs, type Job } from './jobs';
+import { listed, startedBy, stillThere } from './proc';
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-jobs-')));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -46,3 +47,47 @@ it('stop(): the job is asked first, and stops its check itself', async () => {
   expect(job.status).toBe('stopped');
   expect(await until(() => !pids.some(isUp), 5000)).toBe(true);
 }, 60000);
+
+// The job itself dies on SIGTERM; what it had started — one in its group, one leading a group of its own — is deaf to it.
+const leaves = async (jobs: Jobs, name: string): Promise<{ job: Job; pids: number[] }> => {
+  const at = path.join(dir, name); fs.mkdirSync(at);
+  fs.writeFileSync(path.join(at, 'deaf.js'), `process.on('SIGTERM', () => {}); require('fs').writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);`);
+  fs.writeFileSync(path.join(at, 'job.js'), `for (const [f, detached] of [['in.pid', false], ['own.pid', true]]) require('child_process').spawn(process.execPath, ['deaf.js', f], { stdio: 'ignore', detached });
+setInterval(() => {}, 1000);`);
+  const job = jobs.start({ projectId: 'p', kind: 'checks', label: 'checks', cwd: at, file: process.execPath, args: ['job.js'] });
+  const files = ['in.pid', 'own.pid'].map((f) => path.join(at, f));
+  expect(await until(() => files.every((f) => fs.existsSync(f) && Number(fs.readFileSync(f, 'utf8')) > 0))).toBe(true);
+  return { job, pids: files.map((f) => Number(fs.readFileSync(f, 'utf8'))) };
+};
+
+it.skipIf(process.platform === 'win32')('stop(): what the job leaves behind when it ends first is killed after the grace period, and ended() waits for it', async () => {
+  const jobs = new Jobs(); const { job, pids } = await leaves(jobs, 'orphans');
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    jobs.stop(job);
+    expect(await until(() => job.status === 'stopped', 3000)).toBe(true);
+    expect(pids.map(isUp)).toEqual([true, true]); // they have the grace period
+    await ended(job);
+    expect(await until(() => !pids.some(isUp), 8000)).toBe(true);
+    expect(isUp(bystander.pid as number)).toBe(true);
+  } finally { bystander.kill('SIGKILL'); for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
+}, 60000);
+
+it.skipIf(process.platform === 'win32')('stopAll(true) after a stop(): what the first one left is killed at once', async () => {
+  const jobs = new Jobs(); const { job, pids } = await leaves(jobs, 'twice');
+  try {
+    jobs.stop(job);
+    expect(await until(() => job.status === 'stopped', 3000)).toBe(true);
+    jobs.stopAll(true);
+    expect(await until(() => !pids.some(isUp), 2000)).toBe(true);
+  } finally { for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
+}, 60000);
+
+it.skipIf(process.platform === 'win32')('a pid is killed only while it is the process that was noted', () => {
+  const me = listed().find((p) => p.pid === process.pid);
+  expect(me?.start).toBeGreaterThan(0);
+  const p = (pid: number, parent: number, group: number, start: number | null = 100) => ({ pid, parent, group, start });
+  expect(stillThere([p(10, 1, 10), p(11, 1, 11), p(12, 1, 12), p(13, 1, 13, null)], [p(10, 1, 10, 101), p(11, 1, 11, 160), p(13, 1, 13)]).map((x) => x.pid)).toEqual([10]);
+  // a descendant, one left in the group of a descendant whose parent ended, nobody else
+  expect(startedBy([10], [p(10, 1, 10), p(11, 10, 11), p(12, 1, 11), p(13, 12, 13), p(20, 1, 20)]).map((x) => x.pid).sort()).toEqual([11, 12, 13]);
+});
