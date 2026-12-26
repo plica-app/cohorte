@@ -17,6 +17,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { namesDesignFiles } from './agents';
 
 type Json = Record<string, any>;
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() && !v.trim().startsWith('<') ? v.trim() : null);
@@ -233,4 +234,40 @@ export function tickRuntimeDoD(spec: string, verify: Json | null): { text: strin
     return `${m[1]}[x]${m[2]}${m[3]}`;
   });
   return { text: out.join('\n'), ticked };
+}
+
+const quoted = (names: string[]): string => names.map((n) => `\`${n}\``).join(', ');
+/**
+ * What this verify did NOT prove, in plain words, for CP3: a PASS speaks for the checks that ran, never for the ones
+ * that were skipped. Four sources: a verify that ran nothing; the checks it skipped, with why; the screens of a ticket
+ * whose spec names design files, when no screenshot was taken; the criteria only a running app proves (`· runtime`)
+ * still open in the spec. None of them stops the line — a tool missing here is no defect of the ticket — but the person
+ * who approves the ship reads them. A rollback nobody can run (a forward-only database) is a decision, not a gap.
+ */
+export function notChecked(verify: Json | null, spec: string): string[] {
+  if (!verify || typeof verify.verdict !== 'string') return [];
+  const out: string[] = [];
+  const checks: Json[] = (Array.isArray(verify.checks) ? verify.checks : []).filter((c: Json) => typeof c?.name === 'string');
+  const note = (c: Json): string => (typeof c.note === 'string' ? c.note.replace(/\s+/g, ' ').trim().slice(0, 160) : '');
+  if (verify.verdict === 'SKIPPED') out.push(`nothing was checked on the running app${str(verify.reason) ? ` (${String(verify.reason).slice(0, 160)})` : ''}`);
+  const skipped = checks.filter((c) => c.status === 'SKIPPED');
+  const shots = skipped.filter((c) => c.name.startsWith('screenshot:'));
+  const looked = checks.some((c) => c.name.startsWith('screenshot:') && c.status === 'PASS');
+  if (shots.length) {
+    const why = /no local Playwright/i.test(note(shots[0])) ? 'Playwright is not installed in this project' : note(shots[0]);
+    out.push(`no screenshot of ${quoted(shots.map((c) => c.name.slice('screenshot:'.length)))}${why ? ` (${why})` : ''}`);
+  } else if (!looked && namesDesignFiles(spec)) out.push('the screens the design draws were not looked at (no screenshot was taken)');
+  for (const c of skipped) {
+    if (c.name.startsWith('screenshot:') || (c.name === 'rollback' && !/denied|refus/i.test(note(c)))) continue;
+    if (c.name === 'mobile') out.push('the layout at phone width (360 px)');
+    else out.push(`\`${c.name}\` did not run${note(c) ? ` (${note(c)})` : ''}`);
+  }
+  let inside = false;
+  for (const line of spec.split(/\r?\n/)) {
+    if (/^#{1,3} /.test(line)) { inside = /acceptance criteria|definition of done|\bdod\b/i.test(line); continue; }
+    const m = inside ? /^\s*[-*] \[ \]\s*(.*?)\s*·\s*runtime(?::\s*([A-Za-z0-9_-]+))?(.*)$/.exec(line) : null;
+    if (!m || m[2] === 'rollback' || /N\/A/.test(m[3])) continue;
+    out.push(`criterion not proven: ${m[1].replace(/[*_`]/g, '').slice(0, 160)}`);
+  }
+  return out.slice(0, 8);
 }

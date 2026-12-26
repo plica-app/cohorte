@@ -6,8 +6,8 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
-import { briefRoutes, localEnvOf, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
-import { nextStep, type Memory, type Signals } from './next';
+import { briefRoutes, localEnvOf, notChecked, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
+import { nextStep, readyToShip, type Memory, type Signals } from './next';
 import { DEFAULTS } from './settings';
 import type { PipelineInfo } from '../shared/api';
 
@@ -154,5 +154,31 @@ describe('COH-52 — the runtime DoD items verify proved are ticked by the engin
     expect(tickRuntimeDoD(SPEC, { verdict: 'FAIL', checks: [{ name: 'e2e', status: 'FAIL' }, { name: 'mobile', status: 'SKIPPED' }] }).ticked).toEqual([]);
     expect(tickRuntimeDoD(SPEC, null).ticked).toEqual([]);
     expect(tickRuntimeDoD(SPEC, { checks: [{ name: 'e2e', status: 'PASS' }, { name: 'e2e:web', status: 'FAIL' }] }).ticked).toEqual([]);
+  });
+});
+
+describe('what verify did not check is said, in plain words', () => {
+  const dod = (...l: string[]): string => `---\nfeature_id: f\ndesign_files: [https://www.figma.com/design/a/B]\n---\n# F\n\n## 9. Acceptance criteria / DoD\n${l.join('\n')}\n\n## Remediation\n- [ ] not a criterion · runtime\n`;
+  const no = 'no local Playwright CLI (node_modules/.bin/playwright) — evidence not captured';
+
+  it('a PASS without a browser: the screens and the criteria that rest on them are named', () => {
+    const v = { verdict: 'PASS', checks: [{ name: 'smoke', status: 'PASS' }, { name: 'screenshot:web/cohorte', status: 'SKIPPED', note: no }, { name: 'screenshot:web/x', status: 'SKIPPED', note: no }, { name: 'mobile', status: 'SKIPPED', note: 'needs…' }] };
+    const gaps = notChecked(v, dod('- [x] **C1** it lists the tickets', '- [ ] **C2** the row looks as the frame draws it · runtime', '- [x] starts · runtime: e2e', '- [ ] rolls back · runtime: rollback'));
+    expect(gaps).toEqual(['no screenshot of `web/cohorte`, `web/x` (Playwright is not installed in this project)', 'the layout at phone width (360 px)', 'criterion not proven: C2 the row looks as the frame draws it']);
+    expect(readyToShip(gaps)).toMatch(/^the review is clean and every check that ran passed — ready to ship, but not everything was checked: no screenshot of/);
+  });
+  it('a ticket with design files and no screenshot at all; a check the gate refused', () => {
+    expect(notChecked({ verdict: 'PASS', checks: [{ name: 'smoke', status: 'PASS' }, { name: 'e2e', status: 'SKIPPED', note: 'denied by the project gate (gate.deny) — not run' }] }, dod()))
+      .toEqual(['the screens the design draws were not looked at (no screenshot was taken)', '`e2e` did not run (denied by the project gate (gate.deny) — not run)']);
+  });
+  it('a verify that ran nothing is never "clean"', () => {
+    const gaps = notChecked({ verdict: 'SKIPPED', reason: 'no runtime commands in the profile', checks: [] }, '# f\n');
+    expect(readyToShip(gaps)).toBe('the review is clean — ready to ship, but nothing was checked on the running app (no runtime commands in the profile)');
+  });
+  it('everything ran, and a forward-only database: clean', () => {
+    const v = { verdict: 'PASS', checks: [{ name: 'e2e', status: 'PASS' }, { name: 'screenshot:web/', status: 'PASS' }, { name: 'mobile', status: 'PASS' }, { name: 'rollback', status: 'SKIPPED', note: 'no commands.migrate_down in the profile' }] };
+    expect(notChecked(v, dod('- [x] a · runtime: e2e', '- [ ] b · runtime: rollback'))).toEqual([]);
+    expect(readyToShip([])).toBe('review and verification are clean — ready to ship');
+    expect(notChecked(null, '')).toEqual([]);
   });
 });

@@ -230,12 +230,14 @@ checks_json=""
 evidence_json=""
 md_rows=""
 any_pass=0
+not_checked=""
 any_fail=0
 
 e2e_state=""
 add_check() { # add_check <name> <PASS|FAIL|SKIPPED> <exit|""> <seconds> <cmd> <log> <note>
   [ "$2" = PASS ] && any_pass=1
   [ "$2" = FAIL ] && any_fail=1
+  [ "$2" = SKIPPED ] && not_checked="${not_checked:+$not_checked, }$1"
   case "$1" in e2e|e2e:*) [ "$e2e_state" = FAIL ] || e2e_state="$2" ;; esac
   e="${3:-null}"
   entry="{\"name\":\"$(json_str "$1")\",\"status\":\"$2\",\"exit\":$e,\"seconds\":${4:-0},\"cmd\":\"$(json_str "$5")\",\"log\":\"$(json_str "$6")\",\"note\":\"$(json_str "$7")\"}"
@@ -450,8 +452,11 @@ run() {
     if [ "$any_fail" -eq 1 ]; then v=FAIL; code=1
     elif [ "$any_pass" -eq 1 ]; then v=PASS; code=0
     else v=SKIPPED; code=3; fi
-    write_report "$v" "$1"
-    echo "verify-run: $v — $json"
+    why="$1"
+    # a PASS is about what ran: what did not run is said with it, never read as checked
+    [ "$v" = PASS ] && [ -n "$not_checked" ] && why="${why:+$why — }not checked: $not_checked"
+    write_report "$v" "$why"
+    echo "verify-run: $v${why:+ ($why)} — $json"
     exit "$code"
   }
 

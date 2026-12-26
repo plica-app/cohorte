@@ -108,6 +108,9 @@ describe('an item no stage can do — CP2 at the first occurrence, never a fix r
     expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS', outOfReach: oor([], [figma]) }, mem(m), DEFAULTS))
       .toEqual({ kind: 'checkpoint', cp: 'cp3', reason: 'review and verification are clean — ready to ship — still open, left to you at CP2: compare the Cohorte screen with the Figma frames' });
     expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS' }, mem({}), DEFAULTS)).toMatchObject({ reason: 'review and verification are clean — ready to ship' });
+    // a skipped check is said, and stops nothing; what was left open is still named after it
+    expect(nextStep('f', { ...sig(ship(0), 'cohorte-ship'), verify: 'PASS', notChecked: ['no screenshot of `web/`'], outOfReach: oor([], [figma]) }, mem(m), DEFAULTS))
+      .toMatchObject({ cp: 'cp3', reason: expect.stringMatching(/not everything was checked: no screenshot of `web\/` — still open, left to you at CP2:/) });
   });
   it('a NEW item after that stops the line again, and several are numbered', () => {
     const other = { item: 'check the payment on the bank sandbox', why: 'no sandbox credential in the runs', needs: 'STRIPE_TEST_KEY in .env.local' };

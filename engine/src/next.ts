@@ -30,6 +30,8 @@ export interface Signals {
   readiness: string | null;
   verdict: { verdict: string | null; blocking: number | null; high: number; medium: number; aborted: string | null } | null;
   verify: string | null;
+  /** What that verify did not prove, in plain words (verifyplan.ts notChecked): CP3 says it, nothing stops on it. */
+  notChecked?: string[];
   buildDead: boolean;
   /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
   reservations?: string[];
@@ -95,6 +97,11 @@ export function stillOpen(sig: Signals, threshold: 'critical' | 'high' | 'medium
   if (sig.verify === 'FAIL') return 'the runtime verification still fails';
   return v?.verdict ? `the review still says ${v.verdict}` : 'the review left no usable verdict';
 }
+
+/** CP3's first words: "clean" only when nothing was skipped. */
+export const readyToShip = (gaps: string[]): string => (gaps[0]?.startsWith('nothing was checked') ? `the review is clean — ready to ship, but ${gaps.join('; ')}`
+  : gaps.length ? `the review is clean and every check that ran passed — ready to ship, but not everything was checked: ${gaps.join('; ')}`
+  : 'review and verification are clean — ready to ship');
 
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
@@ -223,7 +230,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
-  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `review and verification are clean — ready to ship${outOfReachLeft(left)}` };
+  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `${readyToShip(sig.notChecked || [])}${outOfReachLeft(left)}` };
   if (next === 'cohorte-spec') return cp2('the spec is not frozen');
   return cp2(sig.pipeline.next ? `unexpected next step: ${sig.pipeline.next.command}` : 'nothing left to run, but nothing shipped either');
 }

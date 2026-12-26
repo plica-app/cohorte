@@ -91,7 +91,8 @@ start is refused); it never writes inside the cohorte install (`--out` there is 
 1.5.6 (COH-52): `--port-from <n>` takes the first free port from `n` as `{port}` in every command, URL and `--env`
 value; `--env KEY=value` (repeatable) is exported to the dev server and the checks, with `{port}` and `{log}` (the dev
 server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. Screenshots are taken at
-360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
+360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added. A PASS with checks
+skipped says so in its `reason`: `not checked: screenshot:web/, mobile`.
 
 Exit: `0` PASS · `1` FAIL · `2` usage · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
 

@@ -119,7 +119,9 @@ Append to `specs/reports/$ARGUMENTS.verify.md`, under `## DoD`, one line per run
 ## 4. Report
 
 One line for the verdict and one per check (`<name> · <status> · <note>`), then the items you
-ticked. Then route:
+ticked. A PASS speaks for what ran: when a check was SKIPPED, the verdict line and your last message say in plain
+words what was **not** checked and why ("no screenshot was taken: Playwright is not installed here") — never
+"verified" or "clean" alone. Then route:
 - **PASS** ⇒ `/cohorte-ship $ARGUMENTS`. Name any bare `· runtime` items the human should look at
   first, with their screenshot paths.
 - **FAIL** ⇒ a runtime finding. Have the human run `/cohorte-fix $ARGUMENTS` with the failing

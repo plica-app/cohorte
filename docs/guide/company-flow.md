@@ -75,6 +75,11 @@ server's log, and the screenshots cover the routes the ticket touched at 360 px 
 every route rendered, the engine ticks the main-flow and mobile-first DoD items itself — CP3 no longer asks "ship
 anyway?" for them. A declared e2e always runs; a failing one is a verify FAIL.
 
+A PASS speaks for what ran. When a check was skipped (no Playwright for the screenshots, a command the gate refuses),
+when a ticket with design files got no screenshot, or when a criterion only a running app proves is still open, CP3 does
+not say "clean": it lists what was **not checked**, in plain words. That list stops nothing — a tool missing on this
+machine is no defect of the ticket — it is there for you to decide with.
+
 **The review converges (1.5).** After a fix round, the review reads that round's diff first and checks each
 earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From
 the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to

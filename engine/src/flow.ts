@@ -36,7 +36,7 @@ import { MarkdownProvider, providerConfig, type TicketProvider } from './provide
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
 import { fixLoad, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
-import { tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
+import { notChecked, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
@@ -1290,6 +1290,7 @@ export class Flow {
         high: Number(sev.HIGH) || 0, medium: Number(sev.MEDIUM) || 0, aborted: typeof rep.verdict.aborted === 'string' ? rep.verdict.aborted : null } : null,
       // COH-52: a PASS that never ran the e2e the profile declares is INCOMPLETE — verify again, never CP3 on it
       verify: verifySignal(this.profileOf(this.project(f.projectId).root), rep.verify),
+      notChecked: notChecked(rep.verify, readText(path.join(wt, 'specs', `${f.id}.md`))),
       buildDead: Array.isArray(rep.build?.dead) && rep.build.dead.length > 0,
       // COH-49: only a reservation of substance stops the line; the engine checks the migration's way back itself
       reservations: substantiveReservations(rep.readiness, rollbackCheckFile(path.join(wt, 'specs', `${f.id}.md`))),
@@ -1501,6 +1502,8 @@ export class Flow {
         const file = path.join(f.worktree, 'specs', `${f.id}.md`);
         const t = tickRuntimeDoD(fs.readFileSync(file, 'utf8'), reportsOf(f.worktree, f.id).verify);
         if (t.ticked.length) { fs.writeFileSync(file, t.text); if (rec) rec.note = `ticked: ${t.ticked.map((x) => x.slice(0, 40)).join(' · ')}`.slice(0, 200); }
+        const gaps = notChecked(reportsOf(f.worktree, f.id).verify, t.text);
+        if (rec && gaps.length) rec.note = `not checked: ${gaps.join('; ')}${rec.note ? ` — ${rec.note}` : ''}`.slice(0, 300);
       } catch { /* the spec is the lead's: an unreadable one is left alone */ }
     }
     if (stage === 'fix' && r.status === 'done' && rec && f.worktree && f.reviewed && this.asReviewed(f)) {
