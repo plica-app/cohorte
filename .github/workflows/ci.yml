@@ -60,3 +60,9 @@ jobs:
           npm run build:engine
           bash scripts/ci/check-package-files.sh
           rm -rf core/hooks/__pycache__
+      # In a required job, whatever the PR touches: two releases broke the site because the docs
+      # workflow's own check was red and nothing waited for it.
+      - name: The docs site builds
+        run: |
+          npm --prefix docs ci
+          npm --prefix docs run build
