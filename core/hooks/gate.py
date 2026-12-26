@@ -4190,7 +4190,7 @@ PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
 # The `cohorte` verbs an agent of a run may call: reads only. Everything else moves the company flow.
 READ_VERBS = {"doctor", "specs", "metrics", "version", "--version", "-v", "help", "--help", "-h",
-              "sync"}  # sync re-wires the project's own files, never the flow's state
+              "sync"}  # no move of the flow: guard_unwire denies it to a run, for a reason of its own
 PTY_TOOLS = {"script", "expect", "unbuffer", "socat", "empty", "ttyrec", "tmux", "screen", "faketty", "pty"}
 # The builtins that set, export or drop a variable of the shell that goes on
 ENV_BUILTINS = {"unset", "export", "declare", "typeset", "readonly", "local"}

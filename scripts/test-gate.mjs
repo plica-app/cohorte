@@ -315,7 +315,7 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
       `--check "smoke=curl -sf http://localhost:3000/health" --check "e2e=pnpm exec playwright test"`, "allow"],
     [`${P} "pnpm -r typecheck" "pnpm -r lint 2>&1 | tail -40" "pnpm -r test 2>&1 | tail -40" ": cohorte-security-scans" "pnpm audit --prod"`, "allow"],
     ["bash ~/.claude/cohorte/pipeline/scripts/phase-clock.sh start x build", "allow"],
-    ["cohorte doctor", "allow"], ["cohorte sync .", "allow"], ["cohorte ticket show x --json", "allow"],
+    ["cohorte doctor", "allow"], ["cohorte sync .", "deny"], ["cohorte ticket show x --json", "allow"],
     [`${V} --check "smoke=cohorte checkpoint x approve --note ok"`, "deny"],
     [`${P} "cohorte merge x"`, "deny"],
   ], IN_RUN);
