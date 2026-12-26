@@ -51,7 +51,20 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   however it changes it. The gate saw the usual ways only. Earlier versions have this problem too: update.
 - **`secret-scan.cjs` reads the text files git takes for binary** (a line of `.gitattributes`, a UTF-16 file): a secret there
   passed as "no leaks found". What is not text, an image for one, is named in one line.
+- **`secret-scan.cjs` also scans what the feature adds under `specs/` and `.claude/`:** both are committed. What it cannot
+  read is named in one line: a git repository inside yours, a file git stores in another form (`filter=`), a changed file
+  git was told not to look at.
 - **`secret-scan.cjs trufflehog` no longer prints the secret it found** into the preflight report: it gives the kind and the line.
+  What trufflehog found and does not hold for live is counted in one line, and is no failure. An error in its log is one:
+  the scan may be incomplete.
+- **The preflight stamps the code it checked.** If files change while the checks run, it names them, exits 2 and stamps nothing;
+  a review runs it once more. A check that rewrites files at every run (a formatter without its `--check`) has to be
+  given its form that only checks, or what it generates put in `.gitignore`.
+- **The gate no longer misses an edit made after the preflight:** one of the same size in the second of a `git add`, one
+  outside the folder the preflight ran in, one in a file marked `assume-unchanged` or `skip-worktree`. If your project has
+  such marked files with local changes, or a sparse checkout with files outside it, run the preflight again after updating, and the
+  review of a feature that was already reviewed.
+- **Stopping a run of the checks stops all they started,** also a process that ignores the first signal after its parent ended.
 - **Windows: the arguments of a batch file (`npm.cmd`, `pnpm.cmd`) are judged together.** A double quote in one
   and an `&` in another are refused, with what to do instead.
 - **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;

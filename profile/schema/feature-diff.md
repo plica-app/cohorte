@@ -18,4 +18,5 @@ feature-diff.cjs --base <sha>               (same modes)
   file `main` gained since). Local `<branch>` and `origin/<branch>` are both tried; the newer
   merge-base wins (fleet worktrees branch off the remote ref).
 - **`.claude/` and `specs/` are always excluded** (the pipeline's own writes), gitignored files never
-  enter. Exit 3 = the base cannot be resolved: the caller stops — it never falls back to `git diff`.
+  enter. A changed file marked assume-unchanged or skip-worktree is in no commit: `--digest` counts it, the other modes
+  leave it out and name it on stderr. Exit 3 = the base cannot be resolved: the caller stops — it never falls back to `git diff`.
