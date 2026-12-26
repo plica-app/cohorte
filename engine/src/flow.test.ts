@@ -1301,3 +1301,31 @@ describe('yieldStage — a detached drive leaves the next stage to a fresh proce
     } finally { s.done(); }
   });
 });
+
+describe('the lead reads the main checkout — PRODUCT.md, the profile, specs/ — and writes nothing in it', () => {
+  it('a new lead and one resumed from an earlier version both get the folder; the worktree\'s own PRODUCT.md comes first', () => {
+    const s = setup();
+    try {
+      const t = s.flow.tracker(s.project).create({ title: 'Export', type: 'feature' });
+      const f = s.feature(t.id);
+      const started: { prompt: string; addDirs?: unknown }[] = [];
+      write(path.join(s.base, 'claude', 'commands', 'cohorte-plan.md'), '# plan $ARGUMENTS\n');
+      const runs = s.flow.runs as unknown as { start: unknown; reply: unknown; get: unknown };
+      runs.start = (o: { prompt: string }) => { started.push(o); return { id: 'lead-1', startedAt: iso() }; };
+      const on = s.flow as unknown as { trustOf: unknown; syncBeforeLead: unknown; startLead: (...a: unknown[]) => void };
+      on.trustOf = () => {}; on.syncBeforeLead = () => {};
+      write(path.join(s.project.root, 'PRODUCT.md'), '# main\n');
+      on.startLead(s.project, f);
+      expect(started[0].addDirs).toEqual([{ dir: s.project.root, write: [] }]);
+      expect(started[0].prompt).toContain(`Product map: ${path.join(s.project.root, 'PRODUCT.md')}`);
+      write(path.join(f.worktree as string, 'PRODUCT.md'), '# mine\n');
+      on.startLead(s.project, f);
+      expect(started[1].prompt).toContain(`Product map: ${path.join(f.worktree as string, 'PRODUCT.md')}`);
+
+      const old = { id: 'lead-1', status: 'done', meta: { role: 'lead' } } as { addDirs?: unknown };
+      runs.get = () => old; runs.reply = () => null;
+      s.flow.replyLead(s.project.id, f.id, 'go on');
+      expect(old.addDirs).toEqual([{ dir: s.project.root, write: [] }]);
+    } finally { s.done(); }
+  });
+});

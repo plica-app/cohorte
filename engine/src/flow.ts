@@ -870,12 +870,14 @@ export class Flow {
     const s = this.settings.get(p.id);
     const prompt = expandCommand(this.globalDir, 'cohorte-plan', f.id) + contextBlock([
       `Worktree: ${f.worktree} (branch ${f.branch || '?'}) — every file you write goes here.`,
-      `Product map: ${fs.existsSync(path.join(p.root, 'PRODUCT.md')) ? path.join(p.root, 'PRODUCT.md') : 'none'}`,
+      // the worktree's own copy first: it is the one the build edits, and always readable
+      `Product map: ${[f.worktree, p.root].map((d) => path.join(d, 'PRODUCT.md')).find((x) => fs.existsSync(x)) || 'none'}`,
+      `Main checkout (read only: its PIPELINE.md, .claude/profile.json, specs/ when this worktree has no copy): ${p.root}`,
       ...designLines(f.worktree),
       '', 'THE TICKET (validated by the business at CP0):', ticketBrief(t),
     ]);
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/cohorte-plan ${f.id}`, prompt, model: s.models.lead, permissionMode: 'acceptEdits', allowedTools: this.webOf(p),
-      meta: { role: 'lead', featureId: f.id, ticketId: f.id, title: t.title } });
+      addDirs: Flow.leadDirs(p, f), meta: { role: 'lead', featureId: f.id, ticketId: f.id, title: t.title } });
     f.leadRunId = run.id;
     this.own(f);
     this.features.phase(f, 'framing');
@@ -893,7 +895,7 @@ export class Flow {
     if (!['framing', 'cp1', 'cp2'].includes(f.phase)) throw new FlowError(`the lead is not in a conversation (the feature is in ${f.phase})`, 409);
     const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
     if (!run) throw new FlowError('the lead conversation is gone', 410);
-    const err = this.runs.reply(run, text);
+    const err = this.runs.reply(Flow.leadReads(p, f, run), text);
     if (err) throw new FlowError(err, 409);
     this.noteHuman(p, f, 'lead-reply'); // COH-38: a reply to the lead is one of the developer's decisions
     f.questions = (f.questions || []).filter((k) => k.stage !== 'lead'); // the reply answers them
@@ -932,7 +934,7 @@ export class Flow {
         if (rb) {
           const asked = !rb.ok && !f.rollbackCheck?.asked && r.status === 'done';
           f.rollbackCheck = { at: now(), ok: rb.ok, detail: rb.detail, ...(asked || f.rollbackCheck?.asked ? { asked: true } : {}) };
-          if (asked && !this.runs.reply(r, Flow.rollbackBrief(f.id, rb.detail))) { this.features.save(f); this.changed(p.id); return; }
+          if (asked && !this.runs.reply(Flow.leadReads(p, f, r), Flow.rollbackBrief(f.id, rb.detail))) { this.features.save(f); this.changed(p.id); return; }
           this.features.save(f);
         }
         this.features.phase(f, 'autopilot');
@@ -1112,7 +1114,7 @@ export class Flow {
       if (action === 'approve') {
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (!run) throw new FlowError('the lead conversation is gone', 410);
-        const err = this.runs.reply(run, [
+        const err = this.runs.reply(Flow.leadReads(p, f, run), [
           'CP1 APPROVED — the developer validated your plan.', text ? `They add: ${text}` : '',
           'Freeze the spec now (status: frozen, decisions journal, design brief if any), exactly as your instructions say for the freeze, then end your turn with one line.',
         ].filter(Boolean).join('\n'));
@@ -1197,7 +1199,7 @@ export class Flow {
         // out-of-reach: what was missing is given. The items this CP2 names were not left open: tried again, and said again if they still cannot be done
         const lead = f.checkpoint?.cause === 'not-ready' && f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
-        if (lead && !this.runs.reply(lead, Flow.notReadyBrief(f.id, text))) {
+        if (lead && !this.runs.reply(Flow.leadReads(p, f, lead), Flow.notReadyBrief(f.id, text))) {
           // COH-53: the spec is the lead's — it completes it (a fix stage never rewrites the readiness verdict); the
           // build's readiness check runs again once the lead ends
           this.own(f);
@@ -1217,7 +1219,7 @@ export class Flow {
         if (!text) throw new FlowError('say what the lead should change');
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (!run) throw new FlowError('the lead conversation is gone', 410);
-        const err = this.runs.reply(run, `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`);
+        const err = this.runs.reply(Flow.leadReads(p, f, run), `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`);
         if (err) throw new FlowError(err, 409);
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.freezeOpen = false; // a new plan is asked for: CP1 again
@@ -2174,6 +2176,14 @@ export class Flow {
     if (!f.worktree) return [];
     const real = (d: string): string => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };
     return real(f.worktree) === real(p.root) ? [] : [{ dir: p.root, write: ['specs'] }];
+  }
+
+  /** The lead reads the main checkout (what is not committed is only there) and writes nothing in it. */
+  static leadDirs(p: Project, f: Feature): AddDir[] { return Flow.mainDir(p, f).map((a) => ({ ...a, write: [] })); }
+  /** A lead conversation started by a version that added no folder gets it at its next turn. */
+  private static leadReads(p: Project, f: Feature, run: Run): Run {
+    if (!run.addDirs?.length) run.addDirs = Flow.leadDirs(p, f);
+    return run;
   }
 
   /** COH-52: the profile's local env files, written into the main checkout and the worktree where they are missing. */

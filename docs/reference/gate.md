@@ -757,7 +757,8 @@ same way, with where to write instead (`specs/reports/` of the worktree) — Cla
 working directories", and nobody answers. A stage of a feature that works in its own worktree gets the project's main
 checkout as an added directory (`--add-dir`, `COHORTE_ADD_DIRS`): readable (verify reads the slot registry), writable
 **only under `specs/`** (ship appends `specs/_product-updates.md`, the closing reconciles `specs/<id>.md`) — any other
-edit there is denied, whatever the permission mode.
+edit there is denied, whatever the permission mode. The lead's conversation gets the same folder, read only: what is
+not committed (`PRODUCT.md`, a generated profile, the specs of other tickets) is only there.
 
 1.6.3 (COH-60): the engine lets the lead, build, review, fix and verify read the web (`WebFetch`, `WebSearch`) without
 asking; the ship never gets it, as it holds the push. This grant comes from the engine, not from the gate. A deny or
