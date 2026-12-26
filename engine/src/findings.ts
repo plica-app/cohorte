@@ -5,6 +5,7 @@
 import type { Finding, FindingsReport } from '../shared/api';
 
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+const SECURITY = /\b(?:security|secrets?|auth(?:[nz]|entication|orization)?|vulnerabilit(?:y|ies)|injection|xss|csrf|ssrf|idor)\b/i;
 const LINE = /^\s*[-*]\s+\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*\s*(.*)$/i;
 
 export function parseFinding(line: string): Finding | null {
@@ -22,8 +23,10 @@ export function parseFinding(line: string): Finding | null {
   }
   const parts = rest.split(/\s+·\s+/);
   let category = '';
-  if (parts.length > 1 && /^(spec-violation|quality|security|complexity)$/i.test(parts[0].trim())) category = (parts.shift() as string).trim().toLowerCase();
-  else if (/^security\b/i.test(parts[0].trim())) category = 'security'; // "security (authz)", "security: …": its words stay in the text
+  const label = parts[0].replace(/[*_`[\]]/g, '').trim();
+  if (parts.length > 1 && /^(spec-violation|quality|security|complexity)$/i.test(label)) { category = label.toLowerCase(); parts.shift(); }
+  // "security (authz)", "security: …", "quality, security", "authz": in doubt it is security — its words stay in the text
+  else if (/^security\b/i.test(label) || (parts.length > 1 && label.length <= 40 && SECURITY.test(label))) category = 'security';
   let evidence = ''; let seen = '';
   const kept = parts.filter((x) => {
     const e = /^new evidence:\s*(.+)$/i.exec(x.trim()); if (e) { evidence = e[1].trim(); return false; }

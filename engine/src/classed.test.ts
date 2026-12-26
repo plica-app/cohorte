@@ -47,9 +47,9 @@ describe('the same words are not the same finding', () => {
     expect(classify(before, report([at('HIGH', 200)]), '/w')).toMatchObject({ raised: [], classed: [{ id: 'C1', severity: 'MEDIUM', line: 10 }, { id: 'C2', severity: 'HIGH', line: 200 }] });
     expect(classify(before, report([at('HIGH', 11)]), '/w').raised).toMatchObject([{ id: 'C1', from: 'MEDIUM', to: 'HIGH' }]);
   });
-  it('any category that starts with security is security: never classed, never put back', () => {
+  it('any category that names security, however it is written, is security: never classed, never put back', () => {
     const before = classify([], report([at('MEDIUM', 10)]), '/w').classed;
-    for (const cat of ['security (authz)', 'Security: authz', 'security-headers']) {
+    for (const cat of ['security (authz)', 'Security: authz', 'security-headers', '**security**', '[security]', 'authz / security', 'quality, security', 'spec-violation/security', 'authorization']) {
       expect(classify(before, report([at('HIGH', 10, cat, ' · seen: C1')]), '/w')).toEqual({ classed: before, raised: [] });
       expect(classify([], report([at('MEDIUM', 10, cat)]), '/w').classed).toEqual([]);
     }
