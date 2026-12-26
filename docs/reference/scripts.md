@@ -18,7 +18,7 @@ the codes above 2 are each script's own.
 
 ### The `.sh` names {#sh-wrappers}
 
-Until this version seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
+Up to 1.11.0 seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
 `verify-run.sh`, `kanban-move.sh`, `phase-clock.sh`, `journal-count.sh`). Those names are still installed, for
 **one version**: each is a small wrapper that runs the `.cjs` beside it with the same arguments, on macOS and
 Linux, called through a symlink too. They keep alive the surface agents rendered into a project before the change, and a stage that was running
@@ -194,6 +194,10 @@ in front of the command itself. A command that uses `{log}` is refused when the 
 shell acts on: write `"{log}"` in double quotes. Screenshots are taken at
 360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added. A PASS with checks
 skipped says so in its `reason`: `not checked: screenshot:web/, mobile`.
+
+An empty command is nothing to run. `--check "smoke="` when the profile has no `commands.smoke` is `SKIPPED`
+(`nothing to run: the profile has no commands.smoke`), and an empty `--dev`, `--ready`, `--migrate` or `--migrate-down` is as if
+not given. When the profile does have that command, or knows no check of that name, the empty one is a mistake in the call: exit 2.
 
 Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell where there is no bash (nothing was started) · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
 

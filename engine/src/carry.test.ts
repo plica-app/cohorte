@@ -51,6 +51,7 @@ function reviewed(o: { commands?: Record<string, string>; stamp?: boolean; prefl
   const globalDir = path.join(base, 'claude'); const installed = script('preflight');
   fs.mkdirSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts'), { recursive: true });
   fs.copyFileSync(path.join(SCRIPTS, installed.base), path.join(globalDir, 'cohorte', 'pipeline', 'scripts', installed.base));
+  fs.cpSync(path.join(SCRIPTS, 'lib'), path.join(globalDir, 'cohorte', 'pipeline', 'scripts', 'lib'), { recursive: true }); // what the Node scripts share
   const { project } = registry.add(globalDir, proj);
   const flow = new Flow({ globalDir, runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(base, 'data'), by: 'cli' });
   const started: string[] = [];
