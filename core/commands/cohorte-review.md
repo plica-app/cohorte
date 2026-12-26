@@ -92,7 +92,11 @@ double quotes this shell would expand the command's own variables first. Scans a
 others: a red one aborts below (`<core>/pipeline/schema/preflight.md` §Security scans). No command
 left once placeholders are dropped ⇒ do not call the script: that is the exit-2 case below.
 
-- **Exit 2** (`preflight: no commands given` / `every command argument was empty` / `not run — it
+- **Exit 2 with `files changed while the checks ran`** ⇒ the checks are green, but on code that is no longer
+  what is there: a check wrote files (a formatter, a snapshot), or something edited the checkout. Run the
+  same command **once more**. The same answer again ⇒ stop like the exit 2 below (`"aborted":"pipeline-misconfigured"`,
+  NO agent), and relay the files it names and what it says to change. Never send it to `/cohorte-fix`: there is nothing to fix in the code.
+- **Any other exit 2** (`preflight: no commands given` / `every command argument was empty` / `not run — it
   needs a shell`), **or the call was denied** (a hook, the gate or the permission system refused it
   before it ran) ⇒ nothing was checked. That is a **cohorte setup problem, not the code**: spawn NO agent, leave the spec status
   alone, write the aborted verdict below with `"aborted":"pipeline-misconfigured"`, and tell the

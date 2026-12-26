@@ -122,7 +122,7 @@ const PREFLIGHT = {
   properties: {
     pass: { type: 'boolean' },
     epoch: { type: 'integer', description: 'the `date +%s` printed by the first Bash call — the run\'s wall-clock origin' },
-    rc: { type: 'integer', description: 'the exit status of preflight.cjs (0 green, 1 a check failed, 2 nothing was run: no command, or one the script refused)' },
+    rc: { type: 'integer', description: 'the exit status of preflight.cjs (0 green, 1 a check failed, 2 nothing was verified: no command, one the script refused, or files that changed while the checks ran)' },
     denied: { type: 'boolean', description: 'true when the preflight call never ran: refused by a hook, the gate or the permission system' },
     tail: { type: 'string', description: 'on failure: the raw last lines the script printed (or the denial message)' },
   },
@@ -262,7 +262,7 @@ if (!checks.length) {
   await writeAborted('pipeline-misconfigured')
   return misconfigured('the profile declares no typecheck/lint/test command (PIPELINE.md `commands`, or .claude/profile.json is stale)')
 }
-const pre = await agent(
+const preflight = label => agent(
   `Run the cohorte deterministic pre-flight for feature ${feature}. One plain command per Bash call — no ` +
   '`&&`, `;` or pipes joining them:\n' +
   '1. `date +%s` — return that number as `epoch` (the run\'s wall-clock origin for the metrics line).\n' +
@@ -274,8 +274,28 @@ const pre = await agent(
   'Return `rc` = the exit status of step 2. Return pass=true only on a fully green run (rc 0). On failure set pass=false and put ' +
   'the raw last 40 lines it printed in `tail` — verbatim, no summarizing. If step 2 was refused before it ran (a hook, the gate ' +
   'or the permission system denied it), set denied=true, pass=false, and put the denial message in `tail`; do not retry it another way.',
-  { model: 'haiku', label: 'preflight', schema: PREFLIGHT, effort: 'low' },
+  { model: 'haiku', label, schema: PREFLIGHT, effort: 'low' },
 )
+// Green, but files changed while the checks ran: no stamp, so every reviewer would be refused. Run once more — a check
+// that writes (a formatter, a snapshot) has nothing left to change then. Twice: it writes on every run, and a fix round
+// would find nothing to fix; that is the profile's to change.
+const CHANGED = /preflight: files changed while the checks ran/
+const moved = p => !!p && !p.pass && CHANGED.test(String(p.tail || ''))
+let pre = await preflight('preflight')
+if (moved(pre)) {
+  log('files changed while the checks ran — one more preflight')
+  pre = await preflight('preflight#again')
+}
+if (moved(pre)) {
+  await writeAborted('pipeline-misconfigured')
+  return {
+    verdict: 'ABORTED', aborted: 'pipeline-misconfigured',
+    reason: 'the project\'s checks are green, but files of the checkout changed while they ran, twice: a check writes them, or ' +
+      'something else is editing this checkout. Nothing was reviewed: the code that was checked is not the code that is there.',
+    next: 'if a check writes the files named below, give it its form that only checks in PIPELINE.md (then `cohorte sync`), or add what it generates to .gitignore; if something else was editing, let it finish; then re-run the review',
+    failures: pre.tail || '',
+  }
+}
 // rc 2 / "no commands given" / "every command argument was empty" / "not run — it needs a shell" =
 // preflight.cjs verified nothing; a denied call never ran. Neither says anything about the code.
 const NEEDS_SHELL = /preflight: not run — it needs a shell/

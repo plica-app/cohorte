@@ -12,6 +12,11 @@ variants, then any `commands.security` scans — below) with all output redirect
   ⇒ exit 2; or the call was denied by the gate or the permission system) ⇒ the abort is `pipeline-misconfigured`, not a red preflight: a
   cohorte setup problem, the code was never judged. The message says so and points at
   `/cohorte-check` then `/cohorte-update`; the loop leaves the spec status untouched.
+- **Files changed while the checks ran** (exit 2, no stamp) ⇒ the checks are green, but what they checked is not what is
+  there now: somebody edited the checkout, or a check writes files the digest holds. The files are named. The caller runs it
+  **once more**: a formatter or a snapshot has nothing left to change. Twice ⇒ `pipeline-misconfigured`: a check that
+  writes on every run needs its form that only checks (`prettier --check`, `eslint` without `--fix`, `jest --ci`), and what
+  it generates belongs in `.gitignore`.
 - **An empty command** next to others is nothing to run: it is skipped, not counted, and the output says how many were.
 - **All green** ⇒ the script stamps `<state>/preflight.ok` (`<epoch> <HEAD sha> <tree digest>` —
   local and **gitignored**; a versioned stamp describes the tree *before* its own commit and rides
@@ -20,7 +25,7 @@ variants, then any `commands.security` scans — below) with all output redirect
 `hooks/gate.py` enforces the stamp as a **phase gate** (the `preflight` block of `gate-config.json`,
 generated from `gate.preflight`): an `Agent` (formerly `Task`) dispatch of a listed `subagent_type` (default
 `cohorte-review`) with a missing/stale stamp — older than `max_age_minutes`, or the digest no longer
-matches the working tree (`.claude` and `specs` excluded, so the pipeline's own writes and a
+matches the working tree of the whole checkout (the top-level `.claude` and `specs` excluded, so the pipeline's own writes and a
 commit of already-verified code do not invalidate it) — gets an
 "ask", so a lead can't accidentally skip the gate but a human can consciously override it. The gate
 hook fires for **every** agent in the session, including subagents spawned by the Workflow runtime

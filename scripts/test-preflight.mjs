@@ -5,7 +5,7 @@
 //   node scripts/test-preflight.mjs
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
@@ -246,9 +246,11 @@ try {
   writeFileSync(join(sub, "ok.js"), "console.log('sub');\n");
   unstamp(main, wt);
   r = pf(sub, ["r.txt", "node ok.js"]);
-  check("from a subfolder: the report is relative to it; the main checkout and the subfolder are stamped, as by the .sh",
-    r.status === 0 && read(join(sub, "r.txt")).includes("sub\n") && stampOf(main) !== null && stampOf(sub) === stampOf(main), `${r.status} ${r.stderr}`);
-  rmSync(join(sub, ".claude"), { recursive: true, force: true }); rmSync(join(sub, "r.txt"), { force: true }); rmSync(join(sub, "ok.js"));
+  check("from a subfolder: the report is relative to it; the stamp is at the top, of the whole checkout, and none in the subfolder",
+    r.status === 0 && read(join(sub, "r.txt")).includes("sub\n") && stampOf(sub) === null && (stampOf(main) || "").trim().split(" ")[2] === L.treeDigest(main), `${r.status} ${r.stderr}`);
+  r = pf(sub, ["r.txt", "node ok.js"], { CLAUDE_PROJECT_DIR: sub });
+  check("…also when the session was opened there (CLAUDE_PROJECT_DIR)", r.status === 0 && stampOf(sub) === null && (stampOf(main) || "").trim().split(" ")[2] === L.treeDigest(sub), `${r.status} ${r.stderr}`);
+  rmSync(join(sub, "r.txt"), { force: true }); rmSync(join(sub, "ok.js"));
   const proj = join(outer, "session root"); mkdirSync(proj);
   unstamp(main);
   r = pf(main, [R, "node ok.js"], { CLAUDE_PROJECT_DIR: proj });
@@ -303,7 +305,76 @@ try {
     check("gate.py: a dispatch from the worktree preflight.cjs verified ⇒ passes", v.decision === "allow", v.reason);
     v = gate(d, d);
     check("gate.py: that stamp does NOT green a dispatch from another checkout with other content", v.decision === "ask" && /another checkout|code changed/.test(v.reason), v.reason);
+
+    // ── the digest: the same on both sides, and no changed file is missed ──
+    const pyDigest = (at) => spawnSync(python, ["-B", "-c", "import sys, importlib.util as u; s = u.spec_from_file_location('g', sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g); print(g.tree_digest(sys.argv[2], g.DIGEST_EXCLUDES))", GATE, at], { cwd: outer, env, encoding: "utf8" }).stdout.trim();
+    // what the working tree holds, hashed from nothing: no stat cache, no flag
+    const fresh = (at, gone = []) => { const idx = join(outer, "fresh-idx"); rmSync(idx, { force: true }); const e = { ...env, GIT_INDEX_FILE: idx }; const x = (...a) => spawnSync("git", ["-C", at, "-c", "core.sparseCheckout=false", ...a], { env: e, encoding: "utf8" }); x("read-tree", "HEAD"); x("add", "-A"); for (const f of gone) x("reset", "-q", "HEAD", "--", f); x("rm", "-rq", "--cached", "--ignore-unmatch", ".claude", "specs"); return x("write-tree").stdout.trim(); };
+    const agree = (what, at, gone) => { const a = L.treeDigest(at); const b = pyDigest(at); const c = fresh(at, gone); check(`digest, ${what}: preflight.cjs and gate.py see the edit, and agree`, a === c && b === c && /^[0-9a-f]{40}$/.test(c), `js ${a} py ${b} fresh ${c}`); };
+    const tree = (name) => { const t = repo(join(outer, name)); for (const f of ["a.txt", "apps/api/x é.txt", "apps/web/y.txt", "libs/z.txt", "specs/s.md", ".claude/c.md"]) { mkdirSync(dirname(join(t, f)), { recursive: true }); writeFileSync(join(t, f), "one\n"); } g(t, "add", "-A"); g(t, "commit", "-qm", "files"); return t; };
+    {
+      // an edit of the same size in the second of the `git add`, digested later: only the index's own mtime tells
+      const t = tree("same second"); g(t, "config", "core.trustctime", "false");
+      const at = Math.floor(Date.now() / 1000) - 100; const f = join(t, "a.txt");
+      writeFileSync(f, "two\n"); utimesSync(f, at, at); g(t, "add", "a.txt"); utimesSync(join(t, ".git", "index"), at, at);
+      writeFileSync(f, "six\n"); utimesSync(f, at, at);
+      agree("an edit of the same size in the second of a `git add`", t);
+    }
+    for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+      const t = tree(`flag ${flag}`);
+      g(t, "update-index", flag, "a.txt", "apps/api/x é.txt", "libs/z.txt");
+      const clean = L.treeDigest(t);
+      check(`digest, ${flag} and nothing changed: the digest of the commit`, clean === fresh(t) && pyDigest(t) === clean, clean);
+      writeFileSync(join(t, "apps/api/x é.txt"), "two\n"); rmSync(join(t, "libs/z.txt"));
+      const flags = g(t, "ls-files", "-v").stdout;
+      agree(`${flag}, one file edited, one deleted`, t);
+      check("…the real index keeps its flags", g(t, "ls-files", "-v").stdout === flags && L.treeDigest(t) !== clean);
+      check("…hidden: false is what a commit of everything records", L.treeDigest(t, { hidden: false }) === clean, L.treeDigest(t, { hidden: false }));
+    }
+    for (const cone of [["--cone"], ["--cone", "--sparse-index"], ["--no-cone"]]) {
+      const t = tree(`sparse ${cone.join("")}`); const whole = L.treeDigest(t);
+      if (g(t, "sparse-checkout", "set", ...cone, ...["apps/api", "specs", ".claude"].map((x) => (cone[0] === "--cone" ? x : `/${x}/`))).status !== 0) { console.log(`  - sparse-checkout ${cone.join(" ")} skipped (this git has none)`); continue; }
+      check(`digest, a sparse checkout (${cone.join(" ")}): what it leaves out is no deletion`, !existsSync(join(t, "libs", "z.txt")) && L.treeDigest(t) === whole && pyDigest(t) === whole, `${L.treeDigest(t)} ${pyDigest(t)} ${whole}`);
+      mkdirSync(join(t, "libs"), { recursive: true }); writeFileSync(join(t, "libs/z.txt"), "two\n"); writeFileSync(join(t, "libs/new.txt"), "new\n"); writeFileSync(join(t, "apps/api/x é.txt"), "two\n");
+      const got = L.treeDigest(t);
+      const names = L.treeChanges(t, whole, got || whole).sort().join();
+      check("…a file written outside its folders is seen, on both sides", names === "apps/api/x é.txt,libs/new.txt,libs/z.txt" && pyDigest(t) === got, `${names} ${got} ${pyDigest(t)}`);
+    }
+    {
+      const t = tree("from a subfolder"); const api = join(t, "apps", "api");
+      writeFileSync(join(t, ".claude", "pipeline.json"), '{"pipeline":"cohorte"}');
+      writeFileSync(join(t, ".claude", "gate-config.json"), JSON.stringify({ default_branch: "main", preflight: { enabled: true, agents: ["cohorte-review"], max_age_minutes: 30 } }));
+      check("digest: of the whole checkout, from any folder of it", L.treeDigest(api) === L.treeDigest(t));
+      r = pf(api, ["../../specs/reports/r.txt", "true"]);
+      check("gate.py: preflight run in a subfolder ⇒ a dispatch passes, from there and from the top", r.status === 0 && gate(api, t).decision === "allow" && gate(t, t).decision === "allow" && gate(api, api).decision === "allow", `${r.status} ${r.stderr} ${gate(api, t).reason}`);
+      r = pf(api, ["r.txt", "true"]);
+      check("gate.py: …with its report in that subfolder too", r.status === 0 && gate(api, t).decision === "allow" && gate(t, t).decision === "allow", `${r.status} ${r.stderr} ${gate(api, t).reason}`);
+      writeFileSync(join(t, "a.txt"), "two\n");
+      check("gate.py: …then a file edited at the top ⇒ ask, from the subfolder too", gate(api, t).decision === "ask" && gate(t, t).decision === "ask", gate(api, t).decision);
+    }
   } else console.log("  - the gate.py cases skipped (no python on PATH)");
+
+  // ── files that change while the checks run ───────────────────────────────────────────────────────────────────
+  {
+    const d = repo(join(outer, "moving"));
+    writeFileSync(join(d, "a é.js"), "let a=1\n"); g(d, "add", "-A"); g(d, "commit", "-qm", "a");
+    writeFileSync(join(d, "format.js"), "const fs = require('fs'); fs.writeFileSync('a é.js', fs.readFileSync('a é.js', 'utf8').replace('a=1', 'a = 1'));\n");
+    writeFileSync(join(d, "always.js"), "require('fs').writeFileSync('junit.xml', String(process.hrtime.bigint()));\n");
+    r = pf(d, [R, "node ok.js", "node format.js"]);
+    check("a check that writes a file of the checkout ⇒ exit 2, the file named, what to do, no stamp",
+      r.status === 2 && stampOf(d) === null && r.stdout === "" && /^preflight: files changed while the checks ran — no stamp: .*: a é\.js\n/.test(r.stderr) && /Run the preflight again/.test(r.stderr) && read(join(d, R)).endsWith(r.stderr), `${r.status} ${r.stdout} ${r.stderr}`);
+    r = pf(d, [R, "node ok.js", "node format.js"]);
+    check("…run once more, it has nothing left to change: green and stamped", r.status === 0 && stampOf(d).trim().split(" ")[2] === L.treeDigest(d), `${r.status} ${r.stderr}`);
+    unstamp(d);
+    for (const n of [1, 2]) { r = pf(d, [R, "node always.js"]); check(`one that writes on every run (${n}): not stamped, .gitignore and the check-only form named`, r.status === 2 && stampOf(d) === null && /junit\.xml\n/.test(r.stderr) && /only checks/.test(r.stderr) && /\.gitignore/.test(r.stderr), `${r.status} ${r.stderr}`); }
+    writeFileSync(join(d, ".gitignore"), "junit.xml\n");
+    check("…ignored, it is no part of the tree: stamped", pf(d, [R, "node always.js"]).status === 0 && stampOf(d) !== null);
+    unstamp(d);
+    r = pf(d, ["r.txt", "node ok.js"]);
+    check("the report itself, wherever it is, is no change", r.status === 0 && stampOf(d).trim().split(" ")[2] === L.treeDigest(d), `${r.status} ${r.stderr}`);
+    r = pf(d, [R, "node fail3.js", "node format.js"]);
+    check("a red check is still exit 1", r.status === 1, `${r.status}`);
+  }
 
   // ── in process: main(argv, io) resolves to the exit code ─────────────────────────────────────────────────────
   const { main: run } = require("./preflight.cjs");

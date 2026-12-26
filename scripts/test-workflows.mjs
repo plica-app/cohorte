@@ -559,6 +559,17 @@ for (const [name, pre] of [
     result.aborted === "pipeline-misconfigured" && /gate of this checkout is older/.test(result.reason) && /cohorte sync/.test(result.next), JSON.stringify(result));
 }
 {
+  // Green, but files changed while the checks ran: no stamp. One more run settles a formatter; twice is the profile's to change.
+  const tail = "preflight: files changed while the checks ran — no stamp: what was checked is not what is there now: src/a.ts";
+  const once = await run("review.js", (p, o) => replier([["preflight#again", { pass: true }], ["preflight", { pass: false, rc: 2, tail }], ...BASE_REVIEW])(p, o));
+  check("files changed while the checks ran ⇒ the preflight is run once more, then the review goes on",
+    once.calls.filter(c => c.startsWith("preflight")).join() === "preflight,preflight#again" && once.calls.some(c => c.startsWith("review:")) && !once.result.aborted
+      && once.prompts["preflight#again"] === once.prompts.preflight, JSON.stringify(once.calls));
+  const twice = await run("review.js", replier([["preflight", { pass: false, rc: 2, tail }], ...BASE_REVIEW]));
+  check("…twice ⇒ pipeline-misconfigured (no fix round), the files and what to change, zero reviewers, no third run",
+    twice.result.aborted === "pipeline-misconfigured" && /src\/a\.ts/.test(twice.result.failures) && /only checks/.test(twice.result.next) && twice.calls.filter(c => c.startsWith("preflight")).length === 2 && !twice.calls.some(c => c.startsWith("review:")), JSON.stringify(twice.result));
+}
+{
   // An empty diff reviewed NOTHING — it used to score SHIP (and an adds-only feature,
   // before untracked files were diffed, reached /cohorte-ship on it). Now an abort whose
   // degraded verdict.json overwrites any stale one.

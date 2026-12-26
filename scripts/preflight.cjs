@@ -19,6 +19,9 @@
 // - First failure: prints its exit status (and the signal that killed it) and the last 40 lines of the report raw to
 //   stderr, and exits 1.
 //   The caller must stop there — no agents.
+// - All green, but files of the checkout changed while the checks ran (an edit, or a check that writes: a formatter, a
+//   snapshot): what was checked is not what is there now. Exit 2, the files named, no stamp. The caller runs it once
+//   more: a formatter has nothing left to change then.
 // - All green: writes `<project>/.claude/preflight.ok` ("<epoch> <HEAD sha> <tree digest>")
 //   — the stamp `hooks/gate.py` checks (gate-config.json `preflight` block) before letting
 //   review agents dispatch.
@@ -38,7 +41,7 @@
 //
 // Exit codes: 0 all green, stamped · 1 a check failed · 2 nothing was verified (no report file, no command, every
 // command empty, a command that needs a shell where there is no bash, one an older project gate does not allow, a report
-// that cannot be written).
+// that cannot be written, files that changed while the checks ran).
 //
 // Differences from the .sh, on purpose:
 //   - A command is run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand: words, quotes,
@@ -55,8 +58,8 @@
 //   - A report that cannot be written ⇒ exit 2 with the reason, nothing run (the .sh died on the redirection, 1).
 //   - A command that is only blanks counts as empty (the .sh ran `bash -c " "` and counted a green check).
 //   - A repository with no commit stamps `none` as the sha (the .sh stamped "HEAD\nnone": four fields, two lines).
-//   - The stamp is written once when the main checkout IS the current folder (the .sh compared "." with $PWD and
-//     wrote the same file twice).
+//   - The stamps go to the main checkout and to the top of this one, where the gate looks. From a subfolder the .sh
+//     wrote one there too: nothing reads it, and it would be a new file of the tree it certifies.
 //   - The checks read nothing from stdin (it is closed, as for an unattended run).
 //   - Ctrl-C / SIGTERM stops the running check with its whole process tree (on Windows too: each tree is
 //     taskkill'ed), then exits 130 / 143 — 129 when the terminal closes (SIGHUP). No stamp is written.
@@ -68,7 +71,7 @@ const os = require('os');
 const path = require('path');
 const {
   readCommand, runSteps, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain, refusedByOldGate,
+  git, repoTop, mainCheckout, treeDigest, treeChanges, DIGEST_EXCLUDES, listNames, isInside, canonical, toPosix, writeText, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain, refusedByOldGate,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -152,6 +155,21 @@ async function main(argv, io = {}) {
     return 2;
   }
 
+  // Content digest of the working tree: the git TREE id, built in a throwaway index so nothing touches the real one. The
+  // sha alone is the wrong key — the reviewed tree is normally DIRTY (uncommitted feature work), so committing it
+  // invalidates the stamp without changing a line of code, while an implementer's edit
+  // changes every line without moving HEAD. A tree id is content-addressed: it survives a
+  // commit of the same content and dies on any real edit (including new untracked files).
+  // `.claude` (stamps, metrics) and `specs` (DoD ticks, report buffer) are excluded — the
+  // pipeline writes those itself between the preflight and the dispatch it must not invalidate.
+  // gate.py recomputes this identically (lib/git.cjs treeDigest); any change there must land in the gate too.
+  const top = repoTop(cwd) || cwd;
+  const digestOf = (opts) => { try { return treeDigest(top, opts); } catch { return null; } }; // no temp folder, no git
+  // The report is written while the checks run: one that is not under a folder the digest leaves out is left out of the comparison.
+  const rel = isInside(reportPath, top) ? toPosix(path.relative(canonical(top), canonical(reportPath))) : '';
+  const apart = rel && !DIGEST_EXCLUDES.includes(rel.split('/')[0]) ? { extra: [rel] } : undefined;
+  let before = null;
+
   try {
     // All-empty arguments verified nothing — stamping green here would gate reviews on a
     // check that never ran. Same failure as zero arguments, and the same exit (the report is left empty, as by the .sh).
@@ -190,6 +208,7 @@ async function main(argv, io = {}) {
     const blank = given.length - cmds.length;
     if (blank) { const s = `preflight: ${blank} empty command(s): nothing to run\n`; fs.writeSync(fd, s); out(s); }
 
+    before = digestOf(apart);
     const controller = new AbortController();
     const interrupted = { code: 0 };
     const restore = abortOn([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(WIN ? [['SIGBREAK', 130]] : [])], controller, interrupted);
@@ -221,24 +240,23 @@ async function main(argv, io = {}) {
   const head = git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd });
   const sha = head.status === 0 && head.stdout ? head.stdout : 'none';
 
-  // Content digest of the state we actually verified: the git TREE id of the working tree,
-  // built in a throwaway index so nothing touches the real one. The sha alone is the wrong
-  // key — the reviewed tree is normally DIRTY (uncommitted feature work), so committing it
-  // invalidates the stamp without changing a line of code, while an implementer's edit
-  // changes every line without moving HEAD. A tree id is content-addressed: it survives a
-  // commit of the same content and dies on any real edit (including new untracked files).
-  // `.claude` (stamps, metrics) and `specs` (DoD ticks, report buffer) are excluded — the
-  // pipeline writes those itself between the preflight and the dispatch it must not invalidate.
-  // gate.py recomputes this identically (lib/git.cjs treeDigest); any change there must land in the gate too.
-  let digest = null;
-  try { digest = treeDigest(cwd); } catch { /* no temp folder, no git: stamped `none`, which the gate refuses */ }
-  digest = digest || 'none';
+  const digest = digestOf() || 'none';
+  const after = apart ? digestOf(apart) : digest === 'none' ? null : digest;
+  if (before !== after) {
+    const names = before && after ? treeChanges(top, before, after) : [];
+    const why = `preflight: files changed while the checks ran — no stamp: what was checked is not what is there now${names.length ? `: ${listNames(names)}` : ''}\n`
+      + 'preflight:   the checks are green. Run the preflight again, with nothing editing the checkout meanwhile.\n'
+      + 'preflight:   if files change on every run, a check of the profile writes them: give it its form that only checks (`prettier --check`, `eslint` without `--fix`, `jest --ci`), or add what it generates to .gitignore\n';
+    try { fs.appendFileSync(reportPath, why); } catch { /* said on stderr anyway */ }
+    err(why);
+    return 2;
+  }
 
-  // Stamp BOTH the main checkout and the cwd: gate.py reads CLAUDE_PROJECT_DIR, which is the
+  // Stamp BOTH the main checkout and this one: gate.py reads CLAUDE_PROJECT_DIR, which is the
   // worktree when the session was opened there and the main checkout when it wasn't — the two
-  // disagree, and either layout is supported.
+  // disagree, and either layout is supported. (A session opened in a subfolder: the top is enough, the gate looks there.)
   const now = Math.floor((io.now ? io.now() : Date.now()) / 1000);
-  const dirs = sameFile(proj, cwd) ? [proj] : [proj, cwd];
+  const dirs = isInside(proj, top) ? [top] : [proj, top];
   for (const d of dirs) {
     try { writeText(path.join(d, '.claude', 'preflight.ok'), `${now} ${sha} ${digest}\n`); } catch { /* as the .sh: best effort */ }
   }
