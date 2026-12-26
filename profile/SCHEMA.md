@@ -18,15 +18,15 @@ exact file it needs (`<core>/pipeline/schema/<file>.md`); this index is for find
 | `deferred.md` | out-of-scope review findings → `specs/refactor-backlog.md` | routing review findings; rewriting the backlog |
 | `decisions.md` | the `specs/_decisions.md` journal: who writes it, who reads it | freezing a spec, adding a surface, ratifying a rule |
 | `learning.md` | the learning journal (local + committed `specs/_journal/`), the motif count, rule ids | `/cohorte-journal`, `/cohorte-learn` |
-| `feature-diff.md` | `feature-diff.sh` — the only way the pipeline diffs | reading or digesting what a feature changed |
-| `preflight.md` | `preflight.sh` and the `preflight.ok` phase gate | starting a review; the gate's preflight block |
+| `feature-diff.md` | `feature-diff.cjs` — the only way the pipeline diffs | reading or digesting what a feature changed |
+| `preflight.md` | `preflight.cjs` and the `preflight.ok` phase gate | starting a review; the gate's preflight block |
 | `rendering.md` | adding/rendering/removing a surface agent (shared procedure) | init, `/cohorte-build` §1.5, reconcile, retro re-render |
 | `release-notes.md` | the per-feature release note (`release_notes.*`) | `/cohorte-ship` §2b |
 | `reconcile.md` | bringing a repo's generated files up to the current core | `/cohorte-update` |
 | `workflows.md` | the Workflow scripts (audit: the only implementation; review: opt-in) | running, checking or editing a workflow |
 | `project-kinds.md` | `project.kind` presets: detection, per-kind DoD lines, review checks, design step | init 01–02; `/cohorte-spec` §9 defaults; the review agent's kind-specific checks |
-| `verify.md` | `/cohorte-verify` (runtime checks, `verify-run.sh`, `verify.json`), migrations + `## Rollback` | running the app before ship; a spec with `migrations: true` |
-| `kanban.md` | the Obsidian board mirror: config, card format, `kanban-move.sh` | moving a card; linking or backfilling a board |
+| `verify.md` | `/cohorte-verify` (runtime checks, `verify-run.cjs`, `verify.json`), migrations + `## Rollback` | running the app before ship; a spec with `migrations: true` |
+| `kanban.md` | the Obsidian board mirror: config, card format, `kanban-move.cjs` | moving a card; linking or backfilling a board |
 
 The parsed machine block itself lives in `<state>/profile.json` (written by `<sync>`, committed): an
 agent that needs only the `yaml pipeline-profile` block reads that file, not `PIPELINE.md`.

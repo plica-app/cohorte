@@ -67,7 +67,7 @@ lands outside your tree. Redirect logs outside the repo (`$TMPDIR`) or inside yo
 3. On a fix loop: the findings in your dispatch are **self-contained** (`file:line` · concrete fix).
    Read only the files they name — don't re-explore your whole tree. Need the current state of your
    work? Compute it yourself:
-   `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch -- <your surface path>`
+   `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --patch -- <your surface path>`
    — never a bare `git diff`, which hides every file you created (it is untracked until ship), and
    never expect a diff in your dispatch. Fix exactly what's flagged.
    <SURFACE_DESIGN_INPUT>

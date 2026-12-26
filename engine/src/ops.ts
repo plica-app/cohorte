@@ -3,7 +3,7 @@
 // Rules:
 //   - the command that runs is never caller-supplied: it is the project's own isolation script, or a fixed git
 //     invocation;
-//   - the project's gate (.claude/hooks/cohorte-gate.py --check) is asked first, like verify-run.sh does:
+//   - the project's gate (.claude/hooks/cohorte-gate.py --check) is asked first, like verify-run.cjs does:
 //     `deny` refuses, `ask` needs an explicit confirmation from the human.
 
 import fs from 'fs';
@@ -36,7 +36,7 @@ export function gateVerdict(root: string, command: string, cwd?: string): Verdic
   const reason = (r.stdout || '').trim();
   // 3 = defer: no gate rule matched. Every command this server runs is its own (the profile's
   // commands.dev, the isolation scripts, a fixed docker/git invocation), never client-supplied, so
-  // a defer is not a reason to ask; for pipeline scripts running handed commands it is (verify-run.sh).
+  // a defer is not a reason to ask; for pipeline scripts running handed commands it is (verify-run.cjs).
   return { verdict: r.status === 0 || r.status === 3 ? 'allow' : r.status === 2 ? 'deny' : 'ask', reason };
 }
 

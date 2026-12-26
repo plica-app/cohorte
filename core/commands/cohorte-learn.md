@@ -33,7 +33,7 @@ Scope: `all` (default), or `last <n>` features by spec mtime. In as few Bash cal
   `<main>/specs/_journal/*.md` (pull first) — so a motif counts across every developer's features. It is the
   richest source: besides review findings it carries red CI and preflight checks, **corrections the developer
   asked for at a checkpoint**, **decisions the developer contested** and implementer traps. **Count it with code,
-  not by reading**: `<core>/pipeline/scripts/journal-count.sh <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` prints
+  not by reading**: `node <core>/pipeline/scripts/journal-count.cjs <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` prints
   one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candidate=yes|no`, `violated=<ids>`) and one
   `rule` line per convention cited as violated despite existing. Its `candidate=yes` lines are the journal's
   patterns; grep the entries of those motifs only for their `- what happened:` and `- rule that would have

@@ -1388,7 +1388,7 @@ export class Flow {
     let extra = AUTOPILOT_NOTE(routing);
     if (stage === 'ship') extra += '\n- The developer APPROVED shipping at CP3: that is the confirmation your §1 asks for — do not ask it again. Every OTHER question (ship anyway on open DoD items, not verified at runtime, the release level) still goes through AskUserQuestion.';
     const cmd = stage === 'learn' ? 'cohorte-journal' : `cohorte-${stage}`; // the learn stage writes the journal
-    // $ARGUMENTS is the feature id ALONE: a command puts it into shell lines (`phase-clock.sh start $ARGUMENTS fix`), so
+    // $ARGUMENTS is the feature id ALONE: a command puts it into shell lines (`phase-clock.cjs start $ARGUMENTS fix`), so
     // free text there (a developer's correction, a reason) became words, parentheses and quotes of a command — which
     // waits on a permission and stops the run. The rest of `args` reaches the agent as data, in the context block.
     const [id, ...rest] = args.split(' ');
@@ -1407,7 +1407,7 @@ export class Flow {
     if (stage === 'verify') {
       try {
         const plan = this.verifyPlanOf(p, f);
-        if (plan.flags.length) extra += contextBlock(['The runtime plan of this ticket, computed by cohorte from the profile — pass these to verify-run.sh as they are (with the rest of §2):',
+        if (plan.flags.length) extra += contextBlock(['The runtime plan of this ticket, computed by cohorte from the profile — pass these to verify-run.cjs as they are (with the rest of §2):',
           ...plan.lines, `Flags: ${plan.flags.join(' ')}`]);
       } catch { /* a hint, never a reason not to verify */ }
     }
@@ -2059,7 +2059,7 @@ export class Flow {
     } catch { /* never a reason to stop */ }
   }
 
-  /** COH-52: the verify-run.sh flags of this ticket (dev server, port, log, e2e env, touched routes). */
+  /** COH-52: the verify-run.cjs flags of this ticket (dev server, port, log, e2e env, touched routes). */
   verifyPlanOf(p: Project, f: Feature) {
     const wt = f.worktree as string;
     const read = (rel: string): string => { try { return fs.readFileSync(path.join(wt, rel), 'utf8'); } catch { return ''; } };

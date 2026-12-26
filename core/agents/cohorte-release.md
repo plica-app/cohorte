@@ -47,7 +47,7 @@ the ones the project allows; anything else waits on a permission, and under the 
 
 1. Sanity-check: `git status`, `git diff --stat`. Confirm you're on the feature branch (not the default
    branch). Confirm no `.env`/secret files staged. Before committing, run `git config user.email`: empty, or a hostname-looking address (`…@<host>.local`/`.lan`, no dot in the domain) ⇒ stop and report it with the fix `git config user.name "<name>" && git config user.email "<email>"` — never invent or set an identity yourself.
-2. **Run the ship check, and stop on a failure:** `<core>/pipeline/scripts/ship-check.sh <id>` — with
+2. **Run the ship check, and stop on a failure:** `node <core>/pipeline/scripts/ship-check.cjs <id>` — with
    exactly the `--confirmed …` list the lead's dispatch names, never one of your own. Non-zero ⇒ do not
    commit, push or open anything: report its output verbatim (exit 1: a condition fails; exit 3: a
    question for the human the lead did not relay) and stop. Exit 0 wrote `.claude/ship.ok`, which the

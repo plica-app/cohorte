@@ -16,7 +16,7 @@ silently.
 
 ### The script
 
-`<core>/pipeline/scripts/verify-run.sh run <id> …` takes every
+`node <core>/pipeline/scripts/verify-run.cjs run <id> …` takes every
 command as an argument, exactly as the profile spells it, and handles the process work:
 
 - It starts `commands.dev` in its own process group and probes `commands.dev_ready` (a URL that
@@ -24,7 +24,7 @@ command as an argument, exactly as the profile spells it, and handles the proces
 - It runs the checks under timeouts, in order: `smoke`, `smoke:<surface>`, `e2e`.
 - When a local Playwright CLI resolves, it takes the screenshots.
 - It **always stops the server**, on every exit path (stale groups from a SIGKILLed run are
-  reaped by `verify-run.sh stop <id>` or by the next run — only groups the script itself started:
+  reaped by `verify-run.cjs stop <id>` or by the next run — only groups the script itself started:
   each recorded group leader carries a per-run marker it checks before signalling, so a pid
   written into the list by anyone else is refused).
 - It refuses when the ready probe already answers before the start, because that is someone
@@ -41,7 +41,7 @@ as a profile matter (a shorter `commands.e2e`, e.g. a smoke subset) — it is no
 
 ### The gate
 
-The hook only sees `verify-run.sh …`, so the script asks
+The hook only sees `verify-run.cjs …`, so the script asks
 `.claude/hooks/cohorte-gate.py --check` about each command before it runs any of them:
 
 - `deny` ⇒ that check is recorded `SKIPPED` and never run.
@@ -80,7 +80,7 @@ local_env:
     vars: { DEV_LOGIN: "1", MAIL_TRANSPORT: log, SESSION_SECRET: "{random}" }
 ```
 
-- `verify-run.sh --port-from <n>` takes the first free port from `n` as `{port}`, in every command, URL and
+- `verify-run.cjs --port-from <n>` takes the first free port from `n` as `{port}`, in every command, URL and
   `--env` value (the engine gives each ticket its own starting point, so parallel verifies never meet).
 - `--env KEY=value` is exported to the dev server and the checks; `{log}` is the dev server's log
   (`specs/reports/<id>.verify/dev.log`, absolute) — where a `MAIL_TRANSPORT=log` server writes the e-mails an e2e
@@ -108,7 +108,7 @@ script reports as "already answering".
 the start of every run:
 `{id, phase, ts, verdict: PASS|FAIL|SKIPPED, reason, head, digest_base, digest, digest_after, checks: [{name, status, exit, seconds, cmd, log, note}], evidence: [paths]}`.
 - Any check FAIL ⇒ the verdict is `FAIL`. Otherwise one PASS ⇒ `PASS`. Otherwise `SKIPPED`.
-- `digest` is `feature-diff.sh --base <reviewed_base> --digest` of the verified tree.
+- `digest` is `feature-diff.cjs --base <reviewed_base> --digest` of the verified tree.
 - A check that changes it (a file written outside `specs/` and `.claude/` that is not gitignored)
   adds a `tree` FAIL. Point outputs at `$VERIFY_ARTIFACTS` instead.
 - `<id>.verify.md` is the human copy. Logs and screenshots go in `specs/reports/<id>.verify/`,
@@ -139,6 +139,6 @@ human. Verify never ticks an untagged item and never unticks one.
 `/cohorte-spec` sets `migrations: true` when §4 adds or changes a
 migration, or when the contract changes what is persisted. It then fills `## Rollback` with three
 lines: what to revert, the data implications (a dropped column's values do not come back), and the
-exact down step. A missing `migrations:` key means `false`, for legacy specs. `verify-run.sh
+exact down step. A missing `migrations:` key means `false`, for legacy specs. `verify-run.cjs
 rollback-check specs/<id>.md` exits 1 when `migrations: true` and `## Rollback` holds only template
 stubs. `/cohorte-spec` runs it before freezing, and `/cohorte-ship` refuses on it.

@@ -10,7 +10,7 @@ You are the **lead**. Dispatch the review for feature **$ARGUMENTS**.
 > _Skip the re-read if it's already in your context this session and unmodified since._
 >
 > **Kanban** (`<core>/pipeline/schema/kanban.md`): run, as its own Bash call,
-> `<core>/pipeline/scripts/kanban-move.sh auto $ARGUMENTS review`. `auto` resolves the board from the config itself and
+> `node <core>/pipeline/scripts/kanban-move.cjs auto $ARGUMENTS review`. `auto` resolves the board from the config itself and
 > exits 0 with a `kanban: <reason>` line when there is none — so **never decide "no board is
 > configured" without running it**. _(PR mode — `--pr` below — skips this entirely: an incoming
 > PR is not a pipeline feature and has no card.)_
@@ -59,14 +59,14 @@ pipe, and write files with the Write tool, not a `printf` tacked onto another ca
 stops on a permission prompt every time.
 
 1. Start the clock (§3's metrics line reads it back):
-   `<core>/pipeline/scripts/phase-clock.sh start $ARGUMENTS review` — it prints the epoch and keeps
+   `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS review` — it prints the epoch and keeps
    it in `specs/reports/$ARGUMENTS.review.start`, inside this checkout (never a shared `/tmp` path:
    two worktrees would overwrite each other's). Script absent (older core) ⇒ `date +%s` alone, and
    keep the number for §3.
 2. Run the profile's mechanical gates via the shipped script, the command alone:
 
 ```
-<core>/pipeline/scripts/preflight.sh specs/reports/$ARGUMENTS.preflight.txt \
+node <core>/pipeline/scripts/preflight.cjs specs/reports/$ARGUMENTS.preflight.txt \
   "<commands.typecheck>" "<commands.lint_quiet, else lint>" "<commands.test_quiet, else test>" \
   [": cohorte-security-scans" '<commands.security[0]>' '<commands.security[1]>' …]
 ```
@@ -74,17 +74,18 @@ stops on a permission prompt every time.
 The bracketed tail is passed only when `commands.security` (a list, or one string) has entries.
 The marker comes first, then each command in order. Drop empty and `<placeholder>` entries. Any
 command containing `$`, a backtick or `\` is **single-quoted** (a `'` inside becomes `'\''`). In
-double quotes this shell would expand the scan's own variables first. Scans are checks like the
+double quotes this shell would expand the command's own variables first. Scans are checks like the
 others: a red one aborts below (`<core>/pipeline/schema/preflight.md` §Security scans). No command
 left once placeholders are dropped ⇒ do not call the script: that is the exit-2 case below.
 
-- **Exit 2** (`preflight: no commands given` / `every command argument was empty`), **or the call was
-  denied** (a hook, the gate or the permission system refused it before it ran) ⇒ nothing was
-  checked. That is a **cohorte setup problem, not the code**: spawn NO agent, leave the spec status
+- **Exit 2** (`preflight: no commands given` / `every command argument was empty` / `not run — it
+  needs a shell`), **or the call was denied** (a hook, the gate or the permission system refused it
+  before it ran) ⇒ nothing was checked. That is a **cohorte setup problem, not the code**: spawn NO agent, leave the spec status
   alone, write the aborted verdict below with `"aborted":"pipeline-misconfigured"`, and tell the
   developer plainly that the project's checks could not run because of the pipeline's setup, that
-  their code is not at fault, and to run `/cohorte-check` then `/cohorte-update`. Never
-  report this as a red preflight.
+  their code is not at fault, and to run `/cohorte-check` then `/cohorte-update`. On `needs a
+  shell`, relay what the script printed instead: the command of the profile it refused, and the line
+  to write in its place in `PIPELINE.md` (then `<sync>`). Never report this as a red preflight.
 - **Exit 1** ⇒ the script already printed the raw last-40 lines. **STOP: relay them verbatim
   and spawn NO agent** — a compiler/test failure needs `/cohorte-fix` (or the human), not a review that
   rediscovers it at agent prices. This abort is the whole point of the step. Before stopping, write
@@ -102,13 +103,13 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
 ## 1. Gather the inputs for stateless reviewers
 
 - Confirm `specs/$ARGUMENTS.md` exists.
-- **Every diff comes from `<core>/pipeline/scripts/feature-diff.sh`, never a bare `git diff`**
+- **Every diff comes from `node <core>/pipeline/scripts/feature-diff.cjs`, never a bare `git diff`**
   (`<core>/pipeline/schema/feature-diff.md`): feature work is uncommitted until ship, and `git diff <ref>` drops
   every untracked file and diffs against the branch tip, not the merge-base. Non-zero exit ⇒ **stop
   and relay it** (exit 3 = base unresolvable); script absent ⇒ stop (`cohorte update`). Never fall
   back to `git diff`.
 - **List the changed paths ONCE, patches only for retained surfaces.** One call:
-  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --numstat --out specs/reports/$ARGUMENTS.stat.txt`
+  `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --numstat --out specs/reports/$ARGUMENTS.stat.txt`
   (`added<TAB>deleted<TAB>path`, full paths), then group the paths by `surfaces[].path` prefix with
   one `awk` over that file — deterministic, never file by file. Paths under no surface (contract
   file, root config) are the **`shared` remainder**: attach them to the most relevant surface's
@@ -119,7 +120,7 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
   (unbuilt feature? wrong branch?), and stop.
 - **Stage the hunks once per touched surface** (reviewers have no Bash — the staged file is the
   only way they read hunks instead of whole files). Regenerated every round:
-  `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch --out specs/reports/$ARGUMENTS.<surface.key>.diff -- <surface.path> [<remainder paths>]`.
+  `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --patch --out specs/reports/$ARGUMENTS.<surface.key>.diff -- <surface.path> [<remainder paths>]`.
   `--out` writes the file itself: no redirection, and never a `cp` of a tool-results file (Claude Code asks for it).
   Never print a diff into your own context.
 
@@ -176,7 +177,7 @@ Each surface's verdict in the JSON is the same rule over that surface's findings
 routes them. Append ONE metrics line for the batch — one plain command, which computes `seconds`
 from §0's start file and appends to the **main checkout's** `<state>/pipeline-metrics.jsonl` (from a
 worktree too; write the line even when a surface died):
-`<core>/pipeline/scripts/phase-clock.sh metrics $ARGUMENTS review '{"<key>":"<verdict>:<finding count>",…}'`.
+`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS review '{"<key>":"<verdict>:<finding count>",…}'`.
 **Stage the full report to `specs/reports/$ARGUMENTS.md`** (overwrite) — a gitignored buffer so a
 `/cohorte-fix` after a `/clear` can still read the findings; the `specs/reports/` subfolder is skipped by the
 non-recursive `specs/*.md` glob, so it's never mistaken for a spec (no phantom card, no bogus stage).
@@ -205,7 +206,7 @@ between the pipeline and any automated driver, which parses no prose:
   **problem**, not the fix, cut to its first 8 words, lowercased, every run of non-alphanumerics
   collapsed to one space. Identity of a finding, not its wording.
 - **`fingerprint`** — computed by the script, never by hand, in one plain command of its own:
-  `<core>/pipeline/scripts/phase-clock.sh fingerprint '<item>' '<item>' …` (each item single-quoted; it
+  `node <core>/pipeline/scripts/phase-clock.cjs fingerprint '<item>' '<item>' …` (each item single-quoted; it
   prints the first 16 hex chars of sha256 over the sorted items). Empty list ⇒ `""`, without running it. A driver comparing two consecutive fingerprints detects a
   fix loop that is treading water.
 - **`deferred`** — the count of merged `## Deferred` items §3.5 parked in the backlog. Informational:
@@ -287,8 +288,8 @@ surviving severity** — exactly one row applies:
     passing check) or for the human who exercised it by hand. Ticking is the lead's job (the reviewer is read-only).
   - **Stamp the freshness gate** so `/cohorte-ship` can refuse code edited after this verdict:
     two plain commands, one per Bash call (no `$(…)`, no variable) —
-    `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only` prints the base sha, then
-    `<core>/pipeline/scripts/feature-diff.sh --base <that sha> --digest` prints the digest; write both into
+    `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --base-only` prints the base sha, then
+    `node <core>/pipeline/scripts/feature-diff.cjs --base <that sha> --digest` prints the digest; write both into
     the spec front-matter with the Edit tool, as `reviewed_base: <sha>` and `reviewed_digest: <digest>` — the
     fingerprint of exactly the source you reviewed, untracked files included (`specs/` and
     `.claude/` excluded, so DoD ticks and the ship status flip don't trip it).

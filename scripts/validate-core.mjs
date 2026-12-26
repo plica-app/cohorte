@@ -2,7 +2,7 @@
 // Validates the structural invariants of the cohorte core — the things a
 // prose refactor can silently break. Run by CI on every push/PR; run it
 // locally with `node scripts/validate-core.mjs`.
-import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -105,7 +105,18 @@ const allDocs = ["core/commands", "core/agents", "core/templates"].flatMap(mdUnd
 // the Agent tool as an unknown type and the dispatch fails (or worse, falls back to a default).
 const SUBAGENT_PLACEHOLDERS = ["<surface.agent>"];
 const shippedScripts = new Set(readdirSync(join(root, "scripts"))
-  .filter((f) => /\.sh(\.template)?$/.test(f)).map((f) => f.replace(/\.template$/, "")));
+  .filter((f) => (/\.cjs$/.test(f) && !f.startsWith("test-")) || /\.sh\.template$/.test(f)).map((f) => f.replace(/\.template$/, "")));
+// A prompt calls a shipped script as `node <core>/pipeline/scripts/<name>.cjs …`: without `node`, the command is a
+// path nothing can execute on Windows and that no allow rule covers; with `.sh`, it is the wrapper kept for one
+// version (macOS and Linux only). Naming a file in a sentence (`<core>/pipeline/scripts/feature-diff.cjs`) is fine;
+// a command is what opens a line of a fenced block or a code span and carries arguments.
+const scriptCallProblems = (text) => {
+  const out = [];
+  for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+)\.sh\b(?!\.template)/g))
+    if (shippedScripts.has(`${m[1]}.cjs`)) out.push(`calls ${m[1]}.sh — the deprecated wrapper: write \`node <core>/pipeline/scripts/${m[1]}.cjs\``);
+  for (const m of text.matchAll(/(?:^|[`(])[ \t]*(<core>\/pipeline\/scripts\/[a-z0-9-]+\.cjs)[ \t]+[^\s`]/gm)) out.push(`runs ${m[1]} without \`node\` in front`);
+  return out;
+};
 
 for (const path of allDocs) {
   const text = read(path);
@@ -123,12 +134,13 @@ for (const path of allDocs) {
     if (!existsSync(join(root, "core/agents", `${t}.md`)))
       fail(path, `dispatches subagent_type ${t} with no core/agents/${t}.md`);
   }
-  // `<core>/pipeline/scripts/<x>.sh` resolves to the installed copy of scripts/<x>.sh — it
-  // must ship (lib/install.js copies every scripts/*.sh and *.sh.template).
-  for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+\.sh)\b/g)) {
-    if (!shippedScripts.has(m[1]))
+  // `<core>/pipeline/scripts/<x>` resolves to the installed copy of scripts/<x> — it must ship
+  // (lib/install.js copies every scripts/*.cjs but the tests, scripts/lib/ and *.sh.template).
+  for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+\.(?:cjs|sh))\b/g)) {
+    if (!shippedScripts.has(m[1]) && !shippedScripts.has(m[1].replace(/\.sh$/, ".cjs")))
       fail(path, `references <core>/pipeline/scripts/${m[1]} which is not in scripts/`);
   }
+  for (const why of scriptCallProblems(text)) fail(path, why);
 }
 
 // `<core>` is `<globalDir>/cohorte` (lib/render.js layout): it holds pipeline/, templates/, hooks/, lib/ and
@@ -157,9 +169,10 @@ for (const f of readdirSync(join(root, "core/workflows")).filter((f) => f.endsWi
   for (const m of text.matchAll(/agentType:\s*'([^']+)'/g))
     if (!existsSync(join(root, "core/agents", `${m[1]}.md`)))
       fail(`core/workflows/${f}`, `agentType '${m[1]}' has no core/agents/${m[1]}.md`);
-  for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+\.sh)\b/g))
+  for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+\.cjs)\b/g))
     if (!shippedScripts.has(m[1]))
       fail(`core/workflows/${f}`, `references <core>/pipeline/scripts/${m[1]} which is not in scripts/`);
+  for (const why of scriptCallProblems(text)) fail(`core/workflows/${f}`, why);
 }
 
 // ── the review report shape, three copies ────────────────────────────────────
@@ -187,7 +200,7 @@ for (const f of readdirSync(join(root, "core/workflows")).filter((f) => f.endsWi
   }
 }
 
-// ── every pipeline diff goes through feature-diff.sh ─────────────────────────
+// ── every pipeline diff goes through feature-diff.cjs ─────────────────────────
 // A bare `git diff <default_branch>` (or `${base}` / `$BASE`) misses every untracked file —
 // and feature work is uncommitted until ship — and diffs against the branch TIP rather than
 // the merge-base. That reviewed adds-only features as an empty diff and scored them SHIP.
@@ -195,7 +208,7 @@ for (const f of readdirSync(join(root, "core/workflows")).filter((f) => f.endsWi
 for (const path of [...allDocs, ...readdirSync(join(root, "core/workflows")).map((f) => `core/workflows/${f}`)]) {
   const flat = read(path).replace(/\s+/g, " ");
   const m = flat.match(/git diff (?:--stat )?(?:<default_branch>|\$\{base\}|\$BASE\b|<reviewed_base>)/);
-  if (m) fail(path, `\`${m[0]}\` — pipeline diffs must use <core>/pipeline/scripts/feature-diff.sh (untracked files, merge-base)`);
+  if (m) fail(path, `\`${m[0]}\` — pipeline diffs must use <core>/pipeline/scripts/feature-diff.cjs (untracked files, merge-base)`);
 }
 
 // ── /cohorte-ship gates on the machine verdict, not on prose ─────────────────
@@ -208,39 +221,37 @@ for (const path of [...allDocs, ...readdirSync(join(root, "core/workflows")).map
     ["verdict.json", "must read specs/reports/<id>.verdict.json"],
     ["`unreviewed` is `[]`", "must require unreviewed == []"],
     ["severity.MEDIUM", "must refuse surviving HIGH/MEDIUM"],
-    ["feature-diff.sh --base <reviewed_base> --digest", "must recompute the digest with feature-diff.sh"],
+    ["feature-diff.cjs --base <reviewed_base> --digest", "must recompute the digest with feature-diff.cjs"],
     ["verdict.json` is absent", "may treat a missing stamp as legacy ONLY when verdict.json is absent"],
     ["verify.json", "must read specs/reports/<id>.verify.json (the runtime gate)"],
     ["`FAIL` ⇒ **refuse**", "must block on a FAIL verify verdict"],
     ["not verified at runtime", "must ask the human when verify is absent/SKIPPED/stale"],
-    ["verify-run.sh rollback-check", "must refuse a `migrations: true` spec whose ## Rollback is empty"],
-    ["<core>/pipeline/scripts/ship-check.sh $ARGUMENTS --json", "must run ship-check.sh (the conditions, in code — 4.3.0)"],
+    ["verify-run.cjs rollback-check", "must refuse a `migrations: true` spec whose ## Rollback is empty"],
+    ["node <core>/pipeline/scripts/ship-check.cjs $ARGUMENTS --json", "must run ship-check.cjs (the conditions, in code — 4.3.0)"],
     ["**exit 1** ⇒ **refuse.**", "must stop when ship-check fails"],
   ]) if (!ship.includes(needle)) fail("core/commands/cohorte-ship.md", why);
   const rel = read("core/agents/cohorte-release.md").replace(/\s+/g, " ");
-  if (!rel.includes("<core>/pipeline/scripts/ship-check.sh <id>") || !rel.includes("stop on a failure"))
-    fail("core/agents/cohorte-release.md", "must run ship-check.sh before committing and stop on a failure");
+  if (!rel.includes("node <core>/pipeline/scripts/ship-check.cjs <id>") || !rel.includes("stop on a failure"))
+    fail("core/agents/cohorte-release.md", "must run ship-check.cjs before committing and stop on a failure");
 }
 
 // ── the learning loop (1.0, COH-25/26/27): journal at the end of every ticket, counted in code, ratified one by one ──
 // Every ticket ends in the journal whichever path closed it (the flow's learn stage, or /cohorte-ship in a plain
-// session) — so the journal must be idempotent; the retro's thresholds live in journal-count.sh, not in prose; the
+// session) — so the journal must be idempotent; the retro's thresholds live in journal-count.cjs, not in prose; the
 // product map and the technical profile are re-proposed after a merge, never rewritten unconfirmed.
 {
   const flat = (p) => read(p).replace(/\s+/g, " ");
-  const exec = (p) => process.platform === "win32" || (statSync(join(root, p)).mode & 0o111) !== 0;
-  if (!existsSync(join(root, "scripts/journal-count.sh"))) fail("scripts/journal-count.sh", "missing");
-  else if (!exec("scripts/journal-count.sh")) fail("scripts/journal-count.sh", "not executable (commit it with the exec bit)");
+  if (!existsSync(join(root, "scripts/journal-count.cjs"))) fail("scripts/journal-count.cjs", "missing");
   for (const [file, needles] of [
     ["core/commands/cohorte-journal.md", ["<core>/pipeline/schema/learning.md", "already journaled", "- motif:",
-      "- existing rule:", "<core>/pipeline/scripts/journal-count.sh", "Never copy real data"]],
-    ["core/commands/cohorte-learn.md", ["<core>/pipeline/scripts/journal-count.sh", "candidate=yes", "**one at a time** with AskUserQuestion",
+      "- existing rule:", "node <core>/pipeline/scripts/journal-count.cjs", "Never copy real data"]],
+    ["core/commands/cohorte-learn.md", ["node <core>/pipeline/scripts/journal-count.cjs", "candidate=yes", "**one at a time** with AskUserQuestion",
       "rejected:", "ineffective", "specs/_journal/", "Re-render every affected surface agent"]],
     ["core/commands/cohorte-ship.md", ["/cohorte-journal $ARGUMENTS merged", "product-updates.md", "It is a **proposal**"]],
     ["core/commands/cohorte-product.md", ["product-updates.md", "/cohorte-update"]],
     ["core/agents/cohorte-review.md", ["is cited by that id"]],
     ["profile/schema/reconcile.md", ["Profile drift", "product-updates.md"]],
-    ["profile/schema/learning.md", ["specs/_journal/", "journal-count.sh", "never reused"]],
+    ["profile/schema/learning.md", ["specs/_journal/", "journal-count.cjs", "never reused"]],
   ]) {
     const text = flat(file);
     for (const n of needles) if (!text.includes(n)) fail(file, `learning loop: must contain "${n}"`);
@@ -248,26 +259,24 @@ for (const path of [...allDocs, ...readdirSync(join(root, "core/workflows")).map
 }
 
 // ── /cohorte-verify: the script owns processes and databases (3.1.0) ──
-// verify is the one phase that runs the app. It is only safe because verify-run.sh owns the server lifecycle (process group, timeouts, stop on
+// verify is the one phase that runs the app. It is only safe because verify-run.cjs owns the server lifecycle (process group, timeouts, stop on
 // every exit), the shared-DB refusal and the gate consult — a prompt that starts `pnpm dev &` itself
 // leaves a stray server whose port answers the NEXT verify's probe. Neither moves a kanban card
 // (no column for it), so neither is in KANBAN_STAGES; say so rather than drift into one.
 {
-  const exec = (p) => process.platform === "win32" || (statSync(join(root, p)).mode & 0o111) !== 0;
-  if (!existsSync(join(root, "scripts/verify-run.sh"))) fail("scripts/verify-run.sh", "missing");
-  else if (!exec("scripts/verify-run.sh")) fail("scripts/verify-run.sh", "not executable (commit it with the exec bit)");
+  if (!existsSync(join(root, "scripts/verify-run.cjs"))) fail("scripts/verify-run.cjs", "missing");
   for (const [file, needles] of [
-    ["core/commands/cohorte-verify.md", ["<core>/pipeline/scripts/verify-run.sh run", "--digest-base", "verify.json",
+    ["core/commands/cohorte-verify.md", ["node <core>/pipeline/scripts/verify-run.cjs run", "--digest-base", "verify.json",
       "· runtime: <check>", "600000", "--confirmed", "<core>/pipeline/schema/verify.md", "No kanban move"]],
   ]) {
     const flat = read(file).replace(/\s+/g, " ");
     for (const n of needles) if (!flat.includes(n)) fail(file, `lost \`${n}\``);
-    if (/kanban-move\.sh\s+auto/.test(flat)) fail(file, "moves a kanban card — there is no column for this phase");
+    if (/kanban-move\.cjs\s+auto/.test(flat)) fail(file, "moves a kanban card — there is no column for this phase");
   }
   for (const t of ["core/templates/spec.template.md", "core/templates/patch.template.md"]) {
     const text = read(t);
     if (!/^migrations: false\b/m.test(text)) fail(t, "front-matter lacks `migrations: false` (/cohorte-ship and /cohorte-verify route on it)");
-    if (!/^## Rollback$/m.test(text)) fail(t, "lacks the `## Rollback` section verify-run.sh rollback-check reads");
+    if (!/^## Rollback$/m.test(text)) fail(t, "lacks the `## Rollback` section verify-run.cjs rollback-check reads");
     if (!/· runtime\b/.test(text)) fail(t, "no `· runtime` DoD tag — /cohorte-verify ticks only tagged items");
   }
 }
@@ -502,14 +511,14 @@ for (const dir of ["core/commands", "core/agents", "core/templates", "core/workf
 // decide whether a board exists — which it does by not looking. That is not
 // hypothetical: a /cohorte-ship session declared "no kanban board configured",
 // having opened neither the config nor PIPELINE.md, and a merged feature's card
-// stayed in "Ready to build". `kanban-move.sh auto` moved resolution into the
+// stayed in "Ready to build". `kanban-move.cjs auto` moved resolution into the
 // script; this keeps it there. Prose is not a call site — the literal invocation is.
 const KANBAN_STAGES = ["spec", "build", "review", "fix", "ship"];
 for (const c of KANBAN_STAGES) {
   const path = `core/commands/${PREFIX}${c}.md`;
   const text = read(path);
-  if (!/kanban-move\.sh\s+auto\s+\S/.test(text))
-    fail(path, "moves a kanban card without a literal `kanban-move.sh auto …` call — the agent is left to infer whether a board exists");
+  if (!/kanban-move\.cjs\s+auto\s+\S/.test(text))
+    fail(path, "moves a kanban card without a literal `kanban-move.cjs auto …` call — the agent is left to infer whether a board exists");
   // The one sentence that turns an unread config into a reported no-op. Match on
   // unwrapped text: these live in `>` blockquotes and wrap mid-sentence.
   const flat = text.replace(/\n>?\s*/g, " ");
@@ -806,13 +815,13 @@ if (existsSync(join(root, "bin/flow-talk.js"))) {
   }
 }
 
-// DOC-KANBAN-EXIT4: scripts.md tells callers to act on each script's exit code, and gave kanban-move.sh's as
+// DOC-KANBAN-EXIT4: scripts.md tells callers to act on each script's exit code, and gave kanban-move.cjs's as
 // 0/2/3 — two moves on one board can end with 4 (locked, retry). Its `--profile` flag was not listed either.
 {
-  const sh = read("scripts/kanban-move.sh"), doc = read("docs/reference/scripts.md");
-  const section = (doc.split("## `kanban-move.sh`")[1] || "").split("\n## ")[0];
-  if (/exit 4/.test(sh) && !/exit 4/.test(section)) fail("docs/reference/scripts.md", "kanban-move.sh exits 4 when the board stays locked — the reference lists only 0/2/3");
-  if (/--profile <path>/.test(sh) && !/--profile <path>/.test(section)) fail("docs/reference/scripts.md", "kanban-move.sh takes `--profile <path>` — not in the reference");
+  const sh = read("scripts/kanban-move.cjs"), doc = read("docs/reference/scripts.md");
+  const section = (doc.split("## `kanban-move.cjs`")[1] || "").split("\n## ")[0];
+  if (/4 the board stayed locked/.test(sh) && !/exit 4/.test(section)) fail("docs/reference/scripts.md", "kanban-move.cjs exits 4 when the board stays locked — the reference lists only 0/2/3");
+  if (/--profile <path>/.test(sh) && !/--profile <path>/.test(section)) fail("docs/reference/scripts.md", "kanban-move.cjs takes `--profile <path>` — not in the reference");
 }
 
 // DOC-CTRL-C-AUTOPILOT: Ctrl-C on a foreground driving verb parks the feature at CP2 and exits 130 (bin/flow.js
@@ -831,13 +840,13 @@ if (/if \(wantsTui\) \{ console\.error\(`error: \$\{why\}`\); process\.exit\(1\)
     fail("docs/reference/commands.md", "`cohorte tui` without a terminal exits 1 with the reason — only bare `cohorte` prints the usage");
 }
 
-// VERIFY-CHECK-TIMEOUT-ABOVE-DEADLINE: verify-run.sh caps the whole run at 540 s and each check at what is left of
+// VERIFY-CHECK-TIMEOUT-ABOVE-DEADLINE: verify-run.cjs caps the whole run at 540 s and each check at what is left of
 // it; /cohorte-verify passes --check-timeout from the profile and never --deadline. The profile reference gave
 // 600 as "the per-check limit" with no word of the ceiling, so a 12-minute e2e set to 900 was still killed and
 // read as a failing feature.
 {
-  const sh = read("scripts/verify-run.sh"), cmd = read("core/commands/cohorte-verify.md");
-  if (/deadline=540/.test(sh) && !/--deadline/.test(cmd)) {
+  const sh = read("scripts/verify-run.cjs"), cmd = read("core/commands/cohorte-verify.md");
+  if (/540/.test(sh) && !/--deadline/.test(cmd)) {
     const row = read("profile/schema/profile-block.md").split("\n").find((l) => l.includes("verify.ready_timeout_seconds")) || "";
     if (!/540/.test(row)) fail("profile/schema/profile-block.md", "verify.check_timeout_seconds: say it is capped by the run's 540 s deadline");
     const tl = read("profile/PIPELINE.template.md").split("\n");

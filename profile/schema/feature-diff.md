@@ -2,11 +2,11 @@
 
 Every diff the pipeline reads — the review's changed-path list and per-surface hunks, an
 implementer's self-diff, the freshness digest `/cohorte-review` stamps and `/cohorte-ship` re-checks —
-comes from ONE shipped script, `<core>/pipeline/scripts/feature-diff.sh`, never a bare `git diff`:
+comes from ONE shipped script, `node <core>/pipeline/scripts/feature-diff.cjs`, never a bare `git diff`:
 
 ```
-feature-diff.sh --default <default_branch> (--numstat|--name-only|--patch|--digest|--base-only) [-- <pathspec>…]
-feature-diff.sh --base <sha>               (same modes)
+feature-diff.cjs --default <default_branch> (--numstat|--name-only|--patch|--digest|--base-only) [-- <pathspec>…]
+feature-diff.cjs --base <sha>               (same modes)
   --out specs/reports/<file>               write the answer there instead of printing it (no redirection)
 ```
 

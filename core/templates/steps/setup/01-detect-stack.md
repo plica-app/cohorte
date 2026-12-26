@@ -36,7 +36,7 @@ Gather evidence, then summarize what you found. Look for:
   audit, `pip-audit`, `govulncheck`, `cargo audit`), and whether each is installed (`command -v`).
   Also check for a secret scanner on PATH (`gitleaks`, `trufflehog`). Match them against the
   detected-defaults table in `<core>/pipeline/schema/preflight.md` §Security scans. They feed
-  `commands.security`.
+  `commands.security` (the scanner is run through `secret-scan.cjs`, never on its own).
 - **DB / migrations:** migration tooling (`node ace make:migration`, `knex`, `prisma`, `alembic`,
   `golang-migrate`), a `docker-compose.yml`, DB service.
 - **Design system:** an existing `design-reference/` snapshot, `components/ui`, Figma links, a design

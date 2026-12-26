@@ -323,8 +323,8 @@ if has ship; then
   if [ "$(verdict)" != SHIP ]; then fail "not SHIP after the fix round — /cohorte-ship skipped"
   else
     # 4.3.0 (lot 4): the code check the command and the gate rely on, when this checkout ships it
-    if [ -x "$home/.claude/cohorte/pipeline/scripts/ship-check.sh" ]; then
-      "$home/.claude/cohorte/pipeline/scripts/ship-check.sh" sum >"$logs/ship-check.log" 2>&1 && pass "ship-check passes before /cohorte-ship" || fail "ship-check fails (see logs/ship-check.log)"
+    if [ -f "$home/.claude/cohorte/pipeline/scripts/ship-check.cjs" ]; then
+      node "$home/.claude/cohorte/pipeline/scripts/ship-check.cjs" sum >"$logs/ship-check.log" 2>&1 && pass "ship-check passes before /cohorte-ship" || fail "ship-check fails (see logs/ship-check.log)"
     fi
     before=$(git -C "$work/origin.git" rev-parse main)
     rc=$(run ship "/cohorte-ship sum — the human approved shipping. vcs.host is none: commit and push the feature branch, no PR.")

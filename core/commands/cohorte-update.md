@@ -83,12 +83,12 @@ Five of the §Reconcile steps matter specifically here:
   from the template so the kanban + shared-vault config has a home. Never clobber an existing filled
   file. Report what was seeded.
 - **Kanban sync** (§Reconcile step 6): resolve this project's board with
-  `<core>/pipeline/scripts/kanban-move.sh --check` — it prints either the board path or the exact
+  `node <core>/pipeline/scripts/kanban-move.cjs --check` — it prints either the board path or the exact
   missing link. **Not linked** → offer to link/create a board (confirm the vault + `<folder>/Tasks.md`,
   write the `boards` entry, create the board file per `<core>/pipeline/schema/kanban.md`). **Linked** → verify the board file
   exists (recreate if the human confirms) and its columns match `kanban.columns` (repair drift). Either
   way, run the §Kanban **full sync/backfill** from `specs/*.md` — one
-  `kanban-move.sh auto <id> <stage>` per spec, `<stage>` from the status mapping — this is what adds
+  `node <core>/pipeline/scripts/kanban-move.cjs auto <id> <stage>` per spec, `<stage>` from the status mapping — this is what adds
   every already-developed feature to the board and repositions cards to match each spec's `status`.
   Report cards added / moved / already-correct. Skip silently if `kanban.enabled` is false and the
   human doesn't want to turn it on.

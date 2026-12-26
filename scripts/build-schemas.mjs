@@ -184,7 +184,7 @@ const SCHEMAS = {
     ["schema", "run"]),
   },
   "ship-check": {
-    title: "<core>/pipeline/scripts/ship-check.sh <id> --json — every /cohorte-ship condition, checked from the files",
+    title: "node <core>/pipeline/scripts/ship-check.cjs <id> --json — every /cohorte-ship condition, checked from the files",
     ...obj({ schema: tag("ship-check"), id: str, ok: bool, exit: { type: "integer", minimum: 0, maximum: 3 }, branch: strOrNull,
       checks: arr(obj({ name: str, status: { enum: ["pass", "fail", "confirm", "skip"] }, detail: str }, ["name", "status"])),
       missing: arr(str), stamp: { type: ["object", "null"] } }, ["schema", "id", "ok", "exit", "checks", "missing"]),

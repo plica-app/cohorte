@@ -19,7 +19,7 @@ export const meta = {
   phases: [
     { title: 'Profile', detail: 'PIPELINE.md → JSON via profile-reader', model: 'haiku' },
     { title: 'Preflight', detail: 'typecheck + lint + tests — abort while red', model: 'haiku' },
-    { title: 'Stage', detail: 'feature-diff.sh: changed paths once, per-surface hunks to disk', model: 'haiku' },
+    { title: 'Stage', detail: 'feature-diff.cjs: changed paths once, per-surface hunks to disk', model: 'haiku' },
     { title: 'Review', detail: 'one review agent per touched surface' },
     { title: 'Cross-check', detail: 'adversarial refutation of CRITICAL/security findings' },
     { title: 'Merge', detail: 'stage merged report + metrics; return the verdict', model: 'haiku' },
@@ -122,7 +122,7 @@ const PREFLIGHT = {
   properties: {
     pass: { type: 'boolean' },
     epoch: { type: 'integer', description: 'the `date +%s` printed by the first Bash call — the run\'s wall-clock origin' },
-    rc: { type: 'integer', description: 'the exit status of preflight.sh (0 green, 1 a check failed, 2 nothing to run)' },
+    rc: { type: 'integer', description: 'the exit status of preflight.cjs (0 green, 1 a check failed, 2 nothing was run: no command, or one the script refused)' },
     denied: { type: 'boolean', description: 'true when the preflight call never ran: refused by a hook, the gate or the permission system' },
     tail: { type: 'string', description: 'on failure: the raw last lines the script printed (or the denial message)' },
   },
@@ -131,7 +131,7 @@ const PREFLIGHT = {
 const STAGE = {
   type: 'object', required: ['surfaces'], additionalProperties: false,
   properties: {
-    error: { type: 'string', description: 'set ONLY when feature-diff.sh is absent or exited non-zero: its stderr line' },
+    error: { type: 'string', description: 'set ONLY when feature-diff.cjs is absent or exited non-zero: its stderr line' },
     surfaces: {
       type: 'array',
       items: {
@@ -233,8 +233,8 @@ const checks = [cmds.typecheck, quiet(cmds.lint_quiet, cmds.lint), quiet(cmds.te
   .filter(c => c && !String(c).startsWith('<'))
   .concat(security.length ? [SECURITY_MARKER, ...security] : [])
 // Each check is one argument of the preflight call. Double quotes would let the CALLING shell
-// expand a `$VAR` meant for the check's own `sh -c` (the secret-scan recipe sets and reads one),
-// so a command with shell syntax in it is single-quoted instead.
+// expand a `$VAR` meant for the check itself (preflight.cjs reads $NAME from the environment), so a
+// command with shell syntax in it is single-quoted instead.
 const shq = c => /[$`\\]/.test(c) ? `'${String(c).replace(/'/g, "'\\''")}'` : JSON.stringify(c)
 const preflightReport = `specs/reports/${feature}.preflight.txt`
 
@@ -267,7 +267,7 @@ const pre = await agent(
   '`&&`, `;` or pipes joining them:\n' +
   '1. `date +%s` — return that number as `epoch` (the run\'s wall-clock origin for the metrics line).\n' +
   '2. the preflight itself, this exact command on its own:\n' +
-  `<core>/pipeline/scripts/preflight.sh ${preflightReport} ` +
+  `node <core>/pipeline/scripts/preflight.cjs ${preflightReport} ` +
   checks.map(shq).join(' ') + '\n' +
   '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any step below), then write the path out literally in every command: the gate denies a command name held in a variable. ' +
   'Script absent: run the quoted commands yourself, each appended to the same report file, stopping at the first failure.) ' +
@@ -276,13 +276,17 @@ const pre = await agent(
   'or the permission system denied it), set denied=true, pass=false, and put the denial message in `tail`; do not retry it another way.',
   { model: 'haiku', label: 'preflight', schema: PREFLIGHT, effort: 'low' },
 )
-// rc 2 / "no commands given" / "every command argument was empty" = preflight.sh verified
-// nothing; a denied call never ran. Neither says anything about the code.
-const NOTHING_RAN = /preflight: (no commands given|every command argument was empty)/
+// rc 2 / "no commands given" / "every command argument was empty" / "not run — it needs a shell" =
+// preflight.cjs verified nothing; a denied call never ran. Neither says anything about the code.
+const NEEDS_SHELL = /preflight: not run — it needs a shell/
+const NOTHING_RAN = /preflight: (no commands given|every command argument was empty|not run — it needs a shell)/
 if (pre && !pre.pass && (pre.denied === true || pre.rc === 2 || NOTHING_RAN.test(String(pre.tail || '')))) {
   await writeAborted('pipeline-misconfigured')
+  const refused = NEEDS_SHELL.test(String(pre.tail || ''))
   return {
-    ...misconfigured(pre.denied === true ? 'the preflight script was denied before it could run' : 'preflight was handed no command to run'),
+    ...misconfigured(pre.denied === true ? 'the preflight script was denied before it could run'
+      : refused ? 'a command of the profile needs a shell, and profile commands are run without one' : 'preflight was handed no command to run'),
+    ...(refused && pre.denied !== true ? { next: 'change that command in PIPELINE.md (the line to write instead is below), run `cohorte sync`, then re-run the review' } : {}),
     failures: pre.tail || '',
   }
 }
@@ -305,12 +309,12 @@ if (!pre || !pre.pass) {
 // ── Phase 2 — stage the diff once ────────────────────────────────────────────
 phase('Stage')
 const surfaceList = surfaces.map(s => `${s.key} → ${s.path}`).join(' · ') || '(none declared)'
-// Every diff goes through feature-diff.sh (profile/schema/feature-diff.md): a throwaway index so
+// Every diff goes through feature-diff.cjs (profile/schema/feature-diff.md): a throwaway index so
 // UNTRACKED files are reviewed (feature work is uncommitted until ship — a bare `git diff`
 // dropped every new module, and an adds-only feature staged an empty diff that scored SHIP),
 // against the MERGE-BASE with the default branch (its tip blamed the feature for every file
 // main gained since). The human's real index is never touched.
-const FD = `<core>/pipeline/scripts/feature-diff.sh --default ${base}`
+const FD = `node <core>/pipeline/scripts/feature-diff.cjs --default ${base}`
 const staged = await agent(
   `Stage the review inputs for cohorte feature ${feature}. Surfaces: ${surfaceList}. ` +
   '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any "one Bash call" below), then write the path out literally in every command: the gate denies a command name held in a variable.) Never use a bare `git diff` — it misses untracked files.\n' +
@@ -335,7 +339,7 @@ if (staged.error) {
   await writeAborted('stage-diff')
   return {
     verdict: 'ABORTED', aborted: 'stage-diff',
-    reason: `feature-diff.sh failed — no diff, no reviewer: ${staged.error}`,
+    reason: `feature-diff.cjs failed — no diff, no reviewer: ${staged.error}`,
     next: 'fix the cause (exit 3 = the default branch / merge-base cannot be resolved; script absent = run `cohorte update`), then re-run the review',
   }
 }
@@ -536,7 +540,7 @@ const staging = await agent(
   (clean
     ? `5. Stamp the freshness gate in specs/${feature}.md's front-matter, exactly as the conversational /cohorte-review §3 does ` +
       `(so /cohorte-ship can prove the reviewed code is what ships): BASE=$(${FD} --base-only); set reviewed_base: $BASE and ` +
-      'reviewed_digest: $(<core>/pipeline/scripts/feature-diff.sh --base $BASE --digest) — never a bare git diff (it misses untracked files). ' +
+      'reviewed_digest: $(node <core>/pipeline/scripts/feature-diff.cjs --base $BASE --digest) — never a bare git diff (it misses untracked files). ' +
       '6. Tick the spec DoD boxes this run verified (spec conformance + copy language — review SHIP; tests/lint/typecheck — green preflight); leave the rest unticked.\n'
     : '') +
   'Return the single word: done.',

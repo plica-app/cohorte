@@ -24,7 +24,7 @@ The company layout mirrors the company flow (`docs/guide/company-flow.md`): the 
 validates tickets, a developer frames one with the lead, the autopilot builds it, the developer signs off,
 the PR merges. Each stage key resolves to a **list of candidate headings** — the
 configured `columns` entry first, then the layout defaults (`building` → `Building` | `In progress`,
-`ship` → `Ship` | `To validate · dev`, `shipped` → `Shipped` | `PR open`, …) — and `kanban-move.sh` takes
+`ship` → `Ship` | `To validate · dev`, `shipped` → `Shipped` | `PR open`, …) — and `kanban-move.cjs` takes
 the first one the board actually has. So the pipeline commands move cards correctly on a company board
 without any config change, and the company flow's keys (`discussion` · `validate` · `backlog` · `framing`
 · `checkpoint` · `pr` · `acceptance` · `done`) land on the closest pipeline column of an older board.
@@ -49,7 +49,7 @@ writes it when a PR was actually created.
 agent's context (find, dedupe, sub-notes carried along, settings block preserved):
 
 ```
-<core>/pipeline/scripts/kanban-move.sh auto <id> <stage> [--pr <num>] [--title <title>]
+node <core>/pipeline/scripts/kanban-move.cjs auto <id> <stage> [--pr <num>] [--title <title>]
 ```
 
 It creates

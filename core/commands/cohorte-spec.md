@@ -15,7 +15,7 @@ You run the **spec** step in the main thread — interactive, with the human. Pa
 > live; a spec that contradicts one silently un-decides it. Absent ⇒ nothing to honour yet.
 >
 > **Kanban** (`<core>/pipeline/schema/kanban.md`): when the spec opens, run
-> `<core>/pipeline/scripts/kanban-move.sh auto <feature_id> spec --title "<human title>"`; on freeze
+> `node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> spec --title "<human title>"`; on freeze
 > (`status: frozen`, Mode A), the same call with `ready`. `auto` resolves the board from the config itself and exits 0 with a
 > `kanban: <reason>` line when there is none — so **never decide "no board is configured" without
 > running it**.
@@ -67,7 +67,7 @@ Detect the mode from the input:
    persisted), set `migrations: true` in the front-matter and fill `## Rollback` with the human —
    what to revert, what data is lost or irreversible, the exact down step on the dev DB
    (`commands.migrate_down` when it fits). `<core>/pipeline/schema/verify.md` §Migrations. Before the
-   freeze, `<core>/pipeline/scripts/verify-run.sh rollback-check specs/<id>.md` must exit 0 —
+   freeze, `node <core>/pipeline/scripts/verify-run.cjs rollback-check specs/<id>.md` must exit 0 —
    `/cohorte-ship` refuses the spec otherwise. Tag DoD lines only a running app can prove
    `· runtime: <check>` (see the template's §9 note), and drop the template's runtime lines that
    do not apply: `rollback` without `migrations: true` (with it but no `commands.migrate_down` — a
@@ -125,7 +125,7 @@ NOT read `specs/_decisions.md` — a fix decides nothing transverse.
 1. **Settle the id first.** A bug ticket ⇒ its id. Otherwise derive `<slug>` from the symptom
    (`500-on-empty-cart`, not `bug-42`), confirm it; the `feature_id` is **`patch-<slug>`**, prefix
    included (spec filename, branch, card and every later command join on it). Then
-   `<core>/pipeline/scripts/kanban-move.sh auto <feature_id> spec --title "[patch] <human title>"` and
+   `node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> spec --title "[patch] <human title>"` and
    report what it printed. Picked an untagged Ideas card? Append `  #<feature_id>` to its line (one
    targeted Edit, located by `grep -n`) **before** the move, or it forks a second card.
 2. **Triage — three questions, batched in ONE message**, only what you cannot infer: the **repro**
@@ -142,7 +142,7 @@ NOT read `specs/_decisions.md` — a fix decides nothing transverse.
    a refactor — route it (Mode A, or `specs/refactor-backlog.md`). **§4 Regression test** names the test
    file and what fails today; **§5/§9 keep the feature numbering** (the reviewer and implementers name
    them verbatim — don't renumber). Postcondition: `grep -q '^status: frozen' specs/<feature_id>.md`,
-   then `kanban-move.sh auto <feature_id> ready`, reporting what it printed.
+   then `node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> ready`, reporting what it printed.
 5. **Hand off**: the path, the surfaces, the branch `<vcs.patch_branch_prefix><feature_id>` (`fix/` when
    the key is absent), then the same next step as Mode A step 7 (`/cohorte-build <feature_id>` — recommend
    a `/clear` first).

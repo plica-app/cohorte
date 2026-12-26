@@ -200,7 +200,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   // COH-52: a verify PASS that never ran the e2e the profile declares proves no flow — verify again; twice, a person looks
   if (next === 'cohorte-ship' && sig.verify === 'INCOMPLETE') {
     const tail = mem.stages.filter((x) => x.status === 'done').slice(-2);
-    if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.sh, then continue');
+    if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.cjs, then continue');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
   if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `review and verification are clean — ready to ship${outOfReachLeft(left)}` };

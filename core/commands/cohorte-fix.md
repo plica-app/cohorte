@@ -12,7 +12,7 @@ that change the *contract*; `/cohorte-fix` is for everything else.
 > _Skip the re-read if it's already in your context this session and unmodified since._
 >
 > **Kanban** (`<core>/pipeline/schema/kanban.md`): once §1 has found a report with real findings to
-> apply — never before — run, as its own Bash call, `<core>/pipeline/scripts/kanban-move.sh auto $ARGUMENTS fix`;
+> apply — never before — run, as its own Bash call, `node <core>/pipeline/scripts/kanban-move.cjs auto $ARGUMENTS fix`;
 > the card returns to **Review** when `/cohorte-review` re-runs. `auto` resolves the board from the
 > config itself and exits 0 with a `kanban: <reason>` line when there is none — so **never decide
 > "no board is configured" without running it**.
@@ -33,7 +33,7 @@ that change the *contract*; `/cohorte-fix` is for everything else.
   `specs/refactor-backlog.md` in `/cohorte-review` §3.5's format (`deferred:$ARGUMENTS`), stop there
   (no clock, no card move, no dispatch), and tell the developer nothing blocking is left. Lint
   warnings that sit next to real findings on a surface simply ride along with that surface's dispatch.
-- **Real findings to apply — now start:** run `<core>/pipeline/scripts/phase-clock.sh start $ARGUMENTS fix`
+- **Real findings to apply — now start:** run `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS fix`
   (it prints the epoch and keeps it in `specs/reports/$ARGUMENTS.fix.start`, inside this checkout —
   never a shared `/tmp` path; script absent ⇒ `date +%s` alone, and keep the number), then the
   kanban move above, each as its own Bash call.
@@ -129,7 +129,7 @@ When the agents return:
 - Print one status line per surface (`<key> · items fixed <n>/<m> · tests pass/fail`) — do not restate
   handoff content — and append ONE metrics line for the batch, **even when a surface died** (an
   incomplete batch is exactly the one worth recording), with one plain command:
-  `<core>/pipeline/scripts/phase-clock.sh metrics $ARGUMENTS fix '{"<key>":"ok|error|dead",…}'`
+  `node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS fix '{"<key>":"ok|error|dead",…}'`
   — one entry per re-dispatched surface. It computes `seconds` from §1's start file and appends
   `{"ts":"<ISO>","feature":"$ARGUMENTS","phase":"fix","seconds":<wall-clock>,"surfaces":{…}}` to the
   **main checkout's** `<state>/pipeline-metrics.jsonl`, from a feature worktree too. Script absent

@@ -28,14 +28,14 @@ describe('COH-49 — the engine\'s own rollback check', () => {
     expect(rollbackCheck(spec('migrations: true', STUB).replace(/\n/g, '\r\n')).ok).toBe(false); // CRLF never fails open
   });
 
-  it.skipIf(process.platform === 'win32')('agrees with verify-run.sh rollback-check on the same specs', () => {
+  it('agrees with verify-run.cjs rollback-check on the same specs', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rb-'));
     try {
       const cases = [spec('kind: feature', STUB), spec('migrations: true', STUB), spec('migrations: true', `${STUB}- drop table planning\n`), spec('migrations: true # yes', '- `none`\n')];
       for (const [i, text] of cases.entries()) {
         const f = path.join(d, `s${i}.md`); fs.writeFileSync(f, text);
-        const sh = spawnSync('sh', [path.join(repo, 'scripts', 'verify-run.sh'), 'rollback-check', f], { encoding: 'utf8' });
-        expect(rollbackCheck(text).ok, `case ${i}`).toBe(sh.status === 0);
+        const out = spawnSync(process.execPath, [path.join(repo, 'scripts', 'verify-run.cjs'), 'rollback-check', f], { encoding: 'utf8' });
+        expect(rollbackCheck(text).ok, `case ${i}`).toBe(out.status === 0);
       }
     } finally { fs.rmSync(d, { recursive: true, force: true }); }
   });
@@ -44,7 +44,7 @@ describe('COH-49 — the engine\'s own rollback check', () => {
 describe('COH-49 — which reservations stop the line', () => {
   const rd = (...gaps: string[]) => ({ verdict: 'RESERVATIONS', gaps });
   it('a skipped mechanical step is never a reservation (the TEP-10 / TEP-16 case)', () => {
-    expect(substantiveReservations(rd('ambiguity|## Rollback|the lead did not run verify-run.sh rollback-check before the freeze'), { ok: true, checked: true, detail: '' })).toEqual([]);
+    expect(substantiveReservations(rd('ambiguity|## Rollback|the lead did not run verify-run.cjs rollback-check before the freeze'), { ok: true, checked: true, detail: '' })).toEqual([]);
     expect(substantiveReservations(rd('ambiguity|migration|rollback-check not run'), null)).toEqual([]);
     expect(substantiveReservations(rd('dependency|rollback-check|was not run'), null)).toEqual([]);
     expect(substantiveReservations(rd('ambiguity|migrations|la vérification du rollback n\'a pas été lancée'), null)).toEqual([]);

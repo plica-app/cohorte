@@ -5,8 +5,8 @@
 //   - `ambiguity` — a product assumption the spec leaves open, that the build had to settle on its own;
 //   - `risk`      — a risk the lead declared and nobody settled (security, cost, irreversible data);
 //   - the spec declares `migrations: true` and its `## Rollback` is empty (the engine's own rollback check).
-// A skipped mechanical step (the lead did not run `verify-run.sh rollback-check`, a command, a check) is never one:
-// the engine runs the rollback check itself (rollbackCheck below, the same rules as verify-run.sh), and a spec that
+// A skipped mechanical step (the lead did not run `verify-run.cjs rollback-check`, a command, a check) is never one:
+// the engine runs the rollback check itself (rollbackCheck below, the same rules as verify-run.cjs), and a spec that
 // passes it carries no rollback reservation. A missing error case (`contract`), a patch's hypothesis (`repro`) are
 // assumptions the implementers apply and flag, the review audits — never a stop.
 
@@ -16,7 +16,7 @@ import fs from 'fs';
 export interface RollbackResult { ok: boolean; detail: string; checked: boolean }
 
 /**
- * `verify-run.sh rollback-check`, in the engine (no shell, the same on Windows): a spec whose front-matter says
+ * `verify-run.cjs rollback-check`, in the engine (no shell, the same on Windows): a spec whose front-matter says
  * `migrations: true` needs at least one real line in `## Rollback` — not blank, not a `>` note or a comment, not a
  * template stub (`- **Label:** …`, `<placeholder>`, `none`). No `migrations: true` ⇒ nothing to check.
  */
