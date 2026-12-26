@@ -1313,7 +1313,8 @@ export class Flow {
       // COH-52: a PASS that never ran the e2e the profile declares is INCOMPLETE — verify again, never CP3 on it
       verify: verifySignal(this.profileOf(this.project(f.projectId).root), rep.verify),
       notChecked: [...notChecked(rep.verify, readText(path.join(wt, 'specs', `${f.id}.md`))),
-        ...(rep.verify && !verifyCovers(wt, f.id, f.stages.slice(f.epoch || 0)) ? ['the code as it is now (it changed after the verification)'] : [])],
+        ...(rep.verify && !verifyCovers(wt, f.id, f.stages.slice(f.epoch || 0)) ? ['the code as it is now (it changed after the verification)'] : []),
+        ...(rep.verdict && !rep.verdict.aborted && (f.reviewed || stampOf(path.join(wt, 'specs', `${f.id}.md`))) && !this.certified(f) ? ['the code as it is now was not reviewed (it changed after the review)'] : [])],
       buildDead: Array.isArray(rep.build?.dead) && rep.build.dead.length > 0,
       // COH-49: only a reservation of substance stops the line; the engine checks the migration's way back itself
       reservations: substantiveReservations(rep.readiness, rollbackCheckFile(path.join(wt, 'specs', `${f.id}.md`))),
@@ -1365,15 +1366,17 @@ export class Flow {
         // the fix round for the PR's red checks is reviewed (SHIP) and verified. The person approved shipping this
         // feature; what they must not lose is seeing a materially different change go out — so it is pushed to the
         // same PR on that approval only while it stayed the small repair of what failed (prchecks.ts secondLook)
-        const look = this.prFixLook(p, f, s, /still open, left to you/.test(step.reason));
+        const gap = this.uncovered(f);
+        const look = gap || this.prFixLook(p, f, s, /still open, left to you/.test(step.reason));
         if (!look && this.repush(p, f, `the fix for the red checks (round ${f.prFix.rounds})`)) return;
         f.shipOnClean = null;
-        this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the fix for the red checks of PR #${f.pr.number} is reviewed and verified, but it is not pushed on your first approval: ${look || 'it could not be pushed'} — approve pushes it to the same PR`, openedAt: now() });
+        this.features.phase(f, 'cp3', { kind: 'cp3', reason: `the fix for the red checks of PR #${f.pr.number} is ${gap ? '' : 'reviewed and verified, but it is '}not pushed on your first approval: ${look || 'it could not be pushed'} — approve pushes it to the same PR`, openedAt: now() });
         this.setTicket(p, f.id, { status: 'checkpoint' });
         return;
       }
-      if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false) {
-        // approved at CP3 before the default branch was merged in, verified again since: ship on that approval
+      if (step.kind === 'checkpoint' && step.cp === 'cp3' && f.shipOnClean && containsDefault(f.worktree as string, this.defaultBranch(p), false) !== false && !this.uncovered(f, !Flow.hasRuntime(this.profileOf(p.root)))) {
+        // approved at CP3 before the default branch was merged in, verified again since: ship on that approval — unless
+        // what that approval covers is not the code as it is now (CP3 again, which says it)
         if (this.repush(p, f, 'approved at CP3 — pushed after merging the default branch and verifying again')) return;
         f.shipOnClean = null;
         this.startStage(p, f, 'ship', s.models.ship, f.id, 'approved at CP3 — shipped after merging the default branch and verifying again');
@@ -1962,6 +1965,23 @@ export class Flow {
     return secondLook({ autonomy: s.autonomy, steered: !!x.steered, look: x.look || null, dirtyStart: !!x.dirtyStart, changed: ch?.files || [], approved, lines: ch?.lines || 0, maxLines: Flow.PR_FIX_SMALL, leftOpen });
   }
 
+  /** Whether the profile gives a verification anything to run at all. */
+  private static hasRuntime(profile: Record<string, any>): boolean {
+    return runsApp(profile) || [profile.commands?.dev, profile.commands?.migrate, profile.verify?.dev_server?.command].some((x) => typeof x === 'string' && !!x.trim() && !x.trim().startsWith('<'));
+  }
+
+  /**
+   * Why an approval already given does not cover the code: it covers only what is both reviewed and verified as it is
+   * now. Null: it does. `idle`: the project has nothing a verification could run, so a skipped one hides nothing.
+   */
+  private uncovered(f: Feature, idle = false): string | null {
+    const wt = f.worktree as string; const rep = reportsOf(wt, f.id);
+    if (!rep.verdict || rep.verdict.aborted || !this.certified(f)) return 'the code changed after the review, and no review read it as it is now';
+    if (!rep.verify || !verifyCovers(wt, f.id, f.stages.slice(f.epoch || 0))) return 'the code changed after the verification';
+    if (rep.verify.verdict === 'SKIPPED' && !idle) return `the verification checked nothing on the running app${typeof rep.verify.reason === 'string' && rep.verify.reason ? ` (${rep.verify.reason.replace(/\s+/g, ' ').slice(0, 160)})` : ''}`;
+    return null;
+  }
+
   /** The spec's front-matter `status`, rewritten in place — only from one of `from`. */
   static specStatus(f: Feature, to: string, from: string[]): boolean {
     if (!f.worktree) return false;
@@ -2111,8 +2131,10 @@ export class Flow {
       f.warning = `${why}: ${r.detail}`;
       const phase = f.phase;
       if (phase !== 'pr') { Flow.staleReview(f); Flow.staleVerify(f); }
-      // COH-64: an open PR whose conflict a fix resolves: that code is reviewed, verified and approved again (CP3)
+      // COH-64: an open PR whose conflict a fix resolves: that code is reviewed, verified and approved again (CP3) — the
+      // spec leaves `shipped` for it, whatever the fix does (the pipeline reads a shipped spec as done)
       if (phase === 'pr') { Flow.staleReview(f); f.shipOnClean = null; }
+      if (f.pr?.state === 'OPEN') Flow.specStatus(f, 'in-review', ['shipped']);
       // audit sibling-conflict-overrides-cp2: a feature that waits on its developer at CP2 (a pause, a reservation to
       // look at, a stopped stage, a security finding) stays theirs. The conflict joins what the CP2 says — its answers
       // resolve it — and no fix stage starts, nor the autopilot after it, on a decision nobody took
@@ -2497,12 +2519,14 @@ export class Flow {
     const c = commitWork(f.worktree, fixed ? `fix(ci): make the PR checks pass — ${fixed.jobs.slice(0, 3).join(', ') || 'red checks'}`.slice(0, 120) : `fix: what changed since PR #${f.pr.number} opened (${f.id})`,
       [...(made?.files || []), `specs/${f.id}.md`]);
     // the project's commit hooks ran for as long as they do: a pause filed meanwhile holds the push (continue sends it)
-    if (f.phase === 'autopilot' && this.obeyed(p, f)) return true;
+    // — and until it is sent the spec is not shipped: read as such, whatever is edited meanwhile would count as done
+    if (f.phase === 'autopilot' && this.obeyed(p, f)) { Flow.specStatus(f, 'in-review', ['shipped']); return true; }
     const r = c.ok ? pushBranch(f.worktree, f.branch) : { ok: false, detail: `the commit failed: ${c.detail}` };
     const at = now();
     f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
       note: `${why} — ${r.ok ? `${c.committed ? `${c.detail}, ` : ''}pushed to PR #${f.pr.number}` : c.ok ? `the push failed: ${r.detail}` : r.detail}`.slice(0, 200) });
     if (!r.ok) {
+      Flow.specStatus(f, 'in-review', ['shipped']);
       this.features.phase(f, 'cp3', { kind: 'cp3', reason: `not pushed to PR #${f.pr.number}: ${r.detail} — approve tries again`, openedAt: at });
       this.setTicket(p, f.id, { status: 'checkpoint' });
       return true;

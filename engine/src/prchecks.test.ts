@@ -12,6 +12,7 @@ import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
+import { featureDiff } from './carry';
 import { policyOf, POLICY } from './settings';
 import { EXCERPT_CHARS, EXCERPT_LINES, excerpt, firstError, fixable, redReason, reportText, secondLook, surveyChecks, type ChecksReport } from './prchecks';
 import type { StageRecord } from '../shared/api';
@@ -188,7 +189,11 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
     const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `x.${k}.json`), JSON.stringify(v));
     rep('readiness', { verdict: 'READY' }); rep('build', { id: 'x', surfaces: { api: 'ok' }, dead: [] });
     const clean = (): void => { rep('verdict', { verdict: 'SHIP', blocking: 0, severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, unreviewed: [] }); };
-    clean(); rep('verify', { verdict: 'PASS' });
+    const now = () => featureDiff(wt, git(wt, 'merge-base', 'origin/main', 'HEAD'))!;
+    /** The review read the code as it is now (what the engine keeps when a review ends); the verify ran on it. */
+    const reviewed = (): void => { clean(); const d = now(); get().reviewed = { base: d.base, digest: d.digest }; };
+    const verified = (o: Record<string, unknown> = {}): void => { const d = now(); rep('verify', { verdict: 'PASS', digest: d.digest, digest_base: d.base, ...o }); };
+    clean(); verified();
     const globalDir = path.join(base, 'claude'); fs.mkdirSync(globalDir, { recursive: true });
     const { project } = registry.add(globalDir, proj);
     const flow = new Flow({ globalDir, runs: new Runs({ bin: '/nonexistent' }), jobs: new Jobs(), dataDir: path.join(base, 'data'), by: 'cli' });
@@ -225,10 +230,10 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
     /** A whole fix round after its fix stage started: the fix edits `edit`, the review says SHIP, the verify PASS. */
     const round = async (edit: () => void) => {
       await end(edit);                                         // fix → review
-      await end(clean);                                        // review → verify
-      return end(() => rep('verify', { verdict: 'PASS' }));    // verify → the push, or CP3
+      await end(reviewed);       // review → verify
+      return end(verified);      // verify → the push, or CP3
     };
-    return { base, origin, proj, wt, project, flow, started, get, look, end, round, done: () => { flow.stop(); } };
+    return { base, origin, proj, wt, project, flow, started, get, look, end, round, reviewed, verified, done: () => { flow.stop(); } };
   }
   const RED = [run('build (ubuntu-latest)', 'SUCCESS'), run('build (windows-latest)', 'FAILURE', 77)];
   const small = (wt: string) => () => write(path.join(wt, 'src', 'x.ts'), 'export const x = 1;\n');
@@ -590,6 +595,89 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
       expect(w.get().phase).toBe('pr');
       expect(git(w.origin, 'rev-parse', 'feature/x')).toBe(git(w.wt, 'rev-parse', 'HEAD'));
     } finally { w.done(); }
+  });
+  describe('the first approval covers only code that is reviewed AND verified as it is now', () => {
+    type W = ReturnType<typeof world>;
+    const theirs = (w: W, before: string, why: RegExp): void => {
+      expect(w.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(why) } });
+      expect(git(w.origin, 'rev-parse', 'feature/x')).toBe(before);
+    };
+    const start = async (): Promise<{ w: W; before: string }> => { const w = world(); await w.look(RED); return { w, before: git(w.origin, 'rev-parse', 'feature/x') }; };
+
+    it('the verification was skipped: nothing ran, so the repair is theirs to push', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => w.verified({ verdict: 'SKIPPED', reason: 'the database could not be brought up to date (exit 1)' }));
+        theirs(w, before, /^the fix for the red checks of PR #305 is not pushed on your first approval: the verification checked nothing on the running app \(the database could not be brought up to date \(exit 1\)\) — approve pushes it to the same PR$/);
+      } finally { w.done(); }
+    });
+    it('the code moved after both verifications', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => { w.verified(); write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 3;\n'); });
+        expect(w.started.map((s) => s.stage)).toEqual(['fix', 'review', 'verify', 'verify']);
+        await w.end(() => { w.verified(); write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 4;\n'); });
+        theirs(w, before, /not pushed on your first approval: the code changed after the review/);
+      } finally { w.done(); }
+    });
+    it('a hand edit after the review: verified again, but no review read it', async () => {
+      const { w, before } = await start();
+      try {
+        await w.end(small(w.wt)); await w.end(w.reviewed);
+        await w.end(() => { write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 3;\n'); w.verified(); });
+        theirs(w, before, /not pushed on your first approval: the code changed after the review, and no review read it as it is now/);
+        w.flow.checkpoint(w.project.id, 'x', { action: 'approve' });
+        expect(w.get().phase).toBe('pr');
+        expect(git(w.wt, 'show', 'HEAD:src/x.ts')).toBe('export const x = 3;');
+        expect(git(w.wt, 'show', 'HEAD:specs/x.md')).toMatch(/^status: shipped$/m);
+      } finally { w.done(); }
+    });
+    it('a pause while the commit hook runs, an edit, continue: the spec is not left `shipped`, so the edit is verified and shown, never pushed', async () => {
+      const { w, before } = await start();
+      try {
+        const control = path.join(w.base, 'data', 'control', w.project.id, 'x.json'); const hook = path.join(w.proj, '.git', 'hooks', 'pre-commit');
+        write(hook, `#!/bin/sh\nmkdir -p '${path.dirname(control)}'\nprintf '{"action":"pause","at":"${iso()}","by":"cli"}' > '${control}'\n`); fs.chmodSync(hook, 0o755);
+        expect(await w.round(small(w.wt))).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/^paused/) } });
+        fs.rmSync(hook);
+        expect(fs.readFileSync(path.join(w.wt, 'specs', 'x.md'), 'utf8')).toMatch(/^status: in-review$/m);
+        write(path.join(w.wt, 'src', 'x.ts'), 'export const x = 5;\n');
+        w.flow.checkpoint(w.project.id, 'x', { action: 'continue' });
+        await new Promise((r) => setTimeout(r, 50)); await w.flow.idle(w.project.id, 'x');
+        expect(w.started.at(-1)!.stage).toBe('verify');
+        await w.end(w.verified);
+        theirs(w, before, /no review read it as it is now/);
+      } finally { w.done(); }
+    });
+    it('a push that failed leaves the spec out of `shipped`: a correction after it is reviewed and verified', async () => {
+      const { w } = await start();
+      try {
+        const hook = path.join(w.proj, '.git', 'hooks', 'pre-push');
+        write(hook, '#!/bin/sh\nexit 1\n'); fs.chmodSync(hook, 0o755);
+        expect(await w.round(small(w.wt))).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(/^not pushed to PR #305/) } });
+        w.flow.checkpoint(w.project.id, 'x', { action: 'correct', text: 'another name' });
+        await w.end(() => write(path.join(w.wt, 'src', 'x.ts'), 'export const y = 1;\n'));
+        expect(w.started.at(-1)!.stage).toBe('review');
+        await w.end(w.reviewed);
+        expect(w.started.at(-1)!.stage).toBe('verify');
+      } finally { w.done(); }
+    });
+    it('a conflict of the open PR, resolved by an agent that left the spec `shipped`: reviewed and verified before CP3', async () => {
+      const w = world();
+      try {
+        write(path.join(w.proj, 'src', 'x.ts'), 'export const theirs = 1;\n'); git(w.proj, 'add', '-A'); git(w.proj, 'commit', '-q', '-m', 'sibling'); git(w.proj, 'push', '-q', 'origin', 'main');
+        w.flow.syncSiblings(w.project, w.flow.features.create(w.project.id, 'a', 'A'));
+        expect(w.started.map((s) => s.stage)).toEqual(['fix']);
+        await w.end(() => write(path.join(w.wt, 'src', 'x.ts'), 'export const theirs = 1;\nexport const x = 1;\n'));
+        expect(w.get().phase).toBe('autopilot');
+        expect(w.started.at(-1)!.stage).toBe('review');
+        await w.end(w.reviewed);
+        expect(w.started.at(-1)!.stage).toBe('verify');
+        await w.end(w.verified);
+        expect(w.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: 'review and verification are clean — ready to ship' } });
+      } finally { w.done(); }
+    });
   });
   it('merge at the CP2 of red checks that are green now: the checkpoint closes and the merge goes on', async () => {
     const w = world({ autonomy: 'prudent' });

@@ -410,4 +410,89 @@ describe('a verification counts only for the code it ran on', () => {
       expect(t.get()).toMatchObject({ phase: 'cp3', checkpoint: { reason: expect.stringMatching(/not everything was checked: the code as it is now \(it changed after the verification\)/) } });
     } finally { t.done(); }
   });
+
+  /** The stage in flight ends; `after`: what it left. Until the feature rests, or 12 stages ran. */
+  const drive = async (t: T, after: () => void): Promise<void> => {
+    for (let i = 0; i < 12; i += 1) {
+      const f = t.get(); f.currentRunId = null; t.flow.features.save(f);
+      await (f.phase === 'autopilot' ? t.flow.advance(t.project, f) : go(t));
+      if (t.get().phase !== 'autopilot') return;
+      const g = t.get(); const l = g.stages.at(-1)!; l.status = 'done'; l.endedAt = iso(); after(); t.flow.features.save(g);
+    }
+  };
+  const report = (t: T, o: Record<string, unknown> = {}): void => {
+    const base = git(t.wt, 'merge-base', 'origin/main', 'HEAD');
+    write(t.report('verify'), JSON.stringify({ verdict: 'PASS', digest: featureDiff(t.wt, base)!.digest, digest_base: base, ...o }));
+  };
+  let k = 0;
+  const move = (t: T): void => write(path.join(t.wt, 'gen.txt'), `generated ${k += 1}\n`);
+
+  it.each([['a PASS without the declared e2e', { checks: [{ name: 'smoke', status: 'PASS' }] }, 'cp2'], ['a PASS', { checks: [{ name: 'e2e', status: 'PASS' }] }, 'cp3'],
+    ['no digest', { digest: null, digest_base: null, checks: [{ name: 'smoke', status: 'PASS' }] }, 'cp2']] as [string, Record<string, unknown>, string][])('the code changes at every verification (%s): it stops after two', async (_n, o, cp) => {
+    const t = reviewed({ commands: { test: 'node check.js', e2e: 'x' } });
+    try {
+      report(t, o); move(t);
+      await drive(t, () => { report(t, o); move(t); });
+      expect(t.get().phase).toBe(cp);
+      expect(t.started.length).toBeLessThanOrEqual(2);
+      expect(new Set(t.started)).toEqual(new Set(['verify']));
+    } finally { t.done(); }
+  });
+
+  it('continue at "the verify ran twice without the e2e" verifies again — the profile may be repaired — and stops again after two', async () => {
+    const t = reviewed({ commands: { test: 'node check.js', e2e: 'x' } });
+    try {
+      const o = { checks: [{ name: 'smoke', status: 'PASS' }] };
+      report(t, o);
+      await drive(t, () => report(t, o));
+      expect(t.get()).toMatchObject({ phase: 'cp2', checkpoint: { reason: expect.stringMatching(/^the verify ran twice without running the e2e/) } });
+      const n = t.started.length;
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' }); await t.rest();
+      expect(t.started.length).toBe(n + 1);
+    } finally { t.done(); }
+  });
+
+  it('changed by hand after the review and verified again: CP3 says no review read it', async () => {
+    const t = reviewed();
+    try {
+      write(path.join(t.wt, 'mine.txt'), 'by hand\n'); report(t);
+      await go(t);
+      expect(t.get().checkpoint!.reason).toBe('the review is clean and every check that ran passed — ready to ship, but not everything was checked: the code as it is now was not reviewed (it changed after the review)');
+    } finally { t.done(); }
+  });
+
+  it.each([['skipped', { verdict: 'SKIPPED', reason: 'the database could not be brought up to date (exit 1)' }, false], ['of older code', {}, true]] as [string, Record<string, unknown>, boolean][])(
+    'approved at CP3, main merged in since, and the new verification is %s: CP3 again, never shipped on the first approval', async (_n, o, moves) => {
+      const t = reviewed({ commands: { test: 'true', smoke: 'true' } });
+      try {
+        t.landOnMain({ 'elsewhere.txt': 'x\n' });
+        t.flow.checkpoint(t.project.id, 'f', { action: 'approve' }); await t.rest();
+        expect(t.started).toEqual(['verify']);
+        const f = t.get(); const l = f.stages.at(-1)!; l.status = 'done'; l.endedAt = iso(); report(t, o); if (moves) move(t); t.flow.features.save(f);
+        await drive(t, () => { report(t, o); if (moves) move(t); });
+        expect(t.started).not.toContain('ship');
+        expect(t.get()).toMatchObject({ phase: 'cp3', shipOnClean: null });
+      } finally { t.done(); }
+    });
+
+  it('the verify plan reads `migrations: true` in the front matter only', () => {
+    const t = reviewed({ commands: { test: 'x', migrate: 'npm run migrate', e2e: 'npx e2e' } });
+    try {
+      const plan = (spec: string): string[] => { write(path.join(t.wt, 'specs', 'f.md'), spec); return t.flow.verifyPlanOf(t.project, t.get()).flags.filter((x) => /migrate/.test(x)); };
+      const body = '\n```yaml\nmigrations: true\n```\n\n---\n\nmigrations: true\n';
+      const yes = plan('---\nmigrations: true\n---\n# f\n'); const no = plan('---\nmigrations: false\n---\n# f\n');
+      expect(yes).not.toEqual(no);
+      expect(plan(`---\nmigrations: false\n---\n# f\n${body}`)).toEqual(no);
+      expect(plan(`---\nfeature_id: f\n---\n# f\n${body}`)).toEqual(no);
+    } finally { t.done(); }
+  });
+
+  it('…a project with nothing to run: its verification is always skipped, the approval ships', async () => {
+    const t = reviewed({ commands: { test: 'node check.js' } });
+    try {
+      const f = t.get(); f.shipOnClean = iso(); t.flow.features.phase(f, 'autopilot'); report(t, { verdict: 'SKIPPED', reason: 'no runtime commands in the profile', checks: [] }); t.flow.features.save(f);
+      await t.flow.advance(t.project, f);
+      expect(t.started).toEqual(['ship']);
+    } finally { t.done(); }
+  });
 });
