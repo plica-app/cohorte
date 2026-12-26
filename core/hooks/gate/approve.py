@@ -34,6 +34,10 @@ def norm_cmd(s):
     return PORT_ARG_RE.sub(lambda m: m.group(1) + "<port>", PORT_RE.sub("<port>", s))
 
 
+def norm_lines(s):
+    return "\n".join(norm_cmd(x) for x in s.strip().splitlines())
+
+
 def profile_commands(prof):
     """Every command string `.claude/profile.json` declares: `commands.*` (a string, or a list
     like `commands.security`), each surface's `*_cmd`, and `verify.surfaces.<key>.smoke`."""
@@ -73,6 +77,21 @@ def profile_commands(prof):
     return out
 
 
+def e2e_env(prof):
+    """{name: value as text} — what verify.e2e_env declares, spelled as verify-run.cjs spells it."""
+    ver = prof.get("verify") if isinstance(prof, dict) else None
+    env = ver.get("e2e_env") if isinstance(ver, dict) else None
+    out = {}
+    for k, v in (env.items() if isinstance(env, dict) else ()):
+        if isinstance(v, bool):
+            v = "true" if v else "false"
+        elif isinstance(v, (int, float)):
+            v = str(int(v) if isinstance(v, float) and v.is_integer() else v)
+        if isinstance(v, str):
+            out[k] = v
+    return out
+
+
 def rule_matches(content, text):
     """Claude Code's `Bash(…)` rule semantics for one simple command: no content or `*` = any
     command; `prefix:*` = the prefix as whole words; a `*` elsewhere = any run of characters;
@@ -92,11 +111,15 @@ def rule_matches(content, text):
 class Approvals(object):
     def __init__(self, roots):
         self.profile = set()
+        self.lines = set()         # the profile's commands of several lines, each line normalized
+        self.env = []              # what each profile's verify.e2e_env declares
         self.rules = {"allow": [], "ask": [], "deny": []}
         for r in roots:
             p = os.path.join(r, ".claude", "profile.json")
             prof = self._load(p)
+            self.env.append(e2e_env(prof))
             for c in profile_commands(prof):
+                self.lines.add(norm_lines(c))
                 self.profile.add(norm_cmd(c))
                 self.profile.add(norm_cmd(c + QUIET_SUFFIX))
         self.profile.add(norm_cmd(SECURITY_MARKER))
@@ -153,6 +176,23 @@ class Approvals(object):
             out.append((" ".join(w.raw for w in seg.words), plain))
         return out
 
+    def env_declared(self, given, ident):
+        """Is `NAME=value` in a profile's verify.e2e_env: the value as written there, or with
+        {port} and {log} (the dev server's log of run `ident`) already substituted?"""
+        name, eq, value = given.partition("=")
+        for env in self.env:
+            want = env.get(name) if eq else None
+            if want is None:
+                continue
+            if value == want:
+                return True
+            rx = "".join(r"\d{1,5}" if t == "{port}"
+                         else r"(?:[^\n]*/)?" + re.escape(ident) + r"\.verify/dev\.log" if t == "{log}"
+                         else re.escape(t) for t in re.split(r"(\{port\}|\{log\})", want))
+            if re.match("^(?:" + rx + r")\Z", value) and ".." not in value.split("/"):
+                return True
+        return False
+
     def judge(self, cmd):
         """("deny"|"ask", why) for a settings deny/ask rule, "allow" when approved, else None."""
         parts = self.simple_commands(cmd)
@@ -163,7 +203,8 @@ class Approvals(object):
                             and rule_matches(content, text):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
                                       "settings" % (text, rule, kind))
-        if norm_cmd(cmd) in self.profile:
+        # (a line break ends a command: `make\nclean` is not the profile's `make clean`)
+        if norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines):
             return "allow"
         if parts and all(plain and any(rule_matches(c, t) for _, c in self.rules["allow"])
                          for t, plain in parts):

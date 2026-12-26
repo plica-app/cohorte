@@ -681,8 +681,8 @@ class Indirection(object):
                 return
 
     def preflight_args(self, script, args, state, depth):
-        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd. (It reads the
-        cmd without a shell; judged here as a shell would read it, which is never less.)"""
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd: without a shell
+        when it reads the line as bash would, else with `bash -c`. Judged as bash reads it."""
         if not args:
             return
         self.check_path(args[0], state, "write", "%s's report argument" % script)
@@ -729,11 +729,34 @@ class Indirection(object):
                 cmd = a.raw if a.dynamic else a.value
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
-                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
+                # (as the script tells a URL from a command: `--ready " http://x | cmd"` is one)
+                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd)):
                     self.handed_command(script, a, cmd, state, depth)
                 k += 2
                 continue
+            if flag == "--env" and k + 1 < len(args):
+                self.verify_env(script, args[k + 1], args[1], state)
+                k += 2
+                continue
             k += 1
+
+    def verify_env(self, script, word, ident, state):
+        """--env NAME=value reaches the dev server and every check, and a variable can make a
+        program run anything (`MAKEFLAGS=--eval=$(shell …)`, `NODE_OPTIONS=--require …`): only what
+        the profile's verify.e2e_env declares, with its value."""
+        if word.dynamic:
+            known = self.known_text(word, state)
+            if known is None:
+                if not self.raw_deny(word.raw):
+                    self.ask("%s is handed a variable built at run time (`--env %s`), so the gate can't "
+                             "tell what it makes the programs run — confirm" % (script, short(word.raw)))
+                return
+            word = static_word(known)
+        if not self.ctx.approvals().env_declared(word.value, ident.value):
+            self.deny("%s is handed `--env %s`, which verify.e2e_env of the project's profile "
+                      "(.claude/profile.json) does not declare with that value — a variable can make a "
+                      "program run anything; declare it in PIPELINE.md, then `cohorte sync`"
+                      % (script, short(word.value)))
 
     def verify_outputs(self, script, args, state):
         """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`

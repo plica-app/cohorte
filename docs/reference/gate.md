@@ -570,6 +570,10 @@ ask, floor, self-protection) and then, when nothing denied or asked, it runs unp
 
 Anything else gets **ask** for the outer call, naming the inner command — **deny** when nobody can
 answer (`bypassPermissions`, `dontAsk`). A handed command built at run time always gets ask.
+
+`verify-run.cjs --env NAME=value` is **denied** unless `verify.e2e_env` of `.claude/profile.json` declares that variable
+with that value (`{port}` and `{log}` may already be replaced): a variable can make a program run anything
+(`MAKEFLAGS=--eval=…`). A value built at run time gets ask.
 `verify-run.cjs`'s own `--confirmed` flag changes none of this: the agent can set it. Its first argument must be
 `run`, `stop` or `rollback-check`: any other is a **deny**, and one built at run time an **ask**.
 

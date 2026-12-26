@@ -3149,6 +3149,10 @@ def norm_cmd(s):
     return PORT_ARG_RE.sub(lambda m: m.group(1) + "<port>", PORT_RE.sub("<port>", s))
 
 
+def norm_lines(s):
+    return "\n".join(norm_cmd(x) for x in s.strip().splitlines())
+
+
 def profile_commands(prof):
     """Every command string `.claude/profile.json` declares: `commands.*` (a string, or a list
     like `commands.security`), each surface's `*_cmd`, and `verify.surfaces.<key>.smoke`."""
@@ -3188,6 +3192,21 @@ def profile_commands(prof):
     return out
 
 
+def e2e_env(prof):
+    """{name: value as text} — what verify.e2e_env declares, spelled as verify-run.cjs spells it."""
+    ver = prof.get("verify") if isinstance(prof, dict) else None
+    env = ver.get("e2e_env") if isinstance(ver, dict) else None
+    out = {}
+    for k, v in (env.items() if isinstance(env, dict) else ()):
+        if isinstance(v, bool):
+            v = "true" if v else "false"
+        elif isinstance(v, (int, float)):
+            v = str(int(v) if isinstance(v, float) and v.is_integer() else v)
+        if isinstance(v, str):
+            out[k] = v
+    return out
+
+
 def rule_matches(content, text):
     """Claude Code's `Bash(…)` rule semantics for one simple command: no content or `*` = any
     command; `prefix:*` = the prefix as whole words; a `*` elsewhere = any run of characters;
@@ -3207,11 +3226,15 @@ def rule_matches(content, text):
 class Approvals(object):
     def __init__(self, roots):
         self.profile = set()
+        self.lines = set()         # the profile's commands of several lines, each line normalized
+        self.env = []              # what each profile's verify.e2e_env declares
         self.rules = {"allow": [], "ask": [], "deny": []}
         for r in roots:
             p = os.path.join(r, ".claude", "profile.json")
             prof = self._load(p)
+            self.env.append(e2e_env(prof))
             for c in profile_commands(prof):
+                self.lines.add(norm_lines(c))
                 self.profile.add(norm_cmd(c))
                 self.profile.add(norm_cmd(c + QUIET_SUFFIX))
         self.profile.add(norm_cmd(SECURITY_MARKER))
@@ -3268,6 +3291,23 @@ class Approvals(object):
             out.append((" ".join(w.raw for w in seg.words), plain))
         return out
 
+    def env_declared(self, given, ident):
+        """Is `NAME=value` in a profile's verify.e2e_env: the value as written there, or with
+        {port} and {log} (the dev server's log of run `ident`) already substituted?"""
+        name, eq, value = given.partition("=")
+        for env in self.env:
+            want = env.get(name) if eq else None
+            if want is None:
+                continue
+            if value == want:
+                return True
+            rx = "".join(r"\d{1,5}" if t == "{port}"
+                         else r"(?:[^\n]*/)?" + re.escape(ident) + r"\.verify/dev\.log" if t == "{log}"
+                         else re.escape(t) for t in re.split(r"(\{port\}|\{log\})", want))
+            if re.match("^(?:" + rx + r")\Z", value) and ".." not in value.split("/"):
+                return True
+        return False
+
     def judge(self, cmd):
         """("deny"|"ask", why) for a settings deny/ask rule, "allow" when approved, else None."""
         parts = self.simple_commands(cmd)
@@ -3278,7 +3318,8 @@ class Approvals(object):
                             and rule_matches(content, text):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
                                       "settings" % (text, rule, kind))
-        if norm_cmd(cmd) in self.profile:
+        # (a line break ends a command: `make\nclean` is not the profile's `make clean`)
+        if norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines):
             return "allow"
         if parts and all(plain and any(rule_matches(c, t) for _, c in self.rules["allow"])
                          for t, plain in parts):
@@ -6189,8 +6230,8 @@ class Indirection(object):
                 return
 
     def preflight_args(self, script, args, state, depth):
-        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd. (It reads the
-        cmd without a shell; judged here as a shell would read it, which is never less.)"""
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd: without a shell
+        when it reads the line as bash would, else with `bash -c`. Judged as bash reads it."""
         if not args:
             return
         self.check_path(args[0], state, "write", "%s's report argument" % script)
@@ -6237,11 +6278,34 @@ class Indirection(object):
                 cmd = a.raw if a.dynamic else a.value
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
-                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
+                # (as the script tells a URL from a command: `--ready " http://x | cmd"` is one)
+                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd)):
                     self.handed_command(script, a, cmd, state, depth)
                 k += 2
                 continue
+            if flag == "--env" and k + 1 < len(args):
+                self.verify_env(script, args[k + 1], args[1], state)
+                k += 2
+                continue
             k += 1
+
+    def verify_env(self, script, word, ident, state):
+        """--env NAME=value reaches the dev server and every check, and a variable can make a
+        program run anything (`MAKEFLAGS=--eval=$(shell …)`, `NODE_OPTIONS=--require …`): only what
+        the profile's verify.e2e_env declares, with its value."""
+        if word.dynamic:
+            known = self.known_text(word, state)
+            if known is None:
+                if not self.raw_deny(word.raw):
+                    self.ask("%s is handed a variable built at run time (`--env %s`), so the gate can't "
+                             "tell what it makes the programs run — confirm" % (script, short(word.raw)))
+                return
+            word = static_word(known)
+        if not self.ctx.approvals().env_declared(word.value, ident.value):
+            self.deny("%s is handed `--env %s`, which verify.e2e_env of the project's profile "
+                      "(.claude/profile.json) does not declare with that value — a variable can make a "
+                      "program run anything; declare it in PIPELINE.md, then `cohorte sync`"
+                      % (script, short(word.value)))
 
     def verify_outputs(self, script, args, state):
         """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`

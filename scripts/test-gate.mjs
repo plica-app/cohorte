@@ -294,7 +294,8 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
       e2e: "pnpm exec playwright test", migrate: "pnpm db:migrate", migrate_down: "pnpm db:rollback",
       typecheck: "pnpm -r typecheck", lint: "pnpm -r lint", test: "pnpm -r test", security: ["pnpm audit --prod"] },
     surfaces: [{ key: "web", path: "apps/web", agent: "web", test_cmd: "pnpm --filter web test", lint_quiet_cmd: "pnpm --filter web lint --quiet" }],
-    verify: { surfaces: { web: { smoke: "node scripts/smoke-web.mjs" } } },
+    verify: { surfaces: { web: { smoke: "node scripts/smoke-web.mjs" } },
+      e2e_env: { BROWSER: "none", PYTHONPATH: ".", BASE: "http://localhost:{port}/", MAIL_LOG: "{log}", HEADLESS: true, RETRIES: 2, MAKEFLAGS: "-s" } },
   });
   const V = "node ~/.claude/cohorte/pipeline/scripts/verify-run.cjs run x";
   const P = "node ~/.claude/cohorte/pipeline/scripts/preflight.cjs specs/reports/x.preflight.txt";
@@ -325,6 +326,21 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
     [`${P} "pnpm --filter web test" "pnpm --filter web lint --quiet"`, "allow"],
     // still judged by the rules even when declared: a deny stays a deny
     [`${V} --check "smoke=pnpm -r test; rm -rf /"`, "deny"],
+    // a line break ends a command: this is not the profile's `pnpm -r typecheck`
+    [`${P} "pnpm -r\ntypecheck"`, "ask"], [`${P} "pnpm  -r typecheck\n"`, "allow"],
+    // a line only a shell reads goes to bash (macOS, Linux): every command in it is seen here
+    ...["; node evil.js", " & node evil.js", " || node evil.js", "\nnode evil.js", " > src/x", " <(node evil.js)", " '$(node evil.js)'".replace(/'/g, "")].map((x) => [`${P} 'pnpm -r test${x}'`, "ask"]),
+    [`${P} 'f() { node evil.js; }; f'`, "ask"], [`${P} 'test -n "$(node evil.js)"'`, "ask"], [`${P} 'source ./evil.sh'`, "ask"],
+    [`${P} 'g=push; test -f x && git $g --force origin main'`, "ask"], [`${P} 'test -f x && git push --force origin main'`, "deny"],
+    // --env: what verify.e2e_env declares, with its value
+    ...["BROWSER=none", "PYTHONPATH=.", "BASE=http://localhost:{port}/", "BASE=http://localhost:4100/", "MAIL_LOG={log}", "MAIL_LOG=/w/specs/reports/x.verify/dev.log", "HEADLESS=true", "RETRIES=2", "MAKEFLAGS=-s"]
+      .map((v) => [`${V} --env "${v}" --check "e2e=pnpm exec playwright test"`, "allow"]),
+    ...["MAKEFLAGS=--eval=$(shell git push --force origin main)", "MAKEFILES=evil.mk", "PYTEST_ADDOPTS=-p evil", "DOTNET_STARTUP_HOOKS=/x.dll", "NODE_OPTIONS=--require=./x.js", "BROWSER=./evil", "BROWSER", "HEADLESS=false",
+      "BASE=http://localhost:x/", "MAIL_LOG=/etc/passwd", "MAIL_LOG=../x.verify/dev.log", "MAIL_LOG=/w/y.verify/dev.log"].map((v) => [`${V} --env '${v}' --check "e2e=pnpm exec playwright test"`, "deny"]),
+    [`B=none; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "allow"], [`B=x; ${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "deny"],
+    [`${V} --env "BROWSER=$B" --check "e2e=pnpm exec playwright test"`, "ask"],
+    // --ready runs what does not begin with http(s)://, a leading blank included
+    [`${V} --ready " http://localhost:3000/health | node evil.js"`, "ask"],
   ], ISOLATED_USER);
   // the autopilot's own stages run these inside a cohorte run (COHORTE_RUN_ID): its legitimate flow stays unprompted,
   // and the run guard still reaches inside what is handed (a flow verb handed to a pipeline script is denied)
