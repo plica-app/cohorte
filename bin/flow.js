@@ -439,9 +439,30 @@ function asker(reader, out, interactive, flow, p) {
       }
       return { behavior: 'allow', answers };
     },
+    /**
+     * The questions a stopped stage left on the feature, asked here with their options; each answer is recorded and
+     * applied when the stage resumes. Returns false when the terminal ends first. Only a person at a terminal gets here.
+     */
+    async kept(id, { lead = false } = {}) {
+      const left = () => ((flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers && (lead || k.stage !== 'lead'));
+      for (const k of left()) {
+        let over = false;
+        const elsewhere = (async () => { while (!over) { if (!left().some((y) => y.requestId === k.requestId)) return 'changed'; await sleep(300); } return null; })();
+        const a = await this.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions }, elsewhere);
+        over = true;
+        if (!a) return false;
+        if (a.cancelled) { out.line('  (answered elsewhere)'); continue; }
+        flow.answerKept(p.id, id, k.requestId, Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])));
+        out.line('  recorded — applied when the stage resumes');
+      }
+      return true;
+    },
     /** The open checkpoint, asked here; resolves {cancelled} when it is answered elsewhere meanwhile. */
     async checkpoint(f) {
       const cp = f.checkpoint;
+      // what the stopped stage asked comes first: the checkpoint is only there because nobody could answer it, and
+      // `continue` typed over it sent the stage on without the answer
+      if (cp.kind === 'cp2' && !(await this.kept(f.id))) return null;
       const actions = cp.kind === 'cp1' ? ['approve', 'correct', 'abandon'] : cp.kind === 'cp2' ? cp2Actions(cp) : ['approve', 'correct', 'abandon'];
       const lines = [`\n■ ${cp.kind.toUpperCase()} · ${cp.reason}`];
       if (cp.kind === 'cp2' && cp.cause === 'security') lines.push('  continue does not clear a security finding: correct it, or abandon');
@@ -1017,15 +1038,8 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
     // COH-47: what a stage asked before its drive stopped or died is kept on the feature — answered here, applied
     // when the stage resumes (never dropped)
     const kept = ((eng.flow.features.get(p.id, id) || {}).questions || []).filter((k) => !k.answers);
-    for (const k of kept) {
-      if (!ask.interactive) { out.line(`? kept from a stopped ${k.stage}: ${k.questions.map((q) => q.question).join(' / ')} — answer it at a terminal: cohorte autopilot ${id} --follow`); continue; }
-      const a = await ask.pending({ meta: { stage: k.stage } }, { kind: 'question', requestId: k.requestId, questions: k.questions },
-        until(() => !((eng.flow.features.get(p.id, id) || {}).questions || []).some((y) => y.requestId === k.requestId && !y.answers)));
-      if (!a || a.cancelled || a.behavior !== 'allow') break;
-      const flat = Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)]));
-      eng.flow.answerKept(p.id, id, k.requestId, flat);
-      out.line('  recorded — applied when the stage resumes');
-    }
+    if (ask.interactive) await ask.kept(id, { lead: true });
+    else for (const k of kept) out.line(`? kept from a stopped ${k.stage}: ${k.questions.map((q) => q.question).join(' / ')} — answer it at a terminal: cohorte autopilot ${id} --follow`);
   }
   const told = new Set();
   while (live()) {

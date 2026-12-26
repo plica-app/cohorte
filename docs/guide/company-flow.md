@@ -244,7 +244,7 @@ with its reason and the run goes on without it (listed as denied in the backgrou
 from a Claude Code session.
 A decision you type with `--detach` (CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
 in your terminal and what it starts runs in the background drive; a question a stopped drive left unanswered
-is kept and asked by `cohorte autopilot <id> --follow`, then applied when the stage resumes.
+is kept and asked, before the CP2 prompt, by `cohorte autopilot <id>` in a terminal (or `--follow`), then applied when the stage resumes.
 
 **Who drives.** While a run of a feature is in flight, the process that started it holds the feature's lease (a lock file naming that process by pid and start time); any other
 refuses to move it (it says which process has it) until the run ends. Between runs, at a checkpoint or

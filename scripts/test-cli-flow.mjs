@@ -80,7 +80,8 @@ const term = (args, input = "", e = env) => {
 // The host: a second engine on the same files, driven in-process. call/post keep the shape of its old HTTP routes
 // ({ status, json }) so each check reads as what a host does.
 const host = createEngine({ globalDir, by: "ui" });
-host.flow.start();
+// never host.flow.start(): its PR poll (every 60 s) would take a feature's lease in THIS process, which the synchronous
+// verbs below then freeze before it can release it — each of them answers 4 on a machine slow enough to get there
 const projectOf = (pid) => registry.get(globalDir, pid);
 const route = async (path, method, b) => {
   const parts = path.replace(/^\/api\//, "").split("/");
@@ -194,17 +195,23 @@ try {
     let err = ""; let out = "";
     child.stdout.on("data", (d) => { const t = String(d).replace(/\r/g, ""); err += t; out += t; });
     const exited = new Promise((r) => child.on("close", r));
+    const ASKED = /\? \[fix\] security · Should the export require the admin role\?\n  1\) Yes \(Recommended\)/;
+    await until("the question the stopped fix left, asked first", async () => ASKED.test(err));
+    check("…before the CP2 it opened", !/■ CP2/.test(err), err.slice(-500));
+    writeFileSync(join((await call(`${P}/features/${T}`)).json.worktree, "specs", "reports", ".ask-again"), "");
+    child.stdin.write("1\n");
     await until("the CP2 prompt", async () => /CP2 · .*\n[\s\S]*continue \| correct \| reframe \| abandon/.test(err));
+    const cp2At = err.indexOf("■ CP2");
     child.stdin.write("continue\n");
-    await until("the security question, asked here", async () => /\? \[fix\] security · Should the export require the admin role\?/.test(err));
-    check("its options and the decider's reading are shown", /1\) Yes \(Recommended\)/.test(err) && /handed to you/.test(err), err.slice(-500));
+    await until("a question of the running fix, asked here", async () => ASKED.test(err.slice(cp2At)));
+    check("its options and the decider's reading are shown", /1\) Yes \(Recommended\)/.test(err.slice(cp2At)) && /handed to you/.test(err.slice(cp2At)), err.slice(-500));
     const seen = (await call(`${P}/features/${T}`)).json;
     check("while the fix runs, the host sees the feature leased to the terminal", seen.phase === "autopilot" && seen.driver && seen.driver.by === "cli", JSON.stringify(seen.driver));
     const ab = await post(`${P}/features/${T}/checkpoint`, { action: "abandon" });
     check("…and refuses to move it (409)", ab.status === 409 && /another process/.test(ab.json.error), JSON.stringify(ab));
     check("…the lead too", (await post(`${P}/features/${T}/lead`, { text: "hi" })).status === 409);
     child.stdin.write("1\n");
-    await until("the CP3 prompt", async () => /CP3 · review and verification are clean/.test(err));
+    await until("the CP3 prompt", async () => /■ CP3 · .*ready to ship/.test(err));
     check("CP3 lists what was decided on the developer's behalf", /decided on your behalf[\s\S]*Which validation library\? → zod/.test(err), err.slice(-600));
     child.stdin.end(); // no answer: the verb stops there
     const code = await exited;
@@ -285,8 +292,8 @@ try {
     check("the host's answer is on the record as remote — not as the developer's own", f2 && f2.decisions.some((x) => x.by === "remote" && x.chosen === "zod (Recommended)") && !f2.decisions.some((x) => x.by === "human" && x.chosen === "zod (Recommended)"), JSON.stringify(f2?.decisions));
     const text = log ? readFileSync(log, "utf8") : "";
     check("its log has the stages, the wait and the stop", /▶ build/.test(text) && /\? waiting for an answer \(build\)/.test(text) && /! fix asks: .*admin role/.test(text), text.slice(-800));
-    // at a terminal: CP2 continue, the security question, verify's permission — then CP3
-    const at = term(["autopilot", S], "continue\n1\ny\n");
+    // at a terminal: the security question the fix left, CP2 continue, verify's permission — then CP3
+    const at = term(["autopilot", S], "1\ncontinue\ny\n");
     check("at its terminal: the security question and the permission are answered there, then CP3", at.code === 2 && /Should the export require the admin role\?/.test(at.out) && /verify asks to run Bash: docker compose up -d/.test(at.out) && /■ CP3/.test(at.out), at.out.slice(-900));
     check("CP3 lists the remote answer among what was decided on the developer's behalf", /decided on your behalf[\s\S]*validation library\? → zod \(Recommended\) \(answered from elsewhere\)/.test(at.out), at.out.slice(-600));
     await post(`${P}/settings`, { autonomy: "balanced" });
@@ -535,6 +542,19 @@ try {
     check("…what lasts is there: CP1, the autopilot, the cancel's CP2, the autopilot again, and a CP2 at the end", seenPh.startsWith("cp1,autopilot,cp2,autopilot,cp2"), phases.join(","));
     check("…each event names the phase reported before it (the first: none)", fev.length > 0 && fev[0].previous === null && fev.every((x, i) => i === 0 || x.previous?.phase === fev[i - 1].feature.phase), JSON.stringify(fev.map((x) => [x.previous?.phase ?? null, x.feature.phase])));
     check("…and the last one is where the feature rests", phases.at(-1) === "cp2" && (await call(`${P}/features/${W}`)).json.phase === "cp2", phases.join(","));
+    // the question it was parked on: asked at the terminal with its options, before the CP2 prompt — never from a pipe
+    const parkedQ = ((await call(`${P}/features/${W}`)).json.questions || []).filter((k) => !k.answers);
+    const sq = parkedQ[0]?.questions?.[0];
+    check("the security question the park stopped is kept on the feature", parkedQ.length === 1 && parkedQ[0].stage === "fix" && sq?.header === "security", JSON.stringify(parkedQ));
+    const pipe = cli(["autopilot", W, "--json"], "1\ncontinue\n");
+    const untouched = (await call(`${P}/features/${W}`)).json;
+    check("…a pipe answers neither it nor the CP2", pipe.code === 2 && untouched.phase === "cp2" && !untouched.questions[0]?.answers, `${pipe.code} ${JSON.stringify(untouched.questions)}`);
+    const tty = term(["autopilot", W], "2\ncontinue\n");
+    const qAt = tty.out.indexOf(sq?.question); const cpAt = tty.out.indexOf("continue | correct | reframe | abandon");
+    check("cohorte autopilot at a terminal asks it, with its options, before the CP2 prompt", qAt >= 0 && cpAt > qAt && tty.out.slice(qAt, cpAt).includes(`2) ${sq.options[1].label}`), tty.out.slice(0, 1200));
+    const fa = (await call(`${P}/features/${W}`)).json;
+    check("…the answer is a decision of the developer's on the record", fa.decisions.some((x) => x.by === "human" && x.stage === "fix" && x.question === sq?.question && x.chosen === sq.options[1].label), JSON.stringify(fa.decisions.slice(-3)));
+    check("…and reaches the stage that asked, which runs again", readFileSync(join(fa.worktree, "specs", "reports", ".kept-fix-answer"), "utf8") === sq?.options[1].label && !(fa.questions || []).length, JSON.stringify(fa.stages.map((x) => `${x.stage}:${x.status}`)));
   }
 
   console.log("a driver killed mid-run (SIGKILL) is seen at once");

@@ -103,6 +103,17 @@ export const readyToShip = (gaps: string[]): string => (gaps[0]?.startsWith('not
   : gaps.length ? `the review is clean and every check that ran passed — ready to ship, but not everything was checked: ${gaps.join('; ')}`
   : 'review and verification are clean — ready to ship');
 
+/**
+ * The last stage that ran. Main merged in since is recorded among them (`sync`), and does not make a stopped build a
+ * finished one: it hid it, and the review ran next. A conflict resolved by hand does end the fix that was to resolve it.
+ */
+export function lastStage(stages: StageRecord[]): StageRecord | undefined {
+  const i = stages.map((x) => x.stage !== 'sync').lastIndexOf(true);
+  const s = stages[i];
+  const settled = s?.stage === 'fix' && /^resolve conflicts/.test(s.note || '') ? stages.slice(i + 1).find((x) => /^conflicts resolved/.test(x.note || '')) : undefined;
+  return settled || s || stages[stages.length - 1];
+}
+
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
   const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
@@ -111,7 +122,7 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     const fresh = mem.outOfReachOpen ? newItems(items, mem.outOfReachOpen) : items.length > (mem.outOfReachAck || 0) ? items : [];
     return fresh.length ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(fresh), cause: 'out-of-reach', outOfReach: fresh } : null;
   };
-  const last = mem.stages[mem.stages.length - 1];
+  const last = lastStage(mem.stages);
 
   // 1. the stage that just ended did not finish
   if (last && last.status !== 'done' && last.stage !== 'ship') {

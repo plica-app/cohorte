@@ -35,7 +35,7 @@ import { TICKET_TYPES, ticketProblems } from '../shared/ticket-format';
 import { MarkdownProvider, providerConfig, type TicketProvider } from './providers';
 import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
-import { fixLoad, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
+import { fixLoad, lastStage, nextStep, reviewed, type Memory, type Signals, type Stage } from './next';
 import { notChecked, ownDb, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
 import { pipelineOf, reportsOf } from './pipeline';
 import { parseReviewReport } from './findings';
@@ -1193,7 +1193,7 @@ export class Flow {
         if (f.checkpoint?.cause === 'not-ready') Flow.staleReadiness(f, true);
         if (f.checkpoint?.cause === 'out-of-reach') Flow.leaveOpen(f); // go on without it, as defer does
         f.rounds = 0; // COH-33: continuing gives the loop a fresh budget, else the same CP2 opens again at once
-        const last = f.stages[f.stages.length - 1];
+        const last = lastStage(f.stages);
         // COH-45: a stage the person answers with continue (stopped on a permission, a pause, a restart) is run again
         // on the SAME model — escalation is for a genuine failure of the agent, never for a stop
         if (last && last.status !== 'done' && last.stage !== 'ship') last.retrySame = true;
