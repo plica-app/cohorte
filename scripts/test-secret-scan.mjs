@@ -192,6 +192,9 @@ try {
       r = preOld(l, old(flags));
       check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && /leak SECRET_TOKEN/.test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
     }
+    const lost = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+    r = preOld(lost, old(undefined, "no-such-branch"));
+    check("…and a branch that resolves to no base is red: nothing was scanned, no stamp", r.status === 1 && !stamped(lost) && sawWhat() === null && /no merge-base/.test(r.stderr), `${r.status} ${r.stderr}`);
     const near = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
     for (const [what, cmd] of [["another flag", old("gitleaks stdin --redact")], ["one flag more", old("gitleaks stdin --redact --no-banner --exit-code 0")], ["`|| true` at the end", `${old()} || true`],
       ["a command added after it", `${old()}; node evil.js`], ["a command added before it", `node evil.js; ${old()}`], ["a branch that is an expansion", old(undefined, "$(node evil.js)")],

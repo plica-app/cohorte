@@ -32,6 +32,7 @@ import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
 import type { RunStore } from './history';
 import { hameauEnv } from './hameau';
+import { promptFor } from './oldgate';
 import { alive } from './proc';
 import type { DecisionAdvice, PendingItem, PendingQuestion, RunEvent, RunMeta, RunResult, RunStatus, RunView } from '../shared/api';
 
@@ -201,7 +202,7 @@ export class Runs {
     this.#spawn(run, null);
     this.runs.set(run.id, run);
     if (opts.echo) this.#push(run, { kind: 'reply', text: clip(opts.echo, 8000) });
-    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: opts.prompt || opts.command }] } });
+    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: promptFor(opts.cwd, opts.prompt || opts.command) }] } });
     return run;
   }
 

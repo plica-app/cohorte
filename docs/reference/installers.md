@@ -157,6 +157,13 @@ then, in each project, **`/cohorte-update`** — it runs `cohorte sync` and reco
 repo's generated files to the new core (new profile fields at their defaults, surface agents
 re-rendered, permissions patched additively). `cohorte update` itself never touches a project.
 
+Until a project is synced, its gate and its allow rules are the ones of the version it was synced with. The scripts
+became Node files in this version, which such a gate does not know: at a terminal, Claude Code asks before each
+pipeline script; a background run (`cohorte autopilot`, `cohorte run`) is told to call the deprecated `.sh` names
+instead, which that gate judges as before. That works on macOS and Linux, and for this version only: run
+`/cohorte-update` in each project and commit what it writes. A feature worktree opened before gets the new gate when
+the branch follows `main`.
+
 `install` and `update` lay down the core carried by the CLI that runs them, so update the CLI
 first. **Restart Claude Code** afterwards: commands and agents are scanned at session start.
 

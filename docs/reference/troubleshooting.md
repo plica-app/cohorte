@@ -167,6 +167,9 @@ one printed (`node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks -
 pipeline's scripts became Node files. They work on macOS and Linux for this version, not on Windows, and not after
 it. Run `/cohorte-update` in Claude Code: it renders them again. Commit `.claude/agents/`.
 
+**Since an update, Claude Code asks before every `node …/pipeline/scripts/….cjs`.** The project still has the gate
+and the allow rules of the version before. Run `cohorte sync` in it (or `/cohorte-update`), and commit.
+
 **Something got past the gate.**
 The gate matches the project's patterns against parsed commands; a pattern list cannot anticipate
 every spelling of a destructive operation, and it is not a sandbox against a process that wants
@@ -225,7 +228,8 @@ by itself.
 a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
 paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a
 version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
-(`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. The screen (`cohorte`) keeps the code it
+(`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. Run `/cohorte-update` in
+the project too, when it suits you ([why](installers.md#updating)). The screen (`cohorte`) keeps the code it
 opened with: quit and open it again.
 
 **A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
