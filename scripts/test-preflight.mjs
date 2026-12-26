@@ -194,7 +194,7 @@ try {
   unstamp(main);
   r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe], noBash);
   check("a command that needs a shell (`;`, `>`, `||`, `<`) is refused: exit 2, the reason and the command on stderr",
-    r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /profile commands are run without one where there is no bash/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+    r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /there is no bash to run it \(none is used on Windows\)/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
   // (the documented recipe itself, word for word, is run as secret-scan.cjs: scripts/test-secret-scan.mjs)
   r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact")], noBash);
   check("…a gitleaks recipe somebody edited is refused WITH the line to write instead (secret-scan.cjs)", r.status === 2 && r.stderr.includes("preflight: write instead: node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main\n"), r.stderr);

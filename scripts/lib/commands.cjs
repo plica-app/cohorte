@@ -33,7 +33,7 @@ const { parseCommandLine } = require('./proc.cjs');
 const COMMAND_SUBSET = 'words, quotes, KEY=value prefixes, $NAME, `&&`, `|` and `2>&1`';
 const WRAP = 'wrap it in a script the profile calls (`node scripts/x.mjs`, `npm run x`)';
 /** "Not run, and why" — one wording for preflight, verify-run and the doctor. */
-const refusalText = (reason) => `it needs a shell (${reason}), and profile commands are run without one where there is no bash (never on Windows) — only ${COMMAND_SUBSET} are understood`;
+const refusalText = (reason) => `it needs a shell (${reason}), and there is no bash to run it (none is used on Windows) — only ${COMMAND_SUBSET} are understood`;
 
 /**
  * What a script (preflight, verify-run) prints, and exits 2 on, when it is handed a command outside the subset:
