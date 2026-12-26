@@ -553,6 +553,12 @@ for (const [name, pre] of [
     result.aborted === "pipeline-misconfigured" && !calls.some(c => c.startsWith("review:")), JSON.stringify(result));
 }
 {
+  const tail = "preflight: not run — npm run x\npreflight:   defer — …\npreflight: this checkout's gate is older than the installed cohorte, and does not allow the above.";
+  const { result } = await run("review.js", replier([["preflight", { pass: false, tail }], ...BASE_REVIEW]));
+  check("preflight refused under an older gate ⇒ pipeline-misconfigured, and `cohorte sync` is what to do",
+    result.aborted === "pipeline-misconfigured" && /gate of this checkout is older/.test(result.reason) && /cohorte sync/.test(result.next), JSON.stringify(result));
+}
+{
   // An empty diff reviewed NOTHING — it used to score SHIP (and an adds-only feature,
   // before untracked files were diffed, reached /cohorte-ship on it). Now an abort whose
   // degraded verdict.json overwrites any stale one.

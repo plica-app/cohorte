@@ -334,6 +334,43 @@ try {
     rmSync(hook);
   }
 
+  // ── a checkout whose gate is older than the Node scripts ─────────────────────────────────────────────────────
+  // Such a gate reads preflight.sh and says nothing about `node …/preflight.cjs`, which settings.local.json still allows.
+  if (spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], { env }).status === 0) {
+    const old = repo(join(outer, "old gate")); const cfg = join(outer, "claude config"); mkdirSync(cfg);
+    const e = { CLAUDE_CONFIG_DIR: cfg };
+    const shipped = readFileSync(GATE, "utf8");
+    const before = shipped.replace("def interp_pipeline(", "def not_there_yet(").replace("self.interp_pipeline(", "(lambda *a: None)(");
+    const gateFile = join(old, ".claude", "hooks", "cohorte-gate.py");
+    mkdirSync(dirname(gateFile), { recursive: true }); writeFileSync(gateFile, before);
+    writeFileSync(join(old, ".claude", "pipeline.json"), '{"pipeline":"cohorte","core_version":"1.12.0"}');
+    writeFileSync(join(old, ".claude", "gate-config.json"), '{"deny":["node touch.js"]}');
+    writeFileSync(join(old, ".claude", "profile.json"), '{"commands":{"test":"node ok.js"}}');
+    const says = (cmd) => spawnSync("python3", [gateFile, "--check", "--cwd", old, "--", cmd], { cwd: old, env: { ...env, ...e }, encoding: "utf8" }).status;
+    check("(the fixture: this gate denies the command in a preflight.sh call, and does not see it in a preflight.cjs call)",
+      before !== shipped && says("node touch.js ran-a.txt") === 2 && says("bash /c/cohorte/pipeline/scripts/preflight.sh r.txt 'node touch.js ran-a.txt'") === 2
+        && says("node /c/cohorte/pipeline/scripts/preflight.cjs r.txt 'node touch.js ran-a.txt'") === 3);
+    r = pf(old, [R, "node ok.js", "node touch.js ran-a.txt"], e);
+    check("an older gate: a command it denies ⇒ exit 2, nothing run, no stamp, `cohorte sync` named",
+      r.status === 2 && !existsSync(join(old, "ran-a.txt")) && stampOf(old) === null && /preflight: not run — node touch\.js ran-a\.txt\npreflight: {3}deny — /.test(r.stderr)
+        && /cohorte sync/.test(r.stderr) && read(join(old, R)) === r.stderr, `${r.status} ${r.stderr}`);
+    r = pf(old, [R, "node lines.js"], e);
+    check("…one it does not know either: nobody can answer here", r.status === 2 && /not run — node lines\.js/.test(r.stderr), `${r.status} ${r.stderr}`);
+    r = pf(old, [R, "node ok.js", ": cohorte-security-scans"], e);
+    check("…the profile's own commands run as before", r.status === 0 && stampOf(old) !== null, `${r.status} ${r.stderr}`);
+    // the session may be in the main checkout (its gate judged the call), the command in a worktree that is up to date
+    g(old, "add", "-A", "-f", ".claude"); g(old, "commit", "-qm", "gate");
+    const wt = join(outer, "wt new gate"); g(old, "worktree", "add", "-q", wt, "-b", "feat");
+    writeFileSync(join(wt, ".claude", "hooks", "cohorte-gate.py"), shipped);
+    r = pf(wt, [R, "node touch.js ran-a.txt"], e);
+    check("…also from a worktree whose own gate is new", r.status === 2 && !existsSync(join(wt, "ran-a.txt")), `${r.status} ${r.stderr}`);
+    writeFileSync(gateFile, shipped);
+    r = pf(old, [R, "node touch.js ran-a.txt"], e);
+    check("the gate of this version reads the call itself: it is not asked twice", r.status === 0 && existsSync(join(old, "ran-a.txt")), `${r.status} ${r.stderr}`);
+    rmSync(gateFile); rmSync(join(old, "ran-a.txt"));
+    check("no gate ⇒ nothing changes", pf(old, [R, "node touch.js ran-a.txt"], e).status === 0 && existsSync(join(old, "ran-a.txt")));
+  } else console.log("  - the older-gate cases skipped (python3 >= 3.9 not found)");
+
   // ── stopped from outside: the check goes with everything it started ──────────────────────────────────────────
   if (!WIN) {
     const pids = join(outer, "pids.txt");

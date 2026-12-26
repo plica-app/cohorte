@@ -22,6 +22,7 @@
 import fs from 'fs';
 import path from 'path';
 import { registry, doctor, machineAllow, type Project } from './legacy';
+import { gateBeforeNodeScripts } from './oldgate';
 import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs, WORDS_MAX } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
@@ -147,7 +148,7 @@ export class Flow {
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
-    this.runs.settings = () => { const allow = machineAllow(path.join(this.globalDir, 'cohorte')); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
+    this.runs.settings = (cwd) => { const allow = machineAllow(path.join(this.globalDir, 'cohorte'), gateBeforeNodeScripts(cwd)); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
     this.features = new FeatureStore(path.join(o.dataDir, 'features'));
     this.settings = new SettingsStore(path.join(o.dataDir, 'settings'));
     this.prefs = new Preferences(path.join(o.dataDir, 'prefs'));
