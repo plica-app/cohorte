@@ -246,6 +246,9 @@ else{cp.spawn(process.execPath,[__filename,dir,'child'],{stdio:'ignore'}).unref(
     r = await L.runCommandLine(`${js("setInterval(()=>{},1000)")}`, { timeoutMs: 800, graceMs: 500 });
     check("timeoutMs: 124, and the line does not outlive it", r.status === 124 && r.timedOut === true && Date.now() - t0 < 8000, r);
 
+    r = await L.runCommandLine(js("setTimeout(()=>console.log('done'),300)"), { timeoutMs: 1e10 });
+    check("a timeout longer than a timer can hold (24.8 days) does not fire at once", r.status === 0 && r.output === "done\n", r);
+
     // What a step left running is there for the next one (a server a script started), and is stopped once, at the end.
     if (!WIN) {
       const pidFile = join(d, "left.pid");

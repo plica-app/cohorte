@@ -28,6 +28,8 @@ const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 /** Block this thread for `ms` (no child process, no busy loop). */
 function sleepSync(ms) { if (ms > 0) Atomics.wait(sleepCell, 0, 0, ms); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** A delay setTimeout can hold: above 2^31-1 ms (24.8 days) it fires at once. */
+const timerMs = (ms) => Math.min(ms, 2 ** 31 - 1);
 
 // ── which file a command name runs ──────────────────────────────────────────────────────────────────────────────
 const envGet = (env, name) => {
@@ -333,7 +335,7 @@ function spawnTree(cmd, args = [], opts = {}) {
     }));
   });
   if (pid && opts.timeoutMs > 0) {
-    timer = setTimeout(() => { timedOut = true; killTree(pid, { graceMs: grace }); }, opts.timeoutMs);
+    timer = setTimeout(() => { timedOut = true; killTree(pid, { graceMs: grace }); }, timerMs(opts.timeoutMs));
   }
   return { pid, child, start: pid ? Math.round(Date.now() / 1000) : null, done, kill: (graceMs) => (pid ? killTree(pid, { graceMs: graceMs === undefined ? grace : graceMs }) : Promise.resolve(false)) };
 }
@@ -798,7 +800,7 @@ async function runSteps(steps, opts = {}) {
         onData: capture ? (c) => { output += c; } : null, say: (text) => write(sinkErr, text),
       });
       let timedOut = false; let aborted = false;
-      const timer = deadline === null ? null : setTimeout(() => { timedOut = true; p.kill(grace); }, remaining);
+      const timer = deadline === null ? null : setTimeout(() => { timedOut = true; p.kill(grace); }, timerMs(remaining));
       const onAbort = () => { aborted = true; p.kill(Math.min(grace, 2000)); };
       if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
       const status = await p.done;
@@ -835,5 +837,5 @@ async function runCommandLine(text, opts = {}) {
 
 module.exports = {
   WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
-  parseCommandLine, readCommand, hasBash, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
+  parseCommandLine, readCommand, hasBash, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep, timerMs,
 };

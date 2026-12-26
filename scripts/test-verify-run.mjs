@@ -511,6 +511,8 @@ if (!WIN) {
   const r = run(d, ["run", "x", "--check", "e2e=node spawner.js", "--check-timeout", "2"]);
   const v = verdict(d);
   check("e2e FAIL with exit 124", r.status === 1 && v.checks[0].exit === 124 && note(v, "e2e") === "timed out after 2s", JSON.stringify(v.checks));
+  const long = run(d, ["run", "x", "--check", "smoke=node -e 'setTimeout(()=>{},500)'", "--check-timeout", "9999999", "--deadline", "9999999"]);
+  check("a timeout longer than a timer can hold does not fire at once", long.status === 0, long.stdout);
   const pid = serverPid(d);
   check("the timed-out check's grandchild is gone", pid > 0 && await gone([pid]));
   check("timeout: no pidfile left behind", !existsSync(pgids(d)));

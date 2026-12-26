@@ -132,7 +132,7 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const {
-  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep,
+  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep, timerMs,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
   git, repoTop, mainCheckout, outsideCheckout, procStart, readProfile, pick, usable, runMain,
 } = require('./lib/index.cjs');
@@ -298,7 +298,7 @@ async function leaderMain(args) {
       process.on('SIGTERM', () => {});
       try { process.kill(-process.pid, 'SIGTERM'); } catch { /* not a group leader */ }
       setTimeout(() => { try { process.kill(-process.pid, 'SIGKILL'); } catch { /* same */ } process.exit(124); }, 5000);
-    }, (t + 15) * 1000).unref();
+    }, timerMs((t + 15) * 1000)).unref();
   }
   // The shared runner (lib/proc.cjs runSteps), with nothing detached: every program stays in OUR group, which is
   // what the run that started us stops. Our stdout and stderr are the check's log.
