@@ -144,6 +144,16 @@ describe('COH-52 — verify gets the ticket\'s dev server, port, log, e2e and ro
       env('# x\nexport DATABASE_URL=\'postgres://u:p%40@ep-cool.eu-central-1.aws.neon.tech/x?sslmode=require\'\n'); expect(remoteDb(wt, {}, {})).toBe('ep-cool.eu-central-1.aws.neon.tech');
       env('DB_HOST=10.0.0.4\n'); expect(remoteDb(wt, {}, {})).toBe('10.0.0.4');
       env('API_URL=https://api.example.com\n'); expect(remoteDb(wt, {}, {})).toBeNull();
+      for (const [line, host] of [['DB_SERVER=sql.example.com,1433', 'sql.example.com'], ['DB_CONNECTION_STRING=Server=tcp:x.database.windows.net,1433;Database=y', 'x.database.windows.net'],
+        ['DATABASE_DSN="host=pg.example.com dbname=x"', 'pg.example.com'], ['DATABASE_URL=postgres://localhost/x?host=db.example.com', 'db.example.com'], ['DATABASE_URL=oracle://u@db.example.com/x', 'db.example.com'],
+        ['DB_HOST=prod-db', 'prod-db'], ['DATABASE_URL=postgres://u:p@warehouse/x', 'warehouse'],
+        ['DB_CONNECTION=mysql', null], ['DB_CONNECTION_STRING=Server=localhost;Database=y', null], ['DATABASE_URL=postgres:///x?host=/var/run/postgresql', null], ['DB_HOST=postgres', null], ['DATABASE_URL=file:./x.db', null], ['DATABASE_URL=sqlite://x.db', null]] as const) {
+        env(`${line}\n`); expect(remoteDb(wt, {}, {}), line).toBe(host);
+      }
+      // one word is this machine's when the project's compose file names it
+      fs.writeFileSync(path.join(wt, 'docker-compose.yml'), 'services:\n  warehouse:\n    image: postgres\n');
+      env('DB_HOST=warehouse\n'); expect(remoteDb(wt, {}, {})).toBeNull();
+      env('API_URL=https://api.example.com\n');
       expect(remoteDb(wt, {}, { DATABASE_URL: 'mongodb+srv://u:p@c0.mongodb.net/x' })).toBe('c0.mongodb.net');
       fs.mkdirSync(path.join(wt, 'apps', 'api'), { recursive: true }); fs.writeFileSync(path.join(wt, 'apps', 'api', '.env.local'), 'DATABASE_URL=mysql://u@sql.example.com/x\n');
       expect(remoteDb(wt, { surfaces: [{ path: 'apps/api' }] }, {})).toBe('sql.example.com');

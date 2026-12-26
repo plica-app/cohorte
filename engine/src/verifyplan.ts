@@ -150,15 +150,33 @@ export function ownDb(root: string, wt: string, profile: Json): boolean {
 }
 
 const DB_SCHEME = /^(?:jdbc:)?(?:prisma\+)?(?:postgres(?:ql)?|mysql2?|mariadb|mongodb(?:\+srv)?|sqlserver|mssql|cockroach(?:db)?|libsql)(?:\+\w+)?:\/\//i;
-const DB_KEY = /(?:^|_)(?:DB|DATABASE|PG|POSTGRES(?:QL)?|MYSQL|MARIADB|MONGO(?:DB)?)_?(URL|URI|DSN|HOST|HOSTNAME)$/i;
-const isLocalHost = (h: string): boolean => !h || /^(?:localhost|.*\.localhost|127\.[\d.]+|0\.0\.0\.0|::1|host\.docker\.internal|.*\.local)$/.test(h) || !/[.:]/.test(h); // one label: a service of the compose file
+const DB_KEY = /(?:^|_)(?:DB|DATABASE|PG|POSTGRES(?:QL)?|MYSQL|MARIADB|MONGO(?:DB)?)_?(URL|URI|DSN|HOST|HOSTNAME|SERVER|CONN(?:ECTION)?(?:_?STR(?:ING)?)?)$/i;
+const isLocalHost = (h: string): boolean => !h || /^(?:localhost|.*\.localhost|127\.[\d.]+|0\.0\.0\.0|::1|host\.docker\.internal|.*\.local)$/.test(h);
+/** A host of one word is this machine's when it is the usual name of a compose service, or one the project's compose files name; any other is a machine of the network. */
+const SERVICE = /^(?:(?:my)?(?:db|database|sql|postgres(?:ql)?|pg|pgsql|mysql|mariadb|mongo(?:db)?|mssql|sqlserver|cockroach(?:db)?|libsql)\d*)$/;
+function composeNames(wt: string): string {
+  let out = '';
+  for (const d of ['.', '.devcontainer', 'docker']) {
+    let names: string[] = [];
+    try { names = fs.readdirSync(path.join(wt, d)); } catch { /* not there */ }
+    for (const n of names) if (/^(?:docker-)?compose.*\.ya?ml$/.test(n)) try { out += `\n${fs.readFileSync(path.join(wt, d, n), 'utf8')}`; } catch { /* unreadable */ }
+  }
+  return out;
+}
+const isService = (h: string, compose: string): boolean => SERVICE.test(h) || new RegExp(`^\\s+(?:(?:container_name|hostname):\\s*)?["']?${h.replace(/[^a-z0-9_-]/g, '\\$&')}["']?:?\\s*$`, 'mi').test(compose);
+const bare = (h: string): string => (/^\[([^\]]*)\]/.exec(h)?.[1] ?? h.replace(/^tcp:/i, '').replace(/[,\\].*$/, '').replace(/:\d+$/, '')).trim().toLowerCase();
 /** The hosts one variable names, when it is a database's: a URL by its scheme or its name, a DB_HOST. */
 function dbHosts(key: string, value: string): string[] {
   const named = DB_KEY.exec(key);
-  if (named && /^HOST/i.test(named[1])) return value.startsWith('/') ? [] : [value.replace(/:\d+$/, '').toLowerCase()];
-  if (!DB_SCHEME.test(value) && !(named && /^https?:\/\//i.test(value))) return [];
+  // "Server=tcp:db.example.com,1433;Database=x", "host=db.example.com dbname=x"
+  const pairs = named && !value.includes('://') ? [...value.matchAll(/(?:^|[;\s])(?:server|data source|host|hostaddr|addr(?:ess)?)\s*=\s*([^;\s]+)/gi)].map((m) => m[1]) : [];
+  if (pairs.length) return pairs.filter((h) => !h.startsWith('/')).map(bare);
+  if (named && /^(?:HOST|SERVER)/i.test(named[1]) && !value.includes('://')) return value.startsWith('/') ? [] : [bare(value)];
+  if (!DB_SCHEME.test(value) && !(named && /^(?!file:|sqlite)[a-z][\w+.-]*:\/\//i.test(value))) return [];
   const authority = /:\/\/([^/?#;\s]*)/.exec(value)?.[1] || '';
-  return authority.slice(authority.lastIndexOf('@') + 1).split(',').map((h) => (/^\[([^\]]*)\]/.exec(h)?.[1] ?? h.replace(/:\d+$/, '')).toLowerCase());
+  // `?host=` wins over the authority where the driver reads it: both count
+  const query = [...value.matchAll(/[?&;](?:host|hostaddr|server(?:name)?)=([^&;#\s]+)/gi)].flatMap((m) => { try { return decodeURIComponent(m[1]).split(','); } catch { return [m[1]]; } }).filter((h) => !h.startsWith('/'));
+  return [...authority.slice(authority.lastIndexOf('@') + 1).split(','), ...query].map(bare);
 }
 /**
  * The host of the project's database when it is not this machine: from the environment, and the env files of the worktree,
@@ -166,7 +184,8 @@ function dbHosts(key: string, value: string): string[] {
  * migration command reads is its own business.
  */
 export function remoteDb(wt: string, profile: Json, env: Record<string, string | undefined>): string | null {
-  const remote = (k: string, v: string): string | undefined => dbHosts(k, v).find((h) => !isLocalHost(h));
+  let compose: string | undefined;
+  const remote = (k: string, v: string): string | undefined => dbHosts(k, v).find((h) => !isLocalHost(h) && (/[.:]/.test(h) || !isService(h, compose ??= composeNames(wt))));
   for (const [k, v] of Object.entries(env)) { const h = v ? remote(k, v) : undefined; if (h) return h; }
   const local = localEnvOf(profile).map((e) => e.path);
   const dirs = new Set(['.', ...local.map((f) => path.dirname(f)), ...(Array.isArray(profile?.surfaces) ? profile.surfaces : []).map((s: Json) => str(s?.path)).filter((d: string | null): d is string => !!d && !d.includes('*'))]);
