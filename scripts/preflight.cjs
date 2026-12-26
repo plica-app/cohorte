@@ -10,9 +10,10 @@
 //
 //   node preflight.cjs <report-file> "<cmd>" ["<cmd>"...]
 //
-// - Each command is ONE string, read with the POSIX rules a profile is written in and run WITHOUT a shell
-//   (lib/proc.cjs `runCommandLine`): words, quotes, `KEY=value` prefixes, `$NAME`, `a && b`, `a | b` with
-//   pipefail, `2>&1`. All output is appended to <report-file> — a `| tail` in a check cannot hide its failure;
+// - Each command is ONE string, read with the POSIX rules a profile is written in and run without a shell
+//   (lib/proc.cjs `readCommand`): words, quotes, `KEY=value` prefixes, `$NAME`, `a && b`, `a | b` with
+//   pipefail, `2>&1`. A line written for a shell (`;`, `||`, a glob…) is run by `bash -o pipefail -c` on macOS and
+//   Linux, as preflight.sh did; on Windows, or without bash, it is refused (exit 2, the line to write). All output is appended to <report-file> — a `| tail` in a check cannot hide its failure;
 //   the bulk never enters the calling agent's context.
 // - First failure: prints the last 40 lines of the report raw to stderr and exits 1.
 //   The caller must stop there — no agents.
@@ -32,20 +33,19 @@
 // A tracked stamp also rides into every new worktree, handing it a green it never earned.
 //
 // Exit codes: 0 all green, stamped · 1 a check failed · 2 nothing was verified (no report file, no command, every
-// command empty, a command this script cannot run without a shell, a report that cannot be written).
+// command empty, a command that needs a shell where there is no bash, a report that cannot be written).
 //
 // Differences from the .sh, on purpose:
-//   - No shell, on any OS: profile commands are read by lib/proc.cjs parseCommandLine (words, quotes, KEY=value,
-//     $NAME, `&&`, `|`, `2>&1`). A command that needs a shell (`;`, `||`, `>`, `<`, `$( )`, a glob, `export`, …) is
-//     refused BEFORE anything runs: exit 2, the reason and — when it is mechanical — the line to write instead
-//     (lib/commands.cjs), nothing verified, no stamp. Exit 2 and not 1: 1 says "a check ran and is red, fix the
-//     code"; here no check ran and the fix is in the profile. verify-run says it the same way. The .sh handed the
-//     command to bash.
-//   - One such command is still accepted: the gitleaks / trufflehog recipe cohorte documented, word for word —
+//   - A command is run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand: words, quotes,
+//     KEY=value, $NAME, `&&`, `|`, `2>&1`). One that needs a shell (`;`, `||`, `>`, `<`, `$( )`, a glob, `export`, …) is
+//     handed to `bash -o pipefail -c`, as by the .sh — but on Windows, or without bash, it is refused BEFORE anything
+//     runs: exit 2, the reason and — when it is mechanical — the line to write instead (lib/commands.cjs), nothing
+//     verified, no stamp. Exit 2 and not 1: 1 says "a check ran and is red, fix the code"; here no check ran and the
+//     fix is in the profile. verify-run says it the same way.
+//   - One line is not run as written: the gitleaks / trufflehog recipe cohorte documented, word for word —
 //     secret-scan.cjs, which does the same steps, is run in its place, and a note says what to write.
 //   - `:`, `true`, `false`, `cd` and `echo` — shell builtins a profile and the `: cohorte-security-scans` marker
 //     rely on — are run by the shared runner (lib/proc.cjs runSteps), the same on every OS and as in verify-run.
-//   - A command of several lines (a line break outside quotes) is refused the same way: the .sh ran each line.
 //   - No report file argument ⇒ exit 2 with the usage (bash-as-sh exited 1, dash 2).
 //   - A report that cannot be written ⇒ exit 2 with the reason, nothing run (the .sh died on the redirection, 1).
 //   - A command that is only blanks counts as empty (the .sh ran `bash -c " "` and counted a green check).
@@ -61,7 +61,7 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  parseCommandLine, runSteps, WIN,
+  readCommand, runSteps, WIN,
   git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain,
 } = require('./lib/index.cjs');
 
@@ -142,7 +142,7 @@ async function main(argv, io = {}) {
     // check that never ran. Same failure as zero arguments, and the same exit (the report is left empty, as by the .sh).
     if (!cmds.length) { err('preflight: every command argument was empty — nothing was verified\n'); return 2; }
 
-    // Read every command before running any: one that needs a shell is a setup problem (exit 2), and finding
+    // Read every command before running any: one that needs a shell where there is none is a setup problem (exit 2), and finding
     // it after ten minutes of green tests would be the expensive way to say so.
     const notes = new Map();
     const parsed = [];
@@ -157,7 +157,7 @@ async function main(argv, io = {}) {
         parsed.push([{ pipeline: [{ argv: [process.execPath, path.join(__dirname, 'secret-scan.cjs'), ...old.args], env: {}, mergeStderr: false }] }]);
         continue;
       }
-      const p = parseCommandLine(cmd, env, { cwd }); // a line break outside quotes is refused there, like `;`
+      const p = readCommand(cmd, env, { cwd });
       if (!p.ok) {
         const why = `${refusalLines('preflight', cmd, p.reason, { list: true, env, cwd })}preflight: nothing was run, nothing was verified — fix the command in the profile\n`;
         try { fs.writeSync(fd, why); } catch { /* the reason is on stderr anyway */ }

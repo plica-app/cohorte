@@ -65,8 +65,9 @@ missing, say so. This is why `/cohorte-setup` never needs re-running for a core 
 
 Five of the §Reconcile steps matter specifically here, after the profile's own commands:
 
-- **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row, if it warns. Profile commands
-  are run without a shell, so a command it names stops the next review or verify. Propose the line it gives for
+- **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row. If it warns, there is no
+  bash here (Windows) and a command it names stops the next review or verify. If it is `ok` but names commands that
+  work through bash, they only stop on a Windows machine: say so, and change them if the team wants. Propose the line it gives for
   each one, write them in `PIPELINE.md` once the developer agrees, then run `<sync>`.
 
 - **Design access** (§Reconcile step 4b, only if `design.enabled`): the stages read designs through one server

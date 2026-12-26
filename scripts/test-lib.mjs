@@ -273,11 +273,17 @@ console.log("doctor.js — the /cohorte-check port");
   eq("commands: no command in the profile ⇒ ok", by(s.checks, "commands").status, "ok");
   let row = await commandsRow(['test: "npm test -- --silent 2>&1 | tail -40"', 'lint: "cd apps/api && npm run lint"']);
   eq("commands: words, &&, a pipe, 2>&1 ⇒ ok", row.status, "ok");
-  row = await commandsRow(['test: "npm test"', 'lint: "npm run lint; npm run typecheck"', 'build: "vite build > out.txt"']);
-  check("commands: the ones that need a shell ⇒ warn, each named with its reason",
-    row.status === "warn" && /^2 command\(s\)/.test(row.detail) && /commands\.lint \(`;`\)/.test(row.detail) && /commands\.build \(`>`\)/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
-  check("commands: …and the fix is the line to write, then cohorte sync",
-    /commands\.lint to `npm run lint`? && `?npm run typecheck`/.test(row.fix) || /commands\.lint to `npm run lint` and `npm run typecheck`/.test(row.fix), JSON.stringify(row));
+  const shellRow = () => commandsRow(['test: "npm test"', 'lint: "npm run lint; npm run typecheck"', 'build: "vite build > out.txt"']);
+  if (process.platform !== "win32") {
+    row = await shellRow();
+    check("commands: the ones that need a shell, with bash here ⇒ ok, said as information with the line for Windows",
+      row.status === "ok" && !row.fix && /^2 command\(s\) work here through bash, not on Windows: commands\.lint \(`;`\), commands\.build \(`>`\)/.test(row.detail) && /change {2}commands\.lint to `npm run lint && npm run typecheck`/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
+  }
+  const PATH = process.env.PATH; if (process.platform !== "win32") process.env.PATH = join(d, "no-such-folder"); // no bash
+  row = await shellRow(); process.env.PATH = PATH;
+  check("commands: …without bash (always, on Windows) ⇒ warn, each named with its reason",
+    row.status === "warn" && /^2 command\(s\) need a shell/.test(row.detail) && /commands\.lint \(`;`\)/.test(row.detail) && /commands\.build \(`>`\)/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
+  check("commands: …and the fix is the line to write, then cohorte sync", /commands\.lint to `npm run lint && npm run typecheck`/.test(row.fix), JSON.stringify(row));
   check("commands: …one with no mechanical rewrite says what to do", /commands\.build: .*out\.txt/.test(row.fix) && /cohorte sync$/.test(row.fix), JSON.stringify(row));
   const oldScan = `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
   row = await commandsRow(["security:", `  - ${JSON.stringify(oldScan)}`]);

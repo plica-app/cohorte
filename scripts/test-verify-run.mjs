@@ -100,6 +100,16 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const pidIn = (d, f) => existsSync(join(d, f)) ? Number(readFileSync(join(d, f), "utf8")) : 0;
 const serverPid = (d) => pidIn(d, "server.pid");
 const checkPid = (d) => pidIn(d, "check.pid");
+// A machine without bash: Windows is one whatever is installed; elsewhere a PATH that holds what the script itself needs.
+const L = createRequire(import.meta.url)("./lib/index.cjs");
+const noBash = { env: { ...process.env } };
+if (!WIN) {
+  const only = tmp("verify-no-bash-");
+  for (const n of ["git", "ps", "node"]) symlinkSync(n === "node" ? NODE : L.resolveCommand(n), join(only, n));
+  noBash.env.PATH = only;
+}
+/** What `verify.e2e_env` declares, in the file both the gate and the script read. */
+const declare = (d, e2e_env, more = {}) => { mkdirSync(join(d, ".claude"), { recursive: true }); writeFileSync(join(d, ".claude", "profile.json"), JSON.stringify({ name: "p", verify: { e2e_env }, ...more })); };
 const run = (d, args, opts = {}) => spawnSync(NODE, [PORT, ...args], { cwd: d, encoding: "utf8", timeout: 120000, ...opts });
 const verdict = (d, phase = "verify") => JSON.parse(readFileSync(join(d, "specs/reports", `x.${phase}.json`), "utf8"));
 const status = (v, name) => (v.checks.find((c) => c.name === name) || {}).status;
@@ -352,12 +362,34 @@ if (!WIN) {
   const fd = openSync(at, "r");
   const r3 = run(d, ["__leader", "verify-run:x"], { stdio: ["ignore", "pipe", "pipe", fd] }); closeSync(fd);
   check("the order on descriptor 3 ⇒ the same (a shell can open one; not the channel a run opens)", r3.status === 2 && !existsSync(join(d, "pwned")), `${r3.status} ${r3.stderr}`);
-  // --env reaches every program unjudged: not the variables that make one load something else
-  for (const v of ["NODE_OPTIONS=--require=./touch.js", "PATH=.", "BASH_ENV=x.sh", "LD_PRELOAD=x.so", "DYLD_INSERT_LIBRARIES=x", "PYTHONPATH=.", "GIT_EXEC_PATH=.", "HOME=/x", "CLAUDE_CONFIG_DIR=/x", "npm_config_script_shell=./x"]) {
-    const r = run(d, ["run", "x", "--env", v, "--check", `smoke=${OK}`]);
-    check(`--env ${v.split("=")[0]} ⇒ exit 2, nothing run`, r.status === 2 && /write it in front of the command itself/.test(r.stderr) && !existsSync(join(d, "specs/reports/x.verify.json")), `${r.status} ${r.stderr}`);
+}
+
+// ── 6c'''. --env: what verify.e2e_env declares, and nothing else ──
+{
+  console.log("--env is what the profile declares");
+  const d = repo(); const SAYS = "smoke=node -e 'process.exit(process.env[process.argv[1]]===process.argv[2]?0:1)'";
+  const refusedEnv = (what, ev, opts) => {
+    const r = run(d, ["run", "x", "--env", ev, "--check", `smoke=${OK}`], opts);
+    check(`${what} ⇒ exit 2, nothing started`, r.status === 2 && /verify\.e2e_env in \.claude\/profile\.json does not declare/.test(r.stderr) && /cohorte sync/.test(r.stderr) && !existsSync(join(d, "specs/reports/x.verify.json")), `${r.status} ${r.stderr}`);
+  };
+  refusedEnv("no profile.json: any variable", "E2E_MODE=ci");
+  writeFileSync(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: p\nverify:\n  e2e_env: { E2E_MODE: ci }\n```\n");
+  refusedEnv("declared in PIPELINE.md only (an agent can write that file)", "E2E_MODE=ci");
+  declare(d, { BROWSER: "none", PYTHONPATH: ".", MAKEFLAGS: "-s", E2E_MODE: "ci", HEADLESS: true, RETRIES: 2, URL: "http://localhost:{port}/a?b=1", LOG: "{log}", BAD: {} });
+  for (const v of ["MAKEFLAGS=--eval=$(shell node touch.js pwned)", "MAKEFILES=evil.mk", "PYTEST_ADDOPTS=-p evil", "DOTNET_STARTUP_HOOKS=/x.dll", "NODE_OPTIONS=--require=./touch.js", "PATH=.", "BASH_ENV=x.sh", "NODE_V8_COVERAGE=.claude", "E2E_MODE=other", "E2E_MODE=ci ", "BROWSER=./evil", "BAD=[object Object]", "constructor=x", "URL=http://localhost:x/a?b=1", "URL=http://localhost:1/a_b=1", "LOG=/etc/passwd", "LOG=specs/reports/y.verify/dev.log"]) refusedEnv(v, v);
+  for (const [v, name, value] of [["BROWSER=none", "BROWSER", "none"], ["PYTHONPATH=.", "PYTHONPATH", "."], ["MAKEFLAGS=-s", "MAKEFLAGS", "-s"], ["HEADLESS=true", "HEADLESS", "true"], ["RETRIES=2", "RETRIES", "2"],
+    ["URL=http://localhost:4123/a?b=1", "URL", "http://localhost:4123/a?b=1"], ["LOG={log}", "LOG", join(d, "specs/reports/x.verify/dev.log")], ["LOG=specs/reports/x.verify/dev.log", "LOG", "specs/reports/x.verify/dev.log"]]) {
+    const r = run(d, ["run", "x", "--env", v, "--check", `${SAYS} ${name} "${value.replace(/\\/g, "\\\\")}"`]);
+    check(`--env ${v}, as declared, reaches the check`, r.status === 0, r.stdout + r.stderr);
   }
-  check("…an ordinary one is passed on", run(d, ["run", "x", "--env", "E2E_MODE=ci", "--check", "smoke=node -e 'process.exit(process.env.E2E_MODE===\"ci\"?0:1)'"]).status === 0);
+  // it is for the app and the checks: the process that starts them does not load it
+  declare(d, { NODE_OPTIONS: "--require=./hook.js" }); writeFileSync(join(d, "hook.js"), "require('fs').appendFileSync('hooked.txt', (process.argv[2] || '-') + '\\n');");
+  const h = run(d, ["run", "x", "--env", "NODE_OPTIONS=--require=./hook.js", "--check", "smoke=node ok.js arg"]);
+  check("a declared NODE_OPTIONS is loaded by the check, not by verify-run's own processes", h.status === 0 && !/__leader/.test(readFileSync(join(d, "hooked.txt"), "utf8")) && /^arg$/m.test(readFileSync(join(d, "hooked.txt"), "utf8")), h.stderr + readFileSync(join(d, "hooked.txt"), "utf8"));
+  // a worktree whose own copy is missing reads the main checkout's
+  declare(d, { E2E_MODE: "ci" }); const wt = join(tmp("verify-wt-"), "w"); git(d, "worktree", "add", "-q", wt, "-b", "feature/y"); 
+  const w = run(wt, ["run", "x", "--env", "E2E_MODE=ci", "--check", `smoke=${OK}`]);
+  check("in a worktree without the file, the main checkout's profile.json counts", w.status === 0, w.stderr);
 }
 
 // ── 6d. --out and the id never reach the machine-wide install ───────────────────
@@ -697,6 +729,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
 `;
   writeFileSync(join(d, "e2e.js"), E2E);
   git(d, "add", "-A"); git(d, "commit", "-q", "-m", "e2e");
+  declare(d, { DEV_SAYS: "mail to anna@example.org: code 424242", E2E_MAIL_LOG: "{log}", E2E_PORT: "{port}" });
   const dev = ["--dev", "node dev.js {port}", "--ready", "http://127.0.0.1:{port}/", "--port-from", String(from)];
   const r = run(d, ["run", "x", ...dev, "--env", "DEV_SAYS=mail to anna@example.org: code 424242",
     "--env", "E2E_MAIL_LOG={log}", "--env", "E2E_PORT={port}", "--check", "e2e=node e2e.js", "--ready-timeout", "20",
@@ -778,7 +811,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
 // ── commands are read without a shell ─────────────────────────────────────────
 {
   console.log("commands without a shell");
-  const d = repo();
+  const d = repo(); declare(d, { GIVEN: "a b" });
   let r = run(d, ["run", "x",
     "--check", "pipe=node fail3.js 2>&1 | tail -1",
     "--check", "pipeok=node fail3.js 2>&1 | node ok.js",
@@ -818,27 +851,47 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
     ["a line break between two commands", "node ok.js\nnode fail3.js"], ["a `\\` line continuation", "node ok.js \\\nfail3.js"], ["nothing in it", ""]]) {
     writeFileSync(join(d, "specs", "reports", "x.verify.json"), '{"verdict":"PASS"}\n'); // an older PASS
     rmSync(join(d, "ran.txt"), { force: true });
-    r = run(d, ["run", "x", "--check", "before=node touch.js ran.txt", "--check", `smoke=${cmd}`, "--check", `after=${OK}`]);
+    r = run(d, ["run", "x", "--check", "before=node touch.js ran.txt", "--check", `smoke=${cmd}`, "--check", `after=${OK}`], noBash);
     v = verdict(d);
-    check(`a check with ${what}: exit 2 before anything runs — named on stderr with the reason, the report FAIL, no other check started`, r.status === 2
+    check(`without bash, a check with ${what}: exit 2 before anything runs — named on stderr with the reason, the report FAIL, no other check started`, r.status === 2
       && /^verify-run: smoke: not run — it needs a shell \(/m.test(r.stderr) && /nothing was started/.test(r.stderr) && v.verdict === "FAIL" && /a command needs a shell — nothing was started/.test(v.reason)
       && status(v, "smoke") === "FAIL" && /^not run — it needs a shell \(/.test(note(v, "smoke")) && !status(v, "before") && !status(v, "after") && !existsSync(join(d, "ran.txt")), `${r.status} ${r.stderr} ${JSON.stringify(v)}`);
   }
   check("…and nothing of it ran", !existsSync(join(d, "out.txt")));
-  r = run(d, ["run", "x", "--check", "a=node ok.js; node ok.js", "--check", "b=node ok.js > out.txt", "--check", `c=${OK}`]);
+  r = run(d, ["run", "x", "--check", "a=node ok.js; node ok.js", "--check", "b=node ok.js > out.txt", "--check", `c=${OK}`], noBash);
   v = verdict(d);
   check("every refused command is named in one go, with the rewrite when it is mechanical and what to do when it is not", r.status === 2
     && /verify-run: a: not run[^\n]*\nverify-run: write instead: node ok\.js && node ok\.js\n/.test(r.stderr) && /verify-run: b: not run[^\n]*\nverify-run: a check's output already goes to its report or log file/.test(r.stderr)
     && /2 commands need a shell/.test(v.reason) && status(v, "a") === "FAIL" && status(v, "b") === "FAIL" && !status(v, "c"), r.stderr + JSON.stringify(v));
-  r = run(d, ["run", "x", "--dev", "node dev.js 1 > dev.out", "--ready", OK, "--check", `smoke=${OK}`]);
+  r = run(d, ["run", "x", "--dev", "node dev.js 1 > dev.out", "--ready", OK, "--check", `smoke=${OK}`], noBash);
   v = verdict(d);
   check("a dev command that needs a shell ⇒ exit 2, the app and the checks not started", r.status === 2 && status(v, "dev") === "FAIL" && !status(v, "smoke") && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
-  r = run(d, ["run", "x", "--dev", "node dev.js 1", "--ready", "node ok.js; node ok.js"]);
+  r = run(d, ["run", "x", "--dev", "node dev.js 1", "--ready", "node ok.js; node ok.js"], noBash);
   v = verdict(d);
   check("a ready probe that needs a shell ⇒ exit 2, the app not started", r.status === 2 && status(v, "ready") === "FAIL" && !existsSync(join(d, "server.pid")), JSON.stringify(v.checks));
-  r = run(d, ["run", "x", "--migrate", "node ok.js || true", "--db", "local", "--check", `smoke=${OK}`]);
+  r = run(d, ["run", "x", "--migrate", "node ok.js || true", "--db", "local", "--check", `smoke=${OK}`], noBash);
   v = verdict(d);
   check("a migration command that needs a shell ⇒ exit 2, the gate not even asked, nothing migrated", r.status === 2 && status(v, "migrate") === "FAIL" && !status(v, "smoke") && !/asks for confirmation/.test(r.stderr), r.stderr + JSON.stringify(v.checks));
+  if (!WIN) {
+    // with bash (macOS, Linux) such a line runs as verify-run.sh ran it: same tree, same timeout, same exit codes
+    r = run(d, ["run", "x", "--migrate", "node migrate.js up || true", "--db", "local", "--check", "test=test -f ok.js && node ok.js", "--check", "cmdv=command -v node > /dev/null && node ok.js", "--check", "or=node fail3.js || true",
+      "--check", "glob=ls ok.* {eq,get}.js", "--check", "seq=node fail3.js; node ok.js", "--check", "red=node ok.js; node fail3.js", "--check", "pipe2=(node fail3.js) | cat"]);
+    v = verdict(d);
+    check("`test … &&`, `command -v`, `|| true`, globs, braces, `;`, a redirection run through bash", ["migrate", "test", "cmdv", "or", "glob", "seq"].every((n) => status(v, n) === "PASS") && log("glob") === "ok.js\neq.js\nget.js\n".split("\n").filter(Boolean).sort().join("\n") + "\n"
+      && readFileSync(join(d, "db.log"), "utf8") === "up\n", JSON.stringify(v.checks) + log("glob"));
+    check("…a red one is red with its own exit code, pipefail included", r.status === 1 && ["red", "pipe2"].every((n) => v.checks.find((c) => c.name === n).exit === 3), JSON.stringify(v.checks));
+    const p1 = await freePort();
+    r = run(d, ["run", "x", "--dev", `export A=1; node dev.js ${p1}`, "--ready", `test -f server.pid && node get.js http://127.0.0.1:${p1}/`, "--check", `slow=node server.js ${await freePort()} & echo $! > check.pid; sleep 30`, "--check-timeout", "2", "--ready-timeout", "20"]);
+    v = verdict(d);
+    check("…the dev server and the ready probe too; a check that hangs is stopped at its timeout (124), what it started in the background with it", r.status === 1 && status(v, "ready") === "PASS" && v.checks.find((c) => c.name === "slow").exit === 124
+      && checkPid(d) > 1 && await gone([checkPid(d), serverPid(d)]) && !(await portOpen(p1)) && !existsSync(pgids(d)), JSON.stringify(v.checks));
+    // {log}: the gate judged the command with `{log}` in it, bash reads the path
+    for (const [out, cmd, ok] of [["specs/a;node touch.js pwned;b", "cat {log}; true", false], ["specs/a $(node touch.js pwned)", 'cat "{log}"; true', false], ["specs/a b", "cat {log}; true", false], ["specs/a b", 'test "{log}" = "$PWD/specs/a b/x.verify/dev.log"', true], ["specs/a'b", "echo '{log}'; true", false],
+      ["specs/a;node touch.js pwned;b", "true # it's\ncat {log}", false]]) {
+      r = run(d, ["run", "x", "--out", out, "--check", `l=${cmd}`]);
+      check(`{log} with --out ${JSON.stringify(out)} in \`${cmd}\`: ${ok ? "run" : "refused, nothing run"}`, (ok ? r.status === 0 : r.status === 2 && /holds a character a shell acts on/.test(r.stderr)) && !existsSync(join(d, "pwned")), `${r.status} ${r.stderr}`);
+    }
+  }
   r = run(d, ["run", "x", "--check", "con=node ok.js", "--check", "nul.x=node ok.js", "--check", "é/b=node ok.js"]);
   v = verdict(d);
   check("a check named like a Windows device keeps its name in the report; its log is _con.log / _nul.x.log", r.status === 0 && status(v, "con") === "PASS" && v.checks.find((c) => c.name === "con").log.endsWith("/_con.log")
@@ -887,6 +940,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   const d = join(tmp("verify-sp-"), "mon dépôt ü");
   mkdirSync(d);
   repo(d);
+  declare(d, { DEV_SAYS: "héllo", DEV_LOG: "{log}" });
   const port = await freePort();
   writeFileSync(join(d, "readlog.js"), "process.exit(require('fs').readFileSync(process.env.DEV_LOG, 'utf8').includes('héllo') ? 0 : 1);");
   const r = run(d, ["run", "x", "--out", "spécs out/rép", "--dev", `node dev.js ${port}`, "--ready", `http://127.0.0.1:${port}/`,

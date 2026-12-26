@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 // The reader of scripts/lib/proc.cjs (parseCommandLine, runSteps) against bash, on generated lines.
 //
-// The rule it holds: a profile command is run EXACTLY as `bash -o pipefail -c` would run it — the same programs with
-// the same arguments, environment and folder, the same exit code, the same stdout — or it is refused and nothing runs.
-// "Nearly the same" is how a red check gets stamped green. Each line is made from the grammar the reader accepts,
-// with pieces a shell reads its own way mixed in (braces, `~`, unquoted variables, builtins, keywords).
+// The rule it holds: a profile command gives EXACTLY what `bash -o pipefail -c` gives — the same programs with the same
+// arguments, environment and folder, the same exit code, the same stdout — whether the reader ran it without a shell or
+// handed it to bash (readCommand). "Nearly the same" is how a red check gets stamped green. Each line is made from the
+// grammar the reader accepts, with pieces a shell reads its own way mixed in (braces, `~`, unquoted variables, builtins,
+// keywords); one in five is written in the shell's grammar outright (`test -f … &&`, `|| true`, `for`, `source`…).
+// Every line must be run here: a command that worked when the scripts were shell scripts still does.
 //
 //   node scripts/test-reader-fuzz.mjs                        the suite: a fixed seed, a few hundred lines
 //   node scripts/test-reader-fuzz.mjs --n 20000 --seed 7     a longer run, another seed
 //
 // Not compared, because they cannot be the same: SHLVL and `_` (they describe the shell process), and the wording of
-// "command not found" on stderr.
+// "command not found" on stderr. A line for which bash itself gives two different answers in a row (`$$`, `$RANDOM`, a
+// race with `&`) proves nothing and is counted apart.
 
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -27,10 +30,21 @@ const N = arg("--n", 900); const SEED = arg("--seed", 20261226);
 
 // ── a checkout to run in, and the programs the lines call ──
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "cohorte-fuzz-")));
-const work = join(tmp, "work"); const bin = join(tmp, "bin"); const home = join(tmp, "h x");
-for (const d of [bin, home, join(work, "d", "e"), join(work, "two words")]) mkdirSync(d, { recursive: true });
-symlinkSync(join(work, "d", "e"), join(work, "lnk")); symlinkSync(work, join(tmp, "alias"));
-for (const f of ["one", "a", "d/one"]) writeFileSync(join(work, f), "file\n");
+const bin = join(tmp, "bin"); mkdirSync(bin);
+// One place per worker, put back as it was before each run: the lines write files (`> f`).
+const place = (id) => {
+  const top = join(tmp, `w${id}`); const work = join(top, "work"); const home = join(top, "h x");
+  const reset = () => {
+    for (const d of [work, home]) rmSync(d, { recursive: true, force: true });
+    for (const d of [home, join(work, "d", "e"), join(work, "two words")]) mkdirSync(d, { recursive: true });
+    symlinkSync(join(work, "d", "e"), join(work, "lnk"));
+    for (const f of ["one", "a", "d/one"]) writeFileSync(join(work, f), "file\n");
+    writeFileSync(join(work, "env.sh"), "FROM_FILE='a b'\nexport FROM_EXPORT=e\n");
+    writeFileSync(join(work, "bare"), 'echo "bare $# $1"; show "$@"\n'); chmodSync(join(work, "bare"), 0o755); // no `#!` line
+  };
+  mkdirSync(top); reset(); symlinkSync(work, join(top, "alias"));
+  return { top, work, home, reset };
+};
 // `show`: its arguments, folder and environment on stdout, a line on stderr, then its stdin; `x3` ⇒ exit 3. perl
 // starts ten times faster than node, and every machine with git has it; node otherwise.
 const perl = spawnSync("perl", ["-e", "print 1"], { encoding: "utf8" }).stdout === "1" ? L.resolveCommand("perl") : null;
@@ -40,17 +54,17 @@ writeFileSync(join(bin, "show"), perl
 chmodSync(join(bin, "show"), 0o755);
 
 const ENV = {
-  PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, LC_ALL: "C",
+  PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, LC_ALL: "C",
   EMPTY: "", ONE: "one", TWO: "two words", STAR: "*", QUEST: "on?", BACK: "a\\b", QUOTES: `q"'q`, BRACE: "{x,y}", TILDE: "~/t", LINES2: "l1\nl2", RUN: "show", KV: "A=1", KEYWORD: "if", DIR: "d",
 };
-const PWDS = [undefined, work, join(tmp, "alias"), "/", "relative"]; // absent, right, right through a symlink, stale, not absolute
+const PWDS = [undefined, "work", "alias", "/", "relative"]; // absent, right, right through a symlink, stale, not absolute
 
 // ── the lines ── (mulberry32: the same seed gives the same lines everywhere)
 let state = SEED >>> 0;
 const rnd = () => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const pick = (a) => a[Math.floor(rnd() * a.length)];
 const chance = (p) => rnd() < p;
-const NAMES = [...Object.keys(ENV).filter((k) => k !== "PATH"), "UNSET", "PWD"];
+const NAMES = ["HOME", ...Object.keys(ENV).filter((k) => k !== "PATH"), "UNSET", "PWD"];
 const SHELLY = ["UID", "RANDOM", "PPID", "SHLVL", "OLDPWD", "HOSTNAME", "BASH_VERSION", "IFS", "TERM", "SECONDS", "PATH", "one"];
 const variable = () => { const n = chance(0.05) ? pick(SHELLY) : pick(NAMES); return chance(0.5) ? `$${n}` : `\${${n}}`; };
 const PLAIN = ["a", "one", "b.c", "-x", "--k", "é", "%", "^", "!", "@", "+", "]", ",", "..", ".", ":", "/", "=", "A=", "k=", "0", "2", "x3", "{port}", "{log}", "{}", "@{u}", "{", "}"];
@@ -83,7 +97,18 @@ const command = (reads, writes) => {
   return [...prefix(), ...merge(), "show", ...words(4), ...merge()].join(pick([" ", " ", " ", "  ", "\t"]));
 };
 const pipeline = () => { const n = chance(0.25) ? 2 + Math.floor(rnd() * 2) : 1; return Array.from({ length: n }, (_, k) => command(k > 0, n > 1)).join(pick([" | ", "|", " |"])); };
+// what only a shell runs
+const SHELL_LINES = [
+  () => `test -f ${pick(["one", "gone", "d", "\"two words\""])} && ${command()}`, () => `[ -d ${pick(["d", "gone"])} ] && ${command()}`, () => `[[ $ONE == o* ]] && ${command()}`,
+  () => `command -v ${pick(["show", "nope"])} && ${command()}`, () => `time ${command()}`, () => `printf '%s|' ${words(3).join(" ")}`, () => `pwd && ${command()}`, () => `${pipeline()} || true`,
+  () => `${pipeline()} || ${command()}`, () => `${pick(["source", "."])} ./env.sh && show "$FROM_FILE" $FROM_EXPORT`, () => `${pipeline()}; ${pipeline()}`, () => `(cd ${pick(DIRS)} && show) && show`,
+  () => `for f in ${words(3).join(" ")}; do show "$f"; done`, () => `if ${command()}; then show yes; else show no; fi`, () => `show ${pick(["*", "d/*", "{one,a}", "$(printf 'a b')", "`echo x3`", "${UNSET:-dflt}", "${ONE#o}", "$((1 + 2))"])}`,
+  () => `${command()} > f && cat f`, () => `cat < ${pick(["one", "gone"])}`, () => `show a &> f; cat f`, () => `export A=${word()} && show`, () => `A=1; show "$A"`, () => `set -e; ${command()}; show`,
+  () => `f() { show "$1" in; }; f ${word()}`, () => `cat <<< ${word()}`, () => `cat <<E\n${word()}\nE`, () => `${command()}\n${command()}`, () => `show \\\n  a`, () => `exit ${pick([0, 3])}`, () => `! ${command()}`,
+  () => `./bare ${words(2).join(" ")}`, () => `./bare x3 | cat`, () => `cd d && ../bare a 2>&1`, () => `show & wait`, () => `trap 'show bye' EXIT; ${command()}`, () => `umask 077 && umask`, () => `show a # x3`,
+];
 const line = () => {
+  if (chance(0.2)) return pick(SHELL_LINES)();
   const n = chance(0.45) ? 2 + Math.floor(rnd() * 2) : 1;
   let s = Array.from({ length: n }, pipeline).join(pick([" && ", "&&", " &&"]));
   if (chance(0.06)) s = `set -o pipefail; ${s}`;
@@ -94,35 +119,49 @@ const line = () => {
 // ── both sides ──
 // "command not found", "No such file": bash words them its own way, and `2>&1` puts them on stdout.
 const tidy = (b) => b.toString("latin1").split("\n").filter((l) => !/command not found|No such file or directory|[Nn]ot a directory|[Ii]s a directory|Permission denied|without a `#!`/.test(l)).join("\n");
-const inBash = (text, env, out) => new Promise((resolve) => {
+const inBash = (text, at, env, out) => new Promise((resolve) => {
   const fd = openSync(out, "w");
-  const c = spawn("bash", ["-o", "pipefail", "-c", text], { cwd: work, env, stdio: ["ignore", fd, "ignore"] });
+  const c = spawn("bash", ["-o", "pipefail", "-c", text], { cwd: at, env, stdio: ["ignore", fd, "ignore"] });
   c.on("exit", (code) => { closeSync(fd); resolve({ code, out: tidy(readFileSync(out)) }); });
 });
-const inReader = async (text, env, out) => {
+const inReader = async (text, at, env, out) => {
   const fd = openSync(out, "w"); const nul = openSync("/dev/null", "w");
-  const r = await L.runCommandLine(text, { cwd: work, fullEnv: env, out: fd, err: nul });
+  const r = await L.runCommandLine(text, { cwd: at, fullEnv: env, out: fd, err: nul });
   closeSync(fd); closeSync(nul);
   return { refused: r.unsupported, code: r.status, out: tidy(readFileSync(out)) };
 };
+const equal = (a, b) => a.code === b.code && a.out === b.out;
 
 const cases = Array.from({ length: N }, () => ({ text: line(), pwd: pick(PWDS), cdpath: chance(0.04) }));
-const refusals = new Map(); const wrong = []; let same = 0; let next = 0; const t0 = Date.now();
+const reasons = new Map(); const wrong = []; let direct = 0; let viaBash = 0; let unsure = 0; let next = 0; const t0 = Date.now();
 const worker = async (id) => {
+  const w = place(id);
   for (let k; (k = next++) < cases.length;) {
-    const { text, pwd, cdpath } = cases[k];
-    const env = { ...ENV, ...(pwd === undefined ? {} : { PWD: pwd }), ...(cdpath ? { CDPATH: join(work, "d") } : {}) };
-    const mine = await inReader(text, env, join(tmp, `out.${id}`));
-    if (mine.refused) { const why = mine.refused.replace(/`[^`]*`/, "`…`").slice(0, 60); refusals.set(why, (refusals.get(why) || 0) + 1); continue; }
-    const ref = await inBash(text, env, join(tmp, `ref.${id}`));
-    if (mine.code === ref.code && mine.out === ref.out) same++; else wrong.push({ text, pwd, mine, ref });
+    const { text, cdpath } = cases[k];
+    const pwd = { work: w.work, alias: join(w.top, "alias") }[cases[k].pwd] || cases[k].pwd;
+    const env = { ...ENV, HOME: w.home, ...(pwd === undefined ? {} : { PWD: pwd }), ...(cdpath ? { CDPATH: join(w.work, "d") } : {}) };
+    const read = L.readCommand(text, env, { cwd: w.work });
+    if (read.viaBash) { const why = read.viaBash.replace(/`[^`]*`/, "`…`").slice(0, 60); reasons.set(why, (reasons.get(why) || 0) + 1); }
+    w.reset(); const mine = await inReader(text, w.work, env, join(w.top, "out"));
+    w.reset(); const ref = await inBash(text, w.work, env, join(w.top, "ref"));
+    if (!mine.refused && equal(mine, ref)) { if (read.viaBash) viaBash++; else direct++; continue; }
+    // (a line the reader ran itself gets no such excuse)
+    if (read.viaBash && !mine.refused) {
+      const mines = []; const again = []; for (let i = 0; i < 4; i++) { w.reset(); again.push(await inBash(text, w.work, env, join(w.top, "ref"))); }
+      // …nor for what a job left in the background (`cmd &`, no wait) still had to write: it is stopped at the end here
+      const left = /[^&>|\\]&\s*$/.test(text) && mine.code === ref.code && ref.out.startsWith(mine.out);
+      for (let i = 0; i < 3; i++) { w.reset(); mines.push(await inReader(text, w.work, env, join(w.top, "out"))); } // (a writer whose reader has left: 0 or 141)
+      if (left || mines.some((x) => equal(x, ref)) || again.some((x) => equal(x, mine)) || again.some((x) => !equal(x, ref))) { unsure++; continue; }
+    }
+    wrong.push({ text, pwd, mine, ref });
   }
 };
 try { await Promise.all(Array.from({ length: Math.max(4, Math.min(12, cpus().length)) }, (_, id) => worker(id))); } finally { rmSync(tmp, { recursive: true, force: true }); }
 
-console.log(`test-reader-fuzz: seed ${SEED}, ${N} lines in ${((Date.now() - t0) / 1000).toFixed(1)} s — ${same} run exactly as bash ran them, ${N - same - wrong.length} refused, ${wrong.length} different`);
-if (process.argv.includes("--why")) for (const [why, n] of [...refusals].sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(5)}  ${why}`);
-for (const w of wrong.slice(0, 15)) console.error(`  ✗ ${JSON.stringify(w.text)} (PWD=${w.pwd})\n      here: ${w.mine.code} ${JSON.stringify(w.mine.out.slice(0, 700))}\n      bash: ${w.ref.code} ${JSON.stringify(w.ref.out.slice(0, 700))}`);
+console.log(`test-reader-fuzz: seed ${SEED}, ${N} lines in ${((Date.now() - t0) / 1000).toFixed(1)} s — as bash runs them: ${direct} without a shell, ${viaBash} through bash; ${unsure} for which bash has no single answer; ${wrong.length} different`);
+if (process.argv.includes("--why")) for (const [why, n] of [...reasons].sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(5)}  ${why}`);
+for (const w of wrong.slice(0, 15)) console.error(`  ✗ ${JSON.stringify(w.text)} (PWD=${w.pwd})\n      here: ${w.mine.refused || w.mine.code} ${JSON.stringify(w.mine.out.slice(0, 700))}\n      bash: ${w.ref.code} ${JSON.stringify(w.ref.out.slice(0, 700))}`);
 if (wrong.length) process.exit(1);
-// A reader that refuses everything would pass too.
-if (same < N * 0.35) { console.error(`  ✗ only ${same} of ${N} lines were run: the reader refuses what it should read`); process.exit(1); }
+// Bash for every line would pass too, and leave nothing that works on Windows.
+if (direct < N * 0.3) { console.error(`  ✗ only ${direct} of ${N} lines were run without a shell: the reader refuses what it should read`); process.exit(1); }
+if (unsure > N * 0.05) { console.error(`  ✗ ${unsure} of ${N} lines prove nothing`); process.exit(1); }

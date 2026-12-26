@@ -8,7 +8,7 @@ variants, then any `commands.security` scans — below) with all output redirect
   there: zero agents are spawned.** A reviewer dispatched onto code that doesn't compile burns its
   whole run rediscovering what `tsc` already printed for free — the failure goes straight to the
   human (or `/cohorte-fix`) instead.
-- **Nothing ran** (no command given, every argument empty, or a command that needs a shell — below —
+- **Nothing ran** (no command given, every argument empty, or a command that needs a shell where there is no bash — below —
   ⇒ exit 2; or the call was denied by the gate or the permission system) ⇒ the abort is `pipeline-misconfigured`, not a red preflight: a
   cohorte setup problem, the code was never judged. The message says so and points at
   `/cohorte-check` then `/cohorte-update`; the loop leaves the spec status untouched.
@@ -27,11 +27,11 @@ hook fires for **every** agent in the session, including subagents spawned by th
 still pass through hooks). In `bypassPermissions` (headless runs) every gate "ask" is escalated to a
 hard deny, because nobody is there to answer a prompt.
 
-### What a command may use — no shell
+### What a command may use — on every OS
 
-The profile's commands (`commands.*`, `verify.*`) are run **without a shell**, the same way on macOS,
-Linux and Windows. `preflight.cjs` and `verify-run.cjs` read each one themselves and start its
-programs directly. A command runs exactly as `bash -o pipefail -c` would run it, or it is refused. They understand:
+The profile's commands (`commands.*`, `verify.*`) run exactly as `bash -o pipefail -c` would run them.
+`preflight.cjs` and `verify-run.cjs` read each one themselves and start its programs directly, without a
+shell, the same way on macOS, Linux and Windows, when it is written with:
 
 | Written | Meaning |
 | --- | --- |
@@ -43,11 +43,12 @@ programs directly. A command runs exactly as `bash -o pipefail -c` would run it,
 
 Anything else a shell would interpret (`;`, `\|\|`, `&`, `>`, `<`, `( )`, `$( )`, backticks, an unquoted `*` or
 `?`, `{a,b}`, a line break, an unquoted `$NAME` whose value holds blanks, `$UID` and the shell's other own variables,
-`export`, `source`, `test`, `printf`…) is **refused before anything runs**: exit 2, the reason, and the line to
-write instead when there is a mechanical one. A URL with a query string needs quotes
+`export`, `source`, `test`, `printf`…) needs a shell. macOS and Linux run it with bash. **Windows (a Git Bash is
+never used) and a machine without bash refuse it before anything runs**: exit 2, the reason, and the line to
+write instead when there is a mechanical one. So write new commands with the table above. A URL with a query string needs quotes
 (`curl -sf 'http://localhost:3000/health?full=1'`). What really needs logic goes in a script of the
 project, which the profile calls (`npm run check:all`, `node scripts/check.mjs`). `cohorte doctor` reads the whole
-profile the same way and prints each command to change (row `commands`).
+profile the same way and prints each command to change for Windows (row `commands`).
 
 ### Security scans — `commands.security`
 
@@ -87,10 +88,13 @@ opens the **security section**.
   into `.added`: use the patch to find the file. No base, no scanner installed, no patch ⇒ exit 2:
   a scan that did not happen is never a pass. It takes no other scanner option (they write files, or turn
   a leak green): the project's own rules go in `.gitleaks.toml` at the top of the checkout.
-- **The old recipe.** Before the scripts lost their shell, this table held a line that began
+- **The old recipe.** Before the scripts were Node programs, this table held a line that began
   `P=specs/reports/security-scan.patch; …feature-diff.sh …`. A profile that still has it, word for
   word, keeps its secret scan for one version: `preflight.cjs` runs `secret-scan.cjs` in its place and
-  says which line to write (so does `cohorte doctor`). A recipe somebody edited is refused like any other command that needs a shell.
+  says which line to write (so does `cohorte doctor`). A recipe somebody edited is run like any other command that needs a shell: by bash, or refused.
+- **A feature that changes the scan is named.** When the diff touches `.gitleaks.toml`, `.gitleaksignore` or the
+  file `GITLEAKS_CONFIG` names, or adds a line with `GITLEAKS_CONFIG`, `gitleaks:allow` or `trufflehog:ignore`, the
+  report gets a `secret-scan: note — …` line. It is not a failure: the reviewer reads it and judges.
 
 **Detected defaults** `/cohorte-setup` proposes, one per detected manifest or tool.
 Never add one silently. `<default_branch>` is filled in at init.

@@ -5,7 +5,7 @@
 //   node scripts/test-preflight.mjs
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
@@ -34,6 +34,13 @@ env[pathKey] = `${dirname(process.execPath)}${delimiter}${env[pathKey] || ""}`; 
 Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
 const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { cwd, env, encoding: "utf8" });
 const pf = (cwd, args, extra = {}) => spawnSync(process.execPath, [PF, ...args], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
+// A machine without bash: Windows is one whatever is installed; elsewhere a PATH that holds what the script itself needs.
+const noBash = {};
+if (!WIN) {
+  const only = join(outer, "no bash"); mkdirSync(only);
+  for (const n of ["git", "ps", "node"]) symlinkSync(n === "node" ? process.execPath : L.resolveCommand(n), join(only, n));
+  noBash[pathKey] = only;
+}
 const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
 const stampOf = (dir) => read(join(dir, ".claude", "preflight.ok"));
 const unstamp = (...dirs) => { for (const d of dirs) rmSync(join(d, ".claude", "preflight.ok"), { force: true }); };
@@ -160,32 +167,54 @@ try {
   r = pf(main, [R, "node lines.js 0 | tail -3"]);
   check("`| tail -N` filters what reaches the report", r.status === 0 && read(report) === "\n$ node lines.js 0 | tail -3\nline 98\nline 99\nline 100\n", JSON.stringify(read(report)));
 
+  // ── a line only a shell can run: bash on macOS and Linux, as preflight.sh did ─────────────────────────────────
+  if (!WIN) {
+    for (const [cmd, status, says] of [["test -f ok.js && node ok.js", 0, /ok out/], ["command -v node && node ok.js", 0, /ok out/], ["[ -d gone ] || node ok.js", 0, /ok out/],
+      ["node fail3.js || true", 0, /about to fail/], ["printf '%s\\n' \"a b\" && pwd", 0, /a b\n.*my repo/], ["time node ok.js", 0, /ok out[^]*real/], ["node ok.js; node fail3.js", 1, /ok out[^]*boom/],
+      ["node fail3.js; node ok.js", 0, /boom[^]*ok out/], ["ls ok.{js,md} 2>/dev/null; ls f.*", 0, /ok\.js\nf\.txt/], ["node ok.js\nnode fail3.js", 1, /ok out[^]*boom/], ["node ok.js \\\n  extra", 0, /ok out/], ["exit 7", 1, /./]]) {
+      unstamp(main);
+      r = pf(main, [R, cmd]);
+      check(`${JSON.stringify(cmd)} runs, as it did under bash ⇒ exit ${status}${status ? ", no stamp" : ""}`, r.status === status && says.test(read(report)) && (stampOf(main) === null) === (status !== 0), `${r.status} ${r.stderr} ${read(report)}`);
+    }
+    writeFileSync(join(main, ".env.t"), "FROM_FILE=yes\n");
+    r = pf(main, [R, "source ./.env.t && echo \"got $FROM_FILE\""]);
+    check("`source` too, and what it sets is there for the rest of the line", r.status === 0 && /^got yes$/m.test(read(report)), read(report));
+    rmSync(join(main, ".env.t"));
+    r = pf(main, [R, "node ok.js; node ok.js"], noBash);
+    check("without bash on the machine the same line is refused", r.status === 2 && /needs a shell/.test(r.stderr), `${r.status} ${r.stderr}`);
+  } else {
+    const git = L.resolveCommand("git");
+    r = pf(main, [R, "node ok.js; node ok.js"], { [pathKey]: `${env[pathKey]}${delimiter}${join(dirname(dirname(git)), "bin")}` });
+    check("a Git Bash on PATH is not used: refused as on any Windows machine", r.status === 2 && /needs a shell/.test(r.stderr), `${r.status} ${r.stderr}`);
+  }
+
+  // without bash (every Windows machine): refused, nothing run
   // the profile/schema/preflight.md secret-scan recipe, as test-gate.mjs hands it to preflight.sh: it needs a shell
   const recipe = `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; fake-scan < "$P.added" && rm -f "$P" "$P.added"`;
   unstamp(main);
-  r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe]);
+  r = pf(main, [R, "node touch.js ran-before.txt", ": cohorte-security-scans", recipe], noBash);
   check("a command that needs a shell (`;`, `>`, `||`, `<`) is refused: exit 2, the reason and the command on stderr",
-    r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /profile commands are run without one, the same on every OS/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+    r.status === 2 && r.stderr.startsWith("preflight: not run — it needs a shell (`;`") && r.stderr.includes(recipe) && /profile commands are run without one where there is no bash/.test(r.stderr) && /nothing was verified — fix the command in the profile\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
   // (the documented recipe itself, word for word, is run as secret-scan.cjs: scripts/test-secret-scan.mjs)
-  r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact")]);
+  r = pf(main, [R, recipe.replace("fake-scan", "gitleaks stdin --redact")], noBash);
   check("…a gitleaks recipe somebody edited is refused WITH the line to write instead (secret-scan.cjs)", r.status === 2 && r.stderr.includes("preflight: write instead: node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main\n"), r.stderr);
-  r = pf(main, [R, "node ok.js; node ok.js"]);
+  r = pf(main, [R, "node ok.js; node ok.js"], noBash);
   check("…a mechanical rewrite is offered (`a; b` → two commands), what cannot be rewritten gets what to do", r.status === 2 && /preflight: write instead, as 2 commands: node ok\.js {2}· {2}node ok\.js\n/.test(r.stderr)
-    && /already goes to its report/.test(pf(main, [R, "node ok.js > out.txt"]).stderr), r.stderr);
-  r = pf(main, [R, recipe]);
+    && /already goes to its report/.test(pf(main, [R, "node ok.js > out.txt"], noBash).stderr), r.stderr);
+  r = pf(main, [R, recipe], noBash);
   check("…BEFORE anything ran: the checks ahead of it were not started, no stamp, the reason is in the report",
     !existsSync(join(main, "ran-before.txt")) && stampOf(main) === null && read(report) === r.stderr, JSON.stringify(read(report)));
   for (const [what, cmd] of [["`||`", "node ok.js || true"], ["a redirection", "node ok.js > out.txt"], ["a glob", "node ok.js src/*.js"], ["`$( )`", 'node ok.js "$(pwd)"'], ["an unclosed quote", "node 'ok.js"]]) {
-    r = pf(main, [R, cmd]);
+    r = pf(main, [R, cmd], noBash);
     check(`…${what} too`, r.status === 2 && stampOf(main) === null && r.stdout === "", `${r.status} ${r.stderr}`);
   }
   // two lines in one argument: a shell runs both; read as blanks they would be ONE program with the second line as arguments
   unstamp(main);
-  r = pf(main, [R, "node ok.js\nnode fail3.js"]);
+  r = pf(main, [R, "node ok.js\nnode fail3.js"], noBash);
   check("a command of two lines is refused (exit 2, no stamp), not run as one program that hides the second line's failure",
     r.status === 2 && /a line break outside quotes/.test(r.stderr) && stampOf(main) === null && !/ok out/.test(read(report)), `${r.status} ${r.stderr}`);
   check("…with CRLF between the lines, and with a `\\`+newline continuation, too",
-    pf(main, [R, "node ok.js\r\nnode fail3.js"]).status === 2 && pf(main, [R, "node ok.js \\\n  extra"]).status === 2 && stampOf(main) === null);
+    pf(main, [R, "node ok.js\r\nnode fail3.js"], noBash).status === 2 && pf(main, [R, "node ok.js \\\n  extra"], noBash).status === 2 && stampOf(main) === null);
   r = pf(main, [R, "\n  node -e \"console.log(1);\nconsole.log(2)\"\n"]);
   check("…a line break inside quotes, or around the command, is not one", r.status === 0 && read(report).endsWith("\"\n\n1\n2\n"), `${r.status} ${r.stderr} ${JSON.stringify(read(report))}`);
   unstamp(main);
@@ -280,8 +309,9 @@ try {
   writeFileSync(join(main, "src", "a", "m.txt"), "trailing \n"); g(main, "add", "-N", "src");
   for (const [cmd, extra] of [["git diff --check -- src/{a,b}", {}], ["git diff --check -- $PATHS", { PATHS: "src/a src/b" }]]) {
     unstamp(main);
-    r = pf(main, [R, cmd], extra);
-    check(`\`${cmd}\`: bash finds the fault in src/a — here it is refused (exit 2), with the line to write, and not stamped`, r.status === 2 && stampOf(main) === null && /write instead: git diff --check -- /.test(r.stderr), `${r.status} ${r.stderr}`);
+    if (!WIN) { r = pf(main, [R, cmd], extra); check(`\`${cmd}\`: red, the fault in src/a is found as bash finds it`, r.status === 1 && stampOf(main) === null && /src\/a\/m\.txt/.test(r.stderr), `${r.status} ${r.stderr}`); }
+    r = pf(main, [R, cmd], { ...extra, ...noBash });
+    check(`\`${cmd}\`: without bash it is refused (exit 2), with the line to write, and not stamped`, r.status === 2 && stampOf(main) === null && /write instead: git diff --check -- /.test(r.stderr), `${r.status} ${r.stderr}`);
   }
   unstamp(main); mkdirSync(join(main, "a")); // read as the folder the shell was started in, it would check this clean one
   r = pf(main, [R, "cd src && git -C \"$PWD/a\" diff --check ."], { PWD: main });

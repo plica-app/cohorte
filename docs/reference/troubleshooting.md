@@ -153,8 +153,9 @@ the repo, or in a parent folder, and accept the dialog; `cohorte doctor` reports
 **Folder trust**. Hooks are not affected: the gate runs either way.
 
 **"preflight: not run — it needs a shell", or `cohorte doctor` warns on *Profile commands*.** A command of your
-profile uses something only a shell understands (`;`, `||`, `>`, an unquoted `*`…). Profile commands are run without
-one, the same way on every OS, so the script refused it before running anything: your code is not at fault. Write the
+profile uses something only a shell understands (`;`, `||`, `>`, an unquoted `*`…), and this machine has no bash to run
+it: Windows, where a Git Bash is never used, or a system without bash. The script refused it before running anything:
+your code is not at fault. (On macOS and Linux the same command runs through bash.) Write the
 line it prints instead in `PIPELINE.md`, then run `cohorte sync`. No line printed means the command holds logic: put
 it in a script of the project and call that (`npm run check`, `node scripts/check.mjs`). What a command may use is
 in [Shipped scripts](scripts.md#commands).

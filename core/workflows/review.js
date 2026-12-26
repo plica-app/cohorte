@@ -285,7 +285,7 @@ if (pre && !pre.pass && (pre.denied === true || pre.rc === 2 || NOTHING_RAN.test
   const refused = NEEDS_SHELL.test(String(pre.tail || ''))
   return {
     ...misconfigured(pre.denied === true ? 'the preflight script was denied before it could run'
-      : refused ? 'a command of the profile needs a shell, and profile commands are run without one' : 'preflight was handed no command to run'),
+      : refused ? 'a command of the profile needs a shell, and there is no bash on this machine to run it' : 'preflight was handed no command to run'),
     ...(refused && pre.denied !== true ? { next: 'change that command in PIPELINE.md (the line to write instead is below), run `cohorte sync`, then re-run the review' } : {}),
     failures: pre.tail || '',
   }

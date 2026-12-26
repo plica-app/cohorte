@@ -60,6 +60,9 @@ try {
     ["git diff --check -- src/{a,b}", "git diff --check -- src/a src/b", /brace expansion/],
     ["cat f{1..3}.txt x{a,b}y{c,d}", "cat f1.txt f2.txt f3.txt xayc xayd xbyc xbyd", /brace expansion/],
     ["CACHE=~/c pnpm test", "CACHE=\"$HOME\"/c pnpm test", /`~` inside `KEY=…`/],
+    ["DATABASE_URL=postgres://u@h/db?sslmode=disable npm test; npm run lint", "DATABASE_URL=postgres://u@h/db?sslmode=disable npm test && npm run lint", /`;`/],
+    ["DATABASE_URL=postgres://u@h/db?sslmode=disable eslint src/*.ts", "DATABASE_URL='postgres://u@h/db?sslmode=disable' eslint 'src/*.ts'", /glob/],
+    ["make SRC=src/*.c", "make SRC='src/*.c'", /glob/],
     ["echo \"a; b\" ; echo 'c  d'", "echo \"a; b\" && echo 'c  d'", /`;`/],
   ];
   for (const [cmd, want, why] of mechanical) {
@@ -136,6 +139,8 @@ try {
     reads("curl http://localhost:{port}/ --log {log} {} @{u}", [[["curl", "http://localhost:{port}/", "--log", "{log}", "{}", "@{u}"]]]);
     reads("git diff -- \"$PATHS\" $FILE $PORT 'src/{a,b}'", [[["git", "diff", "--", "src/a src/b", "a.ts", "src/{a,b}"]]]);
     reads("$PORT A=1 x", [[["A=1", "x"]]]);
+    check("a `?` or `*` in a `KEY=value` prefix is text, as in bash: nothing to quote", L.checkCommand("DATABASE_URL=postgres://u@h/db?sslmode=disable npm test") === null
+      && L.parseCommandLine("A=x?b*[c] npm test", {}).steps[0].pipeline[0].env.A === "x?b*[c]" && !inside("A=x?b"));
     if (!WIN) {
       reads("cd api && git -C $PWD/x status", [[["cd", "api"]], [["git", "-C", `${realpathSync(d)}/api/x`, "status"]]]);
       reads("x $PWD", [[["x", realpathSync(d)]]], { env: { PWD: "/" } }); // a stale PWD is not the folder it runs in

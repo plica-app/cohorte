@@ -92,9 +92,9 @@ Route on the exit code:
 - **4**: the gate would ask. The script printed the commands and started nothing. Show the human
   that list and ask once. On yes, re-run the identical call plus `--confirmed`. On no, stop.
 - **2**: nothing was started. Either the call is wrong (usage): fix it. Or a command of the profile
-  needs a shell (`not run — it needs a shell`; verify.json says FAIL): relay the command and the
+  needs a shell and this machine has no bash (`not run — it needs a shell`; verify.json says FAIL): relay the command and the
   rewrite the script printed, have the human change that line of `PIPELINE.md` and run `<sync>` — it
-  is no defect of the feature, so no `/cohorte-fix`. Never improvise the steps by hand.
+  is no defect of the feature, so no `/cohorte-fix`. Or an `--env` is not in `verify.e2e_env`: pass only what the profile declares. Never improvise the steps by hand.
 - **0 / 1 / 3** (PASS / FAIL / SKIPPED): read `specs/reports/$ARGUMENTS.verify.json`. Keep only
   `verdict`, `reason` and each check's `name · status · note` in context. On a FAIL, `tail -40` the
   failing check's `log` and nothing else.

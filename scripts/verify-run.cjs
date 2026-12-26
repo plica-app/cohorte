@@ -19,9 +19,9 @@
 //   --port-from <n>            COH-52: the first free port from <n> becomes {port} in every command, URL and --env value
 //   --env "<KEY>=<value>"      COH-52, repeatable: given to the dev server and the checks; {port} and {log} (the
 //                              dev server's log, <evidence>/dev.log, absolute) substituted — e.g. the e2e's mail log.
-//                              Not a variable that makes a program load or run something else (PATH, NODE_OPTIONS,
-//                              BASH_ENV, LD_PRELOAD, GIT_*…): no gate rule reads --env, so it is refused — in front
-//                              of the command itself (`NODE_OPTIONS=… pnpm e2e`) the gate judges it
+//                              Only what verify.e2e_env declares, with the value declared there: a variable can make
+//                              a program run anything (`MAKEFLAGS=--eval=…`), and no list of names would hold them
+//                              all. Read from .claude/profile.json, which the gate keeps agents from writing
 //   --migrate "<cmd>"          apply migrations before the app starts
 //   --migrate-down "<cmd>"     down, then --migrate again (check `rollback`)
 //   --db local|shared          required with any migration flag (profile verify.db)
@@ -56,8 +56,10 @@
 // `pnpm dev` is a tree (pnpm → node → watchers). Killing one pid orphans the server on its port, so every command
 // is run by a LEADER: this file again, started as the root of its own tree (`node verify-run.cjs __leader
 // verify-run:<token>`). WHAT it runs is not on that command line: this script is allowlisted, so an argument that is
-// executed would be a way around the gate for whoever can type one. The run hands it over on an IPC channel that only
-// the two processes hold (a shell command cannot open one), and `__leader` without it runs nothing. The leader starts
+// executed would be a way around the gate for whoever can type one. The run hands it over on an IPC channel, and
+// `__leader` without one runs nothing. That keeps a plain command line from ordering anything; it is no lock: a caller
+// that sets NODE_CHANNEL_FD to a socket of its own can supply an order. What denies `__leader` to a caller is the gate
+// (core/hooks/gate/indirect.py VERIFY_VERBS). The leader starts
 // the programs inside its own process group (lib/proc.cjs runSteps with `detached: false` — the one runner preflight uses
 // too); stopping it stops the group and every descendant (POSIX), or `taskkill /T /F` its tree (Windows). Every
 // live leader is listed in <evidence>/pgids, one `<pid> <token>` per line: the end of the run
@@ -73,14 +75,16 @@
 // since the list was written is dropped.
 //
 // Differences from the .sh, on purpose:
-//   - A command is read WITHOUT a shell (lib/proc.cjs parseCommandLine): words, quotes, `\`, KEY=value prefixes,
-//     $NAME / ${NAME}, a leading ~/, `a && b`, `a | b` with pipefail, `2>&1`. What only a shell can do (`;`, `||`,
-//     `&`, `>`, `<`, `( )`, backticks, `$( )`, an unquoted glob, a `#` comment, `export` / `exit`…) is NOT run.
-//     Every command is read BEFORE anything runs: one such command ⇒ exit 2, each one named on stderr with its
-//     reason (and the rewrite, when it is mechanical), the report FAIL with the same note per check — and nothing
-//     is started, not the migration, not the app, not the other checks. It is a mistake in the profile, said the
-//     way preflight says it (exit 2), not a failed check. This holds on macOS and Linux too: one behaviour for
-//     one profile.
+//   - A command is read and run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand):
+//     words, quotes, `\`, KEY=value prefixes, $NAME / ${NAME}, a leading ~/, `a && b`, `a | b` with pipefail, `2>&1`.
+//     Any other line (`;`, `||`, `&`, `>`, `( )`, `$( )`, a glob, `test`, `export`…) is run by `bash -o pipefail -c`
+//     on macOS and Linux, as the .sh did, in the same tree and under the same timeout. On Windows, or without bash, it
+//     is NOT run: every command is read BEFORE anything runs, and one such command ⇒ exit 2, each one named on
+//     stderr with its reason (and the rewrite, when it is mechanical), the report FAIL with the same note per check —
+//     and nothing is started, not the migration, not the app, not the other checks. It is a mistake in the profile,
+//     said the way preflight says it (exit 2), not a failed check.
+//   - {log} in a command goes into a line a shell may read: a path a shell would act on (a blank or a `;` outside
+//     quotes) is refused there (exit 2), or the path would be run.
 //   - SIGHUP ends the run with 129 (128 + 1), as every port; the .sh's trap exited 143 for INT, TERM and HUP alike
 //     (INT is 130 here, as it already was).
 //   - An id that Windows cannot hold as a file name (`nul`, `con.x`, a final dot) is refused on every OS: it names
@@ -108,8 +112,7 @@
 //   - A log file name replaces each character outside [A-Za-z0-9._-] by one `_` (the .sh: one per byte under
 //     LC_ALL=C, so `é` gave `__` there and `_` here).
 //   - A --check / --skip / --env value holding a line break stays ONE entry (the .sh split it in several). In a
-//     command, a line break outside quotes is refused like `;` (never read as a space, which would run another
-//     command than the one written); so is an empty command (`--check "smoke="`, exit 2), which the .sh reported PASS.
+//     command, a line break outside quotes is never read as a space; an empty command is refused (`--check "smoke="`, exit 2), which the .sh reported PASS.
 //   - An empty --out is a usage error (exit 2): it named a folder at the root of the disk.
 //   - {log} is substituted with forward slashes in a command on Windows (a `\` is an escape character there); in
 //     an --env value it is the native path.
@@ -122,9 +125,9 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const {
-  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, parseCommandLine, pidAlive, sleep,
+  WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
-  git, repoTop, mainCheckout, outsideCheckout, procStart, runMain,
+  git, repoTop, mainCheckout, outsideCheckout, procStart, readProfile, pick, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -272,15 +275,15 @@ const handedOver = () => new Promise((resolve) => {
   process.once('disconnect', () => resolve(null));
 });
 
-/** __leader verify-run:<token>, and over the channel: { token, seconds, steps (parseCommandLine's) }. */
+/** __leader verify-run:<token>, and over the channel: { token, seconds, steps (readCommand's), env (the programs') }. */
 async function leaderMain(args) {
   const order = await handedOver();
   if (process.connected) process.disconnect(); // the programs get no part of it, and it does not keep us alive
-  if (!order || !Array.isArray(order.steps) || args[0] !== `verify-run:${order.token}`) {
+  if (!order || !Array.isArray(order.steps) || !order.env || args[0] !== `verify-run:${order.token}`) {
     say2('verify-run: __leader is started by a run, which hands it what to do — nothing was run\n');
     return 2;
   }
-  const { steps, seconds: t } = order;
+  const { steps, env, seconds: t } = order;
   // Backstop: the run that started us enforces the timeout. Were it killed outright, nobody would: we end ourselves.
   if (t > 0) {
     setTimeout(() => {
@@ -292,7 +295,7 @@ async function leaderMain(args) {
   }
   // The shared runner (lib/proc.cjs runSteps), with nothing detached: every program stays in OUR group, which is
   // what the run that started us stops. Our stdout and stderr are the check's log.
-  return (await runSteps(steps, { fullEnv: process.env, detached: false, out: 1, err: 2 })).status;
+  return (await runSteps(steps, { fullEnv: env, detached: false, out: 1, err: 2 })).status;
 }
 
 // ── probes ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -330,9 +333,40 @@ const VALUE_FLAGS = {
 };
 const LIST_FLAGS = { '--check': 'checks', '--screenshot': 'shots', '--skip': 'skips', '--env': 'envs' };
 
-// Variables that make a program run or load something other than what its command line says, or read other settings
-// (the gate's own python3 and git included).
-const STEERS = /^(?:PATH|PATHEXT|COMSPEC|HOME|USERPROFILE|SHELL|IFS|CDPATH|ENV|ZDOTDIR|PWD|OLDPWD|BASH.*|SHELLOPTS|PROMPT_COMMAND|NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_.*|BUN_.*|DENO_.*|TSX_.*|TS_NODE_.*|NPM_CONFIG_.*|PNPM_HOME|YARN_.*|COREPACK_.*|PYTHON.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|PHP.*|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|MAVEN_OPTS|GRADLE_OPTS|RUSTC.*|CARGO_.*|GOFLAGS|LD_.*|DYLD_.*|GIT_.*|CLAUDE_.*|COHORTE_.*|EDITOR|VISUAL|PAGER|BROWSER)$/i;
+/**
+ * Is `--env name=value` what verify.e2e_env declares? The value as written in the profile, or with {port} and {log}
+ * already substituted by the caller. `profiles`: the .claude/profile.json of this checkout and of its main one, the
+ * files the gate reads too (never PIPELINE.md, which an agent may edit). `logs`: the ways to write {log}.
+ */
+function declaredEnv(profiles, name, value, logs) {
+  return profiles.some((p) => {
+    const env = pick(p, 'verify.e2e_env');
+    if (!env || typeof env !== 'object' || !Object.hasOwn(env, name) || !['string', 'number', 'boolean'].includes(typeof env[name])) return false;
+    const want = String(env[name]);
+    if (value === want) return true;
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^${want.split(/(\{port\}|\{log\})/).map((t) => (t === '{port}' ? '\\d{1,5}' : t === '{log}' ? `(?:${logs.map(esc).join('|')})` : esc(t))).join('')}$`).test(value);
+  });
+}
+
+/**
+ * May `log` take the place of {log} in this command? The project gate judged the command with `{log}` in it, and a shell
+ * may read what is put there: a path that a shell would act on (`--out 'x;evil'`) is not put in a command line.
+ */
+function logFits(cmd, log) {
+  const file = WIN ? log.replace(/\\/g, '/') : log;
+  const nested = /\$[('\"]|`|<<|(?:^|[\s;&|()])#/.test(cmd); // the quotes seen here may then not be the ones a shell sees
+  let q = '';
+  for (let i = 0; i < cmd.length; i++) {
+    if (cmd.startsWith('{log}', i)) {
+      const acts = nested || !q ? /[\s$`"'\\;&|<>()*?[\]{}]/ : q === '"' ? /[$`"\\]/ : /'/;
+      if (acts.test(file)) return false;
+    }
+    if (cmd[i] === '\\' && q !== "'") i++;
+    else if (q) { if (cmd[i] === q) q = ''; } else if (cmd[i] === '"' || cmd[i] === "'") q = cmd[i];
+  }
+  return true;
+}
 
 async function runCmd(args, io) {
   const { out, err, cwd, die } = io;
@@ -354,7 +388,6 @@ async function runCmd(args, io) {
       if (!/^[A-Za-z_][^=]*=/s.test(v)) die(`--env takes KEY=value (got: ${v})`);
       const name = cut(v)[0];
       if (/[^A-Za-z0-9_]/.test(name)) die(`--env: not a variable name: ${name}`);
-      if (STEERS.test(name)) die(`--env ${name}=…: this variable changes which code the programs load or run, and nothing checks an --env value — write it in front of the command itself (\`${name}=… <command>\`), where the project gate reads it`);
     }
     if (a === '--port-from' && !/^[0-9]+$/.test(v)) die('--port-from takes a port number');
     if (a === '--screenshot') nshots++;
@@ -372,6 +405,18 @@ async function runCmd(args, io) {
   const abs = (p) => path.resolve(top, p);
   if (!o.out) die('--out must not be empty'); // `${out}/<id>.verify` would be a folder at the root of the disk
   safeOut(o.out, id, top, env, die);
+  const devLogRel = `${o.out}/${id}.${PHASE}/dev.log`;
+  const devLogAbs = path.join(abs(`${o.out}/${id}.${PHASE}`), 'dev.log');
+  if (o.envs.length) {
+    const profiles = [...new Set([top, mainCheckout(top)])].map((d) => readProfile(d, { pipeline: false })).filter(Boolean);
+    for (const ev of o.envs) {
+      const [name, value] = cut(ev);
+      if (!declaredEnv(profiles, name, value, [devLogAbs, devLogRel])) die(`--env ${ev}: verify.e2e_env in .claude/profile.json does not declare this variable with this value — nothing was started. Declare it in PIPELINE.md and run \`cohorte sync\`, or write it in front of the command itself (\`${name}=… <command>\`)`);
+    }
+  }
+  for (const c of [o.dev, isUrl(o.ready) ? '' : o.ready, ...o.checks]) {
+    if (!logFits(c, devLogAbs)) die(`a command uses {log}, and the path of the log holds a character a shell acts on (${devLogAbs}) — write "{log}" in double quotes in the profile, or give --out a plain folder name; nothing was started: ${c}`);
+  }
   try { fs.mkdirSync(abs(o.out), { recursive: true }); } catch { die(`cannot create ${o.out}`); }
   // The names the report and the output show: as the .sh spelled them, relative to the checkout, with `/`.
   const json = `${o.out}/${id}.${PHASE}.json`; const md = `${o.out}/${id}.${PHASE}.md`; const evdir = `${o.out}/${id}.${PHASE}`;
@@ -388,7 +433,6 @@ async function runCmd(args, io) {
     env.VERIFY_PORT = port;
     out(`verify-run: port ${port} for ${id}\n`);
   }
-  const devLogAbs = path.join(abs(evdir), 'dev.log');
   const substWith = (log) => (s) => (port ? s.split('{port}').join(port) : s).split('{log}').join(log); // {port} and {log} in one value
   const subst = substWith(devLogAbs);
   // In a COMMAND a `\` is an escape character (the POSIX rules a profile is written in): on Windows {log} is put
@@ -435,7 +479,7 @@ async function runCmd(args, io) {
   };
 
   // ── every command is read before anything runs ──
-  // Profile commands are run without a shell. One that needs a shell is a mistake in the profile, not a failed
+  // One that only a shell can run, where there is no bash (Windows), is a mistake in the profile, not a failed
   // check: it is said now — exit 2, the report FAIL so that an older PASS does not survive — and nothing is started,
   // not the migration, not the app, not the checks that could have run (a half-run verify proves nothing).
   const refused = [];
@@ -443,7 +487,7 @@ async function runCmd(args, io) {
   const appEnv = { VERIFY_ARTIFACTS: abs(evdir), ...(isUrl(ready) ? { VERIFY_BASE_URL: (/^https?:\/\/[^/]+/.exec(ready) || [ready])[0] } : {}) };
   const readCmd = (name, cmd, always, more = appEnv) => {
     if (!cmd && !always) return;
-    const p = parseCommandLine(cmd, { ...env, ...more }, { cwd: top });
+    const p = readCommand(cmd, { ...env, ...more }, { cwd: top });
     if (!p.ok) refused.push([name, cmd, p.reason]);
   };
   readCmd('migrate', migrate, false, {});
@@ -495,9 +539,10 @@ async function runCmd(args, io) {
     const left = readLines(registry).filter((l) => l !== `${pid} ${token}`);
     if (left.length) fs.writeFileSync(registry, `${left.join('\n')}\n`); else fs.rmSync(registry, { force: true });
   };
+  // The leader itself runs with OUR environment (a declared NODE_OPTIONS is for the app); the programs get `env`.
   const startLeader = (seconds, logFd, steps) => {
     const h = spawnTree(process.execPath, [SELF, '__leader', `verify-run:${token}`],
-      { message: { token, seconds, steps }, cwd: top, fullEnv: env, stdout: logFd, stderr: logFd, timeoutMs: seconds > 0 ? seconds * 1000 : 0, graceMs: 5000 });
+      { message: { token, seconds, steps, env }, cwd: top, fullEnv: io.env, stdout: logFd, stderr: logFd, timeoutMs: seconds > 0 ? seconds * 1000 : 0, graceMs: 5000 });
     if (h.pid) remember(h.pid);
     return h;
   };
@@ -517,7 +562,7 @@ async function runCmd(args, io) {
     try {
       let steps = what;
       if (typeof what === 'string') {
-        const p = parseCommandLine(what, env, { cwd: top }); // read once already, before anything ran
+        const p = readCommand(what, env, { cwd: top }); // read once already, before anything ran
         if (!p.ok) { fs.writeSync(fd, `verify-run: not run — ${refusalText(p.reason)}\n`); return { status: 126, unsupported: p.reason }; }
         steps = p.steps;
       }
@@ -661,7 +706,7 @@ async function runCmd(args, io) {
       }
       const devLog = `${evdir}/dev.log`;
       const fd = fs.openSync(devLogAbs, 'w');
-      try { server = startLeader(0, fd, parseCommandLine(dev, env, { cwd: top }).steps); } finally { fs.closeSync(fd); }
+      try { server = startLeader(0, fd, readCommand(dev, env, { cwd: top }).steps); } finally { fs.closeSync(fd); }
       let exited = null;
       server.done.then((r) => { exited = r; });
       addEvidence(devLog);

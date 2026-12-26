@@ -1,18 +1,20 @@
 'use strict';
-// Processes, the same on macOS, Linux and Windows — no shell anywhere.
+// Processes, the same on macOS, Linux and Windows.
 //
 //   run(cmd, args, opts)            run to completion (sync) → { status, stdout, stderr, signal, timedOut, error }
 //   spawnTree(cmd, args, opts)      start in the background as the root of its own tree → handle
 //   killTree(pid, opts)             stop a whole tree (async) · killTreeSync for exit handlers
 //   resolveCommand(cmd, opts)       `command -v`: the file a command name runs, PATHEXT and .cmd shims included
-//   parseCommandLine / runCommandLine / runSteps   a command the profile spells as ONE string, without a shell
+//   parseCommandLine / runSteps     a command the profile spells as ONE string, read and run without a shell
+//   readCommand / runCommandLine    the same, and on macOS and Linux bash for the lines only a shell can run
 //   procStart / sameProcess / pidAlive  who a pid is (a pid alone is not an identity)
 //   sleepSync / sleep
 //
 // Windows: Node refuses to spawn a `.cmd`/`.bat` without a shell (CVE-2024-27980), and `npm`, `pnpm`, `gh` shims,
 // `node_modules/.bin/*` are exactly that. Such a file is run through `cmd.exe /d /s /c "<line>"` with the line
 // escaped here, argument by argument (the cross-spawn rules), and `windowsVerbatimArguments` so Node adds nothing.
-// A `.exe`/`.com` is spawned directly. Nothing else ever goes through a command interpreter.
+// A `.exe`/`.com` is spawned directly. The one other interpreter is bash, for a profile line written for a shell
+// (readCommand), and never on Windows.
 
 const fs = require('fs');
 const os = require('os');
@@ -291,8 +293,7 @@ function killTreeSync(pid, opts = {}) {
  * killTree stops all of it.
  *   opts: cwd · env / fullEnv · stdin, stdout, stderr: 'ignore' (default) | 'pipe' | a file descriptor ·
  *         timeoutMs (then the tree is killed and the result says timedOut, status 124) · graceMs (5000) ·
- *         message: handed to a Node child over an IPC channel only this process and the child hold (never on its
- *         command line, where anyone could write one)
+ *         message: handed to a Node child over an IPC channel, not on its command line
  * → { pid, child, start, done: Promise<{ status, signal, timedOut, error }>, kill(graceMs) }
  *   `done` never rejects; status follows run(). `start` is the epoch second it started, to record with the pid.
  */
@@ -338,10 +339,13 @@ function spawnTree(cmd, args = [], opts = {}) {
 //   that runs one in its own Bash call still needs it there.
 //
 // THE RULE: a line is run exactly as `bash -o pipefail -c` would run it — the same programs, arguments, environment,
-// folder, exit code and output — or it is NOT run: the result says `unsupported` with the reason, and the caller
-// reports it (exit 2, with the line to write). Never "nearly": `git diff --check -- src/{a,b}` with the braces left
+// folder, exit code and output — or this reader refuses it, with the reason. A refused line then goes to bash itself
+// where there is one (readCommand: macOS, Linux), so a command that worked when the scripts were shell scripts still
+// does; without bash, and on Windows always, it is NOT run: the result says `unsupported`, and the caller reports it
+// (exit 2, with the line to write). A Git Bash found on a Windows machine is not used: the same profile would pass on
+// one and stop on the next. Never "nearly": `git diff --check -- src/{a,b}` with the braces left
 // as they are checks two folders that do not exist, and is green. scripts/test-reader-fuzz.mjs holds the two against
-// each other on generated lines. Refused, besides the operators (; || & > < ( ) ` $( … ) and globs:
+// each other on generated lines. Refused by the reader, besides the operators (; || & > < ( ) ` $( … ) and globs:
 //   - a brace expansion ({a,b}, {1..3}); braces that expand to nothing else are text ({port}, {log}, {}, @{u})
 //   - an unquoted $NAME whose VALUE holds a blank or a glob character: bash makes several words, or file names, of it
 //   - a variable of the shell itself ($UID, $RANDOM, $PPID, $SHLVL…: SHELL_VARS), one bash gives a default when the
@@ -543,7 +547,7 @@ function parseCommandLine(text, env = process.env, opts = {}) {
     if (c === '#' && atWordStart()) return fail('a `#` comment');
     if (c === '|') return fail('`||`');
     if (';&<>()`'.includes(c)) return fail(`\`${c}\` (a shell operator)`);
-    if ('*?['.includes(c)) return fail(`an unquoted \`${c}\` (a glob — quote it when it is literal)`);
+    if ('*?['.includes(c) && !inAssignment()) return fail(`an unquoted \`${c}\` (a glob — quote it when it is literal)`);
     const dots = c === '.' && cur !== null && cur.dot;
     const literalBraces = inAssignment(); // `KEY={a,b} cmd`: a value is not expanded
     add(c, false); i++;
@@ -558,6 +562,22 @@ function parseCommandLine(text, env = process.env, opts = {}) {
   const why = endStep(); if (why) return fail(why);
   return { ok: true, steps };
 }
+
+/**
+ * Read a command, as this machine will run it: parseCommandLine's steps when it reads the line; else, on macOS and
+ * Linux with a bash on PATH, ONE step that is `bash -o pipefail -c <the line, unchanged>` — what the shell scripts ran —
+ * with `viaBash`: the reason the reader refused it. Same runner either way (runSteps): what is left running is reaped,
+ * the timeout and the exit codes are the same. → { ok: true, steps, viaBash? } · { ok: false, reason }
+ * An empty command is refused all the same: it checks nothing, and bash would call that green.
+ * opts: cwd · bash: false ⇒ as on a machine without bash.
+ */
+function readCommand(text, env = process.env, opts = {}) {
+  const p = parseCommandLine(text, env, opts);
+  if (p.ok || opts.bash === false || !hasBash(env) || String(text).includes('\0') || !String(text).trim()) return p;
+  return { ok: true, viaBash: p.reason, steps: [{ pipeline: [{ argv: ['bash', '-o', 'pipefail', '-c', String(text)], env: {}, mergeStderr: false }] }] };
+}
+/** Does a line the reader refuses run here? A bash on PATH, and not Windows. */
+const hasBash = (env = process.env) => !WIN && resolveCommand('bash', { env }) !== null;
 
 // `| tail -20` / `| head -5` where the machine has no tail/head (Windows without Git): the same filter, in Node.
 const FILTER_JS = 'const[m,n]=process.argv.slice(1);let d="";process.stdin.setEncoding("utf8").on("data",c=>d+=c).on("end",()=>{const l=d.split("\\n");const t=l[l.length-1]===""?(l.pop(),"\\n"):"";const k=m==="tail"?l.slice(-n):l.slice(0,+n);process.stdout.write(k.length?k.join("\\n")+t:"")})';
@@ -605,7 +625,7 @@ function canEnter(argv, from, env) {
 
 /**
  * Is `file` a script without a `#!` line? bash runs one itself, exec hands it to /bin/sh, Windows does nothing with
- * it: three answers for one line. (A program has a NUL before its first line break: that is how bash tells, too.)
+ * it: three answers for one line, so bash is asked to run it (as `"$@"`), and without bash it is not run. (A program has a NUL before its first line break: that is how bash tells, too.)
  */
 function noInterpreter(file) {
   if (WIN) return false;
@@ -645,8 +665,10 @@ function startPipeline(segs, o) {
     const last = k === n - 1;
     const sink = last ? o.stdout : downstream || 'ignore';
     const errSink = seg.mergeStderr ? (last && o.stdout === 'pipe' ? 'pipe' : sink) : o.stderr;
-    const plan = file && noInterpreter(file)
-      ? { error: new Error('a script without a `#!` line (a shell would guess the interpreter; there is none here) — add one, e.g. `#!/usr/bin/env bash`') }
+    const bare = file !== null && noInterpreter(file);
+    if (bare && hasBash(env)) argv = ['bash', '-o', 'pipefail', '-c', '"$@"', 'bash', ...argv];
+    const plan = bare && !hasBash(env)
+      ? { error: new Error('a script without a `#!` line (a shell would guess the interpreter; there is no bash here) — add one, e.g. `#!/usr/bin/env bash`') }
       : spawnPlan(argv[0], argv.slice(1).map(String), { env, cwd: o.cwd });
     let child = null;
     if (plan.error) o.say(`${argv[0]}: ${plan.error.message}\n`);
@@ -777,17 +799,17 @@ async function runSteps(steps, opts = {}) {
 }
 
 /**
- * Run a one-string command without a shell: parseCommandLine, then runSteps (its options and its result).
+ * Run a one-string command: readCommand, then runSteps (its options and its result). opts.bash: false ⇒ never bash.
  * → Promise<{ status, timedOut, aborted, unsupported, output }>
- *   unsupported: the reason the line is outside what parseCommandLine reads — NOTHING was run, status is null.
+ *   unsupported: the reason the line cannot be run on this machine — NOTHING was run, status is null.
  */
 async function runCommandLine(text, opts = {}) {
-  const parsed = parseCommandLine(text, mergedEnv(opts), { cwd: opts.cwd });
+  const parsed = readCommand(text, mergedEnv(opts), { cwd: opts.cwd, bash: opts.bash });
   if (!parsed.ok) return { status: null, timedOut: false, aborted: false, unsupported: parsed.reason, output: '' };
   return runSteps(parsed.steps, opts);
 }
 
 module.exports = {
   WIN, run, spawnTree, killTree, killTreeSync, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
-  parseCommandLine, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
+  parseCommandLine, readCommand, hasBash, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep,
 };

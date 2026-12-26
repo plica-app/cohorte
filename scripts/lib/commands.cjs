@@ -1,15 +1,16 @@
 'use strict';
 // The profile's commands, checked against what the pipeline scripts can run.
 //
-// Profile commands (`commands.*`, `verify.*`) are run WITHOUT a shell, the same on macOS, Linux and Windows, in the
+// Profile commands (`commands.*`, `verify.*`) are run without a shell, the same on macOS, Linux and Windows, in the
 // subset lib/proc.cjs parseCommandLine reads:
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} · a leading ~/ ·
 //   `a && b` · `a | b` (pipefail) · `2>&1` · and, alone in a step, `:` `true` `false` `cd <dir>` `echo` ·
 //   a leading `set -o pipefail;`, dropped: pipelines always have it here
 // Anything else — `;`, `||`, `&`, a redirection, `( )`, `$( )`, backticks, an unquoted glob, a brace expansion, an
 // unquoted $NAME whose value holds blanks, a variable of the shell itself (`$UID`), a `#` comment, a line break, any
-// other builtin (`export`, `exit`, `test`…) — is refused with a reason and nothing is run: a line runs exactly as
-// bash would run it, or not at all. Whether it can may depend on a variable's value, so the check reads the
+// other builtin (`export`, `exit`, `test`…) — needs a shell: macOS and Linux run it with bash (readCommand), Windows and
+// a machine without bash refuse it. The checker says which commands those are, wherever it runs: they are what stops a
+// profile from working on every OS. Whether a line is one may depend on a variable's value, so the check reads the
 // environment (`opts.env`, by default this process's): `cohorte doctor` answers for the terminal it is run in.
 //
 //   checkCommand(text, opts)        → null when the command is inside the subset, else { reason, rewrite, note }
@@ -32,7 +33,7 @@ const { parseCommandLine } = require('./proc.cjs');
 const COMMAND_SUBSET = 'words, quotes, KEY=value prefixes, $NAME, `&&`, `|` and `2>&1`';
 const WRAP = 'wrap it in a script the profile calls (`node scripts/x.mjs`, `npm run x`)';
 /** "Not run, and why" — one wording for preflight, verify-run and the doctor. */
-const refusalText = (reason) => `it needs a shell (${reason}), and profile commands are run without one, the same on every OS — only ${COMMAND_SUBSET} are understood`;
+const refusalText = (reason) => `it needs a shell (${reason}), and profile commands are run without one where there is no bash (never on Windows) — only ${COMMAND_SUBSET} are understood`;
 
 /**
  * What a script (preflight, verify-run) prints, and exits 2 on, when it is handed a command outside the subset:
@@ -139,7 +140,7 @@ const significant = (tokens) => tokens.filter((t) => !blank(t));
 // The recipe profile/schema/preflight.md documented for `commands.security`, word for word (/cohorte-setup copied it
 // into profiles). Every project with a secret scan holds this line, so preflight.cjs runs secret-scan.cjs for it — the
 // same steps — rather than stop each of their reviews. Matched whole: one word more, one flag less, and it is
-// another command, refused like any other with its rewrite.
+// another command, treated like any other.
 const LEGACY_SECRET_SCAN = /^P=specs\/reports\/security-scan\.patch; (?:(?:sh|bash) )?(\S*\/)feature-diff\.sh --default ([A-Za-z0-9][\w.\/-]*) --patch > "\$P" \|\| exit 2; grep '\^\+' "\$P" > "\$P\.added"; (gitleaks stdin --redact --no-banner|trufflehog stdin --fail --no-update --results=verified,unknown) < "\$P\.added" && rm -f "\$P" "\$P\.added"$/;
 function legacySecretScan(text) {
   const m = LEGACY_SECRET_SCAN.exec(String(text).trim().replace(/\s+/g, ' '));
@@ -251,7 +252,9 @@ const RULES = [
     const hit = (t) => t.kind === 'word' && t.glob && t.plain;
     if (!tokens.some(hit)) return null;
     if (tokens.some((t) => hit(t) && /\{.*(?:,|\.\.).*\}/.test(t.text))) return null; // a shell expands the braces first
-    return { tokens: tokens.map((t) => (hit(t) ? { ...t, text: `'${t.text}'`, glob: false, plain: false } : t)), note: 'the pattern is quoted, so the program receives it as written — right for tools that expand patterns themselves (eslint, prettier, vitest, tsc); if the command relied on the shell to list the files, ' + WRAP };
+    // `KEY=…?…`: only the value is quoted — `'KEY=…'` in front of a command would be the name of a program
+    const quoted = (t) => { const m = /^([A-Za-z_][A-Za-z0-9_]*=)(.*)$/s.exec(t.text); return m ? `${m[1]}'${m[2]}'` : `'${t.text}'`; };
+    return { tokens: tokens.map((t) => (hit(t) ? { ...t, text: quoted(t), glob: false, plain: false } : t)), note: 'the pattern is quoted, so the program receives it as written — right for tools that expand patterns themselves (eslint, prettier, vitest, tsc); if the command relied on the shell to list the files, ' + WRAP };
   },
   function braces(tokens, opts) {
     if (!/^a brace expansion/.test(opts.reason)) return null;
@@ -289,6 +292,7 @@ function advice(tokens, reason) {
   if (sig.some((t) => isOp(t, '&'))) return `nothing is started in the background here (the dev server is \`verify.dev_server\` / \`commands.dev\`, which the verify step starts and stops itself); otherwise ${WRAP}`;
   if (/substitution|`\$` expansion/.test(reason)) return `the value is computed by a shell: ${WRAP}, or pass it through the environment (\`$NAME\` is understood)`;
   if (/unclosed|trailing backslash/.test(reason)) return 'fix the quoting: every quote needs its closing one';
+  if (/shell builtin: the program of that name/.test(reason)) return `the check itself belongs to bash: ${WRAP}`;
   if (/shell builtin/.test(reason)) return `there is no shell to change: set a variable with a \`KEY=value\` prefix on the command itself, enter a folder with \`cd <dir> && …\`; for the rest ${WRAP}`;
   if (/^a brace expansion/.test(reason)) return 'write each word out (`src/a src/b` for `src/{a,b}`), or quote the braces when they are meant literally';
   if (/variable of the shell itself|not in the environment/.test(reason)) return `give the value in the environment under a name of your own (\`$NAME\` is understood), or ${WRAP}`;

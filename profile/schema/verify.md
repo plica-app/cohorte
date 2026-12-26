@@ -84,8 +84,8 @@ local_env:
   `--env` value (the engine gives each ticket its own starting point, so parallel verifies never meet).
 - `--env KEY=value` is exported to the dev server and the checks; `{log}` is the dev server's log
   (`specs/reports/<id>.verify/dev.log`, absolute) — where a `MAIL_TRANSPORT=log` server writes the e-mails an e2e
-  reads. A variable that changes which code a program loads (`PATH`, `NODE_OPTIONS`, `BASH_ENV`, `GIT_*`…) is
-  refused there: put it in front of the command in the profile.
+  reads. Only a variable `verify.e2e_env` declares is accepted, with the value declared (in the synced
+  `.claude/profile.json`): a variable can make a program run anything, so the script and the gate refuse any other.
 - `local_env`: the files a dev server needs and nobody commits. The engine writes each one where it is missing —
   the main checkout from the template (`{random}` is a fresh 32-byte secret), each worktree a copy of the main
   checkout's — and keeps it out of git (`.git/info/exclude`). A file that exists is never rewritten.

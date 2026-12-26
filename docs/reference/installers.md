@@ -220,7 +220,7 @@ What a healthy report shows, and what to do when a line is not `ok`:
 | Core & pointer | `core <version>` | not installed ⇒ `cohorte install`; pointer behind ⇒ `cohorte sync` and commit |
 | Profile (PIPELINE.md) | surfaces counted | missing ⇒ `/cohorte-setup` |
 | Profile cache (.claude/profile.json) | `matches PIPELINE.md` | missing, stale (PIPELINE.md edited since the last sync) or differing ⇒ `cohorte sync` and commit; not committed ⇒ `git add .claude/profile.json` |
-| Profile commands | every one runs without a shell | a command uses `;`, `\|\|`, `>`… and the next review or verify would stop on it ⇒ write the line the row gives in `PIPELINE.md`, then `cohorte sync` ([what a command may use](scripts.md#commands)) |
+| Profile commands | every one runs without a shell, or the ones that work here through bash but not on Windows, with the line to write for every OS | there is no bash here (Windows), a command uses `;`, `\|\|`, `>`… and the next review or verify would stop on it ⇒ write the line the row gives in `PIPELINE.md`, then `cohorte sync` ([what a command may use](scripts.md#commands)) |
 | Surfaces ↔ agents | every surface has its `.claude/agents/<agent>.md`, no orphans | missing, or an agent still calls the `.sh` scripts ⇒ `/cohorte-update` re-renders |
 | Gate config | `gate-config.json` mirrors the profile | missing or drifted ⇒ regenerate it from the profile's `gate` block (doctor prints the command) |
 | Gate hook | `registered once (Bash\|Task\|Agent + Write\|Edit\|MultiEdit\|NotebookEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/settings.json`; missing ⇒ `cohorte sync` |

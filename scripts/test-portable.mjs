@@ -199,8 +199,8 @@ setInterval(()=>{},1000);\n`);
       JSON.stringify(argv("\r\n  a b \r\n\n")) === JSON.stringify([[["a", "b"]]]) && JSON.stringify(argv(`a 'x\ny' "p\nq"`)) === JSON.stringify([[["a", "x\ny", "p\nq"]]]), argv("\r\n  a b \r\n\n"));
     {
       const ranB = join(d, "ran-b.txt");
-      const r = await L.runCommandLine(`${JSON.stringify(NODE)} -e "0"\n${JSON.stringify(NODE)} -e "require('fs').writeFileSync(process.argv[1],'x')" ${JSON.stringify(ranB)}`);
-      check("runCommandLine runs nothing of a two-line command", r.status === null && /line break/.test(r.unsupported || "") && !existsSync(ranB), r);
+      const r = await L.runCommandLine(`${JSON.stringify(NODE)} -e "0"\n${JSON.stringify(NODE)} -e "require('fs').writeFileSync(process.argv[1],'x')" ${JSON.stringify(ranB)}`, { bash: false });
+      check("without bash, runCommandLine runs nothing of a two-line command", r.status === null && /line break/.test(r.unsupported || "") && !existsSync(ranB), r);
     }
 
     const q = JSON.stringify(NODE); // the absolute node, quoted: it may hold spaces (C:\Program Files\nodejs)
@@ -216,8 +216,8 @@ setInterval(()=>{},1000);\n`);
     check("`2>&1 | tail -3` works where there is no tail program at all", r.status === 0 && r.output.trim().split(/\r?\n/).length === 3 && /oops|l30/.test(r.output), r);
     r = await L.runCommandLine(`COHORTE_X=from-prefix ${js("process.stdout.write(process.env.COHORTE_X+' '+process.argv[1])")} "$COHORTE_Y"`, { env: { COHORTE_Y: "from env" } });
     check("env prefixes and $NAME reach the program", r.output === "from-prefix from env", r);
-    r = await L.runCommandLine(`${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)} ; echo done`);
-    check("an unsupported line runs NOTHING and says why", r.status === null && typeof r.unsupported === "string" && !existsSync(marker), r);
+    r = await L.runCommandLine(`${js(`require('fs').writeFileSync(${JSON.stringify(marker)},'x')`)} ; echo done`, { bash: false });
+    check("without bash, an unsupported line runs NOTHING and says why", r.status === null && typeof r.unsupported === "string" && !existsSync(marker), r);
     r = await L.runCommandLine("cohorte-no-such-command-xyz --flag");
     check("a missing program is 127 with a message", r.status === 127 && /not found/.test(r.output), r);
     const logp = join(d, "line.log"); const fd = openSync(logp, "a");
@@ -246,7 +246,19 @@ setInterval(()=>{},1000);\n`);
       }
       const script = join(d, "no-shebang"); writeFileSync(script, "echo hi\n"); chmodSync(script, 0o755);
       const ns = await L.runCommandLine(`${JSON.stringify(script)}`);
-      check("a script without a `#!` line is not run by whichever shell the OS picks: 126, and it says so", ns.status === 126 && /without a `#!` line/.test(ns.output) && !/^hi/m.test(ns.output), ns);
+check("a script without a `#!` line is run as bash runs it", ns.status === 0 && ns.output === "hi\n", ns);
+      const nb = await L.runCommandLine(`${JSON.stringify(script)}`, { env: { PATH: join(d, "empty-path") } });
+      check("…without bash it is 126, not whichever shell the OS picks, and it says so", nb.status === 126 && /without a `#!` line/.test(nb.output) && !/^hi/m.test(nb.output), nb);
+      // a line only a shell can run
+      const rc = L.readCommand("a; b", process.env);
+      check("readCommand: such a line is ONE step, bash with the line unchanged, and the reason it was not read", rc.ok && JSON.stringify(rc.steps) === JSON.stringify([{ pipeline: [{ argv: ["bash", "-o", "pipefail", "-c", "a; b"], env: {}, mergeStderr: false }] }]) && /`;`/.test(rc.viaBash), rc);
+      check("…a line the reader reads never goes to bash; without bash, blank, or with a NUL it is refused", L.readCommand("a && b").viaBash === undefined && !L.readCommand("a; b", process.env, { bash: false }).ok && !L.readCommand("a; b", { PATH: join(d, "empty-path") }).ok && !L.readCommand(" ").ok && !L.readCommand("a\0; b").ok);
+      rmSync(pidFile, { force: true });
+      const bg = await L.runCommandLine(`${q} -e "setInterval(()=>{},1000)" & echo $! > ${f}; false || exit 4`);
+      const bgPid = Number(readFileSync(pidFile, "utf8")); for (let i = 0; i < 40 && L.pidAlive(bgPid); i++) await L.sleep(50);
+      check("through bash too, what a line leaves running is stopped at its end, and its exit code is kept", bg.status === 4 && bgPid > 1 && !L.pidAlive(bgPid), bg);
+      const slow = await L.runCommandLine("sleep 30; true", { timeoutMs: 500, graceMs: 300 });
+      check("…and so are the timeout and its 124", slow.status === 124 && slow.timedOut, slow);
     }
     r = await L.runCommandLine(`echo -n a b && echo c | ${js("process.stdin.pipe(process.stdout)")} && true | false`);
     check("echo, true and false are the same alone and in a pipeline, on every OS", r.status === 1 && r.output === "a bc\n", r);

@@ -25,26 +25,32 @@ Linux, called through a symlink too. They keep alive the surface agents rendered
 while cohorte was updated. `cohorte sync` and `cohorte doctor` name the agents that still call them;
 `/cohorte-update` renders those agents again.
 
-### Commands are run without a shell {#commands}
+### How your commands are run {#commands}
 
-`preflight.cjs` and `verify-run.cjs` run the commands of your profile (`commands.*`, `verify.*`). They read each one
-themselves and start its programs directly, so one profile behaves the same on every OS.
+`preflight.cjs` and `verify-run.cjs` run the commands of your profile (`commands.*`, `verify.*`). The rule: a command
+runs **exactly as `bash -o pipefail -c` would run it**, with the same arguments, environment, folder and exit code.
+Never "nearly": `git diff --check -- src/{a,b}` with the braces left as they are would check two folders that do not
+exist, and pass.
 
-The rule: a command runs **exactly as `bash -o pipefail -c` would run it** (the same arguments, environment, folder and
-exit code), or it is refused and nothing runs. Never "nearly": `git diff --check -- src/{a,b}` with the braces left as
-they are would check two folders that do not exist, and pass. A command may use:
+- A command written with what the table below lists is started directly, without a shell. It works on every OS.
+- Any other command needs a shell. **On macOS and Linux it is handed to bash**, with the same timeouts and the same
+  clean-up. **On Windows, or on a machine without bash, it is refused** before anything runs. A Git Bash that happens to
+  be installed is not used: every Windows machine gives the same answer.
+
+`cohorte doctor` lists the commands of the second kind (row *Profile commands*), with the line to write. On macOS and
+Linux that is information; without bash it is a warning. For a profile that works on every OS, a command may use:
 
 | written | meaning |
 | --- | --- |
 | words, `'…'` and `"…"` quotes, `\` escapes | the program and its arguments |
-| `KEY=value cmd` | a variable for that command |
+| `KEY=value cmd` | a variable for that command (`*` and `?` in the value are text) |
 | `$NAME`, `${NAME}`, a leading `~/` | the environment (`$PWD` follows a `cd`), the home folder |
 | `a && b`, `cd <dir> && cmd` | the next command runs when the one before passed; what `a` leaves running is there for `b`, and is stopped at the end of the line |
 | `echo`, `true`, `false`, `:` | the same on every OS |
 | `a \| b`, `2>&1` | a pipe, always with pipefail: a red `a` stays red |
 | `set -o pipefail; …` in front | accepted, and not needed here |
 
-Anything else a shell would interpret is **refused before anything runs**:
+What needs a shell:
 
 - `;`, `||`, `&`, `>`, `<`, `( )`, `$( )`, backticks, an unquoted `*` or `?`, a line break;
 - braces a shell expands, `{a,b}` and `{1..3}` (`{port}` and `{log}` are plain text, and stay);
@@ -53,8 +59,8 @@ Anything else a shell would interpret is **refused before anything runs**:
 - every other builtin, `export`, `source`, `ulimit`, `umask`, `pushd`, and `test`, `printf`, `pwd` too: the program of
   that name, where there is one, is not the same.
 
-A script of yours needs its `#!` line: a shell would guess, here it is exit 126. The script exits 2, names the command and the
-reason, and prints the line to write instead when there is a mechanical one:
+A script of yours without its `#!` line is run by bash too, and is exit 126 without it. Where a command is refused, the
+script exits 2, names the command and the reason, and prints the line to write instead when there is a mechanical one:
 
 | you had | write |
 | --- | --- |
@@ -69,7 +75,7 @@ reason, and prints the line to write instead when there is a mechanical one:
 | `a \|\| b`, `if …`, `$(…)` | a script of the project the profile calls: `npm run check`, `node scripts/check.mjs` |
 
 `cohorte doctor` reads the whole profile this way, with the environment of the terminal it runs in (row *Profile
-commands*), and prints every line to change.
+commands*).
 
 On Windows, `npm`, `pnpm` and other `.cmd` files outside `node_modules/.bin` do not get an argument that holds a double
 quote together with one of `& | < > ^ % ( )`: cmd.exe could read what follows the quote as a command. The check is red
@@ -81,7 +87,7 @@ and says so; put such a command in a script.
 node <core>/pipeline/scripts/preflight.cjs <report-file> "<cmd>" ["<cmd>"...]
 ```
 
-Runs each command, [without a shell](#commands), all output appended to `<report-file>` (the bulk never enters
+Runs each command ([how](#commands)), all output appended to `<report-file>` (the bulk never enters
 any agent's context). The report must be inside the checkout, its main checkout or the temp folder, and not in `.git`. Every command is read first: one that is refused ⇒ exit 2, nothing run, no stamp. First failure ⇒ prints the last 40 lines of the report raw to stderr, exit
 1 — the caller (**`/cohorte-review` §0, the workflow preflight phases**) must stop there
 and spawn no agents. All green ⇒ writes `<state>/preflight.ok` (`<epoch> <HEAD sha> <tree digest>`), the stamp
@@ -168,8 +174,8 @@ optionally screenshots (a local Playwright only), runs migrations up — and dow
 `commands.migrate_down` is set — **only on a dev database** (`verify.db: shared` is refused unless the
 worktree has its own DB), and **stops the server on every exit path**. Writes
 `specs/reports/<id>.verify.json` (`PASS`/`FAIL`/`SKIPPED`, checks, evidence, the digest of the tree it
-verified — `/cohorte-ship` compares it). Every command it is handed is read first, [without a
-shell](#commands) — one that is refused ⇒ exit 2, a `FAIL` report, nothing started — then judged by the gate; the
+verified — `/cohorte-ship` compares it). Every command it is handed is read first
+([how](#commands)) — one that is refused ⇒ exit 2, a `FAIL` report, nothing started — then judged by the gate; the
 gate also inspects its arguments directly, so a denied command never runs, and one that is not the
 profile's own (or covered by a `permissions.allow` rule) needs the human's yes. `verify-run.cjs stop <id>`
 reaps a server a killed run left behind (only process groups it started itself, one left by the `.sh` of the version
@@ -180,12 +186,15 @@ and the exit code is 1. It never writes inside the cohorte install or outside th
 
 1.5.6 (COH-52): `--port-from <n>` takes the first free port from `n` as `{port}` in every command, URL and `--env`
 value; `--env KEY=value` (repeatable) is exported to the dev server and the checks, with `{port}` and `{log}` (the dev
-server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. `--env` refuses the
-variables that make a program load or run something else (`PATH`, `NODE_OPTIONS`, `BASH_ENV`, `LD_PRELOAD`, `GIT_*`…):
-write them in front of the command, where the gate reads them. Screenshots are taken at
+server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. **`--env`
+takes only what `verify.e2e_env` of the project's `.claude/profile.json` declares, with the value declared there**
+(`{port}` and `{log}` may already be replaced): a variable can make a program run anything
+(`MAKEFLAGS=--eval=…`). The gate applies the same rule. Another variable goes in `PIPELINE.md`, then `cohorte sync`, or
+in front of the command itself. A command that uses `{log}` is refused when the path of the log holds a character a
+shell acts on: write `"{log}"` in double quotes. Screenshots are taken at
 360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
 
-Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell (nothing was started) · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
+Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell where there is no bash (nothing was started) · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
 
 ## `phase-clock.cjs` — a phase's start and its metrics line
 
@@ -286,7 +295,7 @@ Node 20–24 and Python 3.9–3.13.
   `test-ship-check`, `test-verify-run`, `test-kanban-move`, `test-phase-clock`, `test-journal-count`; then
   `test-portable` (what they share: commands without a shell, process trees, locks, paths), `test-profile-commands`
   (what a command may use, and that every suggested rewrite does what the original did), `test-reader-fuzz` (generated
-  commands, each run here and by bash: the same result, or refused; macOS and Linux — `--n 20000 --seed 7` for a longer
+  commands, each run here and by bash: always the same result; macOS and Linux — `--n 20000 --seed 7` for a longer
   run), `test-sh-wrappers` (the
   deprecated `.sh` names, macOS and Linux) and `test-ci-scripts` (`scripts/ci/*.sh`, Linux and macOS).
 - `scripts/test-kanban-move.mjs` — behavioural tests for `kanban-move.cjs`, the board mirror's only
