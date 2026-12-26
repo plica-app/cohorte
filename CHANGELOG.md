@@ -15,6 +15,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   by hand; CP3 then says that no review read your change.
 - **An approval you gave covers only code reviewed and verified as it is now.** The repair of a red PR, or a ticket that
   took `main` in after its CP3, comes back to CP3 when its verification was skipped or the code moved since.
+- **The note you type with `approve` at CP3 reaches the ship:** the open criteria or the missing verification it settles
+  are not asked again.
 - **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
   you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.
 - **A new review only when the code changed.** Merging `main` without touching the ticket's own diff, or a fix round

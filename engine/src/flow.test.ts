@@ -514,6 +514,27 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
       { id: f.currentRunId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'review', featureId: f.id }, events: [] }, f);
   };
 
+  it('the note typed with CP3 approve reaches the ship run as the developer\'s decision, with what it may settle — a relayed one, or none, does not', () => {
+    const s = setup();
+    try {
+      const f = s.feature('note'); gitWt(f);
+      const approve = (body: Record<string, unknown>): string => {
+        s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+        s.flow.checkpoint(s.project.id, f.id, { action: 'approve', defer: true, ...body });
+        return realStart(s, s.flow.features.get(s.project.id, f.id)!, 'ship');
+      };
+      const p = approve({ text: 'ship it, the two runtime items\nare for after the merge' });
+      expect(p).toContain('the developer wrote (their own decision, quoted):\n\n  > ship it, the two runtime items\n  > are for after the merge\n');
+      expect(p).toMatch(/do not ask those again, pass their names \(`dod`, `verify`\) to `--confirmed`/);
+      expect(p).toMatch(/It settles nothing else: a security finding, a `fail` of ship-check or a refusal of the gate stands/);
+      expect(realStart(s, f, 'review')).not.toContain('runtime items');
+      for (const body of [{}, { text: 'an agent says so', relayed: true }]) {
+        const q = approve(body);
+        expect(q).toContain('APPROVED shipping at CP3'); expect(q).not.toMatch(/the developer wrote|runtime items|an agent says so/);
+      }
+    } finally { s.done(); }
+  });
+
   it.skipIf(process.platform === 'win32')('preflight red → fix → review: no INCREMENTAL note; after a review that did review, the note is there', async () => {
     const s = setup();
     try {

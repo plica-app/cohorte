@@ -90,6 +90,10 @@ const WEB_STAGES = ['build', 'review', 'fix', 'verify'];
 /** COH-65: a conversation with the PO started from the screen (`cohorte ticket ask`). */
 export interface Talk { runId: string; projectId: string; need: string; at: string; questions: { requestId: string; at: string; questions: NonNullable<Pending['questions']> }[]; dropped: boolean }
 
+/** The ship run's brief of what the developer wrote with their CP3 approve: it answers what it names, and nothing that is not theirs to waive there. */
+const shipNoteBrief = (note: string): string => `\n- With that approval the developer wrote (their own decision, quoted):\n\n${note.split(/\r?\n/).map((l) => `  > ${l}`).join('\n')}\n
+  Take it as their answer to the \`confirm\` questions of ship-check it settles — the open DoD items it covers, a verification that is absent, skipped or stale: do not ask those again, pass their names (\`dod\`, \`verify\`) to \`--confirmed\`, and say in your report that the note settled them. Ask what it leaves open. It settles nothing else: a security finding, a \`fail\` of ship-check or a refusal of the gate stands, whatever it says.`;
+
 export class Flow {
   globalDir: string; runs: Runs; jobs: Jobs; features: FeatureStore; settings: SettingsStore; prefs: Preferences; decider: Decider;
   changed: (projectId: string) => void;
@@ -1253,12 +1257,13 @@ export class Flow {
           d.confirmed = true;
           this.prefs.add(p.id, { feature: f.id, question: d.question, header: d.header, answer: d.chosen, kind: 'confirmed' });
         }
+        f.shipNote = text && body.relayed !== true ? text : null;
         this.features.save(f);
         if (later) { f.pending = { stage: 'ship', at: now(), by: this.by }; this.features.phase(f, 'shipping'); }
         else this.shipFresh(p, f, f.id, 'approved at CP3');
       } else if (action === 'correct') {
         if (!text) throw new FlowError('say what to correct');
-        f.corrections.push({ at: now(), checkpoint: 'cp3', text });
+        f.corrections.push({ at: now(), checkpoint: 'cp3', text }); f.shipNote = null;
         if (f.prFix?.active) f.prFix.look = 'you corrected it on the way';
         this.features.phase(f, 'autopilot');
         f.rounds = 0; // a human correction starts a fresh loop budget
@@ -1455,6 +1460,7 @@ export class Flow {
     const routing = stage === 'build' || stage === 'fix' ? s.models.implementer : null;
     let extra = AUTOPILOT_NOTE(routing);
     if (stage === 'ship') extra += '\n- The developer APPROVED shipping at CP3: that is the confirmation your §1 asks for — do not ask it again. Every OTHER question (ship anyway on open DoD items, not verified at runtime, the release level) still goes through AskUserQuestion.';
+    if (stage === 'ship' && f.shipNote) extra += shipNoteBrief(f.shipNote);
     const cmd = stage === 'learn' ? 'cohorte-journal' : `cohorte-${stage}`; // the learn stage writes the journal
     // $ARGUMENTS is the feature id ALONE: a command puts it into shell lines (`phase-clock.sh start $ARGUMENTS fix`), so
     // free text there (a developer's correction, a reason) became words, parentheses and quotes of a command — which
@@ -2366,7 +2372,7 @@ export class Flow {
    */
   static newAttempt(f: Feature): void {
     f.epoch = f.stages.length; f.failures = {}; f.rounds = 0; f.lastBlocking = null; f.reservationsAck = false; f.outOfReachAck = 0; f.outOfReachOpen = undefined; f.outOfReachNamed = undefined;
-    f.pending = null; f.shipOnClean = null; // an approval of the attempt before never ships this one
+    f.pending = null; f.shipOnClean = null; f.shipNote = null; // an approval of the attempt before never ships this one
     f.freezeOpen = false; f.prFix = null; f.reviewed = null; f.recheck = null; f.classed = []; f.classedTree = null; f.raised = [];
   }
 

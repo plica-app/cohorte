@@ -45,7 +45,8 @@ not github ⇒ ask the human what happened to the PR):
   - **exit 3** ⇒ only questions for the human are left (`confirm`: `verify`, `dod`). Ask each one as
     written below; on an explicit yes to all, re-run with `--confirmed <the names>` (e.g.
     `--confirmed verify,dod`) and continue only on exit 0. A no ⇒ stop. Never pass `--confirmed` for a
-    question the human did not answer yes to in this session.
+    question the human did not answer yes to in this session — or in the note of their CP3 approval, when the
+    autopilot quotes one in your brief: what it settles is answered, and not asked again.
   - **exit 0** ⇒ every condition holds; it wrote `.claude/ship.ok`, the stamp the gate checks before
     the release agent's `git push` / `gh pr create` (a push of code that differs from what passed is
     asked, and refused unattended).

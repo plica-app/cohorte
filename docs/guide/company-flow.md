@@ -220,6 +220,10 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 | A spec written outside the flow → **Adopt** | `cohorte adopt <id>` (also listed by `cohorte ticket list`) | `/cohorte-spec <ticket id>` reuses the ticket id and adopts the spec once frozen |
 | A feature stuck on a vanished driver | `cohorte take-over <id>` (you type `yes`) | — |
 
+**What you write with `approve` counts.** The note reaches the ship run as your decision: the open criteria, or the
+missing or older verification, that it settles are not asked again. It never waives a security finding, a failed ship
+check or the gate.
+
 **A ship outlives its terminal** (1.5.1). Once CP3 is approved the approval stands: if the process running ship
 dies (the terminal closed, a crash), the next `cohorte autopilot <id>` resumes ship directly — no CP2, no second
 CP3. A question ship asks with nobody at the terminal (open DoD items, the release level) is handed to a
