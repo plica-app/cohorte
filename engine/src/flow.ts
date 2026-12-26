@@ -670,6 +670,7 @@ export class Flow {
   /** A need, in the developer's words: the PO's first turn. */
   askPO(projectId: string, text: unknown): Run {
     const run = this.startPO(projectId, { text });
+    this.runs.store?.schedule(run, true); // on file before the conversation that names it: a reader between the two would call it lost
     this.saveTalk({ runId: run.id, projectId: run.projectId, need: String(text).trim(), at: now(), questions: [], dropped: false });
     return run;
   }
@@ -694,6 +695,7 @@ export class Flow {
     if (!run || run.meta.role !== 'po' || run.projectId !== p.id) throw new FlowError('no such conversation with the product owner', 404);
     const err = this.runs.reply(run, text, this.poReplyContext(p, run));
     if (err) throw new FlowError(err, 409);
+    this.runs.store?.schedule(run, true); // running on file before its questions are gone: never seen as waiting in between
     const t = this.talk(p.id, runId);
     this.saveTalk({ runId, projectId: p.id, need: t?.need || run.meta.title || '', at: t?.at || now(), questions: [], dropped: false });
     this.changed(p.id);

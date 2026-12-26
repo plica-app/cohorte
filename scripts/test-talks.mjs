@@ -50,13 +50,15 @@ try {
   check("the reply is its next turn, the same conversation", r.code === 0 && r.json?.talk === id, JSON.stringify(r.json));
   const filed = await until("the ticket is filed", () => { const t = talk(id); return t?.state === "filed" ? t : null; });
   const ids = cli("ticket", "list").json.tickets.filter((t) => t.status === "validate").map((t) => t.id);
-  check("a second turn is writing since its own reply, not since the first words", seen(id).filter((e) => e.talk.state === "writing").map((e) => e.talk.since).every((s, i, all) => !i || s >= all[i - 1])
-    && new Set(seen(id).filter((e) => e.talk.state === "writing").map((e) => e.talk.since)).size === 3, JSON.stringify(seen(id).map((e) => [e.talk.state, e.talk.since])));
   check("filed: it names its ticket, which waits for CP0, and asks nothing more", filed?.tickets.length === 1 && ids.includes(filed.tickets[0]) && !filed.questions.length, JSON.stringify(filed));
   check("its last words come without the machine block", !/cohorte-ticket|```/.test(filed?.message || ""), JSON.stringify(filed?.message));
   await until("watch saw it filed", () => seen(id).some((e) => e.talk.state === "filed"));
-  const states = seen(id).map((e) => e.talk.state).filter((s, i, all) => s !== all[i - 1]);
-  check("watch: every state in order, and it is never said to wait while its ticket is being filed", states.join() === "writing,asks,writing,waits,writing,filed", states.join());
+  // a turn may end between two reads of watch: `writing` is then not seen, the state it leads to always is
+  const lines = seen(id).map((e) => e.talk).filter((t, i, all) => t.state !== all[i - 1]?.state);
+  const rests = lines.filter((t) => t.state !== "writing").map((t) => t.state).join();
+  check("watch: every state in order, and it is never said to wait while its ticket is being filed", rests === "asks,waits,filed", lines.map((t) => t.state).join());
+  const turns = lines.filter((t, i) => i && t.state === "writing");
+  check("a turn is writing since its own reply, not since the first words", turns.length && turns.every((t) => t.since > lines[lines.indexOf(t) - 1].since), JSON.stringify(lines.map((t) => [t.state, t.since])));
   const n = seen(id).length; await sleep(900);
   check("watch: at rest, nothing more is said", seen(id).length === n, String(seen(id).length - n));
 
@@ -68,7 +70,7 @@ try {
   await until("it writes", () => talk(b.json.talk)?.state === "writing");
   process.kill(b.json.detached.pid, "SIGKILL");
   const lost = await until("it is lost", () => { const t = talk(b.json.talk); return t?.state === "lost" ? t : null; });
-  await sleep(300);
+  await until("watch says it is lost", () => seen(b.json.talk).some((e) => e.talk.state === "lost"));
   check("lost, since a moment that does not move", lost && talk(b.json.talk).since === lost.since, `${lost?.since} ${talk(b.json.talk)?.since}`);
   check("dropping it takes it off the list", cli("ticket", "ask", "--drop", b.json.talk).code === 0 && !talk(b.json.talk));
   await until("watch says it is dropped", () => seen(b.json.talk).some((e) => e.talk.state === "dropped" && e.previous === "lost"));
