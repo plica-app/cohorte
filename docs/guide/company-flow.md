@@ -361,7 +361,8 @@ the approved PR did not: …* — and `approve` there pushes to the same PR. Mer
 until the forge shows the pushed commit, and an epic's run left in the background keeps the record up to date from its
 own reads. `cohorte merge` asks the forge again before it refuses on red checks; when the forge cannot be read it
 refuses and says the state is an old one, and while the forge does not show the last push it refuses too: a merge then
-would merge the commit before it.
+would merge the commit before it. Once the checks were red, only a green lets it merge: while they run again it refuses.
+After ten minutes the forge is taken at its word, whatever commit it shows.
 
 **The cap.** At most `autopilot.pr_fix_rounds` rounds (profile, default 2) are pushed to a PR; still red after
 that — or when a round pushed nothing new and the same commit is red — CP2 says it stops and why. `continue` there

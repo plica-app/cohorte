@@ -1634,7 +1634,7 @@ export class Flow {
     // a red is only what the last look saw (a repair pushed since, a job run again): the forge is asked before it refuses.
     // So is a push the forge had not taken yet: a merge would merge the commit before it
     let unread: string | null = null;
-    if (f.pr && f.branch && Flow.atPR(f) && !f.integrity && (f.pr.checks === 'failure' || f.checkpoint?.cause === 'pr-checks' || f.pr.pushed)) {
+    if (f.pr && f.branch && Flow.atPR(f) && !f.integrity && (f.pr.checks === 'failure' || f.pr.red || f.checkpoint?.cause === 'pr-checks' || f.pr.pushed)) {
       const read = gitinfo.pullReadSync(p.root, f.branch);
       if (!read.ok) unread = read.error;
       else if (!read.pull) unread = `gh finds no PR for ${f.branch}`;
@@ -1647,12 +1647,15 @@ export class Flow {
         if (late) throw new FlowError(`the forge does not show the last push to PR #${f.pr.number} yet: a merge now would merge the commit before it — try again in a moment`, 409);
       }
     }
-    if (unread && f.pr?.checks === 'failure') throw new FlowError(`the PR checks are red in the last state cohorte read of PR #${f.pr.number}, an old one: the forge could not be read now (${unread}) — merge again once it answers`, 409);
+    if (unread && (f.pr?.checks === 'failure' || f.pr?.red)) throw new FlowError(`the PR checks are red in the last state cohorte read of PR #${f.pr.number}, an old one: the forge could not be read now (${unread}) — merge again once it answers`, 409);
     // the PR's red checks are being dealt with: say where, never "there is no open PR"
     if (f.pr && f.checkpoint?.cause === 'pr-checks') throw new FlowError(`the PR checks are red — answer the checkpoint first: \`cohorte checkpoint ${id} continue\` starts the fix round that is pushed to the same PR (or \`cohorte autopilot ${id}\` at a terminal)`, 409);
     if (f.pr && f.prFix?.active && f.phase !== 'pr') throw new FlowError(`the PR checks are red — their fix is under way (${f.phase}): follow it with \`cohorte autopilot ${id}\`, merge once it is pushed and green`, 409);
     if (f.phase !== 'pr' || !f.pr) throw new FlowError('there is no open PR for this feature', 409);
     if (f.pr.checks === 'failure') throw new FlowError(`the PR checks are red — \`cohorte autopilot ${id}\` reads what failed and opens the fix (a checkpoint, or the fix round at once); a job that was only cancelled or timed out is run again on the forge`, 409);
+    // it was red: only a green says the repair, or the job run again, worked. Never red, a pending one goes on as ever
+    if (f.pr.red) throw new FlowError(f.pr.checks === 'pending' ? `the checks of PR #${f.pr.number} were red and are running again: merge once they are green`
+      : `the checks of PR #${f.pr.number} were red and no check has run on its last commit: run them on the forge and merge once they are green — or merge it there`, 409);
     this.noteHuman(p, f, 'merge');
     f.integrity = null;
     if (defer) { f.pending = { stage: 'merge', at: now(), by: this.by }; this.features.phase(f, 'merging'); this.changed(p.id); return null; }
@@ -1744,21 +1747,28 @@ export class Flow {
 
   /** cohorte pushed to the open PR: what its checks said is of the commit before. */
   private pushedPR(f: Feature): void {
-    if (f.pr) f.pr = { ...f.pr, checks: 'pending', pushed: f.worktree ? headSha(f.worktree) : null };
+    const head = f.worktree ? headSha(f.worktree) : null;
+    if (f.pr) f.pr = { ...f.pr, checks: 'pending', pushed: head ? { head, at: now() } : null, ...(f.pr.checks === 'failure' ? { red: true } : {}) };
   }
   /**
    * What the forge says of the PR, on the record — every read goes through here. Seconds after a push it still answers
    * with the commit before it (`late`), then with the new one and no check on it yet: a red or a green read then is not
-   * the pushed commit's, and stayed on the record as if it were. Both are `pending`. A commit pushed from elsewhere
-   * after ours is taken as the forge says it.
+   * the pushed commit's, and stayed on the record as if it were. Both are `pending`, for as long as a forge may take
+   * (PUSH_SEEN_MS): past it — the branch was put back to an older commit, no check runs on it — it is taken at its word,
+   * as it is for a commit pushed from elsewhere after ours. A red stays on the record (`red`) until a green is read.
    */
+  static readonly PUSH_SEEN_MS = 10 * 60_000;
   private notePull(f: Feature, pull: PullInfo): { seen: PullInfo; late: boolean } {
-    const pushed = pull.state === 'OPEN' && f.pr?.number === pull.number ? f.pr.pushed || null : null;
+    const mine = f.pr?.number === pull.number ? f.pr : null;
+    const last = pull.state === 'OPEN' && mine?.pushed ? mine.pushed : null;
+    const pushed = last && Date.now() - Date.parse(last.at) < Flow.PUSH_SEEN_MS ? last.head : null;
+    const wasRed = !!mine && (!!mine.red || mine.checks === 'failure');
     const late = !!pushed && !!pull.head && !!f.worktree && isBehind(f.worktree, pull.head, pushed);
     // no check yet on a PR whose checks a fix round just repaired: they are being registered
     const none = !!pushed && pull.head === pushed && pull.checks === null && f.prFix?.pr === pull.number;
     const seen: PullInfo = late || none ? { ...pull, checks: 'pending' } : pull;
-    f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: seen.checks, ...(late || none ? { pushed } : {}) };
+    f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: seen.checks, ...(late || none ? { pushed: last } : {}),
+      ...(seen.checks === 'failure' || (wasRed && seen.checks !== 'success') ? { red: true } : {}) };
     return { seen, late };
   }
   /** The CP2 of red checks no longer stands (green again, or merged): the feature is back at its PR. */
@@ -2090,6 +2100,7 @@ export class Flow {
         this.setTicket(p, f.id, { status: 'building' });
         return r;
       }
+      if (phase === 'autopilot' && this.obeyed(p, f)) return r; // filed while it merged: the markers stay, `continue` starts their fix
       this.features.phase(f, 'autopilot');
       try {
         this.startStage(p, f, 'fix', this.settings.get(p.id).models.fix, `${f.id} ${conflictBrief(r.base || this.defaultBranch(p), r.conflicts, this.generateCmd(p))}`, `resolve conflicts — merge ${r.base} (${why})`);
@@ -2100,7 +2111,6 @@ export class Flow {
       }
     } else {
       f.warning = `${why}: the default branch could not be merged in (${r.detail}) — it will be tried again before the next stage`;
-      if (phase === 'autopilot' && this.obeyed(p, f)) return r; // filed while it merged: the markers stay, `continue` starts their fix
       this.features.save(f);
     }
     return r;
@@ -2156,7 +2166,7 @@ export class Flow {
     const profile = this.profileOf(p.root) as Parameters<typeof runsApp>[0];
     const checked = preflightHolds(wt); // the checks ran on this very tree since
     const at = now();
-    const cmds = checkCommands(this.profileOf(p.root) as { commands?: Record<string, unknown> });
+    const cmds = checkCommands(profile);
     const script = preflightScript(this.globalDir);
     let why = '';
     // a lint or a type check says nothing of what the default branch's code does to this ticket's
@@ -2454,6 +2464,8 @@ export class Flow {
     const made = fixed?.tree ? changedSince(f.worktree, fixed.tree) : null;
     const c = commitWork(f.worktree, fixed ? `fix(ci): make the PR checks pass — ${fixed.jobs.slice(0, 3).join(', ') || 'red checks'}`.slice(0, 120) : `fix: what changed since PR #${f.pr.number} opened (${f.id})`,
       [...(made?.files || []), `specs/${f.id}.md`]);
+    // the project's commit hooks ran for as long as they do: a pause filed meanwhile holds the push (continue sends it)
+    if (f.phase === 'autopilot' && this.obeyed(p, f)) return true;
     const r = c.ok ? pushBranch(f.worktree, f.branch) : { ok: false, detail: `the commit failed: ${c.detail}` };
     const at = now();
     f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
@@ -2474,8 +2486,6 @@ export class Flow {
   }
 
   private shipFresh(p: Project, f: Feature, input: string, why: string): void {
-    // the project's commit hooks ran for as long as they do: a pause filed meanwhile holds the push (continue sends it)
-    if (f.phase === 'autopilot' && this.obeyed(p, f)) return true;
     if (this.repush(p, f, why)) return;
     const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
     // COH-50: current, but a migration of the ticket may share its number with one on the default branch — renamed

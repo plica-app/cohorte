@@ -158,8 +158,9 @@ export interface FeatureView {
   id: string; projectId: string; ticketId: string; title: string; worktree: string | null; branch: string | null;
   phase: FeaturePhase; checkpoint: Checkpoint | null; leadRunId: string | null; currentRunId: string | null;
   stages: StageRecord[]; rounds: number; decisions: DecisionRecord[]; corrections: Correction[];
-  /** `pushed`: the commit cohorte pushed to it last, until the forge shows it (engine/src/flow.ts notePull). */
-  pr: { number: number; url: string; state: string; checks: PullInfo['checks']; pushed?: string | null } | null; plan: Plan | null;
+  /** `pushed`: the commit cohorte pushed to it last, until the forge shows it; `red`: its checks were read red and not
+   *  green since (engine/src/flow.ts notePull). */
+  pr: { number: number; url: string; state: string; checks: PullInfo['checks']; pushed?: { head: string; at: string } | null; red?: boolean } | null; plan: Plan | null;
   error: string | null; warning: string | null; createdAt: string; updatedAt: string; costUsd: number;
   /** The process with a run of this feature in flight — a `cohorte` verb in a terminal, or a detached drive. Absent when idle. */
   driver?: FeatureDriver | null;
