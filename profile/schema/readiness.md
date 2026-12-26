@@ -17,6 +17,10 @@ of the step: a spec that cannot be built does not get cheaper by being built on 
   or a spec with `migrations: true` and an empty `## Rollback`, which the engine checks itself at the freeze. The
   CP2 reason names each one. A `contract` or `repro` gap, or a mechanical step nobody ran (`rollback-check`), never
   stops it — and a skipped step is not a gap at all.
+- **`needs[]` (1.10, optional) says what would settle a gap.** One `{ "gap", "needs" }` per `ambiguity` or `risk` gap: `gap`
+  is the `gaps` line verbatim, `needs` what the developer can give ("your ok on …, or …"). `cohorte ui` shows it under
+  the gap at that CP2. A report without it, or a gap with no entry, is shown with "your ok on what the build did, or a
+  correction" — the reason is never made up.
 - **`RESERVATIONS` never blocks.** Each gap is inlined verbatim into the dispatch of the surface it
   affects, as an assumption the implementer must apply *and* flag in its handoff. A gate that stalled a
   sound build on a missing error case would cost more human round-trips than it saves.

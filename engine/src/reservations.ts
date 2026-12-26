@@ -57,12 +57,14 @@ const mechanical = (gap: string): boolean => OWN_STEP.test(gap) || (NOT_RUN.test
 /** The gap classes that are about the product or a declared risk: the developer settles them, the build cannot. */
 const SUBSTANTIVE = new Set(['ambiguity', 'risk']);
 
+/** One reservation, in its parts; `gap`: the readiness.json line it comes from (null: the engine's own rollback check). */
+export interface Reservation { check: string; where: string; what: string; gap: string | null }
 /**
- * The reservations that stop the autopilot once after the first build — each as one exact line. `readiness` is the
- * parsed readiness.json; `rollback` the engine's own rollback check of the frozen spec (null: not checked).
+ * The reservations that stop the autopilot once after the first build. `readiness` is the parsed readiness.json;
+ * `rollback` the engine's own rollback check of the frozen spec (null: not checked).
  */
-export function substantiveReservations(readiness: Record<string, unknown> | null, rollback: RollbackResult | null): string[] {
-  const out: string[] = [];
+export function reservationsOf(readiness: Record<string, unknown> | null, rollback: RollbackResult | null): Reservation[] {
+  const out: Reservation[] = [];
   if (readiness && readiness.verdict === 'RESERVATIONS' && Array.isArray(readiness.gaps)) {
     for (const g of readiness.gaps) {
       if (typeof g !== 'string' || !g.trim()) continue;
@@ -72,13 +74,15 @@ export function substantiveReservations(readiness: Record<string, unknown> | nul
       // the engine checked the way back itself: a gap about the rollback the check passed is settled — only when it
       // really read a ## Rollback (a spec that declares no migrations was not checked, and settles nothing)
       if (rollback?.ok && rollback.checked && /rollback/i.test(g)) continue;
-      const body = what.join('|') || where || check;
-      out.push(`${check}: ${body}${what.length && where ? ` (${where})` : ''}`);
+      out.push({ check, where: what.length ? where : '', what: what.join('|') || where || check, gap: g });
     }
   }
-  if (rollback && !rollback.ok) out.push(`rollback: ${rollback.detail}`);
+  if (rollback && !rollback.ok) out.push({ check: 'rollback', where: '', what: rollback.detail, gap: null });
   return out;
 }
+/** The same, each as one exact line. */
+export const substantiveReservations = (readiness: Record<string, unknown> | null, rollback: RollbackResult | null): string[] =>
+  reservationsOf(readiness, rollback).map((r) => `${r.check}: ${r.what}${r.where ? ` (${r.where})` : ''}`);
 
 /** The CP2 question: the exact reservations first (what `run --status` shows on one line), the ask after. */
 export function reservationsReason(rs: string[]): string {
