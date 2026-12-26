@@ -658,6 +658,21 @@ else {
   const v = verdict(d);
   check("--confirmed runs it; the denied down is SKIPPED, never run", r.status === 0 && status(v, "rollback") === "SKIPPED"
     && readFileSync(join(d, "db.log"), "utf8") === "up\n", JSON.stringify(v.checks));
+  { // a gate older than the Node scripts never saw the commands of this call: --confirmed relays an answer nobody gave
+    const o = repo();
+    mkdirSync(join(o, ".claude/hooks"), { recursive: true });
+    const shipped = readFileSync(join(root, "core/hooks/gate.py"), "utf8");
+    const before = shipped.replace("def interp_pipeline(", "def not_there_yet(").replace("self.interp_pipeline(", "(lambda *a: None)(");
+    writeFileSync(join(o, ".claude/hooks/cohorte-gate.py"), before);
+    writeFileSync(join(o, ".claude/gate-config.json"), JSON.stringify({ deny: [], ask: [], ask_on_default_branch: [], default_branch: "main" }));
+    const call = ["run", "x", "--check", "smoke=node migrate.js up", "--confirmed"];
+    const q = run(o, call);
+    check("an older gate: --confirmed starts nothing, `cohorte sync` is named", before !== shipped && q.status === 4 && /cohorte sync/.test(q.stderr)
+      && !existsSync(join(o, "db.log")), q.stdout + q.stderr);
+    writeFileSync(join(o, ".claude/hooks/cohorte-gate.py"), shipped);
+    const q2 = run(o, call);
+    check("…the gate of this version: --confirmed runs it", q2.status === 0 && existsSync(join(o, "db.log")), q2.stdout + q2.stderr);
+  }
 
   // Several checks: a gate that ate its stdin would silently swallow the rest. The second one is denied and
   // must never run.

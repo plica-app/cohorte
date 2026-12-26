@@ -47,7 +47,8 @@
 // attended session, and that is all it does. It never overrides a deny (a denied command is SKIPPED whatever the
 // flag says), and it approves nothing for the PreToolUse hook, which judges the commands of this call on its own
 // and asks the human (denies, when unattended) for any it would not approve. The gate stays the authority; this
-// script never widens what it allows.
+// script never widens what it allows. Under a gate older than the Node scripts, which cannot read this call, the flag
+// does nothing.
 //
 // (`stop`: 0 nothing recorded is running any more · 1 something is, and it is not ours to stop.)
 // Exit: 0 PASS · 1 FAIL · 3 SKIPPED (nothing verified) · 4 needs the human's confirmation · 2 usage, or a command
@@ -134,7 +135,7 @@ const crypto = require('crypto');
 const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep, timerMs,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
-  git, repoTop, mainCheckout, outsideCheckout, procStart, readProfile, pick, usable, runMain,
+  git, repoTop, mainCheckout, outsideCheckout, oldGates, procStart, readProfile, pick, usable, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -577,6 +578,12 @@ async function runCmd(args, io) {
   consider('dev', dev);
   if (ready && !isUrl(ready)) consider('ready', ready);
   for (const [name, cmd] of checks) consider(name, cmd);
+  // A gate older than the Node scripts says nothing about the commands of this call: nobody was asked, whatever the flag says.
+  if (asks && oldGates(top, io.env).length) {
+    err(`verify-run: this checkout's gate is older than the installed cohorte, and does not allow:${asks}\n`);
+    err('verify-run: nothing was started, and --confirmed does not change that. Run `cohorte sync` in the project and commit it.\n');
+    return 4;
+  }
   if (asks && !o.confirmed) {
     err(`verify-run: the project gate asks for confirmation before:${asks}\n`);
     err('verify-run: nothing was started. Ask the human; on yes re-run with --confirmed.\n');
