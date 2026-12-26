@@ -132,12 +132,14 @@ else add('branch', 'pass', branch);
 // the feature changed (committed since the default branch, or not yet) are refused.
 {
   const merging = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
-  const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
-  const unmerged = lines(git(['diff', '--name-only', '--diff-filter=U']).out);
+  // -z: git prints a path with a non-ASCII byte, a quote or a tab C-quoted ("docs/r\303\251sum\303\251.md"); read as a
+  // file name that is a file that does not exist, and its markers were never scanned (audit ship-check-quoted-paths-skip-marker-scan).
+  const names = (cmd, ...rest) => git([cmd, '-z', ...rest]).out.split('\0').filter(Boolean);
+  const unmerged = names('diff', '--name-only', '--diff-filter=U');
   let mb = '';
   for (const ref of [`origin/${defaultBranch}`, defaultBranch]) { const r = git(['merge-base', ref, 'HEAD']); if (r.status === 0 && r.out) { mb = r.out; break; } }
-  const files = new Set([...(mb ? lines(git(['diff', '--name-only', '--diff-filter=AMR', mb]).out) : lines(git(['diff', '--name-only', 'HEAD']).out)),
-    ...lines(git(['ls-files', '--others', '--exclude-standard']).out), ...unmerged]);
+  const files = new Set([...(mb ? names('diff', '--name-only', '--diff-filter=AMR', mb) : names('diff', '--name-only', 'HEAD')),
+    ...names('ls-files', '--others', '--exclude-standard'), ...unmerged]);
   const markers = [];
   for (const f of files) {
     if (f.startsWith('specs/reports/')) continue;

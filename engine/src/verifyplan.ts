@@ -166,7 +166,15 @@ export function verifyPlan(profile: Json, id: string, files: string[], brief: st
     lines.push(`The e2e is declared (\`${e2e}\`): it RUNS, and a failing e2e is a FAIL of this verify — never skipped, never "passed with failures".`);
   }
   const env = v.e2e_env && typeof v.e2e_env === 'object' ? v.e2e_env : {};
-  for (const [k, val] of Object.entries(env)) if (KEY.test(k) && (typeof val === 'string' || typeof val === 'number')) flags.push(`--env ${q(`${k}=${val}`)}`);
+  // The same values as local_env's vars (text, number, boolean). One that cannot be passed is named in the plan, never
+  // dropped in silence: an unquoted `{port}` is read by the profile's YAML as an empty map, and the e2e would run
+  // without its port (audit E2E-ENV-VALUE-TYPES-DROPPED).
+  const skipped: string[] = [];
+  for (const [k, val] of Object.entries(env)) {
+    if (KEY.test(k) && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) flags.push(`--env ${q(`${k}=${val}`)}`);
+    else skipped.push(k);
+  }
+  if (skipped.length) lines.push(`NOT passed to the e2e — verify.e2e_env gives ${skipped.map((k) => `\`${k}\``).join(', ')} no usable value (a name that is not a variable name, an empty value, or a placeholder written without quotes: write \`KEY: "{port}"\`). Say so in the verify report: the e2e runs without ${skipped.length === 1 ? 'it' : 'them'}.`);
   const shots: { name: string; url: string }[] = [];
   if (v.screenshots !== 'off') {
     const surfaces = v.surfaces && typeof v.surfaces === 'object' ? v.surfaces : {};
@@ -213,14 +221,16 @@ export function tickRuntimeDoD(spec: string, verify: Json | null): { text: strin
   let inside = false;
   const out = spec.split('\n').map((line) => {
     if (/^#{1,3} /.test(line)) { inside = /acceptance criteria|definition of done|\bdod\b/i.test(line); return line; }
-    const m = /^(\s*[-*] )\[ \](.*)$/.exec(line);
+    // a spec checked out with CRLF (Git for Windows' autocrlf) keeps its `\r`: `.` stops before it, so it is matched
+    // apart and written back — the file's line endings are not ours to change (audit CRLF-RUNTIME-DOD-NOT-TICKED)
+    const m = /^(\s*[-*] )\[ \](.*?)(\r?)$/.exec(line);
     if (!inside || !m) return line;
     const tag = /·\s*runtime(?::\s*([A-Za-z0-9_-]+))?/.exec(m[2]);
     if (!tag) return line;
     const ok = tag[1] ? passed(tag[1]) : (/mobile|responsive/i.test(m[2]) && passed('mobile'));
     if (!ok) return line;
     ticked.push(m[2].trim());
-    return `${m[1]}[x]${m[2]}`;
+    return `${m[1]}[x]${m[2]}${m[3]}`;
   });
   return { text: out.join('\n'), ticked };
 }

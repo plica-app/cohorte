@@ -29,4 +29,5 @@ only implementation of the audit (4.3.0: the conversational copy was removed, `<
    (or with `!` in this session) —
    `cohorte ticket create --status backlog --type <tech|bug> --title "<title>" --need "<need>" --value "<value>" --criteria "<c1>" --criteria "<c2>" --out-of-scope "<…>" --priority <high|medium|low> --size <S|M|L|?> --json`
    (`--parent <epic id>` / `--depends-on <id>` when set; file an epic first, its id is the children's parent).
-   Never run it yourself — it refuses without the developer, by design.
+   Never run it yourself — it refuses without the developer, by design. (No `cohorte` on their PATH — the
+   curl and `npx` install routes leave none ⇒ `npm i -g @plica/cohorte` first.)

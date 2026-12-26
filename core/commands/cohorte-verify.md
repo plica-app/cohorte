@@ -66,6 +66,11 @@ in one Bash call with the **timeout at 600000 ms**:
   --ready-timeout <verify.ready_timeout_seconds, 90> --check-timeout <verify.check_timeout_seconds, 600>
 ```
 
+The whole run has 540 s (the script's deadline, under the tool timeout), whatever `check_timeout_seconds` says:
+a check that `timed out` before its own limit, or never started because the `run deadline` was reached, ran out
+of that window. Report it as such — the suite does not fit one verify run (`<core>/pipeline/schema/verify.md`) —
+never as a defect in the feature's code.
+
 - **Under the autopilot, its context block gives this ticket's runtime plan** (dev server, `--port-from`, `--env`,
   the e2e, the screenshots of the routes the diff touched): pass those flags exactly as given, with the rest of the call.
 - `{port}` and `{log}` stay literal in the call: the script replaces `{port}` with the first free port from

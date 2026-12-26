@@ -18,10 +18,26 @@ import type { Checkpoint, DecisionRecord, FeaturePhase, FeatureView } from '../s
 const SAFE = /^[A-Za-z0-9._-]+$/;
 export type Feature = FeatureView & {
   v: 1; reservationsAck: boolean; lastBlocking: number | null; failures: Record<string, number>;
+  /** Items no stage can do (outofreach.ts): how many the open CP2 names, and how many the person left open (defer). */
+  outOfReachSeen?: number; outOfReachAck?: number;
   /** Taken from a plain Claude Code session that IS the lead (`cohorte take --no-lead`): no lead run is started, and
    *  CP1 is approved on a spec that session already froze. */
   sessionLead?: boolean;
+  /** CP1 is approved and the lead, sent to freeze or complete the spec, stopped on a question for the developer: the
+   *  turn their reply starts is still that freeze — its end goes on to the build (audit freezing-lead-question-dropped). */
+  freezeOpen?: boolean;
+  /**
+   * The open PR's checks went red (prchecks.ts). `rounds`: the fix rounds started for it since the PR opened (or since
+   * the person gave a fresh budget at the cap); `head`: the commit the last red checks ran on; `jobs`: what failed.
+   * `active`: a round is under way — its end is the push to the same PR, or a CP3 when `secondLook` asks for one
+   * (`steered`: started with a note of the person; `look`: something on the way asks for it; `dirtyStart`: the branch
+   * held changes the PR did not have; `tree`: the worktree's tree when the round started — the approved one).
+   * `idle`: the red head cohorte looked at and left alone (it has another commit than this worktree).
+   */
+  prFix?: { rounds: number; head: string | null; pr: number; jobs: string[]; active: boolean; steered?: boolean; look?: string | null; dirtyStart?: boolean; tree?: string | null; /** when the round started */ at?: string; idle?: string | null } | null;
 };
+/** What a process had of a record before another process rewrote it (the flow checks the move against it). */
+export interface Before { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string>; shipOnClean?: string | null; /** its PR was open, in a fix round for its red checks (or at that round's CP2) */ prFix?: boolean }
 
 const stamp = (file: string): string | null => { try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return null; } };
 
@@ -35,7 +51,7 @@ export class FeatureStore {
   /** The file's mtime:size when this process last read or wrote it. */
   private stamps = new Map<string, string | null>();
   /** Called when a record another process rewrote is read again — with what this process had before. */
-  onExternal: ((before: { phase: Feature['phase']; openedAt: string | null; updatedAt: string; decisions: Set<string>; shipOnClean?: string | null }, f: Feature) => void) | null = null;
+  onExternal: ((before: Before, f: Feature) => void) | null = null;
   constructor(private dir: string) {}
 
   private file(projectId: string, id: string): string | null {
@@ -65,7 +81,8 @@ export class FeatureStore {
       if (v.v !== 1 || v.id !== id) return hit || null;
       this.stamps.set(key, st);
       if (!hit) { this.cache.set(key, v); return v; }
-      const before = { phase: hit.phase, openedAt: hit.checkpoint?.openedAt || null, updatedAt: hit.updatedAt, decisions: new Set(hit.decisions.map((d) => d.id)), shipOnClean: hit.shipOnClean || null };
+      const before: Before = { phase: hit.phase, openedAt: hit.checkpoint?.openedAt || null, updatedAt: hit.updatedAt, decisions: new Set(hit.decisions.map((d) => d.id)), shipOnClean: hit.shipOnClean || null,
+        prFix: !!hit.prFix && hit.pr?.state === 'OPEN' && (hit.prFix.active || hit.checkpoint?.cause === 'pr-checks') };
       for (const k of Object.keys(hit)) if (!(k in v)) delete (hit as unknown as Record<string, unknown>)[k];
       Object.assign(hit, v);
       try { this.onExternal?.(before, hit); } catch { /* a check never breaks a read */ }
@@ -112,6 +129,9 @@ export class FeatureStore {
       }
     }
     f.phase = phase; f.checkpoint = checkpoint; f.error = error;
+    // audit stale-pending-after-recover: a checkpoint asks the person again — a step they decided before it (a ship, a
+    // merge, a stage left `pending` for a background drive that never ran it) is not carried out after their new answer
+    if (checkpoint) f.pending = null;
     this.save(f);
     try { this.onPhase?.(f); } catch { /* a listener never breaks a transition */ }
   }

@@ -3,12 +3,14 @@
 `parse_git` skips git's global options (`-c`, `-C`, `--git-dir`, …) to find the subcommand;
 `analyze_push_args` works out what a push does — force forms (`-f`, `--force-with-lease`,
 `+refspec`, combined short flags, abbreviations), deletions, `--all`/`--mirror` — and which
-remote branches it updates.
+remote branches it updates. `GIT_SPECS` holds the option table of each subcommand the default
+branch floor reads (options.py); `normalize_ref` gives the branch a ref spelling names.
 """
 
 import re
 
 from .shell import static_word
+from .options import OptSpec
 
 # ── git ──────────────────────────────────────────────────────────────────────
 GIT_GLOBAL_WITH_ARG = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
@@ -35,8 +37,70 @@ PUSH_LONG = ["all", "branches", "mirror", "delete", "tags", "dry-run", "porcelai
              "verify", "no-verify", "follow-tags", "no-follow-tags", "signed", "no-signed",
              "atomic", "no-atomic", "push-option", "repo", "set-upstream", "receive-pack",
              "exec", "ipv4", "ipv6"]
-PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec"}
+PUSH_LONG_WITH_ARG = {"push-option", "repo", "receive-pack", "exec", "recurse-submodules"}
 FORCE_LONG = {"force", "force-with-lease", "force-if-includes"}
+# The options of the subcommands whose arguments the default-branch floor reads, as `git <sub>
+# -h` lists them (git 2.54): which take a value decides which word is the revision or branch.
+GIT_SPECS = {sub: OptSpec(text) for sub, text in {
+    "merge": "n stat summary compact-summary log? squash commit e|edit cleanup= ff ff-only "
+             "rerere-autoupdate verify-signatures s|strategy= X|strategy-option= m|message= "
+             "F|file= into-name= v|verbose q|quiet abort quit continue "
+             "allow-unrelated-histories progress S?|gpg-sign? autostash overwrite-ignore signoff "
+             "no-verify verify",
+    "rebase": "onto= keep-base no-verify verify q|quiet v|verbose n|no-stat stat trailer= "
+              "signoff committer-date-is-author-date reset-author-date C= ignore-whitespace "
+              "whitespace= f|force-rebase no-ff ff continue skip abort quit edit-todo "
+              "show-current-patch apply m|merge i|interactive rerere-autoupdate empty= "
+              "autosquash update-refs S?|gpg-sign? autostash x|exec= r|rebase-merges? fork-point "
+              "s|strategy= X|strategy-option= root reschedule-failed-exec reapply-cherry-picks",
+    "cherry-pick": "quit continue abort skip cleanup= n|no-commit commit e|edit s|signoff "
+                   "m|mainline= rerere-autoupdate strategy= X|strategy-option= S?|gpg-sign? x ff "
+                   "allow-empty allow-empty-message keep-redundant-commits empty= stdin",
+    "reset": "q|quiet no-refresh refresh mixed soft hard merge keep recurse-submodules? p|patch "
+             "auto-advance U|unified= inter-hunk-context= N|intent-to-add pathspec-from-file= "
+             "pathspec-file-nul",
+    "pull": "v|verbose q|quiet progress recurse-submodules? r|rebase? n stat compact-summary "
+            "log? signoff? squash commit edit cleanup= ff ff-only verify verify-signatures "
+            "autostash s|strategy= X|strategy-option= S?|gpg-sign? allow-unrelated-histories all "
+            "a|append upload-pack= f|force t|tags p|prune j|jobs? dry-run k|keep depth= "
+            "shallow-since= shallow-exclude= deepen= unshallow update-shallow refmap= "
+            "o|server-option= 4|ipv4 6|ipv6 negotiation-tip= show-forced-updates set-upstream",
+    "fetch": "v|verbose q|quiet all set-upstream a|append atomic upload-pack= f|force "
+             "m|multiple t|tags n j|jobs= prefetch p|prune P|prune-tags recurse-submodules? "
+             "dry-run porcelain write-fetch-head k|keep u|update-head-ok progress depth= "
+             "shallow-since= shallow-exclude= deepen= unshallow refetch update-shallow refmap= "
+             "o|server-option= 4|ipv4 6|ipv6 negotiation-tip= negotiate-only filter= "
+             "auto-maintenance auto-gc show-forced-updates write-commit-graph stdin "
+             "recurse-submodules-default= submodule-prefix=",
+    "branch": "v|verbose q|quiet t|track? u|set-upstream-to= unset-upstream color? r|remotes "
+              "contains= no-contains= abbrev? a|all d|delete D m|move M omit-empty c|copy C "
+              "l|list show-current create-reflog edit-description f|force merged= no-merged= "
+              "column? sort= points-at= i|ignore-case recurse-submodules format=",
+    "checkout": "b= B= l guess overlay auto-advance q|quiet recurse-submodules? progress "
+                "m|merge conflict= d|detach t|track? f|force orphan= overwrite-ignore "
+                "ignore-other-worktrees 2|ours 3|theirs p|patch U|unified= inter-hunk-context= "
+                "ignore-skip-worktree-bits pathspec-from-file= pathspec-file-nul",
+    "switch": "c|create= C|force-create= guess discard-changes q|quiet recurse-submodules? "
+              "progress m|merge conflict= d|detach t|track? f|force orphan= overwrite-ignore "
+              "ignore-other-worktrees",
+    "update-ref": "m= d no-deref deref z stdin create-reflog 0|batch-updates",
+    "symbolic-ref": "q|quiet d|delete short recurse m=",
+    "worktree add": "b= B= f|force d|detach checkout lock reason= orphan guess-remote track "
+                    "q|quiet relative-paths",
+}.items()}
+# `-c <key>=…` (or GIT_CONFIG_*) on one of these decides where a push lands
+# (the keys that do — `branch.autosetuprebase`, `push.autoSetupRemote`, `remote.origin.fetch`
+# do not; `push.default` is read for what it says, see eval_push)
+PUSH_CONFIG_RE = re.compile(r"^(push\.default$|remote\.pushdefault$|remote\..*\.(push|url|pushurl|mirror)$|"
+                            r"branch\..*\.(merge|remote|pushremote)$|url\.|include(if)?\.)", re.I)
+# a config the gate cannot read decides what an unknown `git <word>` is (an alias)
+HIDDEN_CONFIG_RE = re.compile(r"^include(if)?\.", re.I)
+PUSH_DEFAULT_PLAIN = ("current", "simple", "nothing")
+# the environment's way to give git a config (not GIT_CONFIG_NOSYSTEM, which gives none)
+GIT_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG(_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM))?$")
+# `git config` forms that only read
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                "--get-colorbool", "-l", "--list", "--show-origin", "--show-scope", "--name-only"}
 BRANCH_SUBST_RE = re.compile(
     r'^"?\$\(\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|'
     r'symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD|branch\s+--show)\s*\)"?$')
@@ -50,7 +114,10 @@ class GitInv(object):
         self.relocated = False     # -C / --git-dir / --work-tree
         self.places = []           # [(option, Word)] for each of them, in order
         self.dynamic_global = False
-        self.c_aliases = {}
+        self.c_aliases = {}        # `-c alias.<name>=…`, by lower-case name
+        self.config = {}           # every `-c <key>=<value>`, by lower-case key
+        self.push_config = False   # `-c`/`--config-env` on push.*, remote.*, branch.*, url.*
+        self.hidden_config = False  # a config from a file or a variable the gate does not read
 
 
 def parse_git(args):
@@ -72,9 +139,29 @@ def parse_git(args):
             if i + 1 < len(args) and not args[i + 1].dynamic:
                 kv = args[i + 1].value
                 k, _, val = kv.partition("=")
-                if k.lower().startswith("alias."):
+                k = k.lower()               # section and variable names ignore case
+                if k.startswith("alias."):
                     g.c_aliases[k[6:]] = val
+                g.config[k] = val
+                if PUSH_CONFIG_RE.match(k) and not (k == "push.default"
+                                                    and val.strip().lower() in PUSH_DEFAULT_PLAIN):
+                    g.push_config = True
+                if HIDDEN_CONFIG_RE.match(k):
+                    g.hidden_config = True
+            elif i + 1 < len(args) and PUSH_CONFIG_RE.match(args[i + 1].head):
+                g.push_config = True
+            elif i + 1 < len(args) and not args[i + 1].head:
+                g.push_config = True        # `-c "$X"`: any key
+                g.hidden_config = True
             i += 2
+            continue
+        if v == "--config-env" or v.startswith("--config-env="):
+            kv = v.split("=", 1)[1] if "=" in v else (args[i + 1].head if i + 1 < len(args) else "")
+            if PUSH_CONFIG_RE.match(kv) or not kv:
+                g.push_config = True
+            if kv.lower().startswith("alias.") or HIDDEN_CONFIG_RE.match(kv) or not kv:
+                g.hidden_config = True
+            i += 1 if "=" in v else 2
             continue
         if v in ("--git-dir", "--work-tree"):
             g.relocated = True
@@ -146,7 +233,7 @@ def analyze_push_args(args):
                 if FORCE_LONG.intersection(c):
                     pi.force = True
             elif BRANCH_SUBST_RE.match(w.raw) or (w.raw.startswith('"') and not h.startswith("-")
-                                                   and not h.startswith("+")):
+                                                   and not h.startswith("+") and not w.split):
                 # "$(git branch --show-current)" (resolved later) or a quoted "$BRANCH": one
                 # word, so not a flag — but its destination is unknown.
                 pi.positionals.append(w)
@@ -214,12 +301,47 @@ def analyze_push_args(args):
                 rv = rv[1:]
             if rv.startswith(":") and len(rv) > 1:
                 pi.colon_delete = True
+            elif rv == ":":
+                pi.all = True              # the matching refspec: every branch both sides have
     return pi
 
 
-def normalize_ref(name):
-    if name.startswith("refs/heads/"):
+def normalize_ref(name, dwim=False):
+    """The branch a ref spelling names (`main`, `refs/heads/main`; a pattern such as
+    `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
+    `dwim`: where git looks the name up among existing refs (a push destination, a revision),
+    `heads/main` is refs/heads/main too."""
+    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    #                                        that ignores case)
+    if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
-    if name.startswith("refs/"):
-        return None
+    if dwim and low.startswith("heads/"):
+        return name[len("heads/"):]
+    if low.startswith("ref"):
+        head = low.split("*", 1)[0]
+        if "*" in low and "refs/heads/".startswith(head):
+            return "*"                     # `refs/*`, `refs/h*`, `ref*`: branches included
+        if low.startswith("refs/"):
+            return None
     return name
+
+
+def tracking_ref(name):
+    """The branch name of a remote-tracking ref (`refs/remotes/origin/main` gives `main`,
+    `refs/remotes/origin/HEAD` gives `HEAD`), None for another ref."""
+    m = re.match(r"^refs/remotes/[^/]+/(.+)$", name, re.I)
+    return m.group(1) if m else None
+
+
+def config_write(g):
+    """(key, value word or None) when a `git config …` writes a key, else None."""
+    pos = [w for w in g.args if not w.head.startswith("-")]
+    if pos and not pos[0].dynamic and pos[0].value in ("get", "list", "edit"):
+        return None
+    if pos and not pos[0].dynamic and pos[0].value in ("set", "unset", "rename-section", "remove-section"):
+        pos = pos[1:]
+    elif len(pos) < 2 and not any(w.head.startswith("--") for w in g.args):
+        return None
+    if any(not w.dynamic and w.value in CONFIG_READS for w in g.args) or not pos:
+        return None
+    return pos[0], (pos[1] if len(pos) > 1 else None)

@@ -34,8 +34,9 @@ fix only with the human's go-ahead (or hand them the command).
    missing/stale/uncommitted ⇒ fix: `<sync>`, then commit `<state>/profile.json`. Every
    `surfaces[].agent` has its `<agents>/<agent>.md` and every agent file has its `surfaces[]`
    entry — **no orphans either way** (`<core>/pipeline/schema/rendering.md` rule). Each rendered agent's frontmatter `tools`
-   matches its surface's `tools` (incl. `DesignSync` iff `uses_design`, retrieval MCP tools iff
-   `retrieval.provider` ≠ `none`). **Model pins:** each rendered agent's frontmatter `model` matches
+   matches its surface's `tools` (incl. the design server's read tools — `mcp__<design.mcp_server>__…` — iff
+   `uses_design`, retrieval MCP tools iff `retrieval.provider` ≠ `none`). ❌ a design surface whose tools
+   name a claude.ai connector (`mcp__claude_ai_…`) or `DesignSync`: no run of the pipeline loads either. **Model pins:** each rendered agent's frontmatter `model` matches
    its `surfaces[].model` — ❌ if missing, mismatched, or a literal `<SURFACE_MODEL>` placeholder
    (all three silently fall back to inheriting the lead session's model — often Opus — on every
    dispatch); ⚠️ any `inherit` with the note that it bills at the lead's tier. The generic agents
@@ -65,11 +66,17 @@ fix only with the human's go-ahead (or hand them the command).
 4. **Retrieval** (if `retrieval.provider` ≠ `none`). Run the `<core>/pipeline/schema/retrieval.md` health
    check: CLI resolvable from PATH, `.mcp.json` entry present in PATH-proof launcher form,
    `.serena/` gitignored, server actually connects.
-5. **Design** (if `design.enabled`). `ui_kit_path` +
-   `tokens_path` exist; if `provider: claude-design`, `DesignSync` responds (`list_files` on the `design_system_project`) and
-   `design_system_project` is reachable. Recall: spec `design_files` are full
-   `…/design/p/<projectId>?file=<file>` links that carry their own project + page; `design_project` is
-   only a legacy fallback for old bare-filename specs (default `none`).
+5. **Design** (if `design.enabled`). `ui_kit_path` + `tokens_path` exist. Then **design access**, per
+   `<core>/pipeline/schema/design.md` — `cohorte doctor`'s `Design system` row checks the same from the shell
+   and prints the exact command, quote it: ❌ no `<design.mcp_server>` entry in `.mcp.json` (the flow's runs
+   load only that file's servers — never a claude.ai connector, never a user-scope server; fix: `<sync>`,
+   commit `.mcp.json`); ❌ a `uses_design` surface or its agent without a tool of that server; ❌ the server
+   not signed in (`claude mcp get <entry>` says `Needs authentication`; fix, the developer's to run:
+   `claude mcp login <entry>`); ⚠️ `provider: claude-design` with no `design.mcp_server`. **This session is
+   not the test**: it may have the design tools through a connector the stages never get — judge from
+   `.mcp.json` and `claude mcp get`, not from your own toolset. Recall: spec `design_files` are full links
+   that carry their own file + frame; `design_project` is only a legacy fallback for old bare-filename
+   specs (default `none`).
 6. **Isolation** (if `isolation.enabled`). `scripts/new-feature.sh` + `scripts/remove-feature.sh`
    rendered (no `__TOKEN__` placeholders left). `.worktrees/slots.tsv` coherent with
    `git worktree list` — flag **stale slots** (registered but no worktree) and **zombie worktrees**
@@ -126,6 +133,7 @@ fix only with the human's go-ahead (or hand them the command).
    `.local`/`.lan`/`.localdomain` ⇒ ⚠️ (a hostname, not a mailbox). fix:
    `git config user.name "<name>" && git config user.email "<email>"` (repo-local; with `gh` signed in,
    `<id>+<login>@users.noreply.github.com` from `gh api user`). Never invent the values.
+   In CI (`CI` set) the row is skipped: a runner authors no commit.
 
 ## Report
 

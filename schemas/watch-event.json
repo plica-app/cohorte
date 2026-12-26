@@ -213,6 +213,16 @@
         "running": {
           "type": "boolean"
         },
+        "orchestrator": {
+          "enum": [
+            "running",
+            "done",
+            "cancelled",
+            "interrupted",
+            "rested",
+            "gone"
+          ]
+        },
         "order": {
           "type": "array",
           "items": {

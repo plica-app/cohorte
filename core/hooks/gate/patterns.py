@@ -10,10 +10,20 @@ import re
 
 from .runtime import warn
 from .shell import (
-    cmd_name, DYN, INTERP_RE, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
-    strip_prefixes,
+    cmd_name, DYN, INTERP_RE, is_appended, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
+    static_word, strip_prefixes, Word,
 )
 from .git import analyze_push_args, parse_git
+
+# Commands that only read (safe.py allows them outright, within its limits) — and whose
+# arguments are data, never a command to run (analyze.py `ARGS_ARE_DATA`).
+READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq",
+             "cut", "tr", "printf", "echo", "shasum", "sha256sum", "sha1sum", "md5", "md5sum",
+             "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
+             "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
+             # COH-51: read-only too, and what background stages were denied for
+             "nl", "which", "lsof", "sed"}
+
 
 # ── patterns ─────────────────────────────────────────────────────────────────
 class PatSeg(object):
@@ -60,13 +70,73 @@ def compile_pattern(text):
     return Pattern(text)
 
 
-def runner_core(name, args, depth=0):
-    """(name, args) of the program a package runner / launcher runs, or None."""
-    if depth > 3:
-        return None
-    a = list(args)
+# ── package runners ───────────────────────────────────────────────────────────
+# Options that take a value, per runner (npm's `-w api` names a workspace, pnpm's `-w` is a flag).
+_NPM_OPTS = {"-p", "--package", "-c", "--call", "-w", "--workspace", "--prefix", "--node-options",
+             "--cache", "--registry", "--userconfig", "--loglevel", "--script-shell"}
+_PY_OPTS = {"--with", "--python", "-p", "--env", "-e", "--env-file", "--project", "--directory",
+            "--group", "--extra", "--with-requirements", "--with-editable", "--index",
+            "--index-url", "--extra-index-url", "--config-file", "--cache-dir", "--package",
+            "--only-group", "--no-group", "--from", "-C", "-P", "--data-dir", "--pyproject"}
+RUNNER_OPTS = {
+    "npx": _NPM_OPTS, "npm": _NPM_OPTS, "bunx": {"-p", "--package"}, "pnpx": {"--package"},
+    "pnpm": {"--filter", "-F", "-C", "--dir", "--prefix", "--package", "--loglevel", "--reporter",
+             "--workspace-concurrency", "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern"},
+    "yarn": {"--cwd", "--cache-folder", "--modules-folder", "--mutex", "--use-yarnrc",
+             "--include", "--exclude", "--from", "-j", "--jobs", "-p", "--package"},
+    "bun": {"--cwd", "--filter", "-F", "--config", "-c", "--env-file", "--elide-lines"},
+    "uv": _PY_OPTS, "uvx": _PY_OPTS, "poetry": _PY_OPTS, "pipenv": _PY_OPTS, "rye": _PY_OPTS,
+    "pdm": _PY_OPTS, "hatch": _PY_OPTS, "bundle": {"--gemfile"},
+}
+# Options after which the program runs in another folder (its branch and paths are not the cwd's).
+RUNNER_ELSEWHERE = {"-w", "--workspace", "--prefix", "-C", "--dir", "--cwd", "--filter", "-F",
+                    "--project", "--directory", "-P", "--filter-prod"}
+# Flags (no value) the runners are known to take: any other option makes the split uncertain.
+RUNNER_FLAGS = {"-y", "--yes", "-n", "--no", "-q", "--quiet", "--no-install", "--ignore-existing",
+                "--bun", "-s", "--silent", "--if-present", "--ignore-scripts", "-r", "--recursive",
+                "-w", "--workspace-root", "--parallel", "--no-bail", "--stream", "--aggregate-output",
+                "--offline", "--frozen", "--locked", "--no-sync", "--isolated", "--no-project",
+                "--verbose", "-v", "--no-cache", "--active", "--all-extras", "--all-groups",
+                "--no-dev", "--dev", "--exact", "--native-tls", "--managed-python",
+                "--no-managed-python", "--no-interaction", "--no-plugins", "--no-ansi", "--ansi",
+                "--watch", "--hot", "--smol", "-b", "--shell-mode", "--workspaces", "-ws",
+                "--include-workspace-root", "--prefer-offline", "--color", "--no-color", "-A",
+                "--all", "-t", "--topological", "-i", "--interlaced", "-R", "-W", "--worktree"}
+# The package managers' own subcommands: after `pnpm` / `yarn` / `bun`, not a program to run.
+PM_VERBS = set("""add install i remove rm uninstall un update up upgrade upgrade-interactive link ln
+unlink import rebuild rb prune fetch install-test it dedupe patch patch-commit patch-remove audit
+list ls ll la outdated why licenses publish pack init create config c store cache server root bin
+setup env self-update test t start stop restart help version versions login logout whoami deploy
+doctor approve-builds ignored-builds recursive multi m dist-tag owner ping search view info show
+prefix completion team token access adduser profile pkg docs bugs repo home ci global policies
+plugin set constraints explain stage unplug check autoclean generate-lock-entry tag pm build repl
+npm workspaces workspace""".split())
+PKG_VERSION_RE = re.compile(r"(?<=[^@/])@[^@/]*$")     # `prisma@5`, `@scope/pkg@1.2` → the package
+SCRIPT_EXT = {".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "tsx",
+              ".mts": "tsx", ".tsx": "tsx"}
 
-    def skip_opts(k, with_arg=()):
+
+class Runner(object):
+    """What a package runner / launcher runs: `argv` (the program and its arguments), `kind`
+    — "command" (a program: `npx prisma`, `pnpm exec`, `uv run`), "script" (a package.json
+    script: `npm run build`), "verb" (the manager's own subcommand: `pnpm install`), "module"
+    (`python -m`) — whether it runs in another folder, and whether an option the tables do not
+    know came before it (the program's position is then a guess)."""
+    __slots__ = ("argv", "kind", "relocated", "uncertain")
+
+    def __init__(self):
+        self.argv = []
+        self.kind = "command"
+        self.relocated = False
+        self.uncertain = False
+
+
+def runner_split(name, args):
+    a = list(args)
+    r = Runner()
+    opts = RUNNER_OPTS.get(name, ())
+
+    def skip(k):
         while k < len(a):
             if a[k].dynamic:
                 return None
@@ -74,24 +144,64 @@ def runner_core(name, args, depth=0):
             if v == "--":
                 return k + 1
             if v.startswith("-") and len(v) > 1:
-                k += 2 if v in with_arg else 1
+                base, eq, _ = v.partition("=")
+                if base in RUNNER_ELSEWHERE and (eq or base in opts):
+                    r.relocated = True
+                if base in opts and not eq:
+                    k += 2
+                    continue
+                if not eq and base not in RUNNER_FLAGS:
+                    r.uncertain = True
+                k += 1
                 continue
             return k
         return None
 
+    def word(k):
+        return a[k].value if k is not None and k < len(a) and not a[k].dynamic else None
+
+    package = False         # the program is named by a package spec (`prisma@5`)
     k = None
-    if name in ("npx", "bunx", "pnpx"):
-        k = skip_opts(0, ("-p", "--package", "-c", "--call"))
+    if name in ("npx", "bunx", "pnpx", "uvx"):
+        k = skip(0)
+        package = True
     elif name in ("pnpm", "yarn", "npm", "bun"):
-        k = skip_opts(0, ("--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--cwd"))
-        if k is not None and k < len(a) and a[k].value in ("exec", "dlx", "x", "run"):
-            k = skip_opts(k + 1, ("--filter", "-F", "-C", "--dir", "--prefix"))
+        k = skip(0)
+        if name == "yarn" and word(k) == "workspace":           # yarn workspace <name> <cmd…>
+            r.relocated = True
+            k = skip(k + 2)
+        elif name == "yarn" and word(k) == "workspaces" and word(k + 1) == "foreach":
+            r.relocated = True
+            k = skip(k + 2)
+        v = word(k)
+        if v is None:
+            return None
+        if v in ("exec", "dlx", "x"):
+            k = skip(k + 1)
+            package = True
+        elif v in ("run", "run-script"):
+            k = skip(k + 1)
+            r.kind = "command" if name == "yarn" else "script"
         elif name == "npm":
             return None
-    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch") and a and a[0].value == "run":
-        k = skip_opts(1, ("--with", "--python", "-p", "--env", "-e"))
-    elif name == "bundle" and a and a[0].value == "exec":
-        k = skip_opts(1)
+        elif v in PM_VERBS:
+            r.kind = "verb"
+        elif name == "bun":
+            r.kind = "script"       # `bun x.ts`, `bun dev`: a file or a script (bun is read as an interpreter)
+        else:
+            package = True
+    elif name in ("uv", "poetry", "pipenv", "rye", "pdm", "hatch"):
+        k = skip(0)
+        if name == "uv" and word(k) == "tool":
+            k += 1
+        if word(k) != "run":
+            return None
+        k = skip(k + 1)
+    elif name == "bundle":
+        k = skip(0)
+        if word(k) != "exec":
+            return None
+        k = skip(k + 1)
     elif name in ("cross-env", "env-cmd", "dotenv"):
         k = 0
         while k < len(a) and (is_assignment(a[k]) or a[k].value.startswith("-")):
@@ -100,16 +210,43 @@ def runner_core(name, args, depth=0):
                 break
             k += 2 if a[k].value in ("-e", "-f", "-c") else 1
     elif INTERP_RE.match(name) and name.startswith("py"):
-        for j, w in enumerate(a):
-            if w.value == "-m" and j + 1 < len(a):
+        r.kind = "module"
+        j = 0
+        while j < len(a):
+            if a[j].dynamic:
+                return None
+            v = a[j].value
+            if v == "-m" and j + 1 < len(a):
                 k = j + 1
                 break
-            if not w.value.startswith("-"):
+            if v.startswith("-m") and len(v) > 2:               # `-mpytest`
+                a = a[:j] + [static_word(v[2:])] + a[j + 1:]
+                k = j
                 break
+            if not v.startswith("-") or v == "-" or (not v.startswith("--") and "c" in v):
+                return None
+            j += 2 if v in ("-W", "-X") else 1
+    else:
+        return None
     if k is None or k >= len(a) or a[k].dynamic:
         return None
-    inner = cmd_name(a[k].value)
-    rest = a[k + 1:]
+    r.argv = a[k:]
+    if package and r.kind == "command":
+        bare = PKG_VERSION_RE.sub("", r.argv[0].value)
+        if bare != r.argv[0].value:
+            r.argv = [static_word(bare)] + r.argv[1:]
+    return r
+
+
+def runner_core(name, args, depth=0):
+    """(name, args) of the program a package runner / launcher runs, or None."""
+    if depth > 3:
+        return None
+    r = runner_split(name, args)
+    if r is None:
+        return None
+    inner = cmd_name(r.argv[0].value)
+    rest = r.argv[1:]
     deeper = runner_core(inner, rest, depth + 1)
     return deeper or (inner, rest)
 
@@ -117,10 +254,76 @@ def runner_core(name, args, depth=0):
 WRAPPERS = {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "oc", "lima", "colima"}
 
 
+# The verbs of a container tool that run no command given on its line: what follows them names
+# a container, a service, an image, a resource (`docker logs psql`, `docker compose up -d
+# psql`, `kubectl logs psql-0`). Every other verb — `run`, `exec`, `create`, `debug`, one the
+# table does not know — keeps its later words judged as commands.
+DOCKER_NAMES = set("""logs ps images pull push stop start restart kill rm rmi inspect top stats port
+tag pause unpause wait rename attach history login logout version info search events diff export
+image volume network system context""".split())
+COMPOSE_NAMES = set("""up down logs ps stop start restart kill rm pull push build config top images
+port pause unpause ls events version wait watch""".split())
+KUBE_NAMES = set("""logs get describe delete apply rollout port-forward top scale label annotate
+config cluster-info version api-resources api-versions explain wait diff patch expose autoscale
+cordon uncordon""".split())
+# the options in front of the verb that take a value in the next word
+WRAPPER_VALUED = {
+    "docker": {"--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert",
+               "--tlscert", "--tlskey"},
+    "compose": {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile",
+                "--env-file", "--ansi", "--parallel", "--progress"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s",
+                "--server", "--as", "--token", "--request-timeout"},
+}
+WRAPPER_FLAGS = {"-D", "--debug", "--tls", "--tlsverify", "--dry-run", "--compatibility",
+                 "--all-resources", "--insecure-skip-tls-verify"}
+
+
+def wrapper_verb(args, valued):
+    """(the verb, the words after it) of a container tool's line, its own options skipped;
+    (None, []) when a word in front of the verb is one the gate cannot place (computed at run
+    time, an option no table knows: the next word may be its value)."""
+    k = 0
+    while k < len(args):
+        w = args[k]
+        if w.dynamic or w.glob:
+            return None, []
+        v = w.value
+        if not v.startswith("-"):
+            return v, args[k + 1:]
+        flag, eq, _ = v.partition("=")
+        if flag in valued and not eq:
+            k += 2
+        elif (flag in valued and flag.startswith("--")) or v in WRAPPER_FLAGS:
+            k += 1
+        else:
+            return None, []
+    return None, []
+
+
+def wrapper_names_only(name, args):
+    """Whether a container tool's line runs no command of its own words: its verb only takes
+    names (`docker logs <container>`, `docker compose up -d <service>`, `kubectl get pods`)."""
+    if name in ("docker", "podman", "nerdctl"):
+        verb, rest = wrapper_verb(args, WRAPPER_VALUED["docker"])
+        if verb == "compose":
+            verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
+            return verb in COMPOSE_NAMES
+        if verb == "container":
+            verb, rest = wrapper_verb(rest, set())
+        return verb in DOCKER_NAMES
+    if name == "docker-compose":
+        return wrapper_verb(args, WRAPPER_VALUED["compose"])[0] in COMPOSE_NAMES
+    if name in ("kubectl", "oc"):
+        return wrapper_verb(args, WRAPPER_VALUED["kubectl"])[0] in KUBE_NAMES
+    return False
+
+
 def wrapper_cores(name, args):
     """Container wrappers (`docker compose exec api node ace …`, `kubectl exec pod -- psql`)
-    run a command given as later words: try a pattern at every later static word."""
-    if name not in WRAPPERS:
+    run a command given as later words: try a pattern at every later static word — unless the
+    verb only takes names (`docker logs psql`)."""
+    if name not in WRAPPERS or wrapper_names_only(name, args):
         return []
     out = []
     for k, w in enumerate(args):
@@ -167,10 +370,13 @@ FLAG_ALIASES = {
 
 def is_wildcard(tokens, idx):
     """A run-time word that could be any word (or flag) — unless it is the value of the
-    flag right before it (`-m "$(cat <<EOF …)"`)."""
+    flag right before it (`-m "$(cat <<EOF …)"`). The words xargs appends are never that
+    value: they are as many words as xargs reads (`xargs rm -f` + names is not `rm -f=<name>`)."""
     w = tokens[idx]
     if not w.dynamic:
         return False
+    if is_appended(w):
+        return True
     h = w.head
     if h.startswith("-") and "=" in h:
         return False
@@ -206,57 +412,111 @@ def wild_flag(tokens, idx):
     return w.split or not w.raw.startswith('"')
 
 
-def pos_match(ppos, tokens, eq):
+def script_match(first):
+    """(eq, could) for an interpreter's arguments (`node ace migration:fresh`): the pattern's
+    first positional names the script, and a script is a file — `./ace`, `/abs/ace` and
+    `apps/../ace` run the one the pattern names. When the pattern word has no separator it is
+    compared with the last component of the command's word, letter case aside (a file system
+    may ignore it); a pattern word with a separator stays compared as written."""
+    name = first.value.casefold()
+    by_name = not first.dynamic and "/" not in first.value and "\\" not in first.value
+
+    def base(v):
+        return re.split(r"[/\\]", v)[-1]
+
+    def eq(p, w):
+        if p.value == w.value:
+            return True
+        return p is first and by_name and base(w.value).casefold() == name
+
+    def could(w, p):
+        if could_be(w, p):
+            return True
+        if p is not first or not by_name or w.split:
+            return False
+        last = base(w.value)                 # `"$D/ace"`: only the file's name is compared
+        if last == w.value:
+            return False
+        # one word, its folder alone unknown: it is the script, so the rest must follow it
+        if DYN not in last:
+            return last.casefold() == name and "one"
+        lw = Word(last, last)
+        return (could_be(lw, Word(name, name)) or could_be(lw, p)) and "one"
+
+    return eq, could
+
+
+def pos_match(ppos, tokens, eq, could=None):
     """Pattern positionals in order at the start of the command's positionals. A
-    positional may be skipped only when it follows a flag (it may be that flag's value)."""
-    def rec(pi, ci):
-        if pi == len(ppos):
-            return "match"
-        best = None
-        prev_flag = False
-        end_opts = False
-        j = ci
-        while j < len(tokens):
+    positional may be skipped only when it follows a flag (it may be that flag's value).
+    One pass per pattern positional, from the last token back: the time is linear in the
+    number of tokens whatever they are."""
+    n = len(tokens)
+    if not ppos:
+        return "match"
+    WILD, DYNAMIC, DASHES, FLAG, FLAG_EQ, PLAIN = range(6)
+    kinds = []
+    for j, w in enumerate(tokens):
+        if is_wildcard(tokens, j):
+            kinds.append(WILD)
+        elif w.dynamic:
+            kinds.append(DYNAMIC)
+        elif w.value == "--":
+            kinds.append(DASHES)
+        elif is_flag_word(w):
+            kinds.append(FLAG_EQ if "=" in w.value else FLAG)
+        else:
+            kinds.append(PLAIN)
+    # nxt[j]: the result of matching the positionals after `pi` from token j on
+    nxt = ["match"] * (n + 1)
+    for pi in range(len(ppos) - 1, -1, -1):
+        p = ppos[pi]
+        # row[j][state]: the result from token j on, state = prev_flag + 2 * end_opts
+        row = [None] * (n + 1)
+        row[n] = (None, None, None, None)
+        for j in range(n - 1, -1, -1):
+            k = kinds[j]
             w = tokens[j]
-            if is_wildcard(tokens, j):
-                if could_be(w, ppos[pi]):
-                    return "possible"
-                # it can only be a positional other than ppos[pi]
-                if not prev_flag:
-                    return best
-                prev_flag = False
-                j += 1
+            after = row[j + 1]
+            if k == WILD:
+                c = (could or could_be)(w, p)
+                if c == "one" and nxt[j + 1] is None:
+                    c = False                # the script's name fits, what follows it does not
+                if c:
+                    row[j] = ("possible",) * 4
+                else:
+                    # it can only be a positional other than `p`
+                    row[j] = (None, after[0], None, after[2])
                 continue
-            if w.dynamic:
-                prev_flag = False
-                j += 1
+            if k == DYNAMIC:
+                row[j] = (after[0], after[0], after[2], after[2])
                 continue
-            if not end_opts and w.value == "--":
-                end_opts = True
-                j += 1
-                continue
-            if not end_opts and is_flag_word(w):
-                prev_flag = "=" not in w.value
-                j += 1
-                continue
-            if eq(ppos[pi], w):
-                r = rec(pi + 1, j + 1)
-                if r == "match":
-                    return r
-                best = best or r
-            if not prev_flag:
-                return best
-            prev_flag = False
-            j += 1
-        return best
-    return rec(0, 0)
+            here = nxt[j + 1] if eq(p, w) else None
+            if here == "match":
+                plain = ("match",) * 4
+            else:
+                skip = ["match" if r == "match" else here or r for r in (after[0], after[2])]
+                plain = (here, skip[0], here, skip[1])
+            if k == PLAIN:
+                row[j] = plain
+            elif k == DASHES:
+                row[j] = (after[2], after[3], plain[2], plain[3])
+            else:
+                f = after[0] if k == FLAG_EQ else after[1]
+                row[j] = (f, f, plain[2], plain[3])
+        nxt = [r[0] for r in row]
+    return nxt[0]
 
 
-def match_args(pargs, cargs, git=False, aliases=None, eq=None):
-    eq = eq or (lambda p, w: p.value == w.value)
+def match_args(pargs, cargs, git=False, aliases=None, eq=None, script=False):
+    """`script`: the command is an interpreter, its first positional a script file."""
     ppos = [w for w in pargs if not is_flag_word(w)]
     pflags = [w for w in pargs if is_flag_word(w)]
-    res = pos_match(ppos, cargs, eq)
+    could = None
+    if script and ppos and eq is None:
+        eq, could = script_match(ppos[0])
+    eq = eq or (lambda p, w: p.value == w.value)
+    res = pos_match(ppos, cargs, eq, could)
     if res is None:
         return None
     cflags = flag_names(cargs, aliases)

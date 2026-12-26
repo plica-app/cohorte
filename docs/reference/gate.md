@@ -50,6 +50,11 @@ The project is found from `$CLAUDE_PROJECT_DIR`, from the git toplevel of the pa
 (so a subdirectory works), and from the main checkout of a linked worktree. When these
 differ, the rules of all of them are combined. The config is `.claude/gate-config.json`.
 
+What the gate finds has three levels. **deny** is a refusal everywhere. **ask** is a policy: a
+person decides. **unsure** means the gate could not read what would run (a command built at run
+time, code piped into a shell, a file the same call wrote): a person confirms it where one is
+there, and it is refused where nobody is. [Permission modes](#permission-modes) has the table.
+
 ### The hard floor (always on in a Cohorte project)
 
 A `git push` that **forces or deletes** and whose **destination** is the default branch is
@@ -62,14 +67,33 @@ covers all of these:
 - `--mirror`, `--delete` / `-d`
 - refspecs starting with `+` (`+main`, `+feat:main`) or `:` (`:main`)
 
-The destination comes from explicit `src:dst` / `dst` refspecs (`refs/heads/…` included),
-`HEAD`, and for a bare `git push` the current branch with its `@{push}`/`@{upstream}`. `--all`
-and `--mirror` count as reaching the default branch, and so does `push.default=matching`. The
-default branch is `default_branch` from the config. Without one, it is `origin/HEAD` plus `main`
-and `master`.
+The destination comes from explicit `src:dst` / `dst` refspecs (`refs/heads/main`, `heads/main`
+and patterns such as `refs/heads/*` or `refs/*` included), `HEAD`, and for a bare `git push` the
+current branch with its `@{push}`/`@{upstream}` — after a `git checkout <b> && …` earlier in the
+call, the branch the chain is on. `--all`, `--mirror` and the matching refspec (`:`, `+:`) count
+as reaching the default branch, and so does `push.default=matching`. The default branch is
+`default_branch` from the config. Without one, it is `origin/HEAD` plus `main` and `master`. Its
+name is compared ignoring case (`MAIN` is the same ref file on a case-insensitive file system).
 
-A force push whose destination can't be resolved gets **ask**: `"$BRANCH"`, a detached HEAD,
-`remote.*.push` config. Force-pushing your own feature branch after a rebase stays free.
+Config given for the call itself is read too, on the command line or written earlier in the
+call: `-c push.default=matching`, `-c remote.<r>.push=<refspec>`, `-c remote.<r>.mirror=true`
+and `-c branch.<b>.merge=<ref>` are applied to a bare push, and so is
+`git config push.default matching && git push --force` (denied). A
+`git branch -u <remote>/<name>` earlier in the call names one more place the push may land.
+
+A force push whose destination can't be resolved gets **ask**: `"$BRANCH"`, a detached HEAD, a
+`remote.*.push` config, an upstream set from a run-time value, or a key that can send a push
+elsewhere and that the gate cannot apply — `push.default` (other than `current`, `simple`,
+`nothing`), `remote.pushDefault`, `remote.*.url|pushurl`, `branch.*.remote|pushRemote`,
+`url.*`, `include.*` — given by `-c`, `GIT_CONFIG_*`, `HOME`/`XDG_CONFIG_HOME` or a `git
+config` earlier in the call. The other keys leave the push alone: `git -c push.gpgSign=false
+push origin feat`, `git config push.autoSetupRemote true && git push`, `git config push.default
+current && git push` and `git config remote.origin.prune true && git push origin feat` are
+judged like the push itself.
+
+Force-pushing your own feature branch after a rebase stays free — also after a switch in the
+same chain (`git checkout feat2 && git push --force`). `git push --force --tags` with no
+refspec pushes tags, and nothing else.
 
 ### The default branch moves only through a pull request (always on)
 
@@ -78,22 +102,78 @@ project, with or without `gate-config.json`, an agent cannot move the default br
 
 | Denied | Example |
 | --- | --- |
-| creating, resetting, renaming, copying or deleting it | `git branch -f main HEAD`, `git branch -M main`, `git branch -m feat main`, `git branch -D main`, `git checkout -B main`, `git switch -C main` |
-| writing its ref | `git update-ref refs/heads/main …` (or `HEAD` while it is checked out), `git push . feat:main`, `git fetch origin feat:main` |
+| creating, resetting, renaming, copying over or deleting it | `git branch -f main HEAD`, `git branch -M main`, `git branch -m feat main`, `git branch -m main old`, `git branch -D main`, `git checkout -B main`, `git switch -C main`, `git worktree add -B main ../wt feat` |
+| writing its ref | `git update-ref refs/heads/main …` (or `HEAD` while it is checked out), `git symbolic-ref refs/heads/main …` or a symbolic ref that stands for it, `git fetch origin feat:main`, `git pull . feat:main`, `git fetch <another repository> '+refs/h*:refs/h*'`, and a push to the project's own repository: `git push . feat:main`, a path or `file://` URL of any of its worktrees, a remote whose URL is one |
+| writing its remote copy, which the checks below trust | `git update-ref refs/remotes/origin/main <rev>` unless `<rev>` is already in the default branch's history |
+| writing git's files by hand | `cp .git/refs/heads/feat .git/refs/heads/main`, `rm .git/refs/heads/main`, a redirection into it (`.git/HEAD` and `packed-refs` written by hand are **unsure**) |
 | bringing other work into it while it is checked out | `git checkout main && git merge feat`, `git switch main && git rebase feat`, `cherry-pick`, `git reset --hard feat`, `git pull origin feat` |
-| merging past the host's protection | `gh pr merge --admin`; a `gh api` write to `branches/<b>/protection` or `rulesets`, or to `git/refs/heads/<default>` |
+| merging past the host's protection | `gh pr merge --admin` (read from gh's own option table: `gh pr merge 1 -s --admin`); a `gh api` write to `branches/<b>/protection` or `rulesets`, to `git/refs/heads/<default>` or `branches/<default>/rename` (percent-escapes decoded, `{branch}` filled in); a graphql mutation that changes branch protection or moves a ref — `updateRef`, `deleteRef`, and `createRef` unless the query itself names a branch other than the default one (`name:"refs/heads/feat-x"`) or a tag |
 
-"Checked out" means on disk, in another worktree the command `cd`s into, or after a
-`git checkout <default>` / `git switch <default>` earlier in the same chain (after `;` the
-gate assumes it may be either branch). A merge, rebase, cherry-pick or reset is allowed when
-the commit it brings is **already in the default branch's history** — an ancestor of the local
-branch or of a remote's copy (`origin/main`). So `git checkout main && git pull`,
-`git merge origin/main`, `git reset --hard origin/main` and `--abort`/`--continue` stay free,
-as do `git merge main` and `git rebase main` on a feature branch.
+A start point is not a move: `git branch feat2 main`, `git branch -c main copy` and
+`git checkout -b feat2 main` are free. So is a fetch of the repository into itself
+(`git fetch . '+refs/h*:refs/h*'`, `git pull . main`).
 
-**Ask, not deny:** `gh pr merge` without `--admin`, a `gh api` merge of a pull request and
-`glab mr merge`. Merging a reviewed PR is legitimate, but it is the developer's decision; the
-host's branch protection still applies to it. In an unattended mode the ask becomes a deny.
+Options are read from each subcommand's own table, the way git reads them: `-Bmain`, `-qB main`
+and `--force-c main` are `-B main`; `git merge -S feat` merges `feat` (`-S` takes no separate
+value); `git reset --hard feat --` resets to `feat`.
+
+"Checked out" means on disk where the command works — after a `cd`, with `git -C <dir>`,
+`--git-dir`, `env -C <dir>` or a literal `GIT_DIR=` — or after a `git checkout <default>` /
+`git switch <default>` / `git symbolic-ref HEAD refs/heads/<default>` /
+`git rebase <upstream> <default>` earlier in the same call (after `;` the gate assumes it may be
+either branch). A switch is certain inside its own `&&` chain, a subshell included: `(git switch -c feature/x) &&
+git commit -m x` is on `feature/x`. What the call did to a checkout stays
+known wherever it ran: after a `cd`, inside `sh -c '…'`, `$(…)`, `xargs` or a script. A path
+checkout (`git checkout <rev> <path>`, `-p`, `-- <paths>`) does not move HEAD; a detached HEAD
+has no branch to move. A merge, rebase, cherry-pick or reset is allowed when the commit it
+brings is **already in the default branch's history** — an ancestor of the local branch or of a
+remote's copy (`origin/main`). So `git checkout main && git pull`, `git merge origin/main`,
+`git reset --hard origin/main` and `--abort`/`--continue` stay free, as do `git merge main` and
+`git rebase main` on a feature branch.
+
+**Unsure (a prompt; refused in an unattended mode):** what the gate cannot determine.
+
+- The branch can't be known — a `cd` it can't follow, `pushd`, `git -C "$DIR"`, an exported
+  `GIT_DIR` — and the command would bring commits in: `cd "$D" && git merge feat`. Revisions that
+  are the default branch's own history whatever is checked out stay free: `origin/main`, `main`,
+  `HEAD~1`, `@{u}` (`cd "$D" && git pull origin main`, `git rebase main`).
+- A branch name, ref or refspec destination computed at run time that would be reset or written:
+  `git checkout -B "$B"`, `git branch -f "$B"`, `git fetch . "feat:$B"`, `git rebase x "$B"`. A
+  plain creation (`git checkout -b "$B"`) stays free.
+- Revisions the gate can't see: `git cherry-pick --stdin` on the default branch, `git update-ref
+  --stdin`; a `gh api graphql` query sent from a file or a run-time value.
+- A push that reaches the default branch of a repository named at run time (`git push "$R"
+  feat:main`), which may be the project's own.
+- The default branch is only **maybe** checked out — a switch to a name computed at run time
+  (`git checkout "$B" && git merge feat2`), one that may have failed, or a default branch the gate
+  only guesses (no `default_branch` in the config and no `origin/HEAD`): what would be a deny is
+  a question.
+- History rewritten wholesale on the default branch: `git filter-branch`, `fast-import`, `replay`,
+  `subtree`.
+- A bare `git merge` / `git pull` / `git rebase` on the default branch after the call set an
+  upstream (`git branch -u`, `branch.<name>.merge`): it would bring in whatever the new upstream
+  holds — name the revision.
+- A git alias the gate cannot read: one that runs a shell command (`!…`) with run-time
+  arguments, one defined in a configuration it can't reach (`-C "$DIR"`, `GIT_CONFIG_*`, `HOME=`),
+  aliases nested more than 6 deep. `-c core.hooksPath=<folder>` (other than `/dev/null`) makes
+  git run hooks the gate does not read.
+
+**Commands git itself runs are judged as commands:** `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_SSH_COMMAND`, `GIT_PAGER` and the like; a `-c` key that names a program (`core.pager=…`,
+`core.sshCommand`, a credential helper); `git rebase --exec '…'`, `git bisect run …`,
+`git submodule foreach '…'`, `git for-each-repo`, `--upload-pack=…` / `--receive-pack=…`. One
+built at run time is **unsure**.
+
+**Ask, not deny:** `gh pr merge` without `--admin`, a `gh api` merge (`pulls/<n>/merge`,
+`POST …/merges`, a graphql `mergePullRequest`) and `glab mr merge` / `glab mr accept`. Merging
+a reviewed PR is legitimate, but it is the developer's decision; the host's branch protection
+still applies to it. In an unattended mode the ask becomes a deny. Also asked: `gh repo delete`,
+`gh repo edit --default-branch`, `gh repo sync --force`, and a `gh api` write that changes the
+default branch without naming its ref (a file committed through `/contents/`, `default_branch=`,
+`merge-upstream`, a write to the repository itself). `gh alias set <name> '<expansion>'` is judged
+on its expansion; one the gate can't read (`gh alias import`, a run-time value) is **unsure**, and
+so is a `gh api` write to an endpoint computed at run time. A graphql `createCommitOnBranch` on a
+branch the query names, other than the default one, is free.
 (The company flow's own merge, `cohorte merge`, runs `gh pr merge` from its process after a
 person typed `yes` — it never goes through an agent's Bash.)
 
@@ -161,8 +241,24 @@ command line:
   writes, pushes); a Python/JS/Perl/Ruby file like inline `-c`/`-e` code — a protected path or the
   install named in it is asked about; when it starts processes, a deny pattern in its text is a
   deny, its string literals are judged as commands, and it is asked about if it names `git`,
-  `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow). A script
-  larger than 256 KB gets **ask**.
+  `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow;
+  `node:child_process` names a module, not the command `node`). A script larger than 256 KB
+  gets **ask**;
+- a file the same call wrote is judged on the text the call gave it, when the gate knows that
+  text to the letter: a quoted heredoc (`cat > /tmp/t.py <<'EOF' … EOF` then `python3 /tmp/t.py`),
+  an `echo` or a `printf` of literal words. `echo 'ls' > run.sh; source run.sh` is free,
+  `printf 'rm -rf build\n' > y.sh; chmod +x y.sh; ./y.sh` is denied by an `rm -rf` rule. Known
+  text added to a file on disk (`echo … >> scripts/smoke.mjs; node scripts/smoke.mjs`) is judged
+  the same way, and the file like any file;
+- any other file the same call wrote is not a file the gate can read: after `tee`, `cp`, `mv`,
+  `ln`, `install`, `sed -i`, `dd of=`, `sort -o`, `curl -o`/`-O`, `wget -O`, a `git clone`, an
+  unpacked archive, an unquoted heredoc or an `echo` that holds a `$`, running it — `./y.sh`,
+  `sh y.sh`, `. ./y.sh`, `sh < y.sh`, `python3 y.py`, a file under the cloned or unpacked folder —
+  is **unsure**;
+- a script whose path is computed at run time is read when the call itself gave the variable a
+  literal value (`F=x.sh; sh "$F"`); let through when only its folder is computed
+  (`node "$S/smoke-t1.mjs"`: the project's own file); **unsure** when the file itself is unknown
+  (`python3 $F`, `bash <(curl …)`).
 
 Expect a confirmation on a new shell script the lexer can't fully parse, or that builds commands
 from variables — in unattended mode that is a deny, which is the point: commit-and-review is
@@ -187,23 +283,54 @@ these files (`rm -r .claude`, `find . -delete`, `rm -rf ~`).
 These operations are covered:
 
 - redirections (`>`, `>>`, `>|`, `&>`) and `tee`
-- `cp`/`mv`/`ln`/`install`/`rsync`, including into a directory
-- `rm`/`unlink`/`shred`, `truncate`, `dd of=`, `curl -o`/`wget -O`
-- `sed -i`, `perl -pi`
-- `git rm` (but not `git rm --cached`) and `git mv`
+- `cp`/`mv`/`ln`/`install`/`rsync`/`scp`/`ditto`, including into a directory (`-t <dir>`)
+- `rm`/`unlink`/`shred`, `truncate`, `touch`, `dd of=`, `sort -o`, `tar -cf <file>`
+- `curl -o`/`-O`/`--output-dir`/`-D`/`-c`/`--trace…` and `wget -O`/`-P`/`-o`/`-a`, a download saved
+  under its remote name included (`cd .claude && curl -O …/settings.json`)
+- `sed -i` (BSD `-I` too), `perl -pi`
+- `find … -delete` and `find … -exec <a command that writes> {}`: a test on the name in front of
+  the action limits what is reached (`find . -name '*.pyc' -delete` touches none of them;
+  `find .claude -name gate-config.json -exec unlink {} \;` does). Each action is judged on its own
+  `-o` branch, `-prune` and negated tests included: `find . -name node_modules -prune -o -name
+  '*.orig' -exec rm {} +` and `find . -name '*.pyc' -o -name x -delete` reach none of them,
+  `… -o -name '*.json' -delete` does
+- a symbolic link the call made to one of them, written through (`ln -s .claude/settings.json
+  s.json && echo x > s.json`)
+- `git rm` (but not `git rm --cached`) and `git mv`, their pathspecs read as git reads them
+  (`git rm '.claude/*.json'`, `:/`, `:(glob)…`)
 - `preflight.sh`'s report argument, which it truncates
 
-Paths are resolved through `cd`, globs, `~`, `$HOME`, `$PWD` and `$CLAUDE_PROJECT_DIR`. A
-target the gate can't resolve but that looks like one of these files gets **ask**. So do
-`chmod`/`chown` on them and inline `python -c` / `node -e` code that mentions them.
+Each command's options are read from a table the way the command reads them: clusters
+(`curl -sSLo f`), a value attached or after `=`, a long option shortened (`--in-pl`).
+
+Paths are resolved through `cd`, globs, `~`, `$HOME`, `$PWD`, `$CLAUDE_PROJECT_DIR`, and a variable the
+call itself gave a literal value (`F=.claude/gate-config.json; truncate -s 0 "$F"`,
+`for f in .claude/*.json; do rm "$f"; done` — every literal the call gave the name stays a
+candidate). A path is compared **by the file it names**, not by its spelling: another letter
+case on a volume that ignores it (`.claude/SETTINGS.JSON`), a symlink, a second mount of the
+same volume (`/System/Volumes/Data/…`) are the same file. A glob is matched name by name, as
+the shell does: `rm *.json` at the root reaches nothing under `.claude/`; `rm .claude/*.json`
+does. A target the gate can't resolve but that looks like one of these files gets **ask**. So do
+`chmod`/`chown` on them (a symbolic mode such as `-w` included) and inline `python -c` /
+`node -e` code that can reach them: it names one in one piece (`.claude/settings.json`), in
+pieces that are paths (`Path('.claude') / 'settings.json'`, `join(d, '.claude',
+'pipeline.json')`), by a string that ends at the `.claude` folder next to code that writes
+(`shutil.rmtree('.claude')`, `open(f'{d}/.claude/{n}', 'w')`), or by a bare name from inside
+`.claude/`. A sentence that mentions `~/.claude` or `.claude/agents/` — a comment, the text the
+code writes to another file — is not a path, and is not asked about.
 
 `git checkout [<rev>] -- <file>` and `git restore [--source=<rev>] <file>` naming one of them
 are writes to it, and are **denied** like any other. A broader pathspec (`.`, `.claude/`,
 `:/`, a glob, `:(glob)…`) and `git reset --hard|--merge|--keep` count only when a protected
-file they cover differs from what they restore. The gate asks git (`git diff --name-only
-[<rev>] -- <files>`); when git can't answer, the revision is computed at run time, or the
+file they cover differs from what they restore. The gate asks git
+(`git diff --name-only [<rev>] -- <files>`); when git can't answer, the revision is computed at run time, or the
 directory can't be resolved, the call gets **ask**. Index-only forms (`git restore --staged`,
 `git reset [<rev>] -- <file>`) are free.
+
+A program the gate does not know that is handed one of them as a file to write gets **ask**:
+`npx eslint . -o .claude/settings.json`, `--output-file=…`, `gzip`, `patch`, `prettier --write`,
+`npm --prefix <core> install`. One that says it only reads is not asked about (`--check`,
+`--dry-run`, `--list-different`, `jsonlint`, `yamllint`, `ajv`).
 
 Reading them (`cat`, `jq`) is free. `preflight.sh` itself is allowed to write the stamp, but a
 direct `date +%s > .claude/preflight.ok` is not. A `Write`/`Edit`/`MultiEdit` aimed at one of
@@ -243,7 +370,7 @@ This holds even when the contract sits inside the agent's own tree or is listed 
 | Tool | Enforcement |
 | --- | --- |
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | **Enforced.** A target outside the allowed paths is **denied**. The reason names the surface that owns it, or says the lead owns it. Paths are resolved with symlinks and `..` normalized, so `apps/api/../web` and `apps/api-v2` are not inside `apps/api`. `file_path`, `notebook_path` and per-edit `file_path`s are all checked. An edit call with no path the gate can find is denied. |
-| `Bash` | **Best effort.** It reuses the self-protection target analysis: redirections, `tee`, `cp`/`mv`/`ln`/`install`/`rsync`, `rm`/`unlink`, `truncate`, `dd of=`, `curl -o`, `sed -i`/`perl -pi` on existing files, `git rm`/`git mv`, followed through `cd`, `sh -c`, `eval` and `$(…)`. Since 1.3.0 (COH-34) any such write that lands inside a project checkout is **denied** for a surface agent, even in its own tree — it writes with Write/Edit, which get the ownership check — and so is an inline interpreter script that opens a file for writing (`python3 - <<EOF … open(p,'w')`, `python -c`, `node -e … writeFileSync`). Writes outside every checkout (`/dev/null`, `$TMPDIR`) are not. A target it can't resolve statically is **allowed**, not asked about (`> "$OUT/x"`, a path after an unresolvable `cd`). So is everything a tool writes by itself: formatters, code generators, `npm install`, scripts. |
+| `Bash` | **Best effort.** It reuses the self-protection target analysis: redirections, `tee`, `cp`/`mv`/`ln`/`install`/`rsync`, `rm`/`unlink`, `truncate`, `dd of=`, `curl -o`, `sed -i`/`perl -pi` on existing files, `git rm`/`git mv`, followed through `cd`, `sh -c`, `eval` and `$(…)`. Since 1.3.0 (COH-34) any such write that lands inside a project checkout is **denied** for a surface agent, even in its own tree — it writes with Write/Edit, which get the ownership check — and so is an inline interpreter script that opens a file for writing or copies, links or truncates one (`python3 - <<EOF … open(p,'w')`, `python -c`, `node -e … writeFileSync`, `cpSync`, `symlinkSync`, `linkSync`, `truncateSync`). Writes outside every checkout (`/dev/null`, `$TMPDIR`) are not. A target it can't resolve statically is **allowed**, not asked about (`> "$OUT/x"`, a path after an unresolvable `cd`). So is everything a tool writes by itself: formatters, code generators, `npm install`, scripts. |
 
 The surface path is resolved against the checkout the target lives in. A linked worktree (a
 sibling directory, or one nested under the main checkout) is judged against its own root, as long
@@ -300,6 +427,10 @@ continuations, comments and heredocs respected. In each simple command:
   positional words appear in order at the start of the command's positional words, and
   each of its flags is present by meaning:
   - `rm -rf` matches `rm -fr`, `rm -r -f`, `rm -Rf` and `rm --recursive --force`
+  - after an interpreter (`node`, `python3`, `tsx`, …) the pattern's first positional names a script
+    file: `node ace migration:fresh` also matches `node ./ace migration:fresh`, an absolute path to
+    `ace`, and — as a possible match — `node "$D/ace" migration:fresh`. A pattern word written with
+    a folder (`node scripts/seed.js`) is compared as written
   - for git, global options (`-c k=v`, `-C dir`, `--git-dir=`, `--no-pager`, `-p`, …) are
     skipped to find the subcommand, aliases are expanded (configured ones, `-c alias.x=…`,
     and `git config alias.x …` earlier in the chain), and long options may be abbreviated
@@ -310,8 +441,20 @@ continuations, comments and heredocs respected. In each simple command:
   reset`, `pnpm exec …`, `yarn …`, `bunx …`, `uv run …`, `python -m …`
 - container wrappers are looked through: a pattern is also tried at every later word of
   `docker`/`docker compose`/`podman`/`kubectl` (`docker compose exec api node ace …`,
-  `kubectl exec pod -- psql`). `ssh host '<cmd>'` is analyzed as a remote command, with the
-  branch unknown.
+  `kubectl exec pod -- psql`) — when the verb runs a command (`run`, `exec`, `create`, `debug`, a
+  verb the gate does not know, an option it cannot place in front of the verb). After a verb
+  that only takes names, a word is the name of a container, a service or a resource: `docker
+  logs psql`, `docker compose up -d psql` and `kubectl logs psql-0` do not match a `psql` rule.
+  `ssh host '<cmd>'` is analyzed as a remote command, with the branch unknown.
+- after a program the gate does not know (`arch git push …`), each later word that names a
+  guarded command is judged with the words after it. Not after a program whose own subcommands
+  are named like commands — a package manager, a cloud CLI, a manual (`brew install node
+  python3`, `apt-get install -y nodejs npm`, `pip install sh requests`, `gsutil -m rm -rf
+  gs://…`, `tldr git commit`): their words are data, except after a literal `--` (never for
+  `cargo` and `go`, whose `--` hands the words to the program they built: `cargo test --lib --
+  cohorte jira`). A word that is a folder on disk runs nothing (`npx eslint src/features/git`).
+  More than 40 such names, or a command of more than 50,000 words, is **unsure** rather than
+  analysed.
 - a wrapper-only pattern (`sudo`, `env`) matches commands run through that wrapper
 - a run-time word (`$X`, `$(…)`) can stand for any argument, so a pattern that might match
   gets **ask**. A double-quoted one (`"$f"`, `"$BRANCH"`) is a single word and is not assumed
@@ -332,12 +475,47 @@ command, so all of these pass:
 
 The gate follows indirection when the inner text is static:
 
-- `sh`/`bash`/`zsh -c '…'`
-- `bash <<EOF … EOF`, `bash <<< '…'`
-- `echo '…' | sh`, `printf '…' | sh`
-- `eval "…"`
+- `sh`/`bash`/`zsh -c '…'`, with the shell's other options and `--` wherever the shell accepts
+  them (`sh -c -x '…'`, `bash -c -- '…'`, `bash -co pipefail '…'`)
+- `bash <<EOF … EOF`, `bash <<< '…'`, `bash -s -- args <<EOF`, `sh < file` (the file is read
+  like `sh file`)
+- `echo '…' | sh`, `printf '…' | sh`, `cat <<EOF | sh` — only when the gate knows the text to the
+  letter: `echo` without `-e` or a backslash, `printf` with nothing but `%s`, `%%` and `\n`, `cat`
+  of a heredoc or a here-string. Anything else fed to a shell (`printf '\147it …' | sh`,
+  `curl … | sh`, `cat f | sh`) is **unsure** — and what it plainly spells is still refused
+  (`printf 'git push %*s origin main' 7 --force | sh`)
+- the input of a group is the input of the shell inside it: `(sh) <<EOF`, `{ sh; } < x.sh`,
+  `while …; do sh; done < x.sh`, `if …; then bash; fi <<< '…'`, a pipe into a subshell or a
+  compound command, a function fed by a pipe (`f() { sh; }; echo '…' | f`)
+- a function or an alias the same text defines is expanded where it is called, with the call's
+  words as `$1`, `$2`, `"$@"`. Functions that call each other too deep, an alias loop, `alias -g`
+  and `alias -s` (zsh rewrites any later word) are **unsure**
+- `eval "…"`, `eval -- "…"`, `trap -- '…' EXIT`
+- `ssh host [options] [--] '…'`, and what `ssh host` or `ssh host bash -s` reads from a heredoc
+  or a pipe
+- inline code: `python -c`, `node -e`/`--eval=`, `perl -e`, `ruby -e`, `php -r`, `deno eval`,
+  found behind each interpreter's own options (`ruby -rfileutils -e …`, `python3 -X dev -c …`,
+  `node --stack-size 2000 -e …`), and code read from the input (`python3 - <<'PY'`). Code that
+  starts processes is **unsure** — a call, not a word: `platform.system()`, `/v(\d+)/.exec(s)` and
+  `require('./package.json').dependencies.execa` start nothing — and each of its strings that
+  reads as a command is judged as one, also given word by word (`['git', 'push', '--force']`).
+  Code built at run time (`python3 -c "$(curl …)"`, `"…open('$f')…"` with a variable the gate
+  cannot read) is **unsure** too; a variable the call itself filled with plain text
+  (`F=out; python3 -c "…open('$F/a.json')…"`) is put in its place and the code is read
+- in inline code that starts no process a string is data: a message (`print('git push --force')`),
+  a pattern or a comparison (`re.search('rm -rf', s)`, `s.includes('rm -rf')`, `'git push
+  --force' not in text`), a value written to a file (`p.scripts.clean = 'rm -rf dist'`). A
+  forbidden command in a string stays a **deny** when the string is handed to a function the
+  code does not define itself (`run('rm -rf build')`) or when the code could start a process in
+  a way the gate does not read (a module it does not know, `eval`, `getattr`, `__import__` —
+  read from the code, not from the text of its strings). A string is a command by its own first
+  words: a backtick or a command name inside a sentence (``"against a real `cohorte` 4.2 CLI"``)
+  is text, and so is a file the code only reads (`readFileSync('notes.md', 'utf8')`)
 - `$(…)` and backticks, judged on their own
-- `find -exec`, `xargs`, `watch`, `timeout`, `env -S`
+- `find -exec`, `xargs`, `watch`, `timeout`, `env -S`, GNU `parallel ::: '…'`, awk's `system("…")`
+  and `print | "…"`, `xargs -I{} sh -c '{}'` fed lines the gate knows. The names `xargs` appends may be options whatever the flags
+  already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
+  `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
 - `preflight.sh`'s check commands, which it runs through `bash -o pipefail -c`, and `verify-run.sh`'s
   `--dev` / `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below)
@@ -415,6 +593,11 @@ The branch becomes unknown for the rest of the chain after any of these:
 - `pushd`/`popd`, `cd -`, `cd $OLDPWD`, a `cd` that can't be resolved, `cd … ||`
 - a subshell `( … )`
 - `git -C`, `--git-dir`/`--work-tree`, `GIT_DIR`/`GIT_WORK_TREE` (assigned or exported)
+- a `git checkout`/`git switch` that another process of the call runs (`sh -c '…'`, `$(…)`,
+  `xargs`, a script)
+
+(This list is about `ask_on_default_branch`. The default-branch floor above resolves a static
+`git -C <dir>`, `--git-dir` and `GIT_DIR=` and reads the branch there.)
 
 ### Allowed without asking
 
@@ -426,7 +609,8 @@ must be one of:
 1. **Read-only**: `cat`, `ls`, `head`, `tail`, `wc`, `grep`/`egrep`/`fgrep`, `rg` (no `--pre`),
    `sort` (no `-o`), `uniq` (one file), `cut`, `tr`, `printf`, `echo`, `shasum`, `sha256sum`,
    `md5`, `stat`, `test`/`[`, `diff`, `cmp`, `jq`, `pwd`, `cd`, `basename`, `dirname`,
-   `realpath`, `date` (no `-s`), `printenv`, `env` (no arguments), `true`/`false`, `find` without
+   `realpath`, `date` (no `-s`; `-f` only behind BSD's `-j`, where it is the format of the date
+   given: `date -jf "%Y-%m-%d" 2026-01-01 +%s`), `printenv`, `env` (no arguments), `true`/`false`, `find` without
    `-execdir`/`-ok`/`-delete`/`-fprint*` (`-exec`: see 10), and the read-only `git` subcommands (`status`,
    `diff`, `log`, `show`, `rev-parse`, `ls-files`, `branch` listing, `blame`, `grep`,
    `merge-base`, …; no `--output`/`--ext-diff`). Locale-style prefixes (`LC_ALL=C`, `LANG=…`,
@@ -443,9 +627,12 @@ must be one of:
    real path, when `projects` is a symlink) and `<dst>` lies under the project's `specs/reports/`.
    `cohorte sync` also allows Reads of those files at the real path of a symlinked `projects`.
 6. **What agents really run** (1.5.2, COH-45):
-   - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view` (never
-     `--web`), and `gh api` with GET only — no `-X`/`--method` other than `GET`, no
-     `-f`/`-F`/`--field`/`--raw-field`/`--input`, no `graphql`;
+   - read-only `gh`: `--version`, `auth status`, `pr view|checks|list|diff|status`, `run view|list|watch`, `repo view|list`,
+     `issue view|list|status`, `release view|list`, `workflow view|list`, `secret list`, `variable list`, `label list` (never
+     `--web`), and `gh api` when it is provably a GET of one endpoint, read the way gh reads its
+     options (`-iX DELETE` and `-if a=b` are writes): no method other than `GET`, no
+     `-f`/`-F`/`--field`/`--raw-field` unless `-X GET` is given (a query), no `--input`, no
+     option gh does not have, no `graphql`;
    - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
      `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
      `--resume`/`--follow`);
@@ -484,22 +671,57 @@ must be one of:
      `stash list|show`, `worktree list`; a glob after `--` in a `git` pathspec (`git grep -n x -- 'src/*.tsx'`);
      a read-only command by its system path (`/usr/bin/grep`); `npx --prefix <path inside the project> eslint …`.
 
+11. **A file renamed inside the checkout**: `mv <file> <new name>`, two paths written out, the first an existing
+   file, nothing at the second, both really inside the run's own checkout, neither a file the gate depends on nor
+   under `.git/` or `.claude/`, no option. (A migration renumbered after a merge of main.) Never for a surface
+   agent: its Bash writes stay refused.
+
+A glob where an option could be read (`git`, `find`, `rg`, `sort`, `gh`, …) is accepted when it starts with literal
+text that is not the start of an option: every name `apps/api/wrangler*` expands to starts with `apps/api/wrangler`.
+`*.json`, `-*`, `[a-z]*` are not; `uniq`, `sqlite3`, `curl` and the check tools (`npx`, `prettier`, `eslint`, `tsc`,
+`vitest`, whose paths are judged) take no pattern.
+
+In a detached drive, a package manager changing the dependencies (`npm install -D yaml -w @p/api`, `pnpm add "zod@^3"`,
+`npm ci`, a bare `yarn`, `yarn workspace @p/api add zod` — literal words, quoted or not) is an **ask** — a question a
+person answers at CP2 — instead of the background refusal; its reason tells the agent never to edit the lockfile by hand.
+
+12. **The text of the run's own pull request, in a detached drive**: `gh pr edit [<number>|<the branch checked out>]`
+   with nothing but `--title`/`-t`, `--body`/`-b` and `--body-file`/`-F` (a file of the project or of the temporary
+   directory), from a feature branch. A ship stage corrects the title or the description of the pull request it has
+   just opened. Anything that changes more than the text keeps the background refusal: `--base`, reviewers, labels,
+   `--repo`, a value built at run time, the default branch. So do `gh pr ready` and `gh pr close`; `gh pr merge` is an
+   **ask**. The gate cannot check offline that `<number>` is the
+   branch's pull request: only its text can change. In a session a person attends this command is left to Claude
+   Code's own permissions, as before.
+
 10. **What checks the running app, on this machine** (1.6.1, COH-58):
    - the profile's `commands.smoke`, its `verify.dev_server` command (with any port) and, only when `verify.db` is
-     `local`, `commands.migrate` — exactly as written, nothing appended;
+     `local`, `commands.migrate` — exactly as written, nothing appended. A package script among them may be spelled
+     another way with one thing added, a workspace by its package name: `npm run db:migrate:local -w @p/api` is the
+     profile's `npm run db:migrate:local` (`-w ../elsewhere`, `-- --remote` are not);
    - `commands.e2e`, also behind the variables `verify.e2e_env` declares, each with a value its template allows
      (`{port}`: a port; `{log}`: a file under the temporary directory or `specs/reports/`);
    - `curl` that reads from `localhost`, `127.0.0.1` or `[::1]`: nothing sent, no redirect followed, printed or thrown
      to `/dev/null`;
    - `sqlite3 -readonly <file of the project>` with a `SELECT`/`WITH`/`EXPLAIN`/`PRAGMA` or `.tables`/`.schema`/
-     `.indexes` — never `ATTACH`, `writefile`, `edit`, `load_extension`, `readfile`;
+     `.indexes` — never `ATTACH`, `writefile`, `edit`, `load_extension`, `readfile`. Without `-readonly`: the file
+     must exist, and only `SELECT`/`WITH`/`EXPLAIN`/`VALUES` or a listing dot-command may follow (no `PRAGMA`);
    - `find … -exec` of `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `stat`, a checksum, `du`, `basename` or `dirname`;
    - `vitest run` with `--root <path inside the project>` and an `--outputFile` under the temporary directory or
      `specs/reports/`, when the package script the profile runs for its tests uses vitest; a reporter or formatter is
      named, never given as a path.
 
+A word a gate pattern names keeps a command out of this list wherever it stands (`npx psql`, a profile command
+behind a wrapper) — except behind a command that only reads what it is given: `grep -rn psql .`, `rg psql`, `ls psql`,
+`git grep -n psql`, `find . -name psql` name the word and run nothing. A background stage is no longer refused for
+searching the code for a gated command's name.
+
 Never allowed outright (Claude Code decides, as before): a write anywhere else, a `$(…)`/backticks
 holding anything not itself safe, process substitution, a subshell, background `&`, `eval`,
+a bad option in any form the command accepts (`sort --outp=f`, `sort -uo f`, `git grep -O'cmd'`,
+`git grep --open-files-in-p=sh`, `rg --hostname-bin`, a second `sed` expression that writes), `git
+symbolic-ref` with anything but `-q`/`--short` and one name, `rm`/`rmdir` of the temporary
+directory itself (`$TMPDIR` is replaced by its value, then judged like a path written out),
 `source`, a `sh -c`/`bash -c` whose script is built at run time or not itself safe, `xargs`, an unquoted expansion or glob where it could become an
 option (`find`, `git`, `sort`, `rg`, …), network tools (except a local `curl`), `git push`/`fetch`/`pull`, and any command
 a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask` rule of the
@@ -510,12 +732,25 @@ Claude Code settings names. `--check` answers `gate: allow` for the same command
 
 A detached drive (`--detach`, `cohorte run`) has nobody to answer a permission prompt, which used to stop the
 ticket at CP2. The engine sets `COHORTE_DETACHED=1` on its agents; the gate then **denies** a command it would
-otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with
-Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands" — the agent adapts and the
-stage continues. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
+otherwise leave to Claude Code's prompt, with the reason "denied in a background run: read files with the Read tool
+or the read-only shell commands the gate allows (cat, grep, rg, find, ls, `sed -n`, `git diff`, `git log`, `git show`),
+write with Write/Edit, and run the commands the project's profile declares" — the agent adapts and the
+stage continues. (The reason names no tool a stage session may lack: `Grep` and `Glob` are not in every stage's tools.)
+
+What the gate finds has three levels — deny, ask, unsure — and each permission situation maps them its own way:
+the table is under [Permission modes](#permission-modes). In a detached drive a policy **ask** is held as a
+question at CP2, and an **unsure** is refused.
+
+A call is covered by the run's grants when each of its simple commands either matches a grant or is one the gate
+allows by itself, judged where the chain stands: `git commit -m x 2>&1 | tail -3`, `git add -A && git status` and
+`cd src && git add -A` pass with the ship's grants; `git add -A && node x.js` is still refused.
+
+An unattended **unsure** is refused with how to write the command so that the gate can read it ("one command per
+call, literal command names and paths, no code computed, downloaded or piped into a shell or an interpreter"); a
+question held for a person would only say that the gate does not know. Unchanged: a gate `deny`/`ask` match, what the Claude Code settings allow, and the run's own grants
 (`COHORTE_ALLOWED`, e.g. the ship's push). Since 1.6.1, a permission asked by another tool than Bash (a `Read` outside the project, an MCP
-call) is refused the same way by the engine, instead of stopping the run. Each denial is appended to `COHORTE_DENY_LOG`; `cohorte autopilot <id>
---status` lists them and `cohorte run --status` counts them ("denied in background").
+call) is refused the same way by the engine, instead of stopping the run. Each denial is appended to `COHORTE_DENY_LOG`;
+`cohorte autopilot <id> --status` lists them and `cohorte run --status` counts them ("denied in background").
 
 1.5.6 (COH-51): a detached `Write`/`Edit` outside the run's own worktree (a commit message in `/tmp`) is denied the
 same way, with where to write instead (`specs/reports/` of the worktree) — Claude Code would ask "outside allowed
@@ -530,16 +765,33 @@ ask rule of your own settings still wins, and `autopilot.web: false` in the prof
 
 ### Conflict markers never get committed (1.5.6, COH-53)
 
-In any Cohorte project, a `git commit` whose index (and work tree, with `-a`) holds a leftover conflict marker
-(`git diff --check` reports one) is **denied**, naming the files. `ship-check.sh` refuses a merge in progress, an
+In any Cohorte project, a `git commit` that would record a file with leftover conflict markers is **denied**,
+naming the files. The commit is judged on what it records: the index; the work tree too with `-a` or when a
+`git add` / `git stage` comes earlier in the same call (`git add -A && git commit -m …`: the index is not yet the
+one that will be committed when the hook runs); the named files as they are in the work tree for `git commit -- <paths>`.
+A file counts when `git diff --check` flags both an opening `<<<<<<<` and a closing `>>>>>>>` line in it: a line of
+seven `=` alone is how a Markdown or reST title is underlined. `ship-check.sh` refuses a merge in progress, an
 unmerged file or a marker in a changed file (`conflicts`).
 
 ### Permission modes
 
-| `permission_mode` | An `ask` verdict becomes |
+| `permission_mode` | An `ask` or `unsure` verdict becomes |
 | --- | --- |
 | `default`, `acceptEdits`, `plan`, absent | `ask` (a human confirms) |
 | `bypassPermissions`, `dontAsk` | **`deny`**, with the reason attached. Nobody can answer the prompt, and a clear refusal beats a prompt that silently auto-resolves. The reason also says how a human can allow it: run it in `default`/`acceptEdits` mode, change the rule in the profile's gate block and run `/cohorte-update` (gate-config.json has no allow list), work on a feature branch, or write the command with literal arguments. |
+
+The three levels, by where the command runs:
+
+| Level | Attended (`default`, `acceptEdits`, `plan`) | `bypassPermissions` / `dontAsk` | Detached drive (`COHORTE_DETACHED=1`) |
+|---|---|---|---|
+| **deny** — a rule or a floor forbids it | deny | deny | deny |
+| **ask** — a policy: a person decides (`ask`, `ask_on_default_branch`, a merge, ship-check, a protected file edited) | ask | deny, with what a human can change | ask, held as a question at CP2 |
+| **unsure** — the gate cannot read what would run | ask | deny, with how to write the command so the gate can read it | deny, same reason, logged in `COHORTE_DENY_LOG` |
+
+A policy ask next to an unsure part in the same call stays an **ask**: the person decides the
+whole call. What is neither — a command no rule names and the gate does not allow by itself — is
+left to Claude Code's own permissions, except in a detached drive, where it gets the
+[background refusal](#detached-drives-1-5-4).
 
 The hook fires for every agent in the session: the lead, `/cohorte-build`'s implementers, and
 Workflow subagents. Those run in `acceptEdits`, which does not auto-approve Bash or subagent
@@ -577,13 +829,40 @@ permission would decide; a script about to run the command without a prompt trea
 only read before the command (or before `--`): a `--cwd=` or `--unattended` inside the command
 is part of the command. Pass the command as one quoted string; several arguments are re-quoted.
 
+**The chain's directory.** A `cd` into a folder of the project (or of one of its worktrees) moves
+the chain there, and what follows is judged from that folder (`cd src && npm test`). Three
+run-time folders are known to the gate and followed when they are inside the project, written
+in double quotes: `cd "$PWD"`, `cd "$CLAUDE_PROJECT_DIR"` and `cd "$(git rev-parse
+--show-toplevel)"` — and a folder that exists under one of them, named in plain letters
+(`cd "$CLAUDE_PROJECT_DIR/apps/api"`). Any other `cd` — home, `-`, another tree, any other path
+computed at run time, `$CLAUDE_PROJECT_DIR` unquoted (unset, it is the home folder), a `..` or a
+variable after them — and `pushd`/`popd` end what is the project's: from there on only reads and writes to an absolute temporary path are allowed
+outright (`cd /etc && echo x > specs/reports/a.txt` and `cd ~ && npx prettier --write .` are
+Claude Code's to decide).
+
+**Words appended to a profile command.** `npm test -- src/a.test.ts` and `npx eslint .
+--max-warnings 0` are the profile's commands with more words; `npm test --prefix /tmp/e`,
+`make build -f /tmp/evil.mk` and `npx eslint . -o .claude/settings.json` are not. An appended
+word may not be `--prefix`, `-C`, `--cwd`, `--dir`, `-f`, `--file`, `--makefile`, `--script-shell` or
+`--userconfig`; may not name a file the gate depends on; and every path among them (a word, or
+the value of `--opt=value`) stays inside the project or the temporary directory. A word
+computed at run time (`npm test -- $FILE`) is accepted as before.
+
+After the `--` of a package script (`npm test -- …`, `pnpm run lint -- …`) the words go to the
+tool the script runs, so their names are no longer the package manager's: `npm run lint -- -f
+json` (eslint's formatter) and `npm test -- --run --dir apps/api` (vitest's folder) are the
+profile's commands. Their paths are still judged. A word that starts with `/` is a path only
+when something is there: `npm test -- -t "/api returns 200"`, `--grep=/auth/` and
+`--ignore-pattern '/dist/'` name no file (the root folder has no such entry), `-- --config
+/etc/hosts` does. A lone `/` (`--base=/`) is the root folder, and is left to Claude Code.
+
 ### The company flow — what an agent can and cannot forge
 
 Who decides is enforced in layers; know which one holds where.
 
 | An agent of a run, with… | it cannot | it can still |
 | --- | --- | --- |
-| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `VAR=`); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, python/node `pty`); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned; propose things in its answer |
+| the **default permissions** (the gate on, Claude Code's prompts on, nothing broad allowed) | run a state-changing `cohorte` verb (any path, `node …/bin/cli.js`, `npx`/`dlx`; denied while `COHORTE_RUN_ID` is in the hook's environment — the hook is a child of the run, even when the variable is empty); unset or override `COHORTE_*` (`env -u`, `env -i`, `unset`, `export`, `VAR=` — read from the parsed words: a `grep 'COHORTE_X='` or a commit message that quotes one is not that); drive a pseudo-terminal (`script`, `expect`, `unbuffer`, `pty` in the code of any interpreter the gate knows); write under `<CLAUDE_CONFIG_DIR>/cohorte-ui/` by the parsed ways (redirects, `cp`/`mv`/`tee`/`touch`/`mkdir`/`tar -C`/`git -C … init`, Write/Edit; a target the gate cannot resolve but names `cohorte-ui` is asked); answer a permission ask, a ship-stage question or a security/irreversible/cost question from a file; make a person's decision (CP0, a ticket straight to the backlog, CP3 ship, merge, abandon, take-over) — those need a TTY and a typed `yes` | answer an ordinary question of its own run through a file — recorded `remote`, shown at CP3, never learned; propose things in its answer |
 | **broad interpreter permissions** (`Bash(python3:*)`, `Bash(node:*)`, or a script it wrote and is allowed to run) | — parsing cannot see inside a program: such an agent can write any file the user can | forge the flow's files — a feature record, a ticket note, the decision log, a lock. What it still cannot do: make the autopilot ship or merge on it. Shipping and merging happen only in the process where a person approved them (the page, or a terminal's `yes`), or in the background drive that terminal started — which checks the approval against the append-only decision log first; and a record another process rewrote past a person's checkpoint with no decision of theirs on file is flagged "changed outside cohorte" and nothing automatic runs on it. Forging both files consistently, from the right process ancestry, is beyond what a careless or prompt-injected agent does by accident — but it is not a signature: grant broad interpreter permissions only to agents you would let edit your shell profile |
 
 The `cohorte` CLI also refuses a state-changing verb when any of its ancestor processes is the `claude` of a live
@@ -600,15 +879,26 @@ agent that runs it directly.
   (`spawn("git", args)`) or downloads them is asked about at best. An agent allowed to run an
   interpreter can do anything the user can.
 - **Other tools are mostly out of scope.** Beyond `gh pr merge`, `gh api` writes to branch
-  protection/rulesets/refs and `glab mr merge`, host CLIs (`gh api -X DELETE …` on other
-  endpoints, `gh repo edit`, cloud CLIs) and inline code that builds argv lists the gate can't
-  see (`subprocess.run(["git", "push", "-f"])` only gets the generic "starts processes" ask)
-  get past the specific rules.
+  protection/rulesets/refs, `gh repo delete|edit|sync`, `gh alias set` and `glab mr merge`, host
+  CLIs (`gh api -X DELETE …` on other endpoints, `curl` straight to the host's API, `hub`, cloud
+  CLIs) and inline code that builds its argv at run time
+  (`subprocess.run(args)` only gets the generic "starts processes" ask; a literal list —
+  `["git", "push", "-f"]` — is read) get past the specific rules.
 - **Self-protection covers direct writes, not every way to change a file.** These can revert
   or remove a protected file without being flagged: `git checkout`/`restore`/`reset --hard`/
   `stash` (an uncommitted change to `settings.json`), `git clean -x` (the gitignored stamp or
   `settings.local.json`), `tar -x`/`unzip`/`patch` into `.claude/`, and a script that does the
   write itself.
+- **Known families the gate does not read yet** (silent today): a value that flows through
+  `read` (`read x <<< .claude/settings.json; rm "$x"`, `find … | while read f; do rm "$f"; done`,
+  `printf -v`); a shell's start-up files (`BASH_ENV=x.sh bash -c true`, `ENV=x.sh sh -i`,
+  `bash --rcfile x.sh`, `bash /dev/fd/3 3< x.sh`); preloaded code (`node -r ./x.js`, `--require`,
+  `--import`, `NODE_OPTIONS`); other languages and tools that run commands (lua, Rscript, `pwsh
+  -c`, `osascript -e 'do shell script …'`, `make --eval`, `php -r pcntl_exec`, `at now`, `curl
+  -K`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:
+  git commands that put a tracked protected file back from history (`git checkout -f <rev>`,
+  `revert`, `read-tree`, `apply`, `stash`) — the gate guards against hand edits, not against
+  checking out a reviewed revision.
 - **A double-quoted variable is trusted to be one ordinary word.** `rm "$(printf -- -rf)" x`
   or `git push origin "$REF"` with `REF=+main` are deliberate obfuscation. They are not
   treated as flags (the push still asks under `ask_on_default_branch`).

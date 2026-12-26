@@ -142,6 +142,129 @@ describe('COH-48 — a sibling merged: every open feature takes the new default 
   });
 });
 
+describe('audit sibling-stage-orphaned — a process that drives one ticket never runs a sibling\'s stage', () => {
+  const frozen = (wt: string, id: string): void => write(path.join(wt, 'specs', `${id}.md`), `---\nfeature_id: ${id}\nstatus: frozen\n---\n# ${id}\n`);
+  /** A sibling resting at CP3 on clean reports, and the merged ticket `a`. */
+  const atCp3 = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, body: string) => {
+    const wt = r.worktree(id); frozen(wt, id);
+    write(path.join(wt, 'app.txt'), body);
+    for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, severity: {} }, verify: { verdict: 'PASS' } }))
+      write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
+    const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`; f.reservationsAck = true;
+    f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
+    flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'review and verification are clean — ready to ship', openedAt: iso() });
+    return { wt, a: flow.features.create(projectId, 'a', 'A') };
+  };
+
+  it('with handOff set (a CLI verb, a detached drive): the sibling is marked and handed over, nothing starts here; its own drive follows', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt, a } = atCp3(r, flow, project.id, 'b', 'one\ntwo\nthree\nfour from b\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      const handed: string[] = [];
+      flow.handOff = (_p, id) => { handed.push(id); };
+      r.landOnMain({ 'a.txt': 'a\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      await new Promise((res) => setTimeout(res, 50));
+      let g = flow.features.get(project.id, 'b')!;
+      expect(handed).toEqual(['b']);
+      expect(started).toEqual([]); // no run of b in the process that closes a
+      expect(g.phase).toBe('cp3');
+      expect(g.baseStale).toMatchObject({ after: 'a' });
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
+      expect(flow.leases.holder(project.id, 'b')).toBeNull(); // free for its own drive
+
+      // b's own drive (bin/flow.js drive → followBase): the default branch is taken there, and the review runs there
+      flow.handOff = null;
+      flow.followBase(project.id, 'b');
+      await new Promise((res) => setTimeout(res, 50));
+      g = flow.features.get(project.id, 'b')!;
+      expect(git(wt, 'merge-base', '--is-ancestor', git(r.proj, 'rev-parse', 'HEAD'), 'HEAD')).toBe('');
+      expect(g.baseStale).toBeNull();
+      expect(g.phase).toBe('autopilot');
+      expect(started.map((x) => x.stage)).toEqual(['review']);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('…a conflict too: the fix that resolves it starts in the sibling\'s own drive', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt, a } = atCp3(r, flow, project.id, 'c', 'one\nTWO from c\nthree\n');
+      git(wt, 'add', 'app.txt'); git(wt, 'commit', '-q', '-m', 'c');
+      flow.handOff = () => {};
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      expect(started).toEqual([]);
+      expect(flow.features.get(project.id, 'c')!.phase).toBe('cp3');
+      expect(git(wt, 'status', '--porcelain', '--untracked-files=no')).toBe(''); // no merge left in progress by a process that leaves
+      flow.followBase(project.id, 'c');
+      expect(started.map((x) => x.stage)).toEqual(['fix']);
+      expect(flow.features.get(project.id, 'c')!.phase).toBe('autopilot');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('followBase does nothing on a feature no merge left behind, or one in flight', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { wt } = atCp3(r, flow, project.id, 'd', 'one\ntwo\nthree\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      r.landOnMain({ 'a.txt': 'a\n' });
+      expect(flow.followBase(project.id, 'd').phase).toBe('cp3'); // not marked: left as it is
+      const f = flow.features.get(project.id, 'd')!;
+      f.baseStale = { at: iso(), after: 'a' };
+      flow.features.phase(f, 'shipping'); // its PR is being opened: the default branch is taken before its merge (COH-62)
+      flow.followBase(project.id, 'd');
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(before);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('audit sibling-conflict-overrides-cp2 — a sibling\'s merge never answers a CP2 for the developer', () => {
+  const paused = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, cp: { reason: string; cause?: 'security' }) => {
+    const wt = r.worktree(id);
+    write(path.join(wt, 'app.txt'), 'one\nTWO from the feature\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', id);
+    const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`;
+    flow.features.phase(f, 'cp2', { kind: 'cp2', openedAt: iso(), ...cp });
+    return { a: flow.features.create(projectId, 'a', 'A') };
+  };
+
+  it('paused at CP2, then a sibling\'s merge conflicts: still at CP2, no fix stage — the conflict joins the reason, the pause is kept', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 'p', { reason: 'paused from a terminal — resume (continue) to go on' });
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      const g = flow.features.get(project.id, 'p')!;
+      expect(started).toEqual([]);
+      expect(g.phase).toBe('cp2');
+      expect(g.checkpoint).toMatchObject({ kind: 'cp2', cause: 'conflict' });
+      expect(g.checkpoint!.reason).toMatch(/a merged: merging origin\/main left conflicts in 1 file \(app\.txt\).* — it was already waiting on you: paused from a terminal/);
+      // a second sibling merges meanwhile: the reason does not pile up
+      flow.syncSiblings(project, a);
+      expect(flow.features.get(project.id, 'p')!.checkpoint!.reason.match(/it was already waiting on you/g)).toHaveLength(1);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a security CP2 stays one: continue is still refused after the conflict', () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const { a } = paused(r, flow, project.id, 's', { reason: 'the review found a security issue (BLOCK)', cause: 'security' });
+      r.landOnMain({ 'app.txt': 'one\nTWO from a\nthree\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      expect(flow.features.get(project.id, 's')!.checkpoint).toMatchObject({ cause: 'security', reason: expect.stringMatching(/left conflicts.*security issue/) });
+      expect(() => flow.checkpoint(project.id, 's', { action: 'continue' })).toThrow(/does not clear a security finding/);
+      expect(started).toEqual([]);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('COH-62 — a PR behind the default branch is never merged as it is', () => {
   const pr = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, file: string, body: string) => {
     const wt = r.worktree(id);
@@ -201,6 +324,136 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 
+  it('audit sync-push-failure-not-retried: a sync that could not push is pushed again before the merge — never merged on the PR head that lacks it', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    const GH = process.env.COHORTE_GH_BIN;
+    process.env.COHORTE_GH_BIN = 'true'; // `gh pr merge` stands for itself: the test is whether it is run
+    try {
+      const wt = pr(r, flow, project.id, 'u', 'migrations/0002_u.sql', 'create table u(x int);\n');
+      // the forge refuses pushes to feature branches (a hook, an expired token); main still moves
+      const hook = path.join(r.origin, 'hooks', 'pre-receive');
+      fs.writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/heads/feature/*) echo "refused by the forge" >&2; exit 1;; esac; done\n', { mode: 0o755 });
+      const a = flow.features.create(project.id, 'a', 'A');
+      r.landOnMain({ 'migrations/0002_a.sql': 'create table a2(x int);\n' }, 'a merged');
+      flow.syncSiblings(project, a);
+      const local = git(wt, 'rev-parse', 'HEAD');
+      expect(fs.existsSync(path.join(wt, 'migrations', '0003_u.sql'))).toBe(true); // merged and renumbered here…
+      expect(git(r.origin, 'rev-parse', 'feature/u')).not.toBe(local);            // …but the PR's head still has 0002_u.sql
+      const g = flow.features.get(project.id, 'u')!;
+      expect(g).toMatchObject({ phase: 'pr', baseStale: null, warning: expect.stringMatching(/\(not pushed\)$/) });
+      expect(Flow.unpushed(g)).toBe(true);
+
+      // `cohorte merge`: the push is tried again; it fails again: nothing is merged, and the feature says why
+      expect(flow.merge(project.id, 'u')).toBeNull();
+      expect(flow.features.get(project.id, 'u')).toMatchObject({ phase: 'pr', error: expect.stringMatching(/not merged: PR #13 does not have what cohorte merged into this branch, and the push failed again/) });
+      expect(flow.jobs.find(project.id, 'merge', 'u')).toBeNull();
+
+      // the forge takes pushes again: pushed first, and the PR waits for its checks on that tree
+      fs.rmSync(hook);
+      expect(flow.merge(project.id, 'u')).toBeNull();
+      expect(git(r.origin, 'rev-parse', 'feature/u')).toBe(local);
+      expect(flow.features.get(project.id, 'u')).toMatchObject({ phase: 'pr', error: null, pr: { checks: 'pending' } });
+      expect(Flow.unpushed(flow.features.get(project.id, 'u')!)).toBe(false);
+
+      // checks green: now it merges
+      const h = flow.features.get(project.id, 'u')!; h.pr = { ...h.pr!, checks: 'success' }; flow.features.save(h);
+      expect(flow.merge(project.id, 'u')).toMatchObject({ kind: 'merge' });
+      expect(flow.features.get(project.id, 'u')!.phase).toBe('merging');
+    } finally { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('audit T01-gh-checks-mapping: red checks refuse the merge — no decision recorded, no job, the PR stays open', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      pr(r, flow, project.id, 'red', 'red.txt', 'r\n');
+      const f = flow.features.get(project.id, 'red')!; f.pr = { ...f.pr!, checks: 'failure' }; flow.features.save(f);
+      expect(() => flow.merge(project.id, 'red')).toThrow(/the PR checks are red/);
+      expect(() => flow.merge(project.id, 'red', { defer: true })).toThrow(/the PR checks are red/);
+      const g = flow.features.get(project.id, 'red')!;
+      expect(g.phase).toBe('pr');
+      expect(g.pending ?? null).toBeNull();
+      expect(flow.jobs.find(project.id, 'merge', 'red')).toBeNull();
+      expect(flow.human.has(project.id, 'red', 'merge')).toBe(false); // a refused merge is not a decision on file
+      expect(flow.leases.holder(project.id, 'red')).toBeNull();
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  // Audit T02-merge-failure-path: a `gh pr merge` the forge refuses. The stand-in gh keeps its arguments, says what the
+  // test gives it and exits 1; the job's end reaches the flow as in a host (engine.ts wires jobs.onChange).
+  describe.skipIf(process.platform === 'win32')('audit T02-merge-failure-path — a merge the forge refuses', () => {
+    const refusing = (base: string, says: string): { args: () => string[]; restore: () => void } => {
+      const gh = path.join(base, 'gh-refuses'); const argsFile = path.join(base, 'gh-args');
+      fs.writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\necho '${says}' >&2\nexit 1\n`, { mode: 0o755 });
+      const GH = process.env.COHORTE_GH_BIN;
+      process.env.COHORTE_GH_BIN = gh;
+      return { args: () => fs.readFileSync(argsFile, 'utf8').trim().split('\n'), restore: () => { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; } };
+    };
+    const ended = async (flow: Flow, projectId: string, id: string): Promise<void> => {
+      for (let i = 0; i < 200 && (flow.features.get(projectId, id)!.phase === 'merging' || flow.jobs.find(projectId, 'merge', id)); i += 1) await new Promise((res) => setTimeout(res, 25));
+    };
+
+    it('refused for another reason: back to `pr` with what gh said, the lease free, nothing started — and it can be merged again', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'GraphQL: Required status check "ci" is expected. (mergePullRequest)');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        pr(r, flow, project.id, 'n', 'n.txt', 'n\n');
+        flow.settings.set(project.id, { mergeMethod: 'merge' });
+        expect(flow.merge(project.id, 'n')).toMatchObject({ kind: 'merge', tag: 'n' });
+        expect(flow.features.get(project.id, 'n')).toMatchObject({ phase: 'merging', driver: { pid: process.pid } });
+        await ended(flow, project.id, 'n');
+        expect(gh.args()).toEqual(['pr', 'merge', '13', '--merge']); // the PR of this feature, the project's merge method
+        const g = flow.features.get(project.id, 'n')!;
+        expect(g.phase).toBe('pr');
+        expect(g.error).toMatch(/^the merge failed:\n.*Required status check "ci" is expected/);
+        expect(g.driver).toBeNull();
+        expect(flow.leases.holder(project.id, 'n')).toBeNull();
+        expect(started).toEqual([]);
+        expect(flow.merge(project.id, 'n')).toMatchObject({ kind: 'merge' }); // not stuck: the person merges again
+        await ended(flow, project.id, 'n');
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+
+    it('refused as not mergeable, and the default branch does conflict: it is taken in now and a fix stage resolves it', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'GraphQL: Pull Request is not mergeable (mergePullRequest)');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        const wt = pr(r, flow, project.id, 'x', 'app.txt', 'one\nTWO from x\nthree\n');
+        expect(flow.merge(project.id, 'x')).toMatchObject({ kind: 'merge' }); // main had not moved yet: the merge is tried
+        r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' });             // …a sibling lands while gh answers
+        await ended(flow, project.id, 'x');
+        expect(gh.args()).toEqual(['pr', 'merge', '13', '--squash']);
+        const g = flow.features.get(project.id, 'x')!;
+        expect(started.map((s) => s.stage)).toEqual(['fix']);
+        expect(started[0].args).toMatch(/app\.txt/);
+        expect(g.phase).toBe('autopilot');
+        expect(g.warning).toMatch(/the merge was refused for a conflict/);
+        expect(conflictState(wt).unmerged).toEqual(['app.txt']);
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+
+    it('refused as not mergeable with nothing to take from the default branch: `pr`, the failure said, no stage', async () => {
+      const r = repos();
+      const { project, flow, started } = flowFor(r.proj, r.base);
+      const gh = refusing(r.base, 'Pull request #13 is not mergeable: the base branch policy prohibits the merge.');
+      flow.jobs.onChange = (j) => { flow.onMergeJob(j); };
+      try {
+        pr(r, flow, project.id, 'y', 'y.txt', 'y\n');
+        flow.merge(project.id, 'y');
+        await ended(flow, project.id, 'y');
+        const g = flow.features.get(project.id, 'y')!;
+        expect(g).toMatchObject({ phase: 'pr', error: expect.stringMatching(/the merge failed:\n.*base branch policy/), driver: null });
+        expect(started).toEqual([]);
+        expect(flow.leases.holder(project.id, 'y')).toBeNull();
+      } finally { gh.restore(); flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+    });
+  });
+
   it('a conflict: no merge is tried, a fix stage resolves it', () => {
     const r = repos();
     const { project, flow, started } = flowFor(r.proj, r.base);
@@ -210,6 +463,76 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
       expect(flow.merge(project.id, 'k')).toBeNull();
       expect(started.map((x) => x.stage)).toEqual(['fix']);
       expect(flow.features.get(project.id, 'k')!.phase).toBe('autopilot');
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe('audit fetch-failure-reads-as-current — a fetch that failed says nothing of the default branch', () => {
+  /** A sibling's PR merged on the forge, from elsewhere: origin/main moves, and nothing here has fetched it yet. */
+  const mergedOnForge = (r: ReturnType<typeof repos>, file: string): void => {
+    const other = path.join(r.base, `other-${file}`);
+    git(r.base, 'clone', '-q', r.origin, other);
+    write(path.join(other, file), 'a\n');
+    git(other, 'add', '-A'); git(other, '-c', 'user.email=t@t.t', '-c', 'user.name=T', 'commit', '-q', '-m', 'a merged'); git(other, 'push', '-q', 'origin', 'HEAD:main');
+  };
+  it('syncWithDefault: an error, never "already contains origin/main"; with no remote at all, the local branch as before', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('f');
+      mergedOnForge(r, 'a.txt');
+      const url = git(r.proj, 'remote', 'get-url', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git')); // offline, or no credentials here
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'error', detail: expect.stringMatching(/^origin\/main could not be fetched \(/) });
+      expect(syncWithDefault(wt, 'main', { fetch: false })).toMatchObject({ status: 'current' }); // not asked to fetch: what is here
+      git(r.proj, 'remote', 'set-url', 'origin', url);
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'merged', fastForward: true });
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(true);
+      git(r.proj, 'remote', 'remove', 'origin');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'current' }); // a project with no remote is not an error
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('(review) a failed fetch still merges what the last fetch left, and a default branch that is only local is not held back', () => {
+    const r = repos();
+    try {
+      // origin/main is ahead of the branch here already (fetched before the network went): merged, and said unfetched
+      const wt = r.worktree('f');
+      write(path.join(wt, 'f.txt'), 'f\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'f work');
+      r.landOnMain({ 'known.txt': 'k\n' });
+      git(r.proj, 'fetch', '-q', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git'));
+      const known = syncWithDefault(wt, 'main');
+      expect(known).toMatchObject({ status: 'merged', unfetched: expect.any(String) });
+      expect(fs.existsSync(path.join(wt, 'known.txt'))).toBe(true);
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'error' }); // nothing more is known: not "current"
+      // a default branch the remote does not have (no origin/<default> here): the local one, as before — never an error
+      git(r.proj, 'branch', '-q', 'develop', 'main');
+      expect(syncWithDefault(wt, 'develop')).toMatchObject({ status: 'current', base: 'develop' });
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('in the flow: after a sibling merged, a feature whose fetch failed stays marked, and takes the default branch once it can', () => {
+    const r = repos();
+    const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const wt = r.worktree('b');
+      write(path.join(wt, 'b.txt'), 'b\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'b work');
+      const a = flow.features.create(project.id, 'a', 'A');
+      const b = flow.features.create(project.id, 'b', 'B'); b.worktree = wt; b.branch = 'feature/b';
+      flow.features.phase(b, 'cp2', { kind: 'cp2', reason: 'paused', openedAt: iso() });
+      mergedOnForge(r, 'a.txt');
+      const url = git(r.proj, 'remote', 'get-url', 'origin');
+      git(r.proj, 'remote', 'set-url', 'origin', path.join(r.base, 'unreachable.git'));
+      flow.syncSiblings(project, a);
+      let g = flow.features.get(project.id, 'b')!;
+      expect(g.baseStale).toMatchObject({ after: 'a' }); // before the fix: null — "already contains origin/main"
+      expect(g.warning).toMatch(/a merged: the default branch could not be merged in \(origin\/main could not be fetched/);
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(false);
+      git(r.proj, 'remote', 'set-url', 'origin', url);
+      flow.followBase(project.id, 'b');
+      g = flow.features.get(project.id, 'b')!;
+      expect(g.baseStale).toBeNull();
+      expect(fs.existsSync(path.join(wt, 'a.txt'))).toBe(true);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });
@@ -495,6 +818,41 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
       expect(git(wt, 'diff', '--name-only', '--diff-filter=U')).toBe(''); // the index is clean: the markers are plain text
       expect(git(wt, 'stash', 'list')).toBe(''); // no autostash entry left behind
       expect(conflictState(wt).markers).toEqual(['app.txt']);
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('audit conflict-marker-false-positive-loop: a file that QUOTES a conflict is not one — no fix stage, no CP2 loop', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    try {
+      const quote = '# Conflicts\n\n```\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n```\n';
+      const wt = r.worktree('q');
+      write(path.join(wt, 'specs', 'q.md'), `---\nfeature_id: q\nstatus: frozen\n---\n# q\n\n${quote}`); // untracked: the ticket's own spec
+      write(path.join(wt, 'app.txt'), `one\ntwo\nthree\n${quote}`);                                       // a tracked file, changed
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      expect(finishMerge(wt)).toMatchObject({ clean: true, files: [] });
+      // in the flow: the autopilot goes on to its next stage instead of "resolve conflicts left in the tree"
+      const f = flow.features.create(project.id, 'q', 'Q'); f.worktree = wt; f.branch = 'feature/q'; f.reservationsAck = true;
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      expect(started.map((x) => [x.stage, x.args])).toEqual([['build', expect.not.stringMatching(/resolve conflicts/)]]);
+      expect(flow.features.get(project.id, 'q')).toMatchObject({ phase: 'autopilot', checkpoint: null });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('audit conflict-marker-false-positive-loop: a real conflict next to a quoted one — only the real one counts, and resolving it ends the merge', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('m');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from m\nthree\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'm');
+      write(path.join(wt, 'docs', 'conflicts.md'), '<<<<<<< HEAD\nan example\n=======\nof a conflict\n>>>>>>> theirs\n'); // untracked, quoted
+      // main changes the same line, and brings a doc of its own that quotes a conflict too
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n', 'HOWTO.md': '<<<<<<< HEAD\nquoted on main\n>>>>>>> x\n' }, 'sibling merged');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'conflict', inProgress: true, conflicts: ['app.txt'] });
+      expect(conflictState(wt)).toEqual({ merging: true, unmerged: ['app.txt'], markers: ['app.txt'] });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); // resolved with Edit, no git
+      expect(finishMerge(wt)).toMatchObject({ clean: true, committed: true });
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 

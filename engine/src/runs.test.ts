@@ -55,7 +55,7 @@ const result = (text: string) => ({ type: 'result', subtype: 'success', is_error
 const ASYNC = 'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a8b38fa2fb1b59df3\nThe agent is working in the background.';
 
 /** Plays `steps`, allowing every ask, and resolves once the run ended (with how long it took). */
-function play(steps: unknown[], opts: { quietMs?: number; stallMs?: number } = {}): Promise<{ run: Run; ms: number }> {
+function play(steps: unknown[], opts: { quietMs?: number; stallMs?: number; strictMcp?: boolean } = {}): Promise<{ run: Run; ms: number }> {
   const f = path.join(dir, `steps-${Math.random().toString(36).slice(2)}.json`);
   fs.writeFileSync(f, JSON.stringify(steps));
   process.env.FAKE_STEPS = f;
@@ -64,7 +64,7 @@ function play(steps: unknown[], opts: { quietMs?: number; stallMs?: number } = {
   return new Promise((resolve) => {
     runs.onChange = (r) => { for (const p of r.pending.values()) setImmediate(() => runs.respond(r, p.requestId, 'allow')); };
     runs.hooks.onEnd = (r) => resolve({ run: r, ms: Date.now() - t0 });
-    runs.start({ projectId: 'p', cwd: dir, command: '/cohorte-fix f1' });
+    runs.start({ projectId: 'p', cwd: dir, command: '/cohorte-fix f1', strictMcp: opts.strictMcp });
   });
 }
 const closedAsks = (evs: RunEvent[]) => evs.filter((e) => e.kind === 'tool_result' && /Stream closed/.test(e.text));
@@ -174,6 +174,20 @@ onPosix('runs: background subagents keep the permission channel open', () => {
 });
 
 onPosix('runs: what the lead said is parsed whole, and only what the lead said', () => {
+  it('a strict run says at its first line which of its servers did not connect, and keeps it for the flow', async () => {
+    const init = { type: 'system', subtype: 'init', session_id: 's1', mcp_servers: [{ name: 'serena', status: 'connected', source: 'dynamic' }, { name: 'figma', status: 'needs-auth', source: 'dynamic' }], tools: ['Read'] };
+    const strict = await play([init, lead([{ type: 'text', text: 'ok' }]), result('ok')], { strictMcp: true });
+    expect(strict.run.mcpDown).toEqual([{ name: 'figma', status: 'needs-auth' }]);
+    const said = strict.run.events.filter((e) => e.kind === 'system').map((e) => (e as { text: string }).text);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^MCP server "figma" is not connected \(needs-auth\) — its tools are missing from this run\. Sign in once: claude mcp login figma/);
+    expect(strict.run.events.findIndex((e) => e.kind === 'system')).toBeLessThan(strict.run.events.findIndex((e) => e.kind === 'text'));
+    // a run on the user's whole configuration (the Jira provider's): its other servers are not the pipeline's business
+    const loose = await play([init, lead([{ type: 'text', text: 'ok' }]), result('ok')]);
+    expect(loose.run.mcpDown).toBeUndefined();
+    expect(loose.run.events.filter((e) => e.kind === 'system')).toEqual([]);
+  });
+
   it('keeps a long lead message whole, so every fenced ticket is filed', async () => {
     const text = `Here is the first version.\n\n${Array.from({ length: 11 }, (_, i) => ticket(i + 1)).join('\n\n')}`;
     expect(text.length).toBeGreaterThan(30_000);

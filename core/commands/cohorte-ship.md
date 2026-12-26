@@ -142,7 +142,7 @@ never author or edit one yourself. Never edit source, never force-push, never ru
 Print the release agent's report: commit SHA(s), pushed branch, PR URL (or compare URL + drafted body).
 Confirm `specs/$ARGUMENTS.md` was committed as `status: shipped` (part of the release commit), and — if
 `release_notes.enabled` — that the release note is in that same commit
-(`git show <sha> --stat | grep <release_notes.dir>`). Missing ⇒ commit and push it now, before §5's CI
+(`git show <sha> --stat -- <release_notes.dir>` lists it — one plain command, no pipe). Missing ⇒ commit and push it now, before §5's CI
 watch, rather than letting the job go red.
 
 **Move the card to Shipped — required, and verify it actually moved.** Run
@@ -154,8 +154,8 @@ board reader turns into a PR link. If only a compare URL was emitted (no PR yet)
 Then **read the script's own output**, which is the verification: `moved #$ARGUMENTS -> Shipped
 (PR #<num>)` means done, and a `kanban: <reason>` line means the mirror is off and says why. Both are
 exit 0 and they are not interchangeable — say which one you got. Only if it moved, confirm placement
-with a **grep for `#$ARGUMENTS`** on the board it named (with surrounding heading context —
-`grep -B20 '#$ARGUMENTS' | grep '^##'`, or an offset-limited Read around the match): exactly one card,
+with the **Grep tool, pattern `#$ARGUMENTS`**, on the board it named, then the heading above the match
+(the Grep tool's lines-before context, or an offset-limited Read around the match): exactly one card,
 under the `shipped` heading — never re-read the whole board into context.
 
 ## 5. After the PR — CI gate + teardown
@@ -188,8 +188,8 @@ under the `shipped` heading — never re-read the whole board into context.
     profile (stack, surfaces, commands) may be stale.
   Append both to `<main>/specs/_product-updates.md` with the Read and Write/Edit tools (under the autopilot the main
   checkout is added to this run, writable under `specs/` only) — never under `.claude/`, where Claude Code asks before
-  every write, and never through a temporary file (`<main>` = the main checkout,
-  `$(dirname "$(git rev-parse --git-common-dir)")`; gitignored; create it with a `# Pending product and
+  every write, and never through a temporary file (`<main>` = the main checkout:
+  the folder that holds the directory `git rev-parse --git-common-dir` prints; gitignored; create it with a `# Pending product and
   profile updates` heading): one `## $ARGUMENTS — <title> (<date>)` section with the drafted lines and, when
   relevant, a `- profile: <what changed> → /cohorte-update` line. Nothing to queue (no product lines, no profile drift) ⇒ write
   nothing. It is a **proposal**: never edit
@@ -197,9 +197,12 @@ under the `shipped` heading — never re-read the whole board into context.
   now** runs `/cohorte-product`, which applies the queue with their review · **Later** leaves it queued, and
   the product owner and the next `/cohorte-product` see it). Under the autopilot ⇒ only queue it.
 - **Clear the report buffer** once the merge is confirmed and the journal is written (never before —
-  `/cohorte-fix`, a re-review and `/cohorte-journal` read it): in the main checkout, one Bash call —
-  `rm -f specs/reports/$ARGUMENTS.verify/* 2>/dev/null; rmdir specs/reports/$ARGUMENTS.verify 2>/dev/null; rm -f specs/reports/$ARGUMENTS.* specs/reports/$ARGUMENTS-brainstorm.md`
-  (plain `rm -f` + `rmdir`, never `rm -rf`, which many profiles' gate denies).
+  `/cohorte-fix`, a re-review and `/cohorte-journal` read it): in the main checkout, three
+  Bash calls, each one plain command (no `;`, no redirect — a chained cleanup waits on a permission nobody
+  is there to give): `rm -f specs/reports/$ARGUMENTS.verify/*`, then `rmdir specs/reports/$ARGUMENTS.verify`,
+  then `rm -f specs/reports/$ARGUMENTS.* specs/reports/$ARGUMENTS-brainstorm.md`
+  (plain `rm -f` + `rmdir`, never `rm -rf`, which many profiles' gate denies; "no such file" or "no matches"
+  from one of them means there was nothing to remove — go on).
   These are gitignored, derived files: the spec, its `## Remediation` history and the merged code keep
   everything worth keeping. Say how many files went.
 - Feature closed — **recommend a `/clear`** before starting the next one; nothing from this session

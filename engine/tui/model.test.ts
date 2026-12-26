@@ -107,6 +107,10 @@ describe('actions', () => {
   it('a security finding is never continued; a review that does not converge may be deferred', () => {
     expect(names(row(feature(cp('cp2', 'security'))))).toEqual(['correct', 'reframe', 'abandon']);
     expect(names(row(feature(cp('cp2', 'not-converging'))))[0]).toBe('defer');
+    // an item no stage can do: correct first (once what is missing is given), or defer it to CP3
+    const r = row(feature(cp('cp2', 'out-of-reach')));
+    expect(names(r)).toEqual(['correct', 'defer', 'continue', 'reframe', 'abandon']);
+    expect(actionsOf(r, snap(r)).find((a) => a.name === 'defer')).toMatchObject({ label: 'defer to CP3', confirm: 'Leave it open until CP3 and go on with the rest?' });
   });
   it('ship, merge, validate and stop are confirmed; a correction needs words', () => {
     const of = (r: TuiRow, n: string) => actionsOf(r, snap(r)).find((a) => a.name === n)!;
@@ -114,7 +118,7 @@ describe('actions', () => {
     expect(of(row(feature(cp('cp3'))), 'approve').confirm).toMatch(/opens the PR/);
     expect(of(pr('success'), 'merge').confirm).toMatch(/#7/);
     expect(of(pr(null), 'merge').confirm).toMatch(/checks unknown/);
-    expect(names(pr('failure'))).toEqual([]);
+    expect(names(pr('failure'))).toEqual(['resume']); // red checks: a drive reads what failed (the fix round, or its CP2)
     expect(of(row(null, { status: 'validate' }), 'validate').confirm).toBeTruthy();
     expect(of(row(feature()), 'cancel').confirm).toBeTruthy();
     expect(of(row(feature(cp('cp2'))), 'correct').input?.required).toBe(true);

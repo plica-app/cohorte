@@ -16,7 +16,7 @@ You are the **lead**. Dispatch the review for feature **$ARGUMENTS**.
 > PR is not a pipeline feature and has no card.)_
 >
 > **Workflow variant** (opt-in — `<core>/pipeline/schema/workflows.md`): on Claude Code ≥ 2.1.154 with workflows
-> enabled, the human can ask to "run the review workflow" (`<core>/workflows/review.js`) instead.
+> enabled, the human can ask to "run the review workflow" (`<workflows>/cohorte-review.js`) instead.
 > This conversational path stays the default and the fallback; `/cohorte-check` shows which is available.
 
 ## PR mode (`--pr <num>` or a PR URL) — load its step file, only then
@@ -50,7 +50,7 @@ first one. Absent ⇒ skip this section.
   developer at CP2"), route them through §3.5, rewrite `verdict.json` (`verdict: SHIP`, `blocking: 0`, `severity`
   without them, `"parked": <n>`, `"deferred_by": "developer"`), then apply §3's clean bill. A security finding is
   never deferred: if one is open, write `BLOCK` and say so. The developer may turn each deferred finding into a
-  ticket at CP3.
+  ticket at CP3. `out_of_reach` (§3) is kept as it is.
 
 ## 0. Deterministic pre-flight — no agents while red
 
@@ -168,7 +168,7 @@ with a REVIEW REPORT:
 
 Then merge the returned reports into **one** REVIEW REPORT (same template): findings concatenated and
 re-ordered by severity, counts summed, duplicates collapsed, and the verdict **recomputed from the
-merged findings** by the one verdict rule — `<core>/agents/cohorte-review.md` §Severity & verdict, its only
+merged findings** by the one verdict rule — `<fixed-agents>/cohorte-review.md` §Severity & verdict, its only
 statement (read it there; do not paraphrase it here) — plus the roll call's "never `SHIP` with a surface
 unreviewed"; never "the worst verdict a reviewer returned", which can disagree with the counts.
 Each surface's verdict in the JSON is the same rule over that surface's findings. The `## Deferred` sections merge the same way (dedupe by
@@ -190,6 +190,7 @@ between the pipeline and any automated driver, which parses no prose:
   "severity": {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 1},
   "surfaces": {"backend": {"verdict":"BLOCK","findings":4,"blocking":2}},
   "blocking_items": ["backend|apps/api/src/routes/order.ts|missing authz on post"],
+  "out_of_reach": [],
   "fingerprint": "b3f1c2a90d4e5f67" }
 ```
 
@@ -203,9 +204,9 @@ between the pipeline and any automated driver, which parses no prose:
   line-bearing identity would change every pass and the drift detection would never fire), and the
   **problem**, not the fix, cut to its first 8 words, lowercased, every run of non-alphanumerics
   collapsed to one space. Identity of a finding, not its wording.
-- **`fingerprint`** — computed in the same Bash call, never by hand:
-  `printf '%s\n' "<item>" … | LC_ALL=C sort | sha256sum | cut -c1-16` (`shasum -a 256` where there
-  is no `sha256sum`). Empty list ⇒ `""`. A driver comparing two consecutive fingerprints detects a
+- **`fingerprint`** — computed by the script, never by hand, in one plain command of its own:
+  `<core>/pipeline/scripts/phase-clock.sh fingerprint '<item>' '<item>' …` (each item single-quoted; it
+  prints the first 16 hex chars of sha256 over the sorted items). Empty list ⇒ `""`, without running it. A driver comparing two consecutive fingerprints detects a
   fix loop that is treading water.
 - **`deferred`** — the count of merged `## Deferred` items §3.5 parked in the backlog. Informational:
   it never enters `blocking`, so it can never cost a driver an iteration.
@@ -214,6 +215,21 @@ between the pipeline and any automated driver, which parses no prose:
   faking a number there to force a driver's hand would corrupt the one field the whole contract rests
   on. A non-empty `unreviewed` means "this run does not cover everything" — a driver treats it as no
   usable verdict, never as clean, whatever `blocking` says.
+
+- **`out_of_reach`** — what is still open that **no fix round can close**, because doing it needs something no
+  stage has (a tool or a server missing from the runs — a design file nobody can open —, an access, a
+  credential, an environment, an action only a person can take): `[]` on most runs, else one object per item,
+  `{"item": "<what is open>", "why": "<what is missing>", "needs": "<what the person has to give or do>"}`.
+  Sources: the reviewers' `out of reach:` lines (their `## Notes`), every open `## Remediation` item of the spec
+  marked `— out of reach:` by `/cohorte-fix`, the entries of `specs/reports/$ARGUMENTS.fix.json` when it exists,
+  and the context block's list when it gives one — one entry per distinct item, dropped once the item is done.
+  Like `unreviewed`, it is **separate from the counts on purpose**: such an item is in **no** `severity` row,
+  not in `findings`, not in `blocking`, and never moves the verdict — a count there sends the feature to a fix
+  round that cannot fix it, round after round. In the merged report they sit under `## Notes`, one line each
+  (`- out of reach: <item> · why: <why> · needs: <needs>`), **never under `## Findings`** and never with a
+  `**Fix:**` that says "in a session with access…": a fix is a change to the code a stateless agent can make
+  now. The autopilot stops on a non-empty list and asks the developer. A **security** finding is never out of
+  reach: it blocks.
 
 ## 3.5 Route the deferred findings — the backlog, not the fix loop
 
@@ -224,16 +240,18 @@ exactly the leak this step closes. Append each merged `## Deferred` item to
 `file:line` (create the file and/or heading if absent — same grouping `/cohorte-audit` writes):
 
 ```
-- [ ] <SEVERITY> · <file:line> · <quality|security|rule|complexity> · <concrete fix> · deferred:$ARGUMENTS
+- [ ] <SEVERITY> · <file:line> · <quality|security|complexity> · <concrete fix> · deferred:$ARGUMENTS
 ```
 
 - **Never into the spec's `## Remediation`** — that list is what `/cohorte-fix` re-dispatches, so a
   deferred item there would re-trigger the very fix round it was deferred out of.
-- **Dedupe before appending:** `grep -F` the backlog for the item's `<file>` + the first words of its
+- **Dedupe before appending:** search the backlog (Grep tool) for the item's `<file>` + the first words of its
   problem; already there (from a prior round or an `/cohorte-audit`) ⇒ skip it, don't stack duplicates round
   after round.
-- Write in ONE Bash call: insert each line directly under its `## <domain>` heading with one `awk`
-  pass (heading absent ⇒ append a new `## <domain>` block with `>>` — a bare `>>` lands under
+- Write with the Edit tool (the Write tool when the file does not exist yet) — never `awk`, `sed` or a `>>`
+  in Bash, which an unattended run cannot get approved: find the `## <domain>` heading with the Grep tool, Read
+  that line alone (offset/limit), and insert the lines directly under it (heading absent ⇒ add a new
+  `## <domain>` block at the end of the file — a line appended at the end without its heading lands under
   whichever domain happens to be last). Never read the whole backlog into context to rewrite it.
 - Report it as **one line** in chat: `deferred: <n> parked in specs/refactor-backlog.md (<domains>)`.
 
@@ -268,9 +286,10 @@ surviving severity** — exactly one row applies:
     feature: a criterion tagged `· runtime` stays open for `/cohorte-verify` (which ticks it on a
     passing check) or for the human who exercised it by hand. Ticking is the lead's job (the reviewer is read-only).
   - **Stamp the freshness gate** so `/cohorte-ship` can refuse code edited after this verdict:
-    `BASE=$(<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only)`, then
-    write into the spec front-matter `reviewed_base: $BASE` and
-    `reviewed_digest: $(<core>/pipeline/scripts/feature-diff.sh --base $BASE --digest)` — the
+    two plain commands, one per Bash call (no `$(…)`, no variable) —
+    `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only` prints the base sha, then
+    `<core>/pipeline/scripts/feature-diff.sh --base <that sha> --digest` prints the digest; write both into
+    the spec front-matter with the Edit tool, as `reviewed_base: <sha>` and `reviewed_digest: <digest>` — the
     fingerprint of exactly the source you reviewed, untracked files included (`specs/` and
     `.claude/` excluded, so DoD ticks and the ship status flip don't trip it).
   - Park the leftover LOWs through §3.5 (never as `## Remediation` items — those re-trigger the fix

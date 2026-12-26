@@ -56,7 +56,9 @@ export interface GitInfo {
   diff: { files: number; insertions: number; deletions: number };
   error?: string;
 }
-export interface PullInfo { number: number; state: string; url: string; title: string; draft: boolean; review: string | null; checks: 'success' | 'failure' | 'pending' | null }
+export interface PullInfo { number: number; state: string; url: string; title: string; draft: boolean; review: string | null; checks: 'success' | 'failure' | 'pending' | null;
+  /** The PR's head commit, and its checks sorted into failed / red for another reason / pending (engine/src/prchecks.ts). */
+  head?: string | null; survey?: { failed: { name: string; url: string; runId: string | null; jobId: string | null }[]; other: { name: string; conclusion: string }[]; pending: number } }
 
 // ---- company flow: tickets (business) → features (lead + autopilot) → PR → done ----
 
@@ -104,7 +106,11 @@ export type CheckpointKind = 'cp1' | 'cp2' | 'cp3';
  *  (security / irreversible / cost / ship questions, permissions) — continue from a pipe or a host would ask it again. */
 /** `cause` (COH-37/39): why a CP2 opened, when it narrows what may answer it — a security BLOCK takes no `continue`,
  *  a review that does not converge offers `defer`, an environmental failure is fixed by hand before `continue`. */
-export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict';
+/** `out-of-reach`: a stage named an item no stage can do (a tool, an access the runs do not have) — the person gives
+ *  what is missing and corrects, or defers it to CP3. */
+/** `pr-checks`: the checks of the open PR went red on a job that failed — continue (or correct) starts the fix round
+ *  that is reviewed, verified and pushed to the same PR. */
+export type CheckpointCause = 'security' | 'not-converging' | 'environment' | 'not-ready' | 'conflict' | 'out-of-reach' | 'pr-checks';
 export interface Checkpoint { kind: CheckpointKind; reason: string; openedAt: string; answerAt?: 'terminal'; cause?: CheckpointCause }
 export interface StageRecord {
   stage: string; runId: string; model: string; status: RunStatus; costUsd: number | null; startedAt: string; endedAt: string | null; note?: string;
@@ -112,6 +118,8 @@ export interface StageRecord {
   escalated?: boolean;
   /** A review's verdict, as it ended (SHIP | REVISE | BLOCK). */
   verdict?: string | null;
+  /** A review that aborted before it reviewed anything (verdict.json's `aborted`: preflight, empty-diff…): not a review round. */
+  aborted?: string;
   /** A failed run whose cause is its environment, not its code (command not found, npm ci failed…): never retried. */
   envCause?: string;
   /** The person answered this stage's stop with continue at CP2: it runs again on the same model, never escalated (COH-45). */
@@ -154,6 +162,9 @@ export interface FeatureView {
    *  the background drive starts it (COH-47). `decision`: the person's decision on file it rests on (default: cp3-approve
    *  for ship, merge for merge); `input`/`why`: the stage's input and note. */
   pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
+  /** Its detached drive left the next stage to a fresh process (cohorte was updated under it): for two minutes the idle
+   *  autopilot is that hand-over, not a driver that died. Cleared by the advance() that starts the stage. */
+  yielded?: { at: string } | null;
   /** COH-47: questions a stage asked that its run never got answered (its driver stopped or died): kept, answerable
    *  later (`autopilot --follow`, a checkpoint `--note`), and handed to the next stage that runs. */
   questions?: KeptQuestion[];

@@ -9,7 +9,8 @@ on:
     types: [completed]
     branches: [main]
   # Manual retry (e.g. a first trusted-publishing run that failed) — still main-only, still
-  # behind the npm-publish environment's approval.
+  # behind the npm-publish environment's approval, and only on a commit whose CI run succeeded
+  # (scripts/ci/require-green-ci.sh): the tip of main can be red, or still running.
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read # a manual run reads the CI run of this commit
     outputs:
       should-publish: ${{ steps.version.outputs.changed }}
       version: ${{ steps.version.outputs.local }}
@@ -35,6 +37,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: A manual run needs CI green on this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/require-green-ci.sh "$GITHUB_SHA"
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -48,14 +56,9 @@ jobs:
           node scripts/test-all.mjs
           python3 -B -m py_compile core/hooks/gate.py
 
+      # The same assertions as CI's "Package contents" job, not a shorter copy of them.
       - name: Verify package contents
-        run: |
-          npm pack --dry-run 2>&1 | tee /tmp/pack.txt
-          grep -q 'lib/doctor.js' /tmp/pack.txt
-          grep -q 'lib/project.js' /tmp/pack.txt
-          if grep -qiE '__pycache__|\.pyc' /tmp/pack.txt; then
-            echo "::error::the npm tarball contains Python bytecode"; exit 1
-          fi
+        run: bash scripts/ci/check-package-files.sh
 
       - name: Compare local vs published version
         id: version
@@ -112,6 +115,30 @@ jobs:
             exit 1
           fi
 
+      # The tarball is packed HERE, in the job that can publish nothing, from the engine/dist the
+      # suites above ran against (--ignore-scripts: no second build). The publish job hands these
+      # bytes to npm and runs no build and no install script of ours or of a dependency while it
+      # holds the OIDC token and contents:write.
+      - name: Pack the tarball, check it, run it
+        if: steps.version.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.local }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pkg"
+          tgz="$RUNNER_TEMP/pkg/plica-cohorte-$VERSION.tgz"
+          bash scripts/ci/check-package-files.sh --tarball "$tgz"
+          bash scripts/ci/smoke-tarball.sh "$tgz"
+
+      - name: Hand the tarball to the publish job
+        if: steps.version.outputs.changed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/pkg/plica-cohorte-${{ steps.version.outputs.local }}.tgz
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish v${{ needs.check.outputs.version }}
     needs: check
@@ -121,6 +148,9 @@ jobs:
     permissions:
       contents: write # the vX.Y.Z tag + GitHub release
       id-token: write # npm trusted publishing (OIDC) + provenance
+    # This job holds the token that can publish the package and push tags: it runs NO code of
+    # the repository or of its dependencies — no build, no `npm ci`, no lifecycle script. The
+    # checkout is there for the tag only.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -135,11 +165,21 @@ jobs:
       # with an OIDC token that can publish.
       - name: Ensure npm 11.6 for OIDC
         run: |
-          npm install -g npm@11.6.2
+          npm install -g --ignore-scripts npm@11.6.2
           npm --version
 
+      - name: Fetch the tarball the check job packed and tested
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/pkg
+
+      # The file, not the checkout: `npm publish` here would run prepack (a second `npm ci` and
+      # build of the engine) and publish bytes nobody tested.
       - name: Publish to npm
-        run: npm publish --provenance --access public --tag "${{ needs.check.outputs.dist-tag }}"
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: npm publish "$RUNNER_TEMP/pkg/plica-cohorte-$VERSION.tgz" --ignore-scripts --provenance --access public --tag "${{ needs.check.outputs.dist-tag }}"
 
       - name: Tag and create GitHub release
         env:

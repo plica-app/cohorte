@@ -17,6 +17,8 @@ from .analyze import Analyzer, State
 from .preflight import Dispatch
 from .safe import SafeCommands
 from .approve import rule_matches
+from .findings import short
+from .shell import parse_command, ParseError
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -57,6 +59,15 @@ def edit_targets(ti):
     return out
 
 
+def edit_path(ctx, fp):
+    """The absolute path an edit tool's `file_path` names: `~` first (the tool reads it as the
+    home folder), then the session's directory."""
+    p = expand_home(fp)
+    if not os.path.isabs(p):
+        p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+    return os.path.normpath(p)
+
+
 def edit_ownership(ctx, tool, targets):
     """Surface ownership for an edit tool: a deny, or None. Fails closed — the caller is a
     known surface agent, so a target the gate can't find or judge is refused."""
@@ -65,9 +76,7 @@ def edit_ownership(ctx, tool, targets):
                 "(surface ownership) — refused" % (tool, ctx.owner.agent))
     for fp in targets:
         try:
-            p = expand_home(fp)
-            if not os.path.isabs(p):
-                p = os.path.join(ctx.cwd0 or os.getcwd(), p)
+            p = edit_path(ctx, fp)
             why = ctx.owner.judge(p)
         except Exception as e:
             why = "surface ownership could not be checked (%s: %s) — refused" % (type(e).__name__, e)
@@ -77,8 +86,71 @@ def edit_ownership(ctx, tool, targets):
 
 
 DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
-                   "with Read/Grep/Glob, write with Write/Edit, and run only the project's declared commands "
-                   "(test, lint, typecheck, build, format, generate). Adapt and go on — do not retry this command.")
+                   "with the Read tool or the read-only shell commands the gate allows (cat, grep, rg, find, ls, "
+                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
+                   "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
+                   "— do not retry this command.")
+# What an agent can do about a command the gate could not read, where nobody can confirm it.
+UNSURE_HOW = ("Write it so the gate can read it: one command per call, literal command names and paths, no "
+              "code computed, downloaded or piped into a shell or an interpreter")
+
+
+def log_denied(cmd):
+    """One line per command refused in a detached drive (COHORTE_DENY_LOG), for `--status` and
+    the autonomy metrics."""
+    log = os.environ.get("COHORTE_DENY_LOG")
+    if not log:
+        return
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as fh:
+            fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
+    except Exception:
+        pass
+
+
+def is_detached():
+    return os.environ.get("COHORTE_DETACHED") == "1"
+
+
+PKG_INSTALLERS = {"npm", "pnpm", "yarn", "bun"}
+PKG_INSTALL_VERBS = {"install", "i", "add", "ci", "clean-install", "uninstall", "remove", "rm", "un",
+                     "update", "up", "upgrade"}
+
+
+def is_install(text):
+    """Whether one simple command, as written, is a package manager changing or installing the
+    dependencies: `npm install -D yaml@^2.9.1 -w @p/api`, `pnpm add "zod@^3"`, `npm ci`, a bare
+    `yarn`, `yarn workspace @p/api add zod`. The words as the shell reads them — a quoted
+    version range is the same word —, literal words only, nothing redirected, the verb first
+    among the words that are not options."""
+    try:
+        segs = parse_command(text)
+    except ParseError:
+        return False
+    if len(segs) != 1 or segs[0].redirs or segs[0].heredocs or segs[0].subshell or segs[0].funcdef:
+        return False
+    if any(w.dynamic or w.glob or w.substs or re.search(r"\s", w.value) for w in segs[0].words):
+        return False
+    words = [w.value for w in segs[0].words]
+    if not words or words[0] not in PKG_INSTALLERS:
+        return False
+    if words == ["yarn"]:
+        return True                     # (a bare `yarn` installs)
+    if words[0] == "yarn" and len(words) > 3 and words[1] == "workspace" and not words[2].startswith("-"):
+        words = words[:1] + words[3:]   # `yarn workspace <name> add …`
+    if len(words) < 2:
+        return False
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+            continue
+        if w.startswith("-"):
+            skip = w in ("-w", "--workspace", "-C", "--prefix", "--dir", "--cwd", "--filter", "-F")
+            continue
+        return w in PKG_INSTALL_VERBS
+    return False
 
 
 def detached_deny(ctx, cmd):
@@ -86,7 +158,7 @@ def detached_deny(ctx, cmd):
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
     Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
-    if os.environ.get("COHORTE_DETACHED") != "1":
+    if not is_detached():
         return None
     try:
         if ctx.approvals().judge(cmd) == "allow":
@@ -109,14 +181,34 @@ def detached_deny(ctx, cmd):
             contents.append(m.group(1))
     if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
         return None
-    log = os.environ.get("COHORTE_DENY_LOG")
-    if log:
-        try:
-            os.makedirs(os.path.dirname(log), exist_ok=True)
-            with open(log, "a") as fh:
-                fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "command": cmd[:500]}) + "\n")
-        except Exception:
-            pass
+    # a call that mixes a granted command with ones the gate allows by itself (`git commit -m x
+    # 2>&1 | tail -3`, `git add -A && git status`): each part is covered by one or the other
+    try:
+        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+            return None
+    except Exception:
+        pass
+    # a dependency change (`npm install -D yaml -w @p/api`) is a question for a person, held
+    # at CP2 — refused outright, an agent went on by editing the lockfile by hand
+    try:
+        hit = []
+
+        def ok(text):
+            if any(rule_matches(c, text) for c in contents):
+                return True
+            if is_install(text):
+                hit.append(text)
+                return True
+            return False
+
+        if SafeCommands(ctx).covered(cmd, ok) and hit:
+            return ("ask", "`%s` changes the project's dependencies and runs the packages' install "
+                    "scripts: in a background run a person confirms it (the question waits for them). "
+                    "If it is refused, report the dependency you need and stop there — never edit "
+                    "the lockfile by hand" % short(hit[0], 80))
+    except Exception:
+        pass
+    log_denied(cmd)
     return ("deny", DETACHED_REASON)
 
 
@@ -138,11 +230,6 @@ def added_dirs():
     return out
 
 
-def _under(p, root):
-    pre = os.path.normcase(root).replace("\\", "/").rstrip("/") + "/"
-    return os.path.normcase(p).replace("\\", "/").startswith(pre)
-
-
 def added_dir_write(ctx, tool, targets):
     """A deny for an edit inside an added folder (and outside the run's own checkout) that is not
     under one of its writable parts, else None."""
@@ -150,26 +237,27 @@ def added_dir_write(ctx, tool, targets):
     if not dirs and os.environ.get("COHORTE_DETACHED") != "1":
         return None
     own = os.path.realpath(ctx.top0) if ctx.top0 else (ctx.cwd0 or None)
+
+    def under(p, real, root):
+        # by identity: another letter case, a firmlink or a symlink names the same folder
+        return ctx.under(p, root, strict=True) or ctx.under(real, root, strict=True)
+
     for fp in targets:
-        p = expand_home(fp)
-        if not os.path.isabs(p):
-            p = os.path.join(ctx.cwd0 or os.getcwd(), p)
-        p = os.path.normpath(p)
+        p = edit_path(ctx, fp)
         real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
-        if own and (_under(real, own) or _under(p, own)):
+        if own and under(p, real, own):
             continue
         for d, writable in dirs:
-            if not (_under(real, d) or _under(p, d)):
+            if not under(p, real, d):
                 continue
-            if any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w)) for w in writable):
+            if any(under(p, real, os.path.join(d, w)) for w in writable):
                 continue
             return ("deny", "`%s` of `%s` refused: this stage may read the main checkout (%s) but "
                     "write only under %s there — write in your own worktree instead"
                     % (tool, fp, d, ", ".join(w + "/" for w in writable) or "nothing"))
         if os.environ.get("COHORTE_DETACHED") == "1" and own and \
-                not any(_under(real, os.path.join(d, w)) or _under(p, os.path.join(d, w))
-                        for d, ws in dirs for w in ws) and \
-                not any(_under(real, c) or _under(p, c) for c in config_dirs()):
+                not any(under(p, real, os.path.join(d, w)) for d, ws in dirs for w in ws) and \
+                not any(under(p, real, c) for c in config_dirs()):
             # outside every folder the run may write: Claude Code would ask, and nobody answers here
             return ("deny", "`%s` of `%s` refused: a background run writes only inside its worktree "
                     "(%s) — put work files such as a commit message or a PR body under specs/reports/ "
@@ -217,8 +305,9 @@ def evaluate(payload):
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
             denied = detached_deny(ctx, cmd)
-            if denied:
+            if denied and denied[0] == "deny":
                 return denied
+            decision = denied         # (a question: mapped below like any other)
     elif tool in DISPATCH_TOOLS:
         decision = Dispatch(ctx).evaluate(ti, ctx.cwd0)
     else:
@@ -228,26 +317,44 @@ def evaluate(payload):
         if decision is None:
             decision = added_dir_write(ctx, tool, targets)
         for fp in targets if decision is None else ():
-            p = fp if os.path.isabs(fp) else os.path.join(ctx.cwd0 or ".", fp)
-            p = expand_home(p)
-            if ctx.in_core(os.path.abspath(p)):
+            p = edit_path(ctx, fp)
+            if ctx.in_core(p):
                 decision = ("deny", "`%s` of `%s` refused: it is inside the machine-wide cohorte "
                             "install (the core every project runs, the flow's state, the global "
                             "cohorte-* commands, agents and workflows) — agents never write there "
                             "(self-protection); `cohorte update`, run by the human, is how it "
                             "changes" % (tool, fp))
                 break
-            if os.path.normpath(p) in ctx.protected or os.path.realpath(p) in ctx.protected:
+            if ctx.is_protected(p):
                 decision = ("ask", "`%s` edits `%s`, a file the Cohorte gate depends on "
                             "(self-protection) — confirm this change is intended" % (tool, fp))
                 break
     if decision is None:
         return None
     level, reason = decision
+    if level == "unsure":
+        # The gate could not read or determine what would run. Where a person is there, they
+        # confirm, like an "ask". Where nobody is (an unattended permission mode, a detached
+        # drive), it is refused, with how to write the command so that the gate can read it — a
+        # question held for a person would only say "the gate does not know".
+        where = ("permission mode `%s` has nobody to confirm" % mode if mode in UNATTENDED_MODES
+                 else "a background run has nobody to confirm" if is_detached() else None)
+        if where is None:
+            level = "ask"
+        else:
+            if is_detached() and isinstance(ti.get("command"), str):
+                log_denied(ti["command"])
+            # ("— confirm" is for a person: nobody is asked here)
+            return "deny", "Cohorte gate: " + re.sub(r"\s+—\s+confirm\b", "", reason) + unsure_hint(where)
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
         reason += unattended_hint(mode, reason)
     return level, "Cohorte gate: " + reason
+
+
+def unsure_hint(where):
+    """What the agent can do about a command the gate could not read, where nobody confirms."""
+    return " (refused, not asked: %s. %s.)" % (where, UNSURE_HOW)
 
 
 def unattended_hint(mode, reason):

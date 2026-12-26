@@ -16,9 +16,11 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = join(root, "scripts", "kanban-move.sh");
+const { parse } = createRequire(import.meta.url)("../lib/yaml.js");   // the engine's reader of the same config
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -198,6 +200,25 @@ console.log("auto resolution");
   const r = run(["auto", "loc", "ready", "--title", "Localisé"], { cwd: repo, config: cfg });
   check("per-board column override beats the global mapping",
         r.status === 0 && columnOf(b, "loc") === "Prêt", `${r.err} ${r.out}`);
+}
+// audit KANBAN-BOARD-KEY-TWO-PARSERS: the engine (lib/yaml.js) finds a board keyed by a name with a
+// space, or by a quoted key — the script reads the same file and must find the same board.
+for (const [label, key, name] of [["a project name with a space", "My App", "My App"],
+                                  ["a quoted board key", '"My App"', "My App"],
+                                  ["a single-quoted board key holding a colon", "'web: v2'", '"web: v2"']]) {
+  const d = scratch();
+  const vault = join(d, "vault");
+  mkdirSync(join(vault, "Demo"), { recursive: true });
+  const b = board(join(vault, "Demo"), { "Ready to build": ["- [ ] Feature  #feat-k"] });
+  const cfg = config(d, { project: key, vault, boardColumns: 'shipped: "Ship"' });
+  const repo = scratch();
+  profile(repo, name);
+  const r = run(["auto", "feat-k", "shipped"], { cwd: repo, config: cfg });
+  check(`${label} ⇒ its board and its per-board columns are found`,
+        r.status === 0 && columnOf(b, "feat-k") === "Ship", `${r.err} ${r.out}`);
+  const want = name.replace(/^"|"$/g, "");
+  const viaEngine = parse(readFileSync(cfg, "utf8")).kanban.boards[want];
+  check(`${label} ⇒ lib/yaml.js reads the same board`, viaEngine && viaEngine.board === "Demo/Tasks.md", JSON.stringify(viaEngine));
 }
 {
   const repo = scratch();

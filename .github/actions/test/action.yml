@@ -1,0 +1,89 @@
+name: Test
+description: >-
+  The whole suite on this runner: syntax checks, the engine build, scripts/test-all.mjs, and on Windows the two
+  install.ps1 runs. One copy of the steps, used by ci.yml (the required checks) and ci-macos.yml (informational).
+inputs:
+  node:
+    description: Node version
+    required: true
+  python:
+    description: Python version, or `system` for the runner's /usr/bin/python3
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      with:
+        node-version: ${{ inputs.node }}
+
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      if: inputs.python != 'system'
+      with:
+        python-version: ${{ inputs.python }}
+
+    - name: Use the system python3
+      if: inputs.python == 'system'
+      shell: bash
+      run: |
+        echo "/usr/bin" >> "$GITHUB_PATH"
+        /usr/bin/python3 --version
+
+    # On Windows the gate is invoked as `python3` by the committed project hook; make sure
+    # that name resolves on the runner so test-install can execute the copied gate.
+    - name: Expose python3 (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+          $py = (Get-Command python).Source
+          Copy-Item $py (Join-Path (Split-Path $py) 'python3.exe')
+        }
+        python3 --version
+
+    - name: Syntax-check CLI, libs and the gate
+      shell: bash
+      run: |
+        node --check bin/cli.js bin/report.js
+        for f in lib/*.js; do node --check "$f"; done
+        # ast.parse, not py_compile: py_compile writes __pycache__ even under -B, and the gate
+        # suite (rightly) fails when a bytecode cache sits next to gate.py.
+        python3 -c "import ast, sys; ast.parse(open('core/hooks/gate.py', encoding='utf-8').read()); print(sys.version)"
+
+    - name: Build the flow engine (typecheck + compile)
+      shell: bash
+      run: |
+        npm run build:engine
+        npm --prefix engine run typecheck
+
+    # One runner for every suite (validate-core, install, gate, lib, workflows, kanban, metrics, e2e, verify,
+    # engine unit tests, cli-flow, json): each in its own process, all of them run even when one fails, HOME isolated,
+    # and the run fails if any test touched a real Claude Code / cohorte folder. CLAUDE_CONFIG_DIR is set to a
+    # folder the suite must ignore — a developer machine with the variable set must pass the same way.
+    - name: Test suite (hermetic)
+      shell: bash
+      env:
+        CLAUDE_CONFIG_DIR: ${{ runner.temp }}/not-the-suites-config
+      run: node scripts/test-all.mjs
+
+    # install.ps1 runs on Windows PowerShell 5.1 AND PowerShell 7; 5.1 mangles native-argument
+    # quoting (the 2.x Node probe reported every Node as v0 there), so run both.
+    - name: install.ps1 under Windows PowerShell 5.1
+      if: runner.os == 'Windows'
+      shell: powershell
+      run: |
+        $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'coh-ps51'
+        $env:COHORTE_NO_VERSION_CHECK = '1'
+        .\install.ps1
+        if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
+        $v = (Get-Content (Join-Path $env:CLAUDE_CONFIG_DIR 'cohorte\pipeline\VERSION')).Trim()
+        if ($v -ne (node -p "require('./package.json').version")) { throw "VERSION is '$v'" }
+
+    - name: install.ps1 under PowerShell 7
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'coh-pwsh'
+        $env:COHORTE_NO_VERSION_CHECK = '1'
+        .\install.ps1 -Update
+        if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
+        if (-not (Test-Path (Join-Path $env:CLAUDE_CONFIG_DIR 'commands\cohorte-build.md'))) { throw 'no commands installed' }

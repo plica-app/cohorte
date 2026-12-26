@@ -1,6 +1,7 @@
 // Where a spec stands in the pipeline, derived ONLY from what the pipeline itself writes: the spec's `status`
 // (profile/schema/spec-status.md) and the machine reports under specs/reports/ — readiness.json and build.json
-// (/cohorte-build), verdict.json (/cohorte-review), verify.json (/cohorte-verify), loop.json (the loop workflow).
+// (/cohorte-build), verdict.json (/cohorte-review), verify.json (/cohorte-verify), fix.json (/cohorte-fix: the items no
+// stage can do), loop.json (the loop workflow).
 // Nothing here guesses; an unreadable report counts as absent.
 
 import fs from 'fs';
@@ -17,9 +18,9 @@ function readJson(file: string): Json {
   try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v && typeof v === 'object' ? v : null; } catch { return null; }
 }
 
-export function reportsOf(root: string, id: string): Record<'readiness' | 'build' | 'verdict' | 'verify', Json> {
+export function reportsOf(root: string, id: string): Record<'readiness' | 'build' | 'verdict' | 'verify' | 'fix', Json> {
   const r = (k: string): Json => readJson(path.join(root, 'specs', 'reports', `${id}.${k}.json`));
-  return { readiness: r('readiness'), build: r('build'), verdict: r('verdict'), verify: r('verify') };
+  return { readiness: r('readiness'), build: r('build'), verdict: r('verdict'), verify: r('verify'), fix: r('fix') };
 }
 
 export function pipelineOf(root: string, spec: { id: string; status?: string; kind?: string }): PipelineInfo {

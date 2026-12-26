@@ -74,19 +74,34 @@ export class SettingsStore {
  *   review_budget_usd        what the fix → review loop may cost before CP2 says it is not converging (0: no cap).
  *   max_escalation           how many models above a stage's own a retry or a stuck fix round may climb (COH-39).
  *   web                      whether the lead and the working stages may read the web (COH-60). Default: true.
+ *   pr_fix_rounds            how many fix rounds cohorte pushes to an open PR whose checks are red before CP2 says it
+ *                            stops (0–5; 0: red checks are never fixed by cohorte — the PR rests as it is). Default: 2 —
+ *                            one for the failure, one for what the CI shows next once the first is fixed; a third red
+ *                            is not a mechanical failure any more.
  */
-export interface AutopilotPolicy { web: boolean; blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number }
-export const POLICY: AutopilotPolicy = { web: true, blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1 };
+export interface AutopilotPolicy { web: boolean; blockAfterFirstRound: 'critical' | 'high' | 'medium'; reviewBudgetUsd: number; maxEscalation: number; prFixRounds: number }
+export const POLICY: AutopilotPolicy = { web: true, blockAfterFirstRound: 'high', reviewBudgetUsd: 10, maxEscalation: 1, prFixRounds: 2 };
+/**
+ * A profile switch written as off. The profile's YAML reader only turns the exact lowercase `true` / `false` into
+ * booleans, so `False`, `no`, `off`, `0` or a quoted "false" reach here as text: they turn the switch off like
+ * `false` does — the same words the gate accepts for `ownership.enforce` (core/hooks/gate/ownership.py).
+ */
+export const isOff = (v: unknown): boolean => v === false || v === 0 || (typeof v === 'string' && ['false', 'no', 'off', '0'].includes(v.trim().toLowerCase()));
 export function policyOf(profile: unknown): AutopilotPolicy {
   const a = (profile && typeof profile === 'object' ? (profile as Record<string, any>).autopilot : null) || {};
   const t = typeof a.block_after_first_round === 'string' ? a.block_after_first_round.trim().toLowerCase() : '';
-  const budget = Number(a.review_budget_usd);
-  const esc = Number(a.max_escalation);
+  // only a number that was written counts: an empty value (null), "", `~` or a boolean is "not set" — Number() would
+  // read each as 0, which here means "no cap" and "never escalate" (audit POLICY-NULL-BECOMES-ZERO)
+  const num = (x: unknown): number => (typeof x === 'number' ? x : typeof x === 'string' && x.trim() !== '' ? Number(x) : NaN);
+  const budget = num(a.review_budget_usd);
+  const esc = num(a.max_escalation);
+  const prFix = num(a.pr_fix_rounds);
   return {
-    web: a.web !== false,
+    web: !isOff(a.web),
     blockAfterFirstRound: ['critical', 'high', 'medium'].includes(t) ? t as AutopilotPolicy['blockAfterFirstRound'] : POLICY.blockAfterFirstRound,
-    reviewBudgetUsd: a.review_budget_usd !== undefined && Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
-    maxEscalation: a.max_escalation !== undefined && Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,
+    reviewBudgetUsd: Number.isFinite(budget) && budget >= 0 ? budget : POLICY.reviewBudgetUsd,
+    maxEscalation: Number.isInteger(esc) && esc >= 0 && esc <= 3 ? esc : POLICY.maxEscalation,
+    prFixRounds: Number.isInteger(prFix) && prFix >= 0 && prFix <= 5 ? prFix : POLICY.prFixRounds,
   };
 }
 

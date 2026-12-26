@@ -25,6 +25,25 @@ export function snapshotTree(wt: string): string | null {
   } catch { return null; } finally { try { fs.rmSync(tmp, { force: true }); } catch { /* gone */ } }
 }
 
+/**
+ * What changed in the worktree since the tree `from` (a snapshotTree), specs/ and .claude/ aside: the files, and the
+ * lines added plus removed (a binary file counts for one). Null when git could not say.
+ */
+export function changedSince(wt: string, from: string): { files: string[]; lines: number } | null {
+  const to = snapshotTree(wt);
+  if (!to) return null;
+  const r = spawnSync('git', ['-C', wt, 'diff', '--numstat', from, to, '--', '.', ':(exclude)specs', ':(exclude).claude'], { encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  const files: string[] = []; let lines = 0;
+  for (const l of (r.stdout || '').split('\n')) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(l);
+    if (!m) continue;
+    files.push(m[3]);
+    lines += m[1] === '-' ? 1 : Number(m[1]) + Number(m[2]);
+  }
+  return { files, lines };
+}
+
 export interface RoundFiles { diff: string; previous: string | null; files: number }
 /**
  * Writes specs/reports/<id>.round.diff (the fix round's changes, specs/ and .claude/ aside) and keeps the last

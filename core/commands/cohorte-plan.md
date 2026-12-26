@@ -13,7 +13,7 @@ verify **without needing them** — every question you leave open now becomes an
 > its card and tells you when the developer approves — the plain-session steps below do not apply. In a
 > **plain Claude Code session** (no context block), you do it with the CLI — one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole:
 >
-> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. Not found ⇒ ask the developer for the
+> 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. Not found ⇒ ask the developer for the
 >    ticket id (`cohorte ticket list` shows them), or to paste the ticket, and wait.
 > 2. Its `feature` is null ⇒ take it, with yourself as the lead: `cohorte take $ARGUMENTS --no-lead --json`
 >    — a worktree and the feature record (its id is the ticket id), the card moved to Framing. Its
@@ -79,7 +79,16 @@ or technical line there becomes a wrong product map. A purely technical ticket s
 1. every §9 criterion is covered by at least one §6 task (or the contract that a task implements);
 2. no task does something §2 leaves out — nothing in **Out (non-goals)**, nothing no criterion asks for;
 3. nothing contradicts a §Conventions rule or a standing decision;
-4. nothing contradicts `PRODUCT.md`, and §2's **Effect on the product** matches what the tasks deliver.
+4. nothing contradicts `PRODUCT.md`, and §2's **Effect on the product** matches what the tasks deliver;
+5. **the design files open** — only when `design.enabled` and the ticket or the spec names design files (a
+   `design_files` entry, a Figma or Claude Design link): you run with the same MCP servers as every stage that
+   follows, so check now what they will be able to open (`<core>/pipeline/schema/design.md` §The probe — one
+   call on the first link; a `Design files: NO ACCESS` line in your cohorte context already answers it). A
+   file that does not open is **always** a `coherence` line — never something you settle alone, never a
+   `risk`: say which files the stages cannot open, why (the server's own words, or that no run loads a design
+   server here), and the command that fixes it (`cohorte doctor` names it). If the developer answers "build
+   from the written brief", write in the spec's §8 the line `Design files not opened — built from the written
+   brief (the developer's decision at CP1)`: the build's design gate reads it.
 
 Fix in the spec what you can settle alone (a missing task, a stray one, a wording). What needs the developer —
 a conflict with a rule or a decision, a criterion that cannot be met as written — goes in the block's
@@ -118,9 +127,10 @@ brief to `specs/design/$ARGUMENTS.md` when the feature has UI.
   not build yourself. Then
   tell the developer, in plain words: the autopilot now builds, reviews, fixes and verifies on its own,
   each step in a fresh session; what it cannot settle from the spec appears as a question in a terminal with `cohorte autopilot $ARGUMENTS --follow` (which also shows its
-  progress), where a permission an agent asks for also lands — the background run itself stops at CP2 on
-  one, since only a terminal running it may grant it; `cohorte autopilot $ARGUMENTS --status` says where it is at
-  any time; it stops at CP3, where they sign off the result themselves with
+  progress); a permission a background stage would ask for is refused with its reason and the run goes on
+  without it — `cohorte autopilot $ARGUMENTS --status` lists those under "Denied in the background", and says
+  where the run is at any time (only an ask the project's gate itself raises stops it at CP2, answered with
+  `cohorte autopilot $ARGUMENTS` in a terminal); it stops at CP3, where they sign off the result themselves with
   `cohorte checkpoint $ARGUMENTS approve` typed in their terminal (it asks them to confirm; never run it for them).
 - If `cohorte take` says the project's gate asks before creating the worktree, that confirmation is the
   developer's: give them the command to run in their terminal, and wait.

@@ -88,8 +88,9 @@ export class Jobs {
     return true;
   }
 
-  stopAll(): void {
-    for (const j of this.jobs.values()) if (this.isLive(j)) { j.stopping = true; killTree(j.child, 'SIGTERM'); }
+  /** `now`: the process is about to exit — no grace period it could wait out, the job's process group is killed outright. */
+  stopAll(now = false): void {
+    for (const j of this.jobs.values()) if (this.isLive(j)) { j.stopping = true; killTree(j.child, now ? 'SIGKILL' : 'SIGTERM'); }
   }
 }
 

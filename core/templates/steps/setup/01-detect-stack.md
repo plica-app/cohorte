@@ -39,8 +39,10 @@ Gather evidence, then summarize what you found. Look for:
   `commands.security`.
 - **DB / migrations:** migration tooling (`node ace make:migration`, `knex`, `prisma`, `alembic`,
   `golang-migrate`), a `docker-compose.yml`, DB service.
-- **Design system:** an existing `design-reference/` snapshot, `components/ui`, a DesignSync MCP
-  connection, Figma links, or none.
+- **Design system:** an existing `design-reference/` snapshot, `components/ui`, Figma links, a design
+  server already in this repo's `.mcp.json` (an entry whose url is `mcp.figma.com`, say), or none. A design
+  tool you have in THIS session through a claude.ai connector (`mcp__claude_ai_Figma__…`) proves nothing:
+  the pipeline's stages never load a connector (`<core>/pipeline/schema/design.md`).
 - **Code retrieval:** is the `serena` CLI resolvable (`command -v serena`)? If not, does
   `~/.local/bin/serena` exist anyway — installed but PATH-broken (see `<core>/pipeline/schema/retrieval.md`)?
   `graphify`? Is either already registered in this repo's `.mcp.json` or `claude mcp list`? (Feeds

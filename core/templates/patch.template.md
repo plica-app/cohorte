@@ -95,4 +95,4 @@ design_files: [] # omit unless the fix is itself visual
 ## Remediation
 
 > Filled by `/cohorte-fix` from a REVIEW REPORT; empty otherwise. Each item:
-> `[ ] <SEVERITY> · <file:line> · <spec-violation|quality|security> · <concrete fix>`
+> `[ ] <SEVERITY> · <file:line> · <spec-violation|quality|security|complexity> · <concrete fix>`

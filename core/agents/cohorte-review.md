@@ -142,6 +142,22 @@ say it rather than inventing cuts).
   **BLOCK**; else any CRITICAL ⇒ **REVISE**; else **SHIP**. (HIGH/MEDIUM never change the verdict —
   they decide whether a SHIP is a *clean* one, which is the lead's routing, not your verdict.)
 
+## Out of reach — open, but no fix round can close it
+
+A finding is something a stateless agent can fix **now, by changing the code**. When what is open needs
+something no stage of the pipeline has — a tool or a server missing from the session (a design file you or the
+implementer cannot open), an access, a credential, a device or an environment, an action only a person can
+take — it is **not a finding**: it counts in no severity row, never moves the verdict, and gets no `**Fix:**`.
+Never write a fix that begins "in a session with access…" or "once the tool is available…": the fix round that
+receives it has the same session you describe as missing, and the same item comes back round after round.
+Write it in `## Notes`, one line:
+
+`out of reach: <what is open> · why: <what is missing> · needs: <what the person has to give or do>`
+
+The same goes for an earlier finding or a `## Remediation` item marked `— out of reach:` that is still open:
+it stays in `## Notes`, never back in `## Findings`. This is only for a missing means, never for a hard, large
+or unclear fix — and never for a **security** issue, which is always a finding.
+
 ## Deferred — real, but not this feature's problem
 
 **Incremental rounds.** When your dispatch names a fix-round diff and a previous report, read the round diff
@@ -207,6 +223,6 @@ Verdict: <SHIP | REVISE | BLOCK>
 (real but out of this feature's scope — see §Deferred; worst first; "None." if none; max 10 lines)
 
 ## Notes
-(ONLY the RBAC / mobile-first assessment when the profile enables them, and questions for the spec's
-author — one line each; omit the section otherwise)
+(ONLY the RBAC / mobile-first assessment when the profile enables them, questions for the spec's
+author, and `out of reach:` lines (§Out of reach) — one line each; omit the section otherwise)
 ```

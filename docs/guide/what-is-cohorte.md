@@ -14,8 +14,9 @@ It serves two uses, and the agents get better as the project ships:
    (Obsidian / local Markdown, or Jira). See [The company flow](/guide/company-flow).
 2. **A developer builds them.** Either hand an epic or a set of tickets to the orchestrator —
    `cohorte run <epic>` frames, builds, reviews, verifies and ships each one, in dependency order,
-   asking only what waits on the developer — or drive one ticket step by step with the slash commands
-   (`/cohorte-plan` → `/cohorte-spec` → `/cohorte-build` → `/cohorte-review` → `/cohorte-fix` →
+   asking only what waits on the developer (`/cohorte-plan <ticket>` starts the same autopilot for one
+   ticket from a Claude Code session) — or drive one ticket step by step with the slash commands
+   (`/cohorte-spec` → `/cohorte-build` → `/cohorte-review` → `/cohorte-fix` →
    `/cohorte-verify` → `/cohorte-ship`). See [The feature cycle](/guide/feature-cycle).
 3. **Continuous improvement.** Every ticket leaves a journal (`/cohorte-journal`); `/cohorte-learn`
    turns repeating motifs into rules you ratify one by one, which the implementers then follow and the

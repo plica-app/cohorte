@@ -42,5 +42,8 @@ Verdict: <SHIP | REVISE | BLOCK>
 
 ## Notes
 
-<!-- ONLY the RBAC / mobile-first assessment when the profile enables them; omit the section
-     otherwise. Never list things verified clean. -->
+<!-- ONLY the RBAC / mobile-first assessment when the profile enables them, and what is open that no fix
+     round can close (agent §Out of reach — never a finding, never a Fix); omit the section otherwise.
+     Never list things verified clean. -->
+
+- out of reach: <what is open> · why: <what is missing> · needs: <what the person has to give or do>

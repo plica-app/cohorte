@@ -119,9 +119,12 @@ suits very large or mixed code+docs repos; `none` falls back to grep. Wiring is 
 - `<state>/pipeline-metrics.jsonl` records **wall-clock seconds** per phase batch — what's
   *slow*. It's the evidence required before splitting a bottleneck surface into specialized
   sub-surfaces (see `profile/schema/specialization.md`).
-- The **workflow runs** (review, audit) also stamp an approximate **`tokens`** figure per batch,
-  read from the runtime's own counter — `cohorte metrics` reports it per feature and per phase
-  (`~Nk tok`). Conversational runs can't count tokens and stamp nothing; absent ≠ free.
+- The **workflow runs** (review, audit) also stamp an approximate **`tokens`** figure per batch in that
+  file, read from the runtime's own counter. Conversational runs can't count tokens and stamp nothing;
+  absent ≠ free.
+- **`cohorte metrics`** does not read that file: it rebuilds the exact tokens, cost and runtime **per
+  command** (`/cohorte-build`, `/cohorte-review`…) from Claude Code's own transcripts, subagents included —
+  one row per command, no feature or phase column. `cohorte metrics --json --runs` lists every run.
 - **`/cost`** (built-in) reports per-subagent and per-command share of usage — the *exact*
   ledger to read before tuning a `model` tier.
 

@@ -114,4 +114,4 @@ true after every merge. One line per change; `none — technical change` when no
 ## Remediation
 
 > Filled by `/cohorte-fix` (or `/cohorte-spec` Mode B) from a REVIEW REPORT; empty otherwise. Each item:
-> `[ ] <SEVERITY> · <file:line> · <spec-violation|quality|security> · <concrete fix>`
+> `[ ] <SEVERITY> · <file:line> · <spec-violation|quality|security|complexity> · <concrete fix>`

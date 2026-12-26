@@ -2,7 +2,8 @@ name: Scanner recipes
 
 # Runs the `commands.security` recipes of profile/schema/preflight.md against the real scanners
 # (scripts/ci/check-scanner-recipes.sh). Network-bound and slow to set up, so it is not part of CI:
-# weekly (scanners change their flags and exit codes), and on any change to the recipes.
+# weekly (scanners change their flags and exit codes), and on any change to the recipes. The script
+# reads every command from that table, and here (CI=true) a scanner that is not installed is a failure.
 
 on:
   schedule:
@@ -28,6 +29,7 @@ jobs:
       PIP_AUDIT_VERSION: 2.10.1
       GOVULNCHECK_VERSION: v1.9.0
       CARGO_AUDIT_VERSION: 0.23.0
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -50,7 +52,8 @@ jobs:
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           cargo install --quiet --locked "cargo-audit@${CARGO_AUDIT_VERSION}"
-          corepack enable pnpm
+          # yarn: both majors come from this one shim — the fixtures name theirs in `packageManager`
+          corepack enable pnpm yarn
 
       - name: Run every recipe
         run: bash scripts/ci/check-scanner-recipes.sh

@@ -176,6 +176,10 @@ only acts on mismatches, test failures, remediation ticks, and TODOs; never list
 ## Contract mismatches
 <none, or describe — NEVER edit the contract; report here instead>
 
+## Design files (only if your dispatch's design slot lists links)
+<"all opened" — or, per link you could NOT open: the link · the tool you called (or "no design tool in my
+toolset") · the server's own answer · "screen built from the written brief, not matched to the design">
+
 ## Questions
 <none — or, per decision the spec left open that a person should own: the question, 2–4 options with
 your recommended one FIRST, and its class (reversible · visible · behavior · contract · cost · security ·
@@ -196,6 +200,13 @@ comes back to you as a Remediation item. Never stop and wait.>
 - <a trap you hit that a rule would have prevented: a misleading convention, a tool or environment
   quirk, a pattern of this codebase the spec did not warn about — or "none">
 ```
+
+**A design link that does not open is said first, not last.** When your dispatch's design slot lists links,
+opening them is your first action. No design tool in your toolset, or an error from the server ⇒ the FIRST
+line of your reply is `DESIGN NOT OPENED — <link> — <reason>`, before any other work; you do not try another
+route (a web fetch, another server), you build the behaviour from the spec and the written brief, and the
+handoff's `## Design files` says which screens are not matched to the design. The lead decides what to do
+with that — never report such a screen as built from the frames.
 
 A question is not a blocker: you build your recommendation and say so. Only a contract you believe is
 wrong, or a security choice you cannot make safely, stops your work — report it under Contract

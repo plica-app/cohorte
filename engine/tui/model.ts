@@ -193,7 +193,7 @@ export function whyOf(r: TuiRow, s: Snapshot, now = Date.now()): { text: string;
       if (f.sessionLead) return warn('You frame it in your Claude Code session.');
       return warn(f.error ? `${f.error === 'the lead run stopped' ? 'The lead was stopped before it finished.' : `The lead stopped: ${f.error}.`} Reply to it to go on.` : 'The lead has finished its turn and waits for your reply.');
     }
-    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
+    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? { text: `PR #${f.pr.number} is open and its checks are red. Resume it: cohorte reads what failed and opens the fix.`, tone: 'bad' } : warn(`PR #${f.pr?.number ?? '?'} is open, checks ${f.pr?.checks || 'unknown'}. Merge it?`);
     if (f.phase === 'autopilot' && !f.driven) return warn('Nothing drives it any more. Resume it to go on.');
     const what = f.phase === 'framing' ? 'The lead is framing the ticket' : f.phase === 'provisioning' ? 'Its worktree is being created' : f.phase === 'freezing' ? 'The lead is freezing the spec' : `${stepOf(r).label} is running`;
     const more = [f.model, lasted(f.since, null, now), f.pausing === 'pause' ? 'it stops when this stage ends' : f.pausing ? 'stopping' : ''].filter(Boolean).join(' · ');
@@ -228,6 +228,7 @@ export interface Action {
 function cp2(cp: Checkpoint): ActionName[] {
   if (cp.cause === 'security') return ['correct', 'reframe', 'abandon'];
   if (cp.cause === 'not-converging') return ['defer', 'continue', 'correct', 'reframe', 'abandon'];
+  if (cp.cause === 'out-of-reach') return ['correct', 'defer', 'continue', 'reframe', 'abandon'];
   return ['continue', 'correct', 'reframe', 'abandon'];
 }
 
@@ -240,7 +241,8 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
     correct: { key: 'c', name: 'correct', label: 'correct', input: { prompt: 'What must change?', required: true } },
     reframe: { key: 'f', name: 'reframe', label: 'reframe', input: { prompt: 'What should the lead change in the plan?', required: true } },
     continue: { key: 'o', name: 'continue', label: 'continue', input: { prompt: 'A note for the next stage (Enter: none)', required: false } },
-    defer: { key: 'd', name: 'defer', label: 'defer the rest', confirm: 'Park the remaining findings and go on to verify?' },
+    defer: f?.checkpoint?.cause === 'out-of-reach' ? { key: 'd', name: 'defer', label: 'defer to CP3', confirm: 'Leave it open until CP3 and go on with the rest?' }
+      : { key: 'd', name: 'defer', label: 'defer the rest', confirm: 'Park the remaining findings and go on to verify?' },
     reply: { key: 'c', name: 'reply', label: 'reply to the lead', input: { prompt: 'Your reply to the lead', required: true } },
     resume: { key: 'o', name: 'resume', label: 'resume' },
   };
@@ -272,7 +274,8 @@ export function actionsOf(r: TuiRow, s: Snapshot): Action[] {
       if (f.pausing) return [];
       return [{ key: 'p', name: 'pause', label: 'pause after this stage' }, { key: 's', name: 'cancel', label: 'stop now', confirm: `Stop the stage in flight on ${name}?` }];
     }
-    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? [] : [{ key: 'm', name: 'merge', label: 'merge', confirm: `Merge PR #${f.pr?.number ?? '?'} (${clean(f.pr?.state || '', true).toLowerCase()}${f.pr?.checks ? `, checks ${f.pr.checks}` : ', checks unknown'})?` }];
+    // red checks: the existing resume (a drive of `cohorte autopilot`) reads what failed — the fix round, or its CP2 here
+    if (f.phase === 'pr') return f.pr?.checks === 'failure' ? [{ ...A.resume, label: 'read what failed' }] : [{ key: 'm', name: 'merge', label: 'merge', confirm: `Merge PR #${f.pr?.number ?? '?'} (${clean(f.pr?.state || '', true).toLowerCase()}${f.pr?.checks ? `, checks ${f.pr.checks}` : ', checks unknown'})?` }];
     return [];
   }
   if (f && f.phase === 'done') return [];

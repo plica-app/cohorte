@@ -34,6 +34,8 @@ export interface SyncResult {
   conflicts: string[];
   renumbered: { from: string; to: string }[];
   pushed: boolean;
+  /** The fetch of origin/<default> failed (why): `base` is what the last fetch left — what merged since is not in it. */
+  unfetched?: string;
 }
 export interface SyncOpts {
   /** Push the merge commit to origin/<branch> (the PR is open). Never forced. */
@@ -56,10 +58,20 @@ function git(cwd: string, args: string[], timeout = 60000): { code: number; out:
 const lines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 /** The ref the branch must contain: origin/<default> after a fetch, else the local <default>. */
-export function defaultRef(wt: string, def: string, fetch = true): string | null {
-  if (fetch && git(wt, ['remote', 'get-url', 'origin']).code === 0) git(wt, ['fetch', '--quiet', 'origin', def], 30000);
-  for (const ref of [`origin/${def}`, def]) if (git(wt, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).code === 0) return ref;
-  return null;
+export function defaultRef(wt: string, def: string, fetch = true): string | null { return baseOf(wt, def, fetch).ref; }
+
+/**
+ * The same, and whether the fetch it asked for failed (offline, its 30 s timeout, credentials a background process
+ * cannot ask for): origin/<default> is then only what the last fetch left, and says nothing of what merged since.
+ */
+function baseOf(wt: string, def: string, fetch: boolean): { ref: string | null; unfetched: string | null } {
+  let unfetched: string | null = null;
+  if (fetch && git(wt, ['remote', 'get-url', 'origin']).code === 0) {
+    const f = git(wt, ['fetch', '--quiet', 'origin', def], 30000);
+    if (f.code !== 0) unfetched = f.code === -1 && !f.err.trim() ? 'git fetch did not answer in time' : (f.err.trim().split('\n').pop() || `git fetch exited ${f.code}`).slice(0, 200);
+  }
+  for (const ref of [`origin/${def}`, def]) if (git(wt, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).code === 0) return { ref, unfetched };
+  return { ref: null, unfetched };
 }
 
 /** HEAD already contains the default branch's head. */
@@ -78,11 +90,19 @@ function identity(wt: string): string[] {
 export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): SyncResult {
   const res: SyncResult = { status: 'error', base: null, detail: '', conflicts: [], renumbered: [], pushed: false };
   if (!fs.existsSync(wt)) { res.detail = `${wt} does not exist`; return res; }
-  const base = defaultRef(wt, def, o.fetch !== false);
+  const { ref: base, unfetched } = baseOf(wt, def, o.fetch !== false);
   res.base = base;
-  if (!base) { res.detail = `no ${def} branch to merge from`; return res; }
+  if (!base) { res.detail = unfetched ? `origin/${def} could not be fetched (${unfetched})` : `no ${def} branch to merge from`; return res; }
+  // audit fetch-failure-reads-as-current: a fetch that failed leaves origin/<default> where it was — what merged since
+  // is not in it. Only the remote-tracking ref can be behind that way (a local <default>, with no origin/<default>, is
+  // what it is); what it does hold is still merged in below, as before, and the result says the fetch failed
+  const stale = unfetched && base === `origin/${def}` ? unfetched : null;
+  if (stale) res.unfetched = stale;
   const wasClean = !git(wt, ['status', '--porcelain', '--untracked-files=no']).out.trim();
   if (git(wt, ['merge-base', '--is-ancestor', base, 'HEAD']).code === 0) {
+    // the branch read "already contains" it right after a sibling merged, and the feature was reviewed and approved
+    // against the old one. An error instead: the caller keeps the feature marked and tries again before its next stage
+    if (stale) { res.detail = `origin/${def} could not be fetched (${stale})`; return res; }
     res.status = 'current'; res.detail = `already contains ${base}`;
     // COH-50: current, yet a migration of this branch may still share its number with one of the default branch's
     // (both created from the same "next number"; a conflict fix that kept both) — renamed before anything ships
@@ -113,6 +133,7 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
     res.status = merging || conflicts.length ? 'conflict' : 'error';
     if (merging && conflicts.length && !o.abortOnConflict) {
       // left in progress: the markers are in the tree for the fix stage; the stash (if any) waits for finishMerge
+      noteConflicts(wt, conflicts);
       res.inProgress = true;
       res.detail = `merging ${base} conflicts on ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}: ${conflicts.slice(0, 12).join(', ')} — the merge is in progress, its conflict markers are in the tree`;
       return res;
@@ -149,6 +170,42 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   // committed work stays committed: the renames join it in one commit (uncommitted work ships with them)
   if (wasClean) git(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`]);
   return true;
+}
+
+/** The worktree's HEAD commit, or null. */
+export function headSha(wt: string): string | null {
+  const r = git(wt, ['rev-parse', 'HEAD']);
+  return r.code === 0 && r.out.trim() ? r.out.trim() : null;
+}
+/** Whether the worktree holds a change git would commit or add (ignored files aside). Null: git could not say. */
+export function isDirty(wt: string): boolean | null {
+  const r = git(wt, ['status', '--porcelain']);
+  return r.code === 0 ? r.out.trim() !== '' : null;
+}
+/**
+ * The work a stage left in the worktree after the PR opened, in one commit, before it is pushed to that PR: every
+ * change to a tracked file, plus `files` (what a fix round created — never the other untracked files of the
+ * worktree: a local env file, a tool's cache). `committed: false` with `ok`: nothing to commit.
+ */
+export function commitWork(wt: string, message: string, files: string[] = []): { ok: boolean; committed: boolean; files: string[]; detail: string } {
+  const add = git(wt, ['add', '-u']);
+  if (add.code !== 0) return { ok: false, committed: false, files: [], detail: (add.err || 'git add failed').trim().split('\n').pop() || 'git add failed' };
+  const fresh = files.filter((f) => f && !f.split('/').includes('..') && fs.existsSync(path.join(wt, f)));
+  for (let i = 0; i < fresh.length; i += 100) git(wt, ['add', '--', ...fresh.slice(i, i + 100)]);
+  const staged = lines(git(wt, ['diff', '--cached', '--name-only']).out);
+  if (!staged.length) return { ok: true, committed: false, files: staged, detail: 'nothing to commit' };
+  const c = git(wt, [...identity(wt), 'commit', '-q', '-m', message]);
+  if (c.code !== 0) return { ok: false, committed: false, files: staged, detail: ((c.err || c.out).trim().split('\n').slice(-2).join(' ') || 'git commit failed').slice(0, 300) };
+  return { ok: true, committed: true, files: staged, detail: `committed ${staged.length} file${staged.length === 1 ? '' : 's'}` };
+}
+/** The files a PR changed: from where `head` left the default branch to `head` (specs/ and .claude/ aside). Null: git could not say. */
+export function filesOfBranch(wt: string, def: string, head: string): string[] | null {
+  const ref = defaultRef(wt, def, false);
+  if (!ref) return null;
+  const mb = git(wt, ['merge-base', ref, head]);
+  if (mb.code !== 0 || !mb.out.trim()) return null;
+  const d = git(wt, ['diff', '--name-only', mb.out.trim(), head, '--', '.', ':(exclude)specs', ':(exclude).claude']);
+  return d.code === 0 ? lines(d.out) : null;
 }
 
 /** COH-64: the feature's branch pushed to its open PR as it is now (never forced). */
@@ -229,8 +286,26 @@ function unstash(wt: string): string[] {
   git(wt, ['reset', '-q']);
   const still = ownStash(wt);
   if (still) git(wt, ['stash', 'drop', '-q', still]);
+  noteConflicts(wt, conflicts); // the index no longer says so: these files hold the markers
   return conflicts;
 }
+
+/**
+ * Audit conflict-marker-false-positive-loop: the files cohorte itself left with conflict markers (a merge left in
+ * progress, a stash put back over it), one per line in <git dir>/cohorte-conflicts. A marker is a conflict only in
+ * one of them, or in a file git still lists unmerged: a spec, a doc or a fixture that QUOTES a conflict (a line that
+ * starts with `<<<<<<< `) is not one — scanned in every changed file, it started a fix stage at each advance, then a
+ * CP2 whose continue opened it again.
+ */
+const conflictsFile = (wt: string): string => path.join(git(wt, ['rev-parse', '--absolute-git-dir']).out.trim() || path.join(wt, '.git'), 'cohorte-conflicts');
+function notedConflicts(wt: string): string[] {
+  try { return lines(fs.readFileSync(conflictsFile(wt), 'utf8')); } catch { return []; }
+}
+function noteConflicts(wt: string, files: string[]): void {
+  const all = [...new Set([...notedConflicts(wt), ...files.filter((f) => f && !f.startsWith('('))])];
+  try { if (all.length) fs.writeFileSync(conflictsFile(wt), `${all.join('\n')}\n`); } catch { /* unwritable: the unmerged files still say it */ }
+}
+function forgetConflicts(wt: string): void { try { fs.rmSync(conflictsFile(wt), { force: true }); } catch { /* not there */ } }
 
 const unmergedFiles = (wt: string): string[] => lines(git(wt, ['diff', '--name-only', '--diff-filter=U']).out);
 
@@ -238,13 +313,15 @@ const unmergedFiles = (wt: string): string[] => lines(git(wt, ['diff', '--name-o
 const MARKER = /^(<{7}|>{7})( |$)/m;
 
 /**
- * COH-53: where the tree stands on conflicts — the unmerged files, the files (changed or new, text) that still hold a
- * conflict marker, and whether a merge is in progress. Clean means none of the three.
+ * COH-53: where the tree stands on conflicts — the unmerged files, the files a conflict was left in (unmerged, or
+ * noted by the sync that left its markers there) that still hold a conflict marker, and whether a merge is in
+ * progress. Clean means none of the three.
  */
 export function conflictState(wt: string): { merging: boolean; unmerged: string[]; markers: string[] } {
   const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
   const unmerged = unmergedFiles(wt);
-  const files = new Set<string>([...lines(git(wt, ['diff', '--name-only', 'HEAD']).out), ...lines(git(wt, ['ls-files', '--others', '--exclude-standard']).out), ...unmerged]);
+  const noted = notedConflicts(wt);
+  const files = new Set<string>([...noted, ...unmerged]);
   const markers: string[] = [];
   for (const f of files) {
     if (f.startsWith('specs/reports/')) continue;
@@ -255,6 +332,7 @@ export function conflictState(wt: string): { merging: boolean; unmerged: string[
       if (!text.includes('\u0000') && MARKER.test(text)) markers.push(f);
     } catch { /* gone */ }
   }
+  if (noted.length && !merging && !unmerged.length && !markers.length) forgetConflicts(wt); // all resolved: nothing to watch any more
   return { merging, unmerged, markers };
 }
 

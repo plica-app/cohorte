@@ -467,6 +467,18 @@ async function assertStopped(d, port, label) {
   check("COH-52: --env with a bad name ⇒ usage (exit 2)", bad.status === 2, bad.stderr);
 }
 
+// ── an option that lost its value is a usage error, not an endless loop (audit verify-run-shift-loop)
+{
+  console.log("\nverify-run: a value option given last, with no value");
+  for (const args of [["--dev", "sh dev.sh 1", "--ready"], ["--check"], ["--skip"], ["--out"]]) {
+    const r = run(repo(), ["run", "x", ...args], { timeout: 10000 });
+    const flag = args[args.length - 1];
+    check(`${flag} with no value ⇒ usage (exit 2), never a hang`, r.status === 2 && r.stderr.includes(`${flag} needs a value`), `status ${r.status} signal ${r.signal} ${r.stderr}`);
+  }
+  const ok = run(repo(), ["run", "x", "--check", "e2e=true", "--confirmed"]);
+  check("--confirmed still takes no value when it comes last", ok.status === 0, ok.stdout + ok.stderr);
+}
+
 for (const t of tmps) rmSync(t, { recursive: true, force: true });
 if (failures) { console.error(`\ntest-verify: ${failures} failure(s)`); process.exit(1); }
 console.log("\ntest-verify: OK");
