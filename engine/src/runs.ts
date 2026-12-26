@@ -416,6 +416,9 @@ export class Runs {
     this.store?.schedule(run, true);
   }
 
+  /** Whether this process drives the run: another one's is answered through the store. */
+  drives(run: Run): boolean { return this.#mine(run); }
+
   // behavior: 'allow' | 'deny'. For a question, `answers` maps each question text to the chosen label(s).
   respond(run: Run, requestId: string, behavior: 'allow' | 'deny', answers?: Record<string, string | string[]>, by: AnsweredBy = 'human', why?: string): boolean {
     const p = run.pending.get(requestId);

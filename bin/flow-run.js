@@ -665,7 +665,7 @@ async function answer(h, w, { quiet, event }) {
     if (w.kind === 'question') {
       const a = await ask.pending(w._r, w._x, new Promise((res) => { const t = setInterval(() => { if (!h.parked(eng, p, id).some(([, y]) => y.requestId === w._x.requestId)) { clearInterval(t); res('changed'); } }, 300); t.unref(); }));
       if (!a || a.cancelled) return;
-      eng.runs.respond(w._r, w._x.requestId, a.behavior, a.answers);
+      flow.answerRun(w._r, w._x.requestId, a.behavior, a.answers);
       event(id, `answered (${w.stage}): ${w.reason}`);
       return;
     }

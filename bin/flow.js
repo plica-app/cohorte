@@ -1044,7 +1044,7 @@ async function follow({ id, p, eng, out, ask, drives, history }) {
         if (a && !a.cancelled && a !== null) { try { fs.rmSync(memoFile, { force: true }); } catch { /* gone */ } }
         if (a && a.cancelled) out.line('  (answered elsewhere)');
         else if (a === null) break;
-        else eng.runs.respond(r, x.requestId, a.behavior, a.answers); // another process's run: through the store, recorded as remote
+        else eng.flow.answerRun(r, x.requestId, a.behavior, a.answers); // another process's run: through the store, recorded as remote
       } else if (!told.has(x.requestId)) { told.add(x.requestId); out.line(`? waiting for an answer: ${whatOf(x)}`); }
     }
     await sleep(300);

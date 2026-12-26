@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import { registry, doctor, machineAllow, type Project } from './legacy';
 import { ended, type Jobs, type Job } from './jobs';
-import { deniedLog, deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
+import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
 import { declareMission, missionStatus } from './hameau';
 import { SettingsStore, environmentalCause, policyOf } from './settings';
@@ -447,6 +447,17 @@ export class Flow {
     return true;
   }
 
+  /**
+   * A person answers, at THIS process's terminal (the TUI, `--follow`, `cohorte run`), a question of a run another
+   * process may drive. The answer then travels through a file, which anyone could write: what the person typed is
+   * put on the decision log first, so the driving process knows it for theirs and learns from it (onAnswered).
+   */
+  answerRun(r: Run, requestId: string, behavior: 'allow' | 'deny', answers?: Record<string, string | string[]>): boolean {
+    const p = r.pending.get(requestId);
+    if (p && behavior === 'allow' && r.meta.featureId && !this.runs.drives(r) && remoteAnswerable(r, p)) this.noteHuman(r.projectId, { id: r.meta.featureId }, 'answer', `${r.id}.${requestId}`);
+    return this.runs.respond(r, requestId, behavior, answers);
+  }
+
   /** COH-47: a person answers a question kept on the feature (its run is gone): applied when the next stage starts. */
   answerKept(projectId: string, id: string, requestId: string, answers: Record<string, string>, how = 'typed at a terminal'): Feature {
     const p = this.project(projectId);
@@ -459,6 +470,7 @@ export class Flow {
       if (!a) continue;
       const did = FeatureStore.newId();
       this.noteHuman(p, f, 'answer', did);
+      this.prefs.add(p.id, { feature: f.id, question: q.question, header: q.header, answer: a, kind: 'answer' });
       this.features.addDecision(f, { id: did, runId: k.runId, stage: k.stage, question: q.question, header: q.header, options: q.options.map((o) => o.label),
         chosen: a, by: 'human', agreement: null, category: null, source: null, rationale: `${how} — its run had stopped; applied when the stage resumes` });
     }
@@ -2545,11 +2557,13 @@ export class Flow {
     });
     if (by === 'decider' || p.kind !== 'question' || behavior !== 'allow' || !r.meta.featureId) return;
     const f = this.features.get(r.projectId, r.meta.featureId);
+    // from another process, but the person typed it there (answerRun): on the decision log under this very question
+    const typed = by === 'human' || this.human.has(r.projectId, r.meta.featureId, 'answer', { ref: `${r.id}.${p.requestId}` });
     for (const q of p.questions || []) {
       const a = answers[q.question];
       if (!a) continue;
-      // only an answer typed where the run runs teaches the decider; one that came through a file is listed at CP3
-      if (by === 'human') this.prefs.add(r.projectId, { feature: r.meta.featureId, question: q.question, header: q.header, answer: a, kind: 'answer' });
+      // only an answer a person typed teaches the decider; one that merely came through a file is listed at CP3
+      if (typed) this.prefs.add(r.projectId, { feature: r.meta.featureId, question: q.question, header: q.header, answer: a, kind: 'answer' });
       const origin = by === 'remote' ? 'answered from another process (a host, or a terminal following the run)' : '';
       const did = FeatureStore.newId();
       if (by === 'human' && f) this.noteHuman(r.projectId, f, 'answer', did);
