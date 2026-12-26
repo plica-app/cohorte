@@ -140,12 +140,53 @@ export function touchedFiles(wt: string, defaultBranch: string): string[] {
 }
 
 /** What the plan needs to know of this checkout to bring its database up to date before the app starts. */
-export interface DbPlace { /** the gate's word on commands.migrate */ gate: 'allow' | 'ask' | 'deny'; /** the worktree has a database of its own (a row in isolation.registry) */ own: boolean }
+export interface DbPlace { /** the gate's word on commands.migrate */ gate: 'allow' | 'ask' | 'deny'; /** the worktree has a database of its own (a row in isolation.registry) */ own: boolean;
+  /** the spec says `migrations: true` */ declared: boolean; /** the host of its database URL when that is another machine (remoteDb) */ remote: string | null }
 /** Whether the worktree's slot registry gives it a database of its own (verify-run applies the same rule). */
 export function ownDb(root: string, wt: string, profile: Json): boolean {
   if (profile?.isolation?.db_per_worktree !== true || path.resolve(root) === path.resolve(wt)) return false;
   const id = git(wt, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim().split('/').pop();
   try { return fs.readFileSync(path.resolve(root, str(profile.isolation.registry) || '.worktrees/slots.tsv'), 'utf8').split('\n').some((l) => !!id && l.split('\t')[0] === id); } catch { return false; }
+}
+
+const DB_SCHEME = /^(?:jdbc:)?(?:prisma\+)?(?:postgres(?:ql)?|mysql2?|mariadb|mongodb(?:\+srv)?|sqlserver|mssql|cockroach(?:db)?|libsql)(?:\+\w+)?:\/\//i;
+const DB_KEY = /(?:^|_)(?:DB|DATABASE|PG|POSTGRES(?:QL)?|MYSQL|MARIADB|MONGO(?:DB)?)_?(URL|URI|DSN|HOST|HOSTNAME)$/i;
+const isLocalHost = (h: string): boolean => !h || /^(?:localhost|.*\.localhost|127\.[\d.]+|0\.0\.0\.0|::1|host\.docker\.internal|.*\.local)$/.test(h) || !/[.:]/.test(h); // one label: a service of the compose file
+/** The hosts one variable names, when it is a database's: a URL by its scheme or its name, a DB_HOST. */
+function dbHosts(key: string, value: string): string[] {
+  const named = DB_KEY.exec(key);
+  if (named && /^HOST/i.test(named[1])) return value.startsWith('/') ? [] : [value.replace(/:\d+$/, '').toLowerCase()];
+  if (!DB_SCHEME.test(value) && !(named && /^https?:\/\//i.test(value))) return [];
+  const authority = /:\/\/([^/?#;\s]*)/.exec(value)?.[1] || '';
+  return authority.slice(authority.lastIndexOf('@') + 1).split(',').map((h) => (/^\[([^\]]*)\]/.exec(h)?.[1] ?? h.replace(/:\d+$/, '')).toLowerCase());
+}
+/**
+ * The host of the project's database when it is not this machine: from the environment, and the env files of the worktree,
+ * its surfaces and `local_env`. Null: local, a file, or nothing says. Any remote one counts: which of them the
+ * migration command reads is its own business.
+ */
+export function remoteDb(wt: string, profile: Json, env: Record<string, string | undefined>): string | null {
+  const remote = (k: string, v: string): string | undefined => dbHosts(k, v).find((h) => !isLocalHost(h));
+  for (const [k, v] of Object.entries(env)) { const h = v ? remote(k, v) : undefined; if (h) return h; }
+  const local = localEnvOf(profile).map((e) => e.path);
+  const dirs = new Set(['.', ...local.map((f) => path.dirname(f)), ...(Array.isArray(profile?.surfaces) ? profile.surfaces : []).map((s: Json) => str(s?.path)).filter((d: string | null): d is string => !!d && !d.includes('*'))]);
+  const files = new Set(local);
+  for (const d of dirs) {
+    let names: string[] = [];
+    try { names = fs.readdirSync(path.join(wt, d)); } catch { /* not there */ }
+    for (const n of names) if (/^(?:\.env(?:\..+)?|\.dev\.vars)$/.test(n) && !/\.(?:example|sample|template|dist)$/.test(n)) files.add(path.join(d, n));
+  }
+  for (const f of files) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(wt, f), 'utf8'); } catch { continue; }
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(.*)$/.exec(line);
+      const v = m ? /^(["'])(.*?)\1/.exec(m[2])?.[2] ?? m[2].replace(/\s+#.*$/, '').trim() : '';
+      const h = m && v ? remote(m[1], v) : undefined;
+      if (h) return h;
+    }
+  }
+  return null;
 }
 
 export interface VerifyPlan { lines: string[]; flags: string[]; screenshots: { name: string; url: string }[] }
@@ -158,7 +199,7 @@ const offsetOf = (id: string): number => (parseInt(crypto.createHash('sha1').upd
  * environment, the screenshots of the touched routes. Empty when the profile declares none of it (the agent builds
  * the call from the profile as before).
  */
-export function verifyPlan(profile: Json, id: string, files: string[], brief: string, place: DbPlace = { gate: 'allow', own: false }): VerifyPlan {
+export function verifyPlan(profile: Json, id: string, files: string[], brief: string, place: DbPlace = { gate: 'allow', own: false, declared: false, remote: null }): VerifyPlan {
   const v = profile?.verify && typeof profile.verify === 'object' ? profile.verify : {};
   const flags: string[] = []; const lines: string[] = [];
   const ds = v.dev_server && typeof v.dev_server === 'object' ? v.dev_server : null;
@@ -175,17 +216,22 @@ export function verifyPlan(profile: Json, id: string, files: string[], brief: st
     flags.push(`--check ${q(`e2e=${e2e}`)}`);
     lines.push(`The e2e is declared (\`${e2e}\`): it RUNS, and a failing e2e is a FAIL of this verify — never skipped, never "passed with failures".`);
   }
-  // A fresh worktree's database is empty, and one that has lived is behind what the default branch merged since: the app
-  // then starts on tables that are not there and every e2e waits for its timeout. So the migrations run whatever the
-  // spec says about its own — they are the project's, and a database that is up to date applies none. A shared
-  // database is never touched, and a command the gate asks about is not worth a question at every verify
+  // A worktree's own database is empty at first, then behind what the default branch merged: the app starts on tables
+  // that are not there and every e2e waits for its timeout. So it is migrated whatever the spec says — and what fails
+  // there is no defect of a ticket that declares no migration. Any other database is somebody's: only a ticket that
+  // declares a migration applies one to it. One on another machine that the profile does not call its own is not even
+  // the worktree's, whatever the registry says; a shared one is never touched; and a command the gate asks about is
+  // not worth a question at every verify
   const migrate = str(profile?.commands?.migrate);
   if (migrate && !migrate.startsWith('<') && ((dev && ready) || e2e || str(profile?.commands?.dev))) {
     if (v.db === 'shared' && !place.own) lines.push(`The database is shared (verify.db): this verify applies no migration (\`${migrate}\`). Checks that fail on a missing table or column fail on that, not on the code — say so.`);
+    else if (!place.declared && !place.own) lines.push(`The spec declares no migration and this worktree has no database of its own: the database is used as it is (no \`${migrate}\`). Checks that fail on a missing table or column fail on that, not on the code — say so.`);
+    else if (!place.declared && !str(v.db) && place.remote) lines.push(`The database is on ${place.remote}, and the profile does not say whose it is (verify.db): this verify applies no migration (\`${migrate}\`) for a ticket that declares none. Checks that fail on a missing table or column fail on that, not on the code — say so.`);
     else if (place.gate !== 'allow') lines.push(`The project's gate does not let \`${migrate}\` run without a person: the database is used as it is. Checks that fail on a missing table or column fail on that, not on the code — say so.`);
     else {
-      flags.unshift(`--migrate ${q(migrate)}`, `--db ${v.db === 'shared' ? 'shared' : 'local'}`, `--db-per-worktree ${profile?.isolation?.db_per_worktree === true}`, `--slots ${q(str(profile?.isolation?.registry) || '.worktrees/slots.tsv')}`);
-      lines.push(`The database is brought up to date first (\`${migrate}\`), whatever the spec's \`migrations:\` says: a new worktree's is empty. Add \`--migrate-down\` only when the spec says \`migrations: true\`.`);
+      flags.unshift(`--migrate ${q(migrate)}`, `--db ${v.db === 'shared' ? 'shared' : 'local'}`, `--db-per-worktree ${profile?.isolation?.db_per_worktree === true}`, `--slots ${q(str(profile?.isolation?.registry) || '.worktrees/slots.tsv')}`, ...(place.declared ? [] : ['--migrate-optional']));
+      lines.push(place.declared ? `The ticket's migrations are applied first (\`${migrate}\`). Add \`--migrate-down\` when the profile has a down command.`
+        : `This worktree's own database is brought up to date first (\`${migrate}\`): a new one is empty. The spec declares no migration, so a failure is SKIPPED with its reason (\`--migrate-optional\`), never a defect of this ticket. No \`--migrate-down\`.`);
     }
   }
   const env = v.e2e_env && typeof v.e2e_env === 'object' ? v.e2e_env : {};

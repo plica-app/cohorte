@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
-import { briefRoutes, localEnvOf, notChecked, ownDb, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
+import { briefRoutes, localEnvOf, notChecked, ownDb, remoteDb, routeOf, tickRuntimeDoD, verifyPlan, verifySignal, writeLocalEnv, type DbPlace } from './verifyplan';
 import { nextStep, readyToShip, type Memory, type Signals } from './next';
 import { DEFAULTS } from './settings';
 import type { PipelineInfo } from '../shared/api';
@@ -101,25 +101,53 @@ describe('COH-52 — verify gets the ticket\'s dev server, port, log, e2e and ro
     expect(verifyPlan(TEPIDA, 'x', [], '').lines.join('\n')).not.toMatch(/NOT passed/);
   });
 
-  it('the database is brought up to date before the app starts, whatever the spec says — an empty one is a new worktree\'s', () => {
+  it('migrates for a ticket that declares a migration, or on a database of the worktree\'s own — never anybody else\'s for a ticket that has none', () => {
     const D1 = { ...TEPIDA, commands: { ...TEPIDA.commands, migrate: 'npm run db:migrate:local' } };
-    const plan = verifyPlan(D1, 'x', [], '');
-    expect(plan.flags.slice(0, 4)).toEqual(['--migrate "npm run db:migrate:local"', '--db local', '--db-per-worktree false', '--slots ".worktrees/slots.tsv"']);
-    expect(plan.lines.join('\n')).toMatch(/whatever the spec's `migrations:` says/);
-    expect(plan.flags.join(' ')).not.toMatch(/migrate-down/);
+    const plan = (profile: Record<string, unknown>, place: Partial<DbPlace> = {}) => { const p = verifyPlan(profile, 'x', [], '', { gate: 'allow', own: false, declared: false, remote: null, ...place }); return { flags: p.flags.join(' '), lines: p.lines.join('\n') }; };
+    // neither: the main checkout's database is the developer's
+    expect(plan(D1).flags).not.toMatch(/--migrate/);
+    expect(plan(D1).lines).toMatch(/declares no migration and this worktree has no database of its own/);
+    expect(plan(D1, { declared: true }).flags).toMatch(/^--migrate "npm run db:migrate:local" --db local --db-per-worktree false --slots "\.worktrees\/slots\.tsv"/);
+    expect(plan(D1, { declared: true }).flags).not.toMatch(/--migrate-optional/);
+    // its own: an empty one is a new worktree's; a failure there is no defect of this ticket
+    expect(plan(D1, { own: true }).flags).toMatch(/--migrate "npm run db:migrate:local" .*--migrate-optional/);
+    expect(plan(D1, { own: true }).lines).toMatch(/a failure is SKIPPED/);
+    expect(plan(D1, { own: true }).flags).not.toMatch(/migrate-down/);
+    // verify.db unset, and the URL is another machine's: only a ticket that declares a migration
+    const unset = { ...D1, verify: { ...D1.verify, db: undefined } };
+    expect(plan(unset, { own: true, remote: 'db.example.com' }).flags).not.toMatch(/--migrate/);
+    expect(plan(unset, { own: true, remote: 'db.example.com' }).lines).toMatch(/on db\.example\.com, and the profile does not say whose it is \(verify\.db\)/);
+    expect(plan(unset, { declared: true, remote: 'db.example.com' }).flags).toMatch(/--migrate/);
+    expect(plan(unset, { own: true }).flags).toMatch(/--migrate/);
     // a shared database: only the worktree's own is ever migrated
     const shared = { ...D1, verify: { ...D1.verify, db: 'shared' }, isolation: { db_per_worktree: true } };
-    expect(verifyPlan(shared, 'x', [], '').flags.join(' ')).not.toMatch(/--migrate/);
-    expect(verifyPlan(shared, 'x', [], '').lines.join('\n')).toMatch(/database is shared/);
-    expect(verifyPlan(shared, 'x', [], '', { gate: 'allow', own: true }).flags.join(' ')).toMatch(/--migrate .* --db shared --db-per-worktree true/);
+    expect(plan(shared, { declared: true }).flags).not.toMatch(/--migrate/);
+    expect(plan(shared, { declared: true }).lines).toMatch(/database is shared/);
+    expect(plan(shared, { own: true }).flags).toMatch(/--migrate .* --db shared --db-per-worktree true/);
     // a project whose gate asks before a migration: verify runs as before, no question at each one
     for (const gate of ['ask', 'deny'] as const) {
-      const p = verifyPlan(D1, 'x', [], '', { gate, own: false });
-      expect(p.flags.join(' ')).not.toMatch(/--migrate/);
-      expect(p.lines.join('\n')).toMatch(/gate does not let `npm run db:migrate:local` run/);
+      expect(plan(D1, { gate, declared: true }).flags).not.toMatch(/--migrate/);
+      expect(plan(D1, { gate, declared: true }).lines).toMatch(/gate does not let `npm run db:migrate:local` run/);
     }
     // nothing to run the app with: migrating proves nothing
-    expect(verifyPlan({ commands: { migrate: 'm' } }, 'x', [], '').flags).toEqual([]);
+    expect(plan({ commands: { migrate: 'm' } }, { declared: true }).flags).toBe('');
+  });
+
+  it('remoteDb: the host of a database URL that is not this machine — from the worktree\'s env files, the profile\'s, the environment', () => {
+    const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-url-')));
+    try {
+      const env = (s: string): void => fs.writeFileSync(path.join(wt, '.env'), s);
+      expect(remoteDb(wt, {}, {})).toBeNull();
+      for (const local of ['postgres://u:p@localhost:5432/x', 'postgresql://127.0.0.1/x', 'mysql://root@[::1]:3306/x', 'postgres://u:p@db:5432/x', 'mongodb://host.docker.internal/x', 'file:./dev.db', 'postgres:///x']) {
+        env(`DATABASE_URL="${local}"\n`); expect(remoteDb(wt, {}, {}), local).toBeNull();
+      }
+      env('# x\nexport DATABASE_URL=\'postgres://u:p%40@ep-cool.eu-central-1.aws.neon.tech/x?sslmode=require\'\n'); expect(remoteDb(wt, {}, {})).toBe('ep-cool.eu-central-1.aws.neon.tech');
+      env('DB_HOST=10.0.0.4\n'); expect(remoteDb(wt, {}, {})).toBe('10.0.0.4');
+      env('API_URL=https://api.example.com\n'); expect(remoteDb(wt, {}, {})).toBeNull();
+      expect(remoteDb(wt, {}, { DATABASE_URL: 'mongodb+srv://u:p@c0.mongodb.net/x' })).toBe('c0.mongodb.net');
+      fs.mkdirSync(path.join(wt, 'apps', 'api'), { recursive: true }); fs.writeFileSync(path.join(wt, 'apps', 'api', '.env.local'), 'DATABASE_URL=mysql://u@sql.example.com/x\n');
+      expect(remoteDb(wt, { surfaces: [{ path: 'apps/api' }] }, {})).toBe('sql.example.com');
+    } finally { fs.rmSync(wt, { recursive: true, force: true }); }
   });
 
   it('a worktree has its own database when the slot registry lists its branch', () => {

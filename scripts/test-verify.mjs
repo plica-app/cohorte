@@ -270,6 +270,15 @@ async function assertStopped(d, port, label) {
   r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--db", "local", "--dev", "sh dev.sh 1", "--ready", "true"]);
   check("failing up ⇒ FAIL, app never started", r.status === 1 && status(verdict(d), "migrate") === "FAIL" && !existsSync(join(d, "server.pid")));
 
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--migrate-optional", "--db", "local", "--dev", "sh dev.sh 1", "--ready", "true", "--check", "smoke=false"]);
+  v = verdict(d);
+  check("--migrate-optional: a failing up ⇒ SKIPPED with its reason, nothing fails on that database, app never started", r.status === 3 && v.verdict === "SKIPPED" && status(v, "migrate") === "SKIPPED"
+    && /exit \d+/.test(v.checks.find((c) => c.name === "migrate").note) && !v.checks.some((c) => c.status === "FAIL") && !existsSync(join(d, "server.pid")), JSON.stringify(v));
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-optional", "--db", "local", "--check", "smoke=true"]);
+  check("…a working one is a PASS like any other", r.status === 0 && status(verdict(d), "migrate") === "PASS", r.stdout + r.stderr);
+
   check("a migration flag without --db is a usage error", run(repo(), ["run", "x", "--migrate", "node migrate.js up"]).status === 2);
 }
 

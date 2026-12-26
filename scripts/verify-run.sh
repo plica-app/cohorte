@@ -20,6 +20,8 @@
 #   --env "<KEY>=<value>"      COH-52, repeatable: exported to the dev server and the checks; {port} and {log} (the
 #                              dev server's log, <evidence>/dev.log, absolute) substituted — e.g. the e2e's mail log
 #   --migrate "<cmd>"          apply migrations before the app starts
+#   --migrate-optional         the ticket declares no migration: a failing --migrate is SKIPPED with its reason, and
+#                              nothing runs on that database (never a FAIL)
 #   --migrate-down "<cmd>"     down, then --migrate again (check `rollback`)
 #   --db local|shared          required with any migration flag (profile verify.db)
 #   --db-per-worktree true|false   (profile isolation.db_per_worktree)
@@ -280,7 +282,7 @@ write_report() { # write_report <verdict> <reason>
 # ── run ───────────────────────────────────────────────────────────────────────
 run() {
   id="${1:?usage: verify-run.sh run <id> [options]}"; shift
-  out=specs/reports; phase=verify; dev=""; ready=""; migrate=""; down=""; db=""; dbwt=false; registry=""
+  out=specs/reports; phase=verify; dev=""; ready=""; migrate=""; migopt=0; down=""; db=""; dbwt=false; registry=""
   ready_to=90; check_to=600; deadline=540; confirmed=0; digest_base=""; slots=.worktrees/slots.tsv; port_from=""
   nchecks=0; nshots=0; nskips=0
   checks_file=$(mktemp) || die "mktemp failed"; shots_file=$(mktemp); skips_file=$(mktemp); env_file=$(mktemp)
@@ -303,6 +305,7 @@ run() {
              printf '%s\n' "${2-}" >> "$env_file"; shift 2 ;;
       --port-from) port_from="${2-}"; case "$port_from" in ''|*[!0-9]*) die "--port-from takes a port number" ;; esac; shift 2 ;;
       --migrate) migrate="${2-}"; shift 2 ;;
+      --migrate-optional) migopt=1; shift ;;
       --migrate-down) down="${2-}"; shift 2 ;;
       --db) db="${2-}"; shift 2 ;;
       --db-per-worktree) dbwt="${2-}"; shift 2 ;;
@@ -481,7 +484,16 @@ run() {
   fi
 
   if [ -n "$migrate" ]; then
-    if ! run_step migrate "$migrate" "$check_to"; then
+    if [ "$migopt" -eq 1 ] && ! is_denied migrate; then
+      mlog="$evdir/migrate.log"; left=$(remaining); [ "$check_to" -lt "$left" ] && left="$check_to"
+      t0=$(now); timed "$left" "$mlog" "$migrate"; s1=$timed_status
+      if [ "$s1" -ne 0 ]; then
+        [ "$s1" -eq 124 ] && why="timed out after ${left}s" || why="exit $s1"
+        add_check migrate SKIPPED "$s1" $(( $(now) - t0 )) "$migrate" "$mlog" "the database could not be brought up to date ($why) — this ticket declares no migration"
+        verdict_and_exit "the database could not be brought up to date ($why), and this ticket declares no migration: nothing was run on it"
+      fi
+      add_check migrate PASS 0 $(( $(now) - t0 )) "$migrate" "$mlog" ""
+    elif ! run_step migrate "$migrate" "$check_to"; then
       verdict_and_exit "migrations did not apply — the app was not started"
     fi
     if [ -n "$down" ]; then

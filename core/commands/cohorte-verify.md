@@ -54,7 +54,7 @@ in one Bash call with the **timeout at 600000 ms**:
 
 ```
 <core>/pipeline/scripts/verify-run.sh run $ARGUMENTS --digest-base <reviewed_base> \
-  [--migrate "<commands.migrate>" [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
+  [--migrate "<commands.migrate>" [--migrate-optional] [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
      --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false> \
      --slots <isolation.registry, default .worktrees/slots.tsv>] \
   [--dev "<verify.dev_server.command, else commands.dev>" --ready "<verify.dev_server.ready, else commands.dev_ready>"] \
@@ -81,9 +81,11 @@ never as a defect in the feature's code.
 - Screenshots: the routes the diff touched (`verify.surfaces.<key>.routes`, a file pattern with `{route}`) and the
   ones the design brief names, else `verify.surfaces.<key>.paths` — each at 360 px and desktop. With the e2e PASS and
   every one captured, the script adds a `mobile` check PASS.
-- The `--migrate…` group goes in whenever the profile has a `commands.migrate` and the app is started or tested,
-  **whatever the spec's `migrations:` says**: a new worktree's database is empty, and an app on missing tables fails
-  every check at its timeout. Leave it out when `verify.db` is `shared` and this worktree has no database of its own.
+- The `--migrate…` group goes in when the spec says `migrations: true`, or when this worktree has a database **of its
+  own** (`isolation.db_per_worktree` and a row for its branch in `isolation.registry`) — then with `--migrate-optional`:
+  a failure there is SKIPPED with its reason, never a defect of a ticket that declares no migration. Otherwise leave it
+  out: the database is somebody's. Without `migrations: true`, leave it out too when `verify.db` is not set and the
+  database URL names another machine; and always when `verify.db` is `shared` and this worktree has none of its own.
   `--migrate-down` goes in **only** when the spec says `migrations: true`; add `--skip "rollback=…"` when it does but
   the profile has no down command. Under the autopilot the plan's flags already say what applies.
 - `--screenshot` is left out when `verify.screenshots: off`. Use one per `verify.surfaces.<key>.paths`

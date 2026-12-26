@@ -248,7 +248,8 @@ See the [parallel features guide](../guide/parallel-features.md).
 
 The "does it actually work" step between a `SHIP` verdict and `/cohorte-ship` — the only phase that
 runs the app. One call to `verify-run.sh run`, which owns every process: applies `commands.migrate`
-whatever the spec says (a new worktree's database is empty), checks `commands.migrate_down` down-then-up when the spec says `migrations: true` (dev DB only —
+when the spec says `migrations: true` or the worktree has a database of its own (a failure is then `SKIPPED`, never a
+defect of a ticket without migrations), checks `commands.migrate_down` down-then-up when the spec says `migrations: true` (dev DB only —
 `verify.db: shared` is refused unless a registered feature worktree has its own DB), starts `commands.dev` in its own
 process group, waits for `commands.dev_ready`, runs `commands.smoke` / `verify.surfaces.<key>.smoke`
 / `commands.e2e` under timeouts, takes screenshots when a local Playwright CLI exists, and **always

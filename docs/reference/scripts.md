@@ -79,7 +79,7 @@ Owns everything a prompt must not improvise about processes: starts `commands.de
 group, waits for `commands.dev_ready` (a URL or a probe), runs the smoke / e2e checks under timeouts,
 optionally screenshots (a local Playwright only), runs migrations up — and down-then-up when
 `commands.migrate_down` is set — **only on a dev database** (`verify.db: shared` is refused unless the
-worktree has its own DB), and **stops the server on every exit path**. Writes
+worktree has its own DB; with `--migrate-optional`, for a ticket that declares no migration, a failing one is `SKIPPED` with its reason and nothing runs on that database), and **stops the server on every exit path**. Writes
 `specs/reports/<id>.verify.json` (`PASS`/`FAIL`/`SKIPPED`, checks, evidence, the digest of the tree it
 verified — `/cohorte-ship` compares it). Every command it is handed is judged by the gate first; the
 gate also inspects its arguments directly, so a denied command never runs, and one that is not the
