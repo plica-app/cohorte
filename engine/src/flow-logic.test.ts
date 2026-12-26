@@ -203,6 +203,12 @@ describe('decider', () => {
           expect(p, spec).not.toContain(said);
           if (/## Rollback/.test(spec)) expect(p).toContain('revert'); // only those sections leave
         }
+        // …however the heading is written
+        for (const h of ['## Remediation log', '## Deferred items', '## Review findings', '## Findings of the review', '## Open findings', '## Build notes', '## Implementation notes', '## Notes from the build', '## Decisions / notes',
+          '## Remediation ##', '   ## 11. Remediation', '# Remediation', '**Remediation**', 'Remediation\n-----------'])
+          expect(quoted(said, writtenTexts({ ...WRITTEN, spec: `# F\n\n## 1. Goal\na\n\n${h}\n\n${said}\n` })), h).toBe(false);
+        for (const h of ['## Design decisions', '## 4. Decisions taken with the developer', '## Notes / constraints', '## 2. Deferral of payments'])
+          expect(quoted(said, writtenTexts({ ...WRITTEN, spec: `# Findings export\n\n${h}\n\n${said}\n` })), h).toBe(true);
         // a heading shown in a code block of the spec cuts nothing
         const kept = `## 5\n\`\`\`\`md\n\`\`\`\n## Remediation\n\`\`\`\n\`\`\`\`\n${said}\n`;
         expect(quoted(said, writtenTexts({ ...WRITTEN, spec: kept }))).toBe(true);

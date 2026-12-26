@@ -97,14 +97,30 @@ export function refusal(t: Tally, autonomy: Autonomy): string | null {
 
 const plain = (s: string): string => s.toLowerCase().normalize('NFKC').replace(/[*_`"“”«»]/g, '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 /** Sections the stages write into a spec (or a design brief) once the developer has approved the plan. */
-const AGENTS_WROTE = /^(?:remediation|findings?|deferred|notes?|decisions?|out of reach|not reviewed)\s*(?:$|[(:,—–-])/i;
+const REPORTED = '(?:remediation|findings?|deferred|out of reach|not reviewed)';
+const AGENTS_WROTE = new RegExp([
+  `^(?:${REPORTED}|notes?|decisions?)\\s*(?:$|[(:,—–-])`,
+  // their variants: "Remediation log", "Deferred items", "Findings of the review", "Review findings", "Open findings"
+  `^${REPORTED}\\s+(?:log|items?|findings?|list|rounds?|history|addressed|of|from|by|after|left)\\b`, `\\b${REPORTED}$`,
+  // …and "Build notes", "Notes from the build", "Decisions / notes" — "Design decisions" or "Notes / constraints" are the lead's
+  '^(?:build|implementation|implementer|review|reviewer|fix|verify|verification|agents?)\\s+(?:notes?|log|report|decisions?)\\b',
+  '^(?:notes?|decisions?|log|report)\\s+(?:from|of|by)\\s+(?:the\\s+)?(?:build|implement\\w*|review\\w*|fix|verif\\w*|agents?|stages?)\\b',
+  `^(?:notes?|decisions?)\\s*(?:/|&|and)\\s*(?:notes?|decisions?|${REPORTED})\\b`].join('|'), 'i');
+/** The same as a title written another way: the document's top level, an underlined one, a line in bold. */
+const TITLED = new RegExp(`^${REPORTED}\\b`, 'i');
 /** The text without them: a finding, or an answer a stage gave itself, is no word of the developer's. */
 export function approvedText(md: string): string {
   const lines = md.split(/\r?\n/); const code = fenced(lines);
   let cut = 0; // the level of the heading being left out
+  let titled = false; // the document's own title is no section
   return lines.filter((l, i) => {
-    const h = code[i] ? null : /^(#{1,6})\s+(?:§?\s*\d+(?:\.\d+)*[.)]?\s*)?(.*)$/.exec(l);
-    if (h && (!cut || h[1].length <= cut)) cut = h[1].length > 1 && AGENTS_WROTE.test(h[2].replace(/[*_`]/g, '')) ? h[1].length : 0;
+    if (code[i]) return !cut;
+    const h = /^ {0,3}(#{1,6})\s+(?:§?\s*\d+(?:\.\d+)*[.)]?\s*)?(.*?)(?:\s+#+)?\s*$/.exec(l);
+    const says = h ? h[2].replace(/[*_`]/g, '').trim() : '';
+    if (h && (!cut || h[1].length <= cut)) cut = (h[1].length > 1 ? AGENTS_WROTE.test(says) : titled && TITLED.test(says)) ? h[1].length : 0;
+    // a title written another way only opens such a section: what closes it is a heading
+    else if (!h && !cut && ((/^\s*(\*\*|__).+\1:?\s*$/.test(l) || (/^ {0,3}(?:-{2,}|=+)\s*$/.test(lines[i + 1] || '') && !/^\s*[-*+>|]/.test(l))) && TITLED.test(l.replace(/[*_`]/g, '').trim()))) cut = 7;
+    if (h) titled = true;
     return !cut;
   }).join('\n');
 }
