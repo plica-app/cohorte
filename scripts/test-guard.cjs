@@ -30,6 +30,12 @@ if (protect.length && tripwire) {
     const abs = norm(path.resolve(p));
     return roots.some((r) => abs === r || abs.startsWith(r + path.sep));
   };
+  // Looking a command up through PATH asks every folder of PATH whether it holds it, and a Claude Code session puts one
+  // of its own (under ~/.claude*) there. That question is no touch of the developer's state: reading, listing or
+  // writing in that folder still is, and so is any question about a protected folder itself.
+  const onPath = new Set(String(process.env.PATH || '').split(path.delimiter).filter((p) => path.isAbsolute(p)).map((p) => norm(path.resolve(p))).filter((p) => !roots.includes(p)));
+  const ASKS = new Set(['access', 'accessSync', 'existsSync', 'stat', 'statSync']);
+  const lookup = (fn, target) => ASKS.has(fn) && typeof target === 'string' && onPath.has(path.dirname(norm(path.resolve(target))));
   let reporting = false;
   const report = (fn, target) => {
     if (reporting) return;
@@ -44,7 +50,7 @@ if (protect.length && tripwire) {
     const orig = obj[name];
     if (typeof orig !== 'function') return;
     const patched = function (...a) {
-      for (const i of args) if (hit(a[i])) report(name, a[i]);
+      for (const i of args) if (hit(a[i]) && !lookup(name, a[i])) report(name, a[i]);
       return orig.apply(this, a);
     };
     Object.defineProperties(patched, Object.getOwnPropertyDescriptors(orig));
