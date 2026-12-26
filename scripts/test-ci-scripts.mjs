@@ -28,6 +28,9 @@ const check = (name, cond, detail = "") => {
 const tmps = [];
 const home = realpathSync(mkdtempSync(join(tmpdir(), "ci-home-"))); tmps.push(home);
 const ENV = { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), GIT_CONFIG_NOSYSTEM: "1" };
+// `npm test` exports the developer's own npm settings, and an `allow-scripts` of theirs makes every `npm install` in a
+// project fail (EALLOWSCRIPTS): the npm these scripts start is configured by nobody, as on a runner
+for (const k of Object.keys(ENV)) if (/^npm_config_/i.test(k) && !/^npm_config_cache$/i.test(k)) delete ENV[k];
 writeFileSync(join(home, ".gitconfig"), "[user]\n\temail = t@t.t\n\tname = t\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n");
 const git = (d, ...a) => execFileSync("git", a, { cwd: d, env: ENV, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
 const W = (d, rel, body) => { mkdirSync(join(d, rel, ".."), { recursive: true }); writeFileSync(join(d, rel), body); };
