@@ -32,10 +32,14 @@ runs **exactly as `bash -o pipefail -c` would run it**, with the same arguments,
 Never "nearly": `git diff --check -- src/{a,b}` with the braces left as they are would check two folders that do not
 exist, and pass.
 
-- A command written with what the table below lists is started directly, without a shell. It works on every OS.
+- A command written with what the table below lists needs no shell: it works on every OS. It is started directly, except
+  that on macOS and Linux bash runs it when it holds a pipe, or when `BASH_ENV` is set.
 - Any other command needs a shell. **On macOS and Linux it is handed to bash**, with the same timeouts and the same
   clean-up. **On Windows, or on a machine without bash, it is refused** before anything runs. A Git Bash that happens to
   be installed is not used: every Windows machine gives the same answer.
+
+Without bash, one limit on a pipe: on Linux, a program there cannot open its end of it by name (`/dev/stdin`,
+`/dev/stdout`, `/proc/self/fd/0`). It fails, and the check is red; let it read its standard input instead (`cat`, `cat -`).
 
 `cohorte doctor` lists the commands of the second kind (row *Profile commands*), with the line to write. On macOS and
 Linux that is information; without bash it is a warning. For a profile that works on every OS, a command may use:

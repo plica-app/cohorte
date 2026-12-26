@@ -18,8 +18,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **Nothing here was tried on a real Windows machine.** The Windows job of cohorte's CI is what proves it.
 - **The `.sh` names stay for one version,** as wrappers of the Node files (macOS, Linux). `cohorte doctor` and `cohorte sync`
   name the agents of your project that still call them; `/cohorte-update` renders them again.
-- **Your profile's commands run as before on macOS and Linux.** One written with words, quotes, variables, `&&` and `|` is
-  started without a shell; any other goes to bash. On Windows, or without bash, that other one is refused before anything
+- **Your profile's commands run as before on macOS and Linux.** One written with words, quotes, variables and `&&` is
+  started without a shell; any other goes to bash. A pipe works without bash too. On Windows, or without bash, that other one is refused before anything
   runs, with the line to write instead. `cohorte doctor` lists them (row *Profile commands*).
 - **`secret-scan.cjs`** replaces the documented shell line for gitleaks and trufflehog in `commands.security`. The old line,
   word for word, still works in this version and says what to write.

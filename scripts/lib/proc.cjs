@@ -6,7 +6,7 @@
 //   killTree(pid, opts)             stop a whole tree (async) · killTreeSync for exit handlers
 //   resolveCommand(cmd, opts)       `command -v`: the file a command name runs, PATHEXT and .cmd shims included
 //   parseCommandLine / runSteps     a command the profile spells as ONE string, read and run without a shell
-//   readCommand / runCommandLine    the same, and on macOS and Linux bash for the lines only a shell can run
+//   readCommand / runCommandLine    the same, and on macOS and Linux bash for the lines that need it
 //   procStart / sameProcess / pidAlive  who a pid is (a pid alone is not an identity)
 //   sleepSync / sleep
 //
@@ -351,7 +351,9 @@ function spawnTree(cmd, args = [], opts = {}) {
 // folder, exit code and output — or this reader refuses it, with the reason. A refused line then goes to bash itself
 // where there is one (readCommand: macOS, Linux), so a command that worked when the scripts were shell scripts still
 // does; without bash, and on Windows always, it is NOT run: the result says `unsupported`, and the caller reports it
-// (exit 2, with the line to write). A Git Bash found on a Windows machine is not used: the same profile would pass on
+// (exit 2, with the line to write). bash also runs, where there is one, a line that is read but not the same without it:
+// one with a pipe (startPipeline says why), and any line when the environment has bash read something first (BASH_ENV).
+// A Git Bash found on a Windows machine is not used: the same profile would pass on
 // one and stop on the next. Never "nearly": `git diff --check -- src/{a,b}` with the braces left
 // as they are checks two folders that do not exist, and is green. scripts/test-reader-fuzz.mjs holds the two against
 // each other on generated lines. Refused by the reader, besides the operators (; || & > < ( ) ` $( … ) and globs:
@@ -572,20 +574,30 @@ function parseCommandLine(text, env = process.env, opts = {}) {
   return { ok: true, steps };
 }
 
+// What bash takes from the environment before it reads the line: a file to source, options to turn on.
+const BASH_STARTUP = ['BASH_ENV', 'SHELLOPTS', 'BASHOPTS'];
+/** Why a line the reader reads is given to bash all the same, where there is one · null when it is not. */
+function betterInBash(steps, env) {
+  const set = BASH_STARTUP.find((k) => env[k]);
+  if (set) return `${set} is set (bash reads it before the line)`;
+  return steps.some((s) => s.pipeline.length > 1) ? 'a pipeline (between two programs, bash puts a real pipe)' : null;
+}
 /**
- * Read a command, as this machine will run it: parseCommandLine's steps when it reads the line; else, on macOS and
- * Linux with a bash on PATH, ONE step that is `bash -o pipefail -c <the line, unchanged>` — what the shell scripts ran —
- * with `viaBash`: the reason the reader refused it. Same runner either way (runSteps): what is left running is reaped,
- * the timeout and the exit codes are the same. → { ok: true, steps, viaBash? } · { ok: false, reason }
+ * Read a command, as this machine will run it: parseCommandLine's steps when it reads the line; on macOS and Linux with a
+ * bash on PATH, for a line it refuses and for those of betterInBash, ONE step that is `bash -o pipefail -c <the line,
+ * unchanged>` — what the shell scripts ran — with `viaBash`: the reason. Same runner either way (runSteps): what is left
+ * running is reaped, the timeout and the exit codes are the same. → { ok: true, steps, viaBash? } · { ok: false, reason }
  * An empty command is refused all the same: it checks nothing, and bash would call that green.
  * opts: cwd · bash: false ⇒ as on a machine without bash.
  */
 function readCommand(text, env = process.env, opts = {}) {
   const p = parseCommandLine(text, env, opts);
-  if (p.ok || opts.bash === false || !hasBash(env) || String(text).includes('\0') || !String(text).trim()) return p;
-  return { ok: true, viaBash: p.reason, steps: [{ pipeline: [{ argv: ['bash', '-o', 'pipefail', '-c', String(text)], env: {}, mergeStderr: false }] }] };
+  if (opts.bash === false || !hasBash(env) || String(text).includes('\0') || !String(text).trim()) return p;
+  const why = p.ok ? betterInBash(p.steps, env) : p.reason;
+  if (!why) return p;
+  return { ok: true, viaBash: why, steps: [{ pipeline: [{ argv: ['bash', '-o', 'pipefail', '-c', String(text)], env: {}, mergeStderr: false }] }] };
 }
-/** Does a line the reader refuses run here? A bash on PATH, and not Windows. */
+/** Is there a bash for the lines that need one? On PATH, and not on Windows. */
 const hasBash = (env = process.env) => !WIN && resolveCommand('bash', { env }) !== null;
 
 // `| tail -20` / `| head -5` where the machine has no tail/head (Windows without Git): the same filter, in Node.
@@ -651,8 +663,11 @@ function noInterpreter(file) {
 
 /**
  * Start ONE pipeline (`a | b | c`), without a shell. The programs are started from the right, each one handed the
- * stdin of its right-hand neighbour as its stdout (and as its stderr for `2>&1`): a real pipe between the two, so
+ * stdin of its right-hand neighbour as its stdout (and as its stderr for `2>&1`): one channel between the two, so
  * `a 2>&1 | tail -1` keeps the order `a` wrote in — nothing is relayed through this process.
+ * That channel is a named pipe on Windows, but a SOCKET elsewhere (what Node's 'pipe' is), and Linux opens no socket by
+ * its name: `… | cat /dev/stdin`, `tee /dev/stdout | …`, `/proc/self/fd/0` fail there (ENXIO: red, never a false
+ * green). So a line with a pipe goes to bash where there is one (readCommand); without bash that limit stays.
  *   o: cwd · env (complete) · detached (every program the root of its own tree; false: they stay in OUR group) ·
  *      stdout / stderr: a file descriptor, or 'pipe' (then o.onData(text) receives it) · say(text): where a
  *      message of ours goes (`x: command not found`)

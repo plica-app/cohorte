@@ -12,8 +12,9 @@
 //
 // - Each command is ONE string, read with the POSIX rules a profile is written in and run without a shell
 //   (lib/proc.cjs `readCommand`): words, quotes, `KEY=value` prefixes, `$NAME`, `a && b`, `a | b` with
-//   pipefail, `2>&1`. A line written for a shell (`;`, `||`, a glob…) is run by `bash -o pipefail -c` on macOS and
-//   Linux, as preflight.sh did; on Windows, or without bash, it is refused (exit 2, the line to write). All output is appended to <report-file> — a `| tail` in a check cannot hide its failure;
+//   pipefail, `2>&1`. A line with a pipe, or written for a shell (`;`, `||`, a glob…), is run by `bash -o pipefail -c`
+//   on macOS and Linux, as preflight.sh did; on Windows, or without bash, the pipe is made here and a line that needs
+//   a shell is refused (exit 2, the line to write). All output is appended to <report-file> — a `| tail` in a check cannot hide its failure;
 //   the bulk never enters the calling agent's context.
 // - First failure: prints the last 40 lines of the report raw to stderr and exits 1.
 //   The caller must stop there — no agents.
@@ -37,7 +38,7 @@
 //
 // Differences from the .sh, on purpose:
 //   - A command is run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand: words, quotes,
-//     KEY=value, $NAME, `&&`, `|`, `2>&1`). One that needs a shell (`;`, `||`, `>`, `<`, `$( )`, a glob, `export`, …) is
+//     KEY=value, $NAME, `&&`, `2>&1`; `|` where there is no bash). One that needs a shell (`;`, `||`, `>`, `<`, `$( )`, a glob, `export`, …) is
 //     handed to `bash -o pipefail -c`, as by the .sh — but on Windows, or without bash, it is refused BEFORE anything
 //     runs: exit 2, the reason and — when it is mechanical — the line to write instead (lib/commands.cjs), nothing
 //     verified, no stamp. Exit 2 and not 1: 1 says "a check ran and is red, fix the code"; here no check ran and the

@@ -272,6 +272,16 @@ check("a script without a `#!` line is run as bash runs it", ns.status === 0 && 
       const rc = L.readCommand("a; b", process.env);
       check("readCommand: such a line is ONE step, bash with the line unchanged, and the reason it was not read", rc.ok && JSON.stringify(rc.steps) === JSON.stringify([{ pipeline: [{ argv: ["bash", "-o", "pipefail", "-c", "a; b"], env: {}, mergeStderr: false }] }]) && /`;`/.test(rc.viaBash), rc);
       check("…a line the reader reads never goes to bash; without bash, blank, or with a NUL it is refused", L.readCommand("a && b").viaBash === undefined && !L.readCommand("a; b", process.env, { bash: false }).ok && !L.readCommand("a; b", { PATH: join(d, "empty-path") }).ok && !L.readCommand(" ").ok && !L.readCommand("a\0; b").ok);
+      const piped = L.readCommand("a 2>&1 | tail -3 && b");
+      check("…a line with a pipe goes to bash, unchanged (a real pipe between the programs); without bash it is read here", piped.ok && piped.steps.length === 1 && piped.steps[0].pipeline[0].argv[4] === "a 2>&1 | tail -3 && b" && /pipeline/.test(piped.viaBash)
+        && L.readCommand("a | b", process.env, { bash: false }).steps[0].pipeline.length === 2, piped);
+      for (const [line, want] of [["echo hi | cat /dev/stdin", "hi\n"], ["echo hi | tee /dev/stdout | cat", "hi\nhi\n"], ...(process.platform === "linux" ? [["echo hi | cat /proc/self/fd/0", "hi\n"]] : [])]) {
+        const got = await L.runCommandLine(line);
+        check(`a program opens its end of a pipe by name, as under bash: \`${line}\``, got.status === 0 && got.output === want, got);
+      }
+      const rcFile = join(d, "bash-env.sh"); writeFileSync(rcFile, "export FROM_RC=yes\n");
+      const rcRun = await L.runCommandLine(js("process.stdout.write(process.env.FROM_RC||'no')"), { env: { BASH_ENV: rcFile } });
+      check("BASH_ENV set: bash runs the line, and has read that file first", rcRun.output === "yes" && /BASH_ENV/.test(L.readCommand("a", { ...process.env, BASH_ENV: rcFile }).viaBash) && !L.readCommand("a", { ...process.env, BASH_ENV: "" }).viaBash, rcRun);
       rmSync(pidFile, { force: true });
       const bg = await L.runCommandLine(`${q} -e "setInterval(()=>{},1000)" & echo $! > ${f}; false || exit 4`);
       const bgPid = Number(readFileSync(pidFile, "utf8")); for (let i = 0; i < 40 && L.pidAlive(bgPid); i++) await L.sleep(50);
@@ -279,16 +289,21 @@ check("a script without a `#!` line is run as bash runs it", ns.status === 0 && 
       const slow = await L.runCommandLine("sleep 30; true", { timeoutMs: 500, graceMs: 300 });
       check("…and so are the timeout and its 124", slow.status === 124 && slow.timedOut, slow);
     }
-    r = await L.runCommandLine(`echo -n a b && echo c | ${js("process.stdin.pipe(process.stdout)")} && true | false`);
+    r = await L.runCommandLine(`echo -n a b && echo c | ${js("process.stdin.pipe(process.stdout)")} && true | false`, { bash: false });
     check("echo, true and false are the same alone and in a pipeline, on every OS", r.status === 1 && r.output === "a bc\n", r);
 
     // `2>&1 |`: one real pipe carries both streams, so the reader sees them in the order they were written
     const mixed = js("const fs=require('fs');for(let i=0;i<200;i++){fs.writeSync(1,'o'+i+'\\n');fs.writeSync(2,'e'+i+'\\n')}");
-    r = await L.runCommandLine(`${mixed} 2>&1 | ${js("process.stdin.pipe(process.stdout)")}`);
     const want = Array.from({ length: 200 }, (_, i) => `o${i}\ne${i}\n`).join("");
-    check("`a 2>&1 | b`: stdout and stderr reach b in the order a wrote them", r.status === 0 && r.output === want, r.output.slice(0, 80));
-    r = await L.runCommandLine(`${js("console.log('first');console.error('oops');console.log('last')")} 2>&1 | tail -1`);
-    check("…so `2>&1 | tail -1` is the last line written, whichever stream it went to", r.status === 0 && r.output === "last\n", r);
+    for (const bash of [undefined, false]) {
+      const how = bash === false ? " (without bash)" : "";
+      r = await L.runCommandLine(`${mixed} 2>&1 | ${js("process.stdin.pipe(process.stdout)")}`, { bash });
+      check(`\`a 2>&1 | b\`: stdout and stderr reach b in the order a wrote them${how}`, r.status === 0 && r.output === want, r.output.slice(0, 80));
+      r = await L.runCommandLine(`${js("console.log('first');console.error('oops');console.log('last')")} 2>&1 | tail -1`, { bash });
+      check(`…so \`2>&1 | tail -1\` is the last line written, whichever stream it went to${how}`, r.status === 0 && r.output === "last\n", r);
+      r = await L.runCommandLine(`${js("console.log('x');process.exit(5)")} | ${js("process.stdin.resume()")}`, { bash });
+      check(`…and a red program before a pipe fails the line${how}`, r.status === 5, r);
+    }
 
     // the words that are no program (everywhere, or on Windows): run in process, the same on every OS
     const sub = join(d, "pkg dir"); mkdirSync(sub);

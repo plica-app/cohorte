@@ -126,16 +126,16 @@ const inBash = (text, at, env, out) => new Promise((resolve) => {
   const c = spawn("bash", ["-o", "pipefail", "-c", text], { cwd: at, env, stdio: ["ignore", fd, "ignore"] });
   c.on("exit", (code) => { closeSync(fd); resolve({ code, out: tidy(readFileSync(out)) }); });
 });
-const inReader = async (text, at, env, out) => {
+const inReader = async (text, at, env, out, bash) => {
   const fd = fresh(out); const nul = openSync("/dev/null", "w");
-  const r = await L.runCommandLine(text, { cwd: at, fullEnv: env, out: fd, err: nul });
+  const r = await L.runCommandLine(text, { cwd: at, fullEnv: env, out: fd, err: nul, bash });
   closeSync(fd); closeSync(nul);
   return { refused: r.unsupported, code: r.status, out: tidy(readFileSync(out)) };
 };
 const equal = (a, b) => a.code === b.code && a.out === b.out;
 
 const cases = Array.from({ length: N }, () => ({ text: line(), pwd: pick(PWDS), cdpath: chance(0.04) }));
-const reasons = new Map(); const wrong = []; let direct = 0; let viaBash = 0; let unsure = 0; let next = 0; const t0 = Date.now();
+const reasons = new Map(); const wrong = []; let direct = 0; let viaBash = 0; let piped = 0; let unsure = 0; let next = 0; const t0 = Date.now();
 const worker = async (id) => {
   const w = place(id);
   for (let k; (k = next++) < cases.length;) {
@@ -146,6 +146,11 @@ const worker = async (id) => {
     if (read.viaBash) { const why = read.viaBash.replace(/`[^`]*`/, "`…`").slice(0, 60); reasons.set(why, (reasons.get(why) || 0) + 1); }
     w.reset(); const mine = await inReader(text, w.work, env, join(w.top, "out"));
     w.reset(); const ref = await inBash(text, w.work, env, join(w.top, "ref"));
+    // a line that is read, and goes to bash for its pipe: the pipe made here (Windows, no bash) gives the same
+    if (read.viaBash && L.readCommand(text, env, { cwd: w.work, bash: false }).ok) {
+      w.reset(); const alone = await inReader(text, w.work, env, join(w.top, "out"), false);
+      if (equal(alone, ref)) piped++; else { wrong.push({ text, pwd, mine: alone, ref }); continue; }
+    }
     if (!mine.refused && equal(mine, ref)) { if (read.viaBash) viaBash++; else direct++; continue; }
     // (a line the reader ran itself gets no such excuse)
     if (read.viaBash && !mine.refused) {
@@ -160,7 +165,7 @@ const worker = async (id) => {
 };
 try { await Promise.all(Array.from({ length: Math.max(4, Math.min(12, cpus().length)) }, (_, id) => worker(id))); } finally { rmSync(tmp, { recursive: true, force: true }); }
 
-console.log(`test-reader-fuzz: seed ${SEED}, ${N} lines in ${((Date.now() - t0) / 1000).toFixed(1)} s — as bash runs them: ${direct} without a shell, ${viaBash} through bash; ${unsure} for which bash has no single answer; ${wrong.length} different`);
+console.log(`test-reader-fuzz: seed ${SEED}, ${N} lines in ${((Date.now() - t0) / 1000).toFixed(1)} s — as bash runs them: ${direct} without a shell, ${viaBash} through bash (${piped} of them read here too, for their pipe); ${unsure} for which bash has no single answer; ${wrong.length} different`);
 if (process.argv.includes("--why")) for (const [why, n] of [...reasons].sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(5)}  ${why}`);
 for (const w of wrong.slice(0, 15)) console.error(`  ✗ ${JSON.stringify(w.text)} (PWD=${w.pwd})\n      here: ${w.mine.refused || w.mine.code} ${JSON.stringify(w.mine.out.slice(0, 700))}\n      bash: ${w.ref.code} ${JSON.stringify(w.ref.out.slice(0, 700))}`);
 if (wrong.length) process.exit(1);

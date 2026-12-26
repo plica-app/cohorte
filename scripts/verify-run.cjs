@@ -78,7 +78,7 @@
 //
 // Differences from the .sh, on purpose:
 //   - A command is read and run without a shell when that gives exactly what bash gives (lib/proc.cjs readCommand):
-//     words, quotes, `\`, KEY=value prefixes, $NAME / ${NAME}, a leading ~/, `a && b`, `a | b` with pipefail, `2>&1`.
+//     words, quotes, `\`, KEY=value prefixes, $NAME / ${NAME}, a leading ~/, `a && b`, `2>&1` (and `a | b` with pipefail, where there is no bash).
 //     Any other line (`;`, `||`, `&`, `>`, `( )`, `$( )`, a glob, `test`, `export`…) is run by `bash -o pipefail -c`
 //     on macOS and Linux, as the .sh did, in the same tree and under the same timeout. On Windows, or without bash, it
 //     is NOT run: every command is read BEFORE anything runs, and one such command ⇒ exit 2, each one named on

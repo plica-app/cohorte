@@ -1,8 +1,8 @@
 'use strict';
 // The profile's commands, checked against what the pipeline scripts can run.
 //
-// Profile commands (`commands.*`, `verify.*`) are run without a shell, the same on macOS, Linux and Windows, in the
-// subset lib/proc.cjs parseCommandLine reads:
+// Profile commands (`commands.*`, `verify.*`) need no shell, the same on macOS, Linux and Windows, in the subset
+// lib/proc.cjs parseCommandLine reads:
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} · a leading ~/ ·
 //   `a && b` · `a | b` (pipefail) · `2>&1` · and, alone in a step, `:` `true` `false` `cd <dir>` `echo` ·
 //   a leading `set -o pipefail;`, dropped: pipelines always have it here
