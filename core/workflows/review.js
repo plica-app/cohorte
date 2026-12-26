@@ -299,15 +299,15 @@ if (moved(pre)) {
 // rc 2 / "no commands given" / "every command argument was empty" / "not run — it needs a shell" =
 // preflight.cjs verified nothing; a denied call never ran. Neither says anything about the code.
 const NEEDS_SHELL = /preflight: not run — it needs a shell/
-const OLD_GATE = /preflight: this checkout's gate is older/
-const NOTHING_RAN = /preflight: (no commands given|every command argument was empty|not run — it needs a shell|this checkout's gate is older)/
+const OLD_GATE = /preflight: this checkout's gate (is older|cannot be read)/
+const NOTHING_RAN = /preflight: (no commands given|every command argument was empty|not run — it needs a shell|this checkout's gate (is older|cannot be read))/
 if (pre && !pre.pass && (pre.denied === true || pre.rc === 2 || NOTHING_RAN.test(String(pre.tail || '')))) {
   await writeAborted('pipeline-misconfigured')
   const refused = NEEDS_SHELL.test(String(pre.tail || ''))
   const oldGate = OLD_GATE.test(String(pre.tail || ''))
   return {
     ...misconfigured(pre.denied === true ? 'the preflight script was denied before it could run'
-      : oldGate ? 'the gate of this checkout is older than the installed cohorte, and does not allow one of them'
+      : oldGate ? 'the gate of this checkout is older than the installed cohorte and does not allow one of them, or cannot be read'
         : refused ? 'a command of the profile needs a shell, and there is no bash on this machine to run it' : 'preflight was handed no command to run'),
     ...(oldGate && pre.denied !== true ? { next: 'run `cohorte sync` in the project and commit it, then re-run the review' } : {}),
     ...(refused && pre.denied !== true ? { next: 'change that command in PIPELINE.md (the line to write instead is below), run `cohorte sync`, then re-run the review' } : {}),

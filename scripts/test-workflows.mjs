@@ -557,6 +557,8 @@ for (const [name, pre] of [
   const { result } = await run("review.js", replier([["preflight", { pass: false, tail }], ...BASE_REVIEW]));
   check("preflight refused under an older gate ⇒ pipeline-misconfigured, and `cohorte sync` is what to do",
     result.aborted === "pipeline-misconfigured" && /gate of this checkout is older/.test(result.reason) && /cohorte sync/.test(result.next), JSON.stringify(result));
+  const shut = await run("review.js", replier([["preflight", { pass: false, tail: "preflight: this checkout's gate cannot be read (/p/.claude/hooks/cohorte-gate.py: EACCES), so…" }], ...BASE_REVIEW]));
+  check("…nor under a gate that cannot be read", shut.result.aborted === "pipeline-misconfigured" && /cannot be read/.test(shut.result.reason), JSON.stringify(shut.result));
 }
 {
   // Green, but files changed while the checks ran: no stamp. One more run settles a formatter; twice is the profile's to change.

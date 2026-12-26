@@ -7,7 +7,8 @@
 // verify-run.cjs does whatever the gate's age.
 //
 //   gateBeforeNodeScripts(text)      is this gate's text one that does not read the .cjs calls
-//   oldGates(cwd, env)               the gates of that kind that may have judged a call made from `cwd` → [path]
+//   oldGates(cwd, env)               the gates of that kind that may have judged a call made from `cwd` → [path] — with
+//                                    those that are there and cannot be read: what they would say is not known
 //   refusedByOldGate(tool, cmds, o)  what to print when one of them does not allow a command → text · null: go on
 
 const fs = require('fs');
@@ -37,24 +38,38 @@ function oldGates(cwd, env = process.env) {
   const found = new Map();
   for (const d of dirs) {
     const file = path.join(d, GATE);
-    try {
-      const text = fs.readFileSync(file, 'utf8');
-      if (gateBeforeNodeScripts(text)) found.set(text, file); // (the same text answers the same: asked once)
-    } catch { /* no gate there */ }
+    const r = readGate(file);
+    if (r.error) found.set(`unread ${file}`, file);
+    else if (r.text !== null && gateBeforeNodeScripts(r.text)) found.set(r.text, file); // (the same text answers the same: asked once)
   }
   return [...found.values()];
 }
 
-/** `o`: { cwd, env }. Only the gate's exit 0 lets a command run: an "ask" has nobody to ask here, and no python3 is no answer. */
+/** The gate file's text → { text: null } when there is none · { error } when there is one and it cannot be read (a link that leads nowhere included). */
+function readGate(file) {
+  try { return { text: fs.readFileSync(file, 'utf8') }; } catch (e) {
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return { error: e.code || e.message };
+    try { fs.lstatSync(file); return { error: e.code }; } catch { return { text: null }; }
+  }
+}
+
+/**
+ * `o`: { cwd, env }. Only the gate's `gate: allow` with exit 0 lets a command run: an "ask" has nobody to ask here, no
+ * python3 is no answer, and neither is an exit 0 without the words (an empty gate file, a python3 that is a stub).
+ */
 function refusedByOldGate(tool, cmds, { cwd, env = process.env }) {
   const gates = oldGates(cwd, env);
   if (!gates.length) return null;
+  for (const gate of gates) {
+    const { error } = readGate(gate);
+    if (error) return `${tool}: this checkout's gate cannot be read (${gate}: ${error}), so it cannot say which commands may run. Nothing was run, nothing was verified. Make it readable, or run \`cohorte sync\` in the project\n`;
+  }
   const no = [];
   for (const cmd of cmds) {
     for (const gate of gates) {
       const r = run('python3', [gate, '--check', '--cwd', cwd, '--', cmd], { cwd, fullEnv: env, timeout: 60000 });
-      if (r.status === 0) continue;
       const said = /^gate: (.*)/m.exec(r.stdout || '');
+      if (r.status === 0 && said && said[1].trim() === 'allow') continue;
       no.push(`${tool}: not run — ${cmd}\n${tool}:   ${said ? said[1] : 'the gate did not answer (python3 ≥ 3.9 is needed)'}\n`);
       break;
     }

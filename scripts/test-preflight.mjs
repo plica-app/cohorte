@@ -5,7 +5,7 @@
 //   node scripts/test-preflight.mjs
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
@@ -444,7 +444,15 @@ try {
     writeFileSync(gateFile, shipped);
     r = pf(old, [R, "node touch.js ran-a.txt"], e);
     check("the gate of this version reads the call itself: it is not asked twice", r.status === 0 && existsSync(join(old, "ran-a.txt")), `${r.status} ${r.stderr}`);
-    rmSync(gateFile); rmSync(join(old, "ran-a.txt"));
+    // a gate that is there and says nothing is not "no gate"
+    rmSync(join(old, "ran-a.txt")); unstamp(old);
+    const refused = (what, says) => { r = pf(old, [R, "node touch.js ran-a.txt"], e); check(`${what} ⇒ exit 2, nothing run`, r.status === 2 && !existsSync(join(old, "ran-a.txt")) && stampOf(old) === null && says.test(r.stderr), `${r.status} ${r.stderr}`); };
+    writeFileSync(gateFile, ""); refused("an empty gate file (python3 runs it, exit 0, no word)", /the gate did not answer/);
+    writeFileSync(gateFile, "print('gate: allowed? no idea')\n"); refused("a gate that exits 0 without `gate: allow`", /not run — node touch\.js/);
+    if (!WIN && process.getuid() !== 0) { writeFileSync(gateFile, before); chmodSync(gateFile, 0); refused("a gate file that cannot be read", /gate cannot be read \(.*cohorte-gate\.py: EACCES\)/); }
+    rmSync(gateFile); mkdirSync(gateFile); refused("a folder in its place", /gate cannot be read/); rmSync(gateFile, { recursive: true });
+    if (!WIN) { symlinkSync(join(outer, "nowhere.py"), gateFile); refused("a link that leads nowhere", /gate cannot be read/); }
+    rmSync(gateFile, { force: true });
     check("no gate ⇒ nothing changes", pf(old, [R, "node touch.js ran-a.txt"], e).status === 0 && existsSync(join(old, "ran-a.txt")));
   } else console.log("  - the older-gate cases skipped (python3 >= 3.9 not found)");
 
