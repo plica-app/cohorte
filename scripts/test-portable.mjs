@@ -96,6 +96,15 @@ try {
       const escapes = ['a" & calc & "', 'x"|more', '"<in', '">out', '"^', '"%PATH%"', '")', 'a"&b'];
       const open = files.slice(0, 3).flatMap((f) => escapes.filter((a) => !at(f, ["run", a]).error).map((a) => `${f} ${a}`));
       check(`win32: a quote with a character cmd reads is refused for npm.cmd, pnpm.cmd, a global playwright.cmd (${escapes.length} arguments)`, open.length === 0, open);
+      // cmd's quote state goes from one argument to the next: what one leaves open, a later one is read in. The model
+      // below reads the line a second time as cmd does (a quote toggles, a backslash means nothing to it).
+      const apart = [['x"', "&calc&"], ["&calc&", 'x"'], ['x"', "ok", "a|b"], ['say "hi"', "%PATH%"], ['"', "(x)"], ['x"', '"', "a&b"], ['x\\"', "a>b"]];
+      const across = files.slice(0, 3).flatMap((f) => apart.filter((a) => !at(f, ["run", ...a]).error).map((a) => `${f} ${a.join(" ")}`));
+      check(`…in one argument or in two (${apart.length} pairs)`, across.length === 0, across);
+      const again = (args) => { let quoted = false; let out = ""; for (const c of args.map((a) => `"${a.replace(/(\\*)"/g, '$1$1\\"')}"`).join(" ")) { if (c === '"') quoted = !quoted; else if (!quoted) out += c; } return out; };
+      const pieces = ['x"', '"y', 'say "hi"', "a&b", "|more", "50%", "(z)", "plain", "a b", "", "\\", 'e\\"'];
+      const leaks = pieces.flatMap((a) => pieces.flatMap((b) => pieces.map((c) => [a, b, c]))).filter((a) => !at(files[0], a).error && /[&|<>^%()]/.test(again(a)));
+      check("…no accepted line of three arguments leaves one of these characters outside quotes on a second reading", /&/.test(again(['x"', "&calc&"])) && leaks.length === 0, leaks.slice(0, 5));
       check("…the refusal names the file and what to do", /double quote.*npm\.cmd.*node_modules\/\.bin/.test((at(files[0], ['a"&b']).error || {}).message), at(files[0], ['a"&b']).error);
       check("…and a line break always is", files.every((f) => at(f, ["a\nb"]).error && at(f, ["a\rb"]).error));
       const lineOf = (f, ...a) => { const p = at(f, a); return p.error ? p.error.message : p.args.join(" "); };
