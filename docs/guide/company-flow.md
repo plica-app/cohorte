@@ -47,7 +47,7 @@ of rounds or not making progress.
 settled (`risk`), or a migration with an empty `## Rollback` opens that CP2 — and its reason, in `run --status`
 and in the CP2 question, names each one (`the spec had a reservation — ambiguity: who may cancel a class is not
 settled (cancel) — …`). A step nobody ran is not a reservation: at the freeze the engine runs the migration
-rollback check itself (`verify-run.sh rollback-check`, same rules) and sends the lead back once to fill
+rollback check itself (`verify-run.cjs rollback-check`, same rules) and sends the lead back once to fill
 `## Rollback` if it fails; a spec that passes carries no rollback reservation. A missing error case (`contract`)
 goes to the implementers as a flagged assumption, never to you.
 

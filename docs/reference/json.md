@@ -31,7 +31,7 @@ not in the registry is read as it is, not added:
 | `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`) | `cohorte.ticket-list/1` |
 | `cohorte ticket show <id> --json` | `cohorte.ticket-show/1` |
 | `cohorte autopilot <id> --status --json` | `cohorte.autopilot-status/1` |
-| `<core>/pipeline/scripts/ship-check.sh <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
+| `node <core>/pipeline/scripts/ship-check.cjs <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
 | `cohorte watch [--all] [--interval MS] [--once] --json` | `cohorte.watch-event/1`, one per line (NDJSON) |
 
 `scripts/test-json.mjs` leaves a feature stranded mid-stage (what a restart would move to CP2), runs each of these,

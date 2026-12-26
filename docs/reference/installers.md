@@ -60,8 +60,9 @@ network call (see [The version check](#the-version-check)).
   pipeline/      PIPELINE.template.md · SCHEMA.md · cohorte.config.template.yaml ·
                  implementer.template.md · CHANGELOG.md · VERSION
     schema/      the rulebook, one file per topic (SCHEMA.md is its index)
-    scripts/     preflight.sh · feature-diff.sh · ship-check.sh · verify-run.sh · kanban-move.sh ·
-                 phase-clock.sh · journal-count.sh · new-feature.sh.template · remove-feature.sh.template
+    scripts/     preflight.cjs · feature-diff.cjs · ship-check.cjs · verify-run.cjs · kanban-move.cjs ·
+                 phase-clock.cjs · journal-count.cjs · secret-scan.cjs · lib/ (what they share) ·
+                 the deprecated <name>.sh wrappers · new-feature.sh.template · remove-feature.sh.template
   templates/     decisions, design-brief, patch, pr-body, review-feedback, spec
                  + steps/setup/ and steps/review-pr/ (the routers' step files)
   hooks/gate.py  the gate's source — copied into each project by `cohorte sync`

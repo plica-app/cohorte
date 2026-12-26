@@ -33,11 +33,11 @@ hand.
 
 **Kanban cards stopped moving — with no error anywhere.**
 Every caller chains the shipped scripts with `|| true`, so a missing
-`kanban-move.sh`/`preflight.sh` is a *silent* no-op. `/cohorte-check` check 1 is
+`kanban-move.cjs`/`preflight.cjs` is a *silent* no-op. `/cohorte-check` check 1 is
 the only thing that sees it; the fix is `cohorte update`.
 
 **Cards move for some stages and not others.**
-Run `kanban-move.sh --check` (or `/cohorte-check` check 7, Kanban): it prints the resolved board,
+Run `kanban-move.cjs --check` (or `/cohorte-check` check 7, Kanban): it prints the resolved board,
 or the exact link that is missing. Every stage
 calls the resolver and reports what it printed.
 
@@ -151,6 +151,21 @@ an interactive `claude` shows the first time — and a headless run never shows 
 `Ignoring N permissions.allow entries … this workspace has not been trusted`). Open `claude` once in
 the repo, or in a parent folder, and accept the dialog; `cohorte doctor` reports it as
 **Folder trust**. Hooks are not affected: the gate runs either way.
+
+**"preflight: not run — it needs a shell", or `cohorte doctor` warns on *Profile commands*.** A command of your
+profile uses something only a shell understands (`;`, `||`, `>`, an unquoted `*`…). Profile commands are run without
+one, the same way on every OS, so the script refused it before running anything: your code is not at fault. Write the
+line it prints instead in `PIPELINE.md`, then run `cohorte sync`. No line printed means the command holds logic: put
+it in a script of the project and call that (`npm run check`, `node scripts/check.mjs`). What a command may use is
+in [Shipped scripts](scripts.md#commands).
+
+**"this secret scan is written the old way".** `commands.security` still holds the long shell line cohorte used to
+document. The scan ran, through the script that replaced it; only this version does that. Replace the line with the
+one printed (`node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main`), then `cohorte sync`.
+
+**`cohorte sync` or `cohorte doctor` says my agents "still call the .sh scripts".** They were rendered before the
+pipeline's scripts became Node files. They work on macOS and Linux for this version, not on Windows, and not after
+it. Run `/cohorte-update` in Claude Code: it renders them again. Commit `.claude/agents/`.
 
 **Something got past the gate.**
 The gate matches the project's patterns against parsed commands; a pattern list cannot anticipate

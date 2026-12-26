@@ -1,33 +1,82 @@
 # Shipped scripts
 
 Installed to `<core>/pipeline/scripts/`, i.e. `~/.claude/cohorte/pipeline/scripts/`. Two families:
-**shipped executables** used as-is by the commands, and **templates** rendered per project by
+**shipped scripts** used as-is by the commands, and **templates** rendered per project by
 `/cohorte-setup`. Callers act on each script's exit code; `/cohorte-check` check 1 is what catches a
 half-copied core.
 
-## `preflight.sh` — the deterministic phase gate
+The shipped scripts are Node files, the same on macOS, Linux and Windows, and need nothing but Node and git:
+no bash, no Git Bash. They are always called through `node`:
 
 ```sh
-preflight.sh <report-file> "<cmd>" ["<cmd>"...]
+node ~/.claude/cohorte/pipeline/scripts/<name>.cjs …
 ```
 
-Runs each command through `bash -o pipefail -c` (`sh` with pipefail when bash is absent), all output appended to `<report-file>` (the bulk never enters
-any agent's context). First failure ⇒ prints the last 40 lines of the report raw to stderr, exit
+They share the helpers of `pipeline/scripts/lib/`. An exit code means the same everywhere: `0` yes, `1` no (a red
+check, a condition that fails), `2` nothing was done (a wrong call, or a command of the profile that was refused);
+the codes above 2 are each script's own.
+
+### The `.sh` names {#sh-wrappers}
+
+Until this version seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
+`verify-run.sh`, `kanban-move.sh`, `phase-clock.sh`, `journal-count.sh`). Those names are still installed, for
+**one version**: each is a two-line wrapper that runs the `.cjs` beside it with the same arguments, on macOS and
+Linux. They keep alive the surface agents rendered into a project before the change, and a stage that was running
+while cohorte was updated. `cohorte sync` and `cohorte doctor` name the agents that still call them;
+`/cohorte-update` renders those agents again.
+
+### Commands are run without a shell {#commands}
+
+`preflight.cjs` and `verify-run.cjs` run the commands of your profile (`commands.*`, `verify.*`). They read each one
+themselves and start its programs directly, so one profile behaves the same on every OS. A command may use:
+
+| written | meaning |
+| --- | --- |
+| words, `'…'` and `"…"` quotes, `\` escapes | the program and its arguments |
+| `KEY=value cmd` | a variable for that command |
+| `$NAME`, `${NAME}`, a leading `~/` | the environment, the home folder |
+| `a && b`, `cd <dir> && cmd` | the next command runs when the one before passed |
+| `a \| b`, `2>&1` | a pipe, always with pipefail: a red `a` stays red |
+| `set -o pipefail; …` in front | accepted, and not needed here |
+
+Anything else a shell would interpret is **refused before anything runs**: `;`, `||`, `&`, `>`, `<`, `( )`, `$( )`,
+backticks, an unquoted `*` or `?`, a line break, `export`, `source`… The script exits 2, names the command and the
+reason, and prints the line to write instead when there is a mechanical one:
+
+| you had | write |
+| --- | --- |
+| `pnpm lint; pnpm test` | `pnpm lint && pnpm test` |
+| `eslint src/**/*.ts` | `eslint 'src/**/*.ts'` |
+| `pnpm test > /dev/null` | `pnpm test` (the output goes to the report, not to an agent) |
+| `export CI=1 && pnpm test` | `CI=1 pnpm test` |
+| `curl -sf http://localhost:3000/health?full=1` | the same with the URL in quotes |
+| `a \|\| b`, `if …`, `$(…)` | a script of the project the profile calls: `npm run check`, `node scripts/check.mjs` |
+
+`cohorte doctor` reads the whole profile this way (row *Profile commands*) and prints every line to change.
+
+## `preflight.cjs` — the deterministic phase gate
+
+```sh
+node <core>/pipeline/scripts/preflight.cjs <report-file> "<cmd>" ["<cmd>"...]
+```
+
+Runs each command, [without a shell](#commands), all output appended to `<report-file>` (the bulk never enters
+any agent's context). Every command is read first: one that is refused ⇒ exit 2, nothing run, no stamp. First failure ⇒ prints the last 40 lines of the report raw to stderr, exit
 1 — the caller (**`/cohorte-review` §0, the workflow preflight phases**) must stop there
 and spawn no agents. All green ⇒ writes `<state>/preflight.ok` (`<epoch> <HEAD sha> <tree digest>`), the stamp
 the gate (`.claude/hooks/cohorte-gate.py`) checks before letting review dispatches through. It is a
 **local, gitignored** file —
 never commit it (see [gate.md](gate.md#the-preflight-phase-gate)).
 
-## `feature-diff.sh` — what the feature changed
+## `feature-diff.cjs` — what the feature changed
 
 The one way every phase computes a feature's diff (review staging, the implementer's self-check, the
 freshness digest `/cohorte-ship` recomputes, the review workflow):
 
 ```sh
-<core>/pipeline/scripts/feature-diff.sh --default main --numstat      # changed files, full paths
-<core>/pipeline/scripts/feature-diff.sh --default main --patch --out specs/reports/x.api.diff -- apps/api
-<core>/pipeline/scripts/feature-diff.sh --default main --digest       # the freshness stamp
+node <core>/pipeline/scripts/feature-diff.cjs --default main --numstat      # changed files, full paths
+node <core>/pipeline/scripts/feature-diff.cjs --default main --patch --out specs/reports/x.api.diff -- apps/api
+node <core>/pipeline/scripts/feature-diff.cjs --default main --digest       # the freshness stamp
 ```
 
 It diffs a **throwaway index** — so untracked files (every new module a feature adds) are
@@ -36,10 +85,26 @@ branch (local or `origin/`, whichever is newer), so commits landing on `main` me
 as deletions. `.claude/` and `specs/` are excluded. Exit 3 means the base could not be resolved;
 callers stop rather than fall back to a plain `git diff`.
 
-## `ship-check.sh` — the ship conditions, in code {#ship-check}
+## `secret-scan.cjs` — a secret scan of the feature only {#secret-scan}
 
 ```sh
-<core>/pipeline/scripts/ship-check.sh <id> [--json] [--confirmed verify,dod] [--no-stamp]
+node <core>/pipeline/scripts/secret-scan.cjs <gitleaks|trufflehog> --default main
+```
+
+The line to put in `commands.security` when one of the two scanners is installed. It takes the feature's patch from
+`feature-diff.cjs` (untracked files included), keeps the **added** lines only — a feature that removes a secret does
+not fail — and hands them to the scanner on its stdin. Clean ⇒ exit 0 and the patch is deleted. A hit ⇒ the
+scanner's own exit code, and `specs/reports/security-scan.patch` and `.patch.added` stay so the hit can be found.
+Exit 2 when nothing was scanned (no scanner on PATH, no base branch): never a pass.
+
+It replaces the shell line cohorte used to document (`P=specs/reports/security-scan.patch; …`). A profile that still
+has that line word for word keeps its scan for this version: `preflight.cjs` runs `secret-scan.cjs` in its place and
+says what to write.
+
+## `ship-check.cjs` — the ship conditions, in code {#ship-check}
+
+```sh
+node <core>/pipeline/scripts/ship-check.cjs <id> [--json] [--confirmed verify,dod] [--no-stamp]
 ```
 
 What `/cohorte-ship` §1 and the `cohorte-release` agent run before anything leaves the machine. Run
@@ -52,10 +117,10 @@ from the feature's checkout, it reads every condition from files and names each 
 | `conflicts` | (1.5.6, COH-53) no merge in progress, no unmerged file, no `<<<<<<<` / `>>>>>>>` line in a file the feature changed |
 | `verdict` | `specs/reports/<id>.verdict.json`: `SHIP`, no `aborted`, `unreviewed` = `[]`, `severity.HIGH` = `severity.MEDIUM` = 0 |
 | `stamp` | the spec carries `reviewed_base` and `reviewed_digest` |
-| `freshness` | `feature-diff.sh --base <reviewed_base> --digest` = `reviewed_digest` (the release note left out) |
+| `freshness` | `feature-diff.cjs --base <reviewed_base> --digest` = `reviewed_digest` (the release note left out) |
 | `readiness` | `specs/reports/<id>.readiness.json` is `READY` or `RESERVATIONS` (skipped for `kind: refactor`) |
 | `preflight` | `.claude/preflight.ok` holds this tree's content digest (skipped when `gate-config.json` turns the preflight off) |
-| `rollback` | `verify-run.sh rollback-check` (a `migrations: true` spec has a filled `## Rollback`) |
+| `rollback` | `verify-run.cjs rollback-check` (a `migrations: true` spec has a filled `## Rollback`) |
 | `verify` | runtime gate configured ⇒ `verify.json` not `FAIL`; a `PASS` on `reviewed_digest`, or the human's yes (`--confirmed verify`) for absent / `SKIPPED` / stale |
 | `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`) |
 
@@ -65,15 +130,13 @@ are left (`confirm`) · **2** usage / not a git checkout. `--json` prints
 `status` being `pass` · `fail` · `confirm` · `skip`.
 
 On exit 0 it writes `.claude/ship.ok` (`<epoch> <id> <branch> <tree digest>` — the digest
-`preflight.sh` computes, `.claude/` and `specs/` left out; local and gitignored). The gate checks it
+`preflight.cjs` computes, `.claude/` and `specs/` left out; local and gitignored). The gate checks it
 before a `git push` or `gh pr create` of a branch that has a spec: the pushed commit's tree must be
 the tree that passed (see [gate.md](gate.md#a-feature-branch-is-pushed-once-ship-check-passed)).
 A failing run deletes a stale stamp. `--confirmed` records an answer the human gave in the
-session; it is the lead's to pass, like `verify-run.sh --confirmed`.
+session; it is the lead's to pass, like `verify-run.cjs --confirmed`.
 
-The script is a small Node program behind a `sh` entry point (`node` is already required by cohorte).
-
-## `verify-run.sh` — the runtime check behind `/cohorte-verify`
+## `verify-run.cjs` — the runtime check behind `/cohorte-verify`
 
 Owns everything a prompt must not improvise about processes: starts `commands.dev` in its own process
 group, waits for `commands.dev_ready` (a URL or a probe), runs the smoke / e2e checks under timeouts,
@@ -81,9 +144,10 @@ optionally screenshots (a local Playwright only), runs migrations up — and dow
 `commands.migrate_down` is set — **only on a dev database** (`verify.db: shared` is refused unless the
 worktree has its own DB), and **stops the server on every exit path**. Writes
 `specs/reports/<id>.verify.json` (`PASS`/`FAIL`/`SKIPPED`, checks, evidence, the digest of the tree it
-verified — `/cohorte-ship` compares it). Every command it is handed is judged by the gate first; the
+verified — `/cohorte-ship` compares it). Every command it is handed is read first, [without a
+shell](#commands) — one that is refused ⇒ exit 2, a `FAIL` report, nothing started — then judged by the gate; the
 gate also inspects its arguments directly, so a denied command never runs, and one that is not the
-profile's own (or covered by a `permissions.allow` rule) needs the human's yes. `verify-run.sh stop <id>`
+profile's own (or covered by a `permissions.allow` rule) needs the human's yes. `verify-run.cjs stop <id>`
 reaps a server a killed run left behind (only process groups it started itself — a pid it did not
 start is refused); it never writes inside the cohorte install (`--out` there is refused); `rollback-check <spec>` exits 1 when `migrations: true` and
 `## Rollback` is empty.
@@ -93,14 +157,14 @@ value; `--env KEY=value` (repeatable) is exported to the dev server and the chec
 server's log) substituted — how an e2e finds the e-mails a `MAIL_TRANSPORT=log` server wrote. Screenshots are taken at
 360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
 
-Exit: `0` PASS · `1` FAIL · `2` usage · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
+Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell (nothing was started) · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
 
-## `phase-clock.sh` — a phase's start and its metrics line
+## `phase-clock.cjs` — a phase's start and its metrics line
 
 ```sh
-phase-clock.sh start   <feature-id> <phase>
-phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
-phase-clock.sh fingerprint ['<blocking item>' ...]
+node <core>/pipeline/scripts/phase-clock.cjs start   <feature-id> <phase>
+node <core>/pipeline/scripts/phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'
+node <core>/pipeline/scripts/phase-clock.cjs fingerprint ['<blocking item>' ...]
 ```
 
 `start` writes the current epoch to `specs/reports/<feature-id>.<phase>.start` and prints it; `metrics` appends one
@@ -108,10 +172,10 @@ line to the main checkout's `.claude/pipeline-metrics.jsonl` — one plain comma
 clock arithmetic. `fingerprint` prints the `fingerprint` of the review's `verdict.json`: the first 16 hex chars of
 sha256 over the blocking items, sorted, one per line (an empty line for an empty list).
 
-## `journal-count.sh` — the journal's motifs, for `/cohorte-learn`
+## `journal-count.cjs` — the journal's motifs, for `/cohorte-learn`
 
 ```sh
-journal-count.sh <file-or-dir>...
+node <core>/pipeline/scripts/journal-count.cjs <file-or-dir>...
 ```
 
 Counts the learning journal's entries in the files given and the `*.md` directly inside each directory
@@ -119,12 +183,12 @@ Counts the learning journal's entries in the files given and the `*.md` directly
 Prints one `motif` line per motif (`features=`, `entries=`, `blocking=`, `candidate=yes|no`, `violated=<ids>`) and one
 `rule` line per convention cited as violated despite existing.
 
-## `kanban-move.sh` — board updates outside agent context
+## `kanban-move.cjs` — board updates outside agent context
 
 ```sh
-kanban-move.sh auto <feature_id> <stage> [--pr <num>] [--title <title>] [--project <name>] [--profile <path>]
-kanban-move.sh <board.md> <feature_id> <column> [--pr <num>] [--title <title>]
-kanban-move.sh --check [--project <name>] [--profile <path>]
+node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> <stage> [--pr <num>] [--title <title>] [--project <name>] [--profile <path>]
+node <core>/pipeline/scripts/kanban-move.cjs <board.md> <feature_id> <column> [--pr <num>] [--title <title>]
+node <core>/pipeline/scripts/kanban-move.cjs --check [--project <name>] [--profile <path>]
 ```
 
 Moves (or creates) the `#<feature_id>` card under the target `## <column>` heading — find,
@@ -160,9 +224,7 @@ prefix, install/dev/migrate commands, per-surface env stanzas).
 
 ## Repo-side helpers (not installed)
 
-`npm test` runs the suites below (`scripts/test-all.mjs` lists all seventeen, in order: `validate-core`, `install`,
-`gate`, `ship-check`, `lib`, `workflows`, `kanban`, `journal-count`, `metrics`, `e2e`, `verify`, `engine-unit`,
-`cli-flow`, `jira-provider`, `cli-run`, `tui`, `json`); CI runs them on Linux, macOS and Windows across
+`npm test` runs the suites below (`node scripts/test-all.mjs --list` names them all, in order; `--only a,b` runs a few); CI runs them on Linux, macOS and Windows across
 Node 20–24 and Python 3.9–3.13.
 
 - `scripts/validate-core.mjs` — the structural validator for the core itself: command/agent
@@ -191,7 +253,12 @@ Node 20–24 and Python 3.9–3.13.
   logic, and one failure mode needs exactly this — `agent()` returns `null` when a subagent dies,
   so a crashed reviewer yields zero findings, indistinguishable from a clean surface.
   `review.js` scored that as `SHIP` until this test existed.
-- `scripts/test-kanban.mjs` — behavioural tests for `kanban-move.sh`, the board mirror's only
+- One suite per shipped script, on every OS: `test-preflight`, `test-feature-diff`, `test-secret-scan`,
+  `test-ship-check`, `test-verify-run`, `test-kanban-move`, `test-phase-clock`, `test-journal-count`; then
+  `test-portable` (what they share: commands without a shell, process trees, locks, paths), `test-profile-commands`
+  (what a command may use, and that every suggested rewrite does what the original did), `test-sh-wrappers` (the
+  deprecated `.sh` names, macOS and Linux) and `test-ci-scripts` (`scripts/ci/*.sh`, Linux and macOS).
+- `scripts/test-kanban-move.mjs` — behavioural tests for `kanban-move.cjs`, the board mirror's only
   writer: what resolves, what refuses to resolve, and that a refusal *says why* on stdout instead
   of exiting quietly.
 - `scripts/test-metrics.mjs` — end-to-end checks for `scripts/metrics/collect.mjs` against a

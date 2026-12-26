@@ -16,7 +16,7 @@ model — their value is the conversation.
 | `/cohorte-fix <id>` | sonnet | Apply a report; re-dispatch only the surfaces with findings. |
 | `/cohorte-fleet plan\|status\|sync` | sonnet | Several features in parallel: overlap matrix, merge order, one worktree each, post-merge rebase sweep. |
 | `/cohorte-verify <id>` | sonnet | Run the app: migrations (+ down-then-up), dev server + ready probe, smoke/e2e, screenshots; ticks only evidenced `· runtime` DoD items; `verify.json`. |
-| `/cohorte-ship <id>` | sonnet | `ship-check.sh` (verdict, freshness, readiness, preflight, runtime, DoD), human confirm, release agent, CI watch, `merged` reconcile, teardown. |
+| `/cohorte-ship <id>` | sonnet | `ship-check.cjs` (verdict, freshness, readiness, preflight, runtime, DoD), human confirm, release agent, CI watch, `merged` reconcile, teardown. |
 | `/cohorte-audit [target]` | sonnet | Mechanical gates + convention/TDD audit → prioritized backlog; proposes its top items as tickets. |
 | `/cohorte-journal <id> [merged\|abandoned]` | sonnet | Write the feature's journal entries (findings, red checks, corrections, contested decisions) as counted motifs. |
 | `/cohorte-product` | sonnet | Write `PRODUCT.md`: what the product does, in business language, from the code. |
@@ -245,7 +245,7 @@ See the [parallel features guide](../guide/parallel-features.md).
 ## `/cohorte-verify <id>`
 
 The "does it actually work" step between a `SHIP` verdict and `/cohorte-ship` — the only phase that
-runs the app. One call to `verify-run.sh run`, which owns every process: applies `commands.migrate`
+runs the app. One call to `verify-run.cjs run`, which owns every process: applies `commands.migrate`
 when the spec says `migrations: true` and checks `commands.migrate_down` down-then-up (dev DB only —
 `verify.db: shared` is refused unless a registered feature worktree has its own DB), starts `commands.dev` in its own
 process group, waits for `commands.dev_ready`, runs `commands.smoke` / `verify.surfaces.<key>.smoke`
@@ -263,7 +263,7 @@ engine ticks the main-flow and mobile-first items itself under the autopilot. Se
 
 ## `/cohorte-ship <id>`
 
-Pre-flight: one call to [`ship-check.sh <id> --json`](scripts.md#ship-check)
+Pre-flight: one call to [`ship-check.cjs <id> --json`](scripts.md#ship-check)
 checks every condition below from the files (exit 1 refuses, exit 3 asks the human, who may confirm the
 runtime and DoD questions) and stamps `.claude/ship.ok` for the gate. 1.5.6: a merge in progress or a conflict marker
 in a changed file is refused (`conflicts`).
@@ -275,7 +275,7 @@ verified at runtime — ship anyway?" (silent when the profile has no runtime co
 verification (open boxes need explicit human override); human
 confirmation. Then: spec → `status: shipped` *before* dispatch, the **release note** when
 `release_notes.enabled` (the lead writes it — bump level is project policy — so it lands in the
-release commit, not a follow-up), `cohorte-release` agent (re-runs `ship-check.sh` and stops on a failure,
+release commit, not a follow-up), `cohorte-release` agent (re-runs `ship-check.cjs` and stops on a failure,
 conventional commits, plain push, PR via `gh` or
 compare URL + drafted body), kanban → Shipped with the PR number,
 CI watch, and — after the confirmed merge — `/cohorte-journal <id> merged`, the `PRODUCT.md` and profile
@@ -295,7 +295,7 @@ confirm each.
 
 ## `/cohorte-learn [last <n> | all]`
 
-The retro. Counts the journal's motifs with `journal-count.sh` over the local journal
+The retro. Counts the journal's motifs with `journal-count.cjs` over the local journal
 (`specs/journal/`, and `.claude/journal/` written before 1.5.2) and the committed history (`specs/_journal/`, so the count spans the team), plus the
 residue every review leaves (`verdict.json`s, `## Remediation` history, the `deferred:` backlog). A motif
 across two features, or one blocking entry, is a candidate: each becomes one drafted, rule-shaped
