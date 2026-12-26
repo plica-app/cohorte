@@ -20,6 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import type { Autonomy, DecisionAdvice, DecisionSource, PendingQuestion, Plan } from '../shared/api';
+import { fenced } from './mdfence';
 
 export const CATEGORIES = ['reversible', 'visible', 'behavior', 'contract', 'cost', 'security', 'irreversible'] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -95,8 +96,21 @@ export function refusal(t: Tally, autonomy: Autonomy): string | null {
 }
 
 const plain = (s: string): string => s.toLowerCase().normalize('NFKC').replace(/[*_`"“”«»]/g, '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+/** Sections the stages write into a spec (or a design brief) once the developer has approved the plan. */
+const AGENTS_WROTE = /^(?:remediation|findings?|deferred|notes?|decisions?|out of reach|not reviewed)\s*(?:$|[(:,—–-])/i;
+/** The text without them: a finding, or an answer a stage gave itself, is no word of the developer's. */
+export function approvedText(md: string): string {
+  const lines = md.split(/\r?\n/); const code = fenced(lines);
+  let cut = 0; // the level of the heading being left out
+  return lines.filter((l, i) => {
+    const h = code[i] ? null : /^(#{1,6})\s+(?:§?\s*\d+(?:\.\d+)*[.)]?\s*)?(.*)$/.exec(l);
+    if (h && (!cut || h[1].length <= cut)) cut = h[1].length > 1 && AGENTS_WROTE.test(h[2].replace(/[*_`]/g, '')) ? h[1].length : 0;
+    return !cut;
+  }).join('\n');
+}
+
 /** The texts a behaviour may be settled from: what the developer wrote or validated, never a decision they contested. */
-export const writtenTexts = (ctx: DeciderContext): string[] => [planText(ctx.plan), ctx.spec, ctx.design || '', liveDecisions(ctx.decisions), ctx.conventions,
+export const writtenTexts = (ctx: DeciderContext): string[] => [planText(ctx.plan), approvedText(ctx.spec), approvedText(ctx.design || ''), liveDecisions(ctx.decisions), ctx.conventions,
   ...ctx.preferences.filter((p) => p.kind !== 'contested').map((p) => `Q: ${p.question} → ${p.answer}`)].map(plain).filter(Boolean);
 /** Whether these words are really in one of the texts (a quote may leave out a middle with "…"). */
 export function quoted(quote: string, texts: string[]): boolean {
@@ -200,8 +214,8 @@ export function promptFor(q: PendingQuestion, ctx: DeciderContext): string {
     ...q.options.map((o) => `- ${o.label}${o.description ? ` — ${o.description}` : ''}`),
     '',
     '=== PLAN (validated by the developer at CP1) ===', plan || '(none)',
-    '', '=== SPEC ===', clip(ctx.spec, 24000) || '(none)',
-    ...(ctx.design ? ['', '=== DESIGN BRIEF ===', clip(ctx.design, 12000)] : []),
+    '', '=== SPEC ===', clip(approvedText(ctx.spec), 24000) || '(none)',
+    ...(ctx.design ? ['', '=== DESIGN BRIEF ===', clip(approvedText(ctx.design), 12000)] : []),
     '', '=== PROJECT DECISIONS (specs/_decisions.md, newest last) ===', clipHead(liveDecisions(ctx.decisions), 6000) || '(none)',
     '', '=== CONVENTIONS (PIPELINE.md) ===', clip(ctx.conventions, 6000) || '(none)',
     '', '=== THE DEVELOPER\'S PAST ANSWERS ===', prefs || '(none yet)',

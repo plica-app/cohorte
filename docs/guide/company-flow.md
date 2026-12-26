@@ -133,7 +133,7 @@ irreversible`. The stage asks them through `AskUserQuestion`, and the decider ta
 - it **never** settles `contract`, `cost`, `security` or `irreversible` — whatever the votes;
 - a `behavior` question is yours, unless you have **already written the answer**. It is settled only when every vote, on
   the light model and again on the bigger one, picks the same option, quotes words that really are in the plan, the
-  spec, the design brief, a standing decision or a past answer, and sees nothing against it. Two sources that disagree,
+  spec (not what the stages wrote in it since: its Remediation, their findings and notes), the design brief, a standing decision or a past answer, and sees nothing against it. Two sources that disagree,
   a case the text does not cover, or a reason to depart from it: the question waits for you. `prudent` always asks;
 - a `reversible` choice nothing written settles takes the asking agent's own recommendation (except at
   the `prudent` level).

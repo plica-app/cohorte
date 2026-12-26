@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { blocksOf, proposalsOf, slug, stripBlocks, toPlan } from '../shared/blocks';
-import { Decider, headerCategory, parseVote, promptFor, refusal, reversibleDefault, tally, conventionsOf, type Vote } from './decider';
+import { Decider, headerCategory, parseVote, promptFor, refusal, reversibleDefault, tally, conventionsOf, quoted, writtenTexts, type Vote } from './decider';
 import { nextStep, type Memory, type Signals } from './next';
 import { productUpdatesLine } from './agents';
 import { DEFAULTS, escalate, normalize } from './settings';
@@ -191,6 +191,21 @@ describe('decider', () => {
         for (const q of ['N waiting on you', 'The Figma frames win over the brief', 'Show empty lanes? → No, hide them']) expect((await ask([three(w(q)), three(w(q))])).out.decided, q).toBe(true);
         // the agent said behavior: a vote that calls it reversible does not make it lighter
         expect((await ask([three(w(LANE, { category: 'reversible' })), three(w(LANE, { category: 'visible' }))])).out).toMatchObject({ decided: true, tally: { category: 'behavior' } });
+      });
+      it('what the agents write in the spec after the plan was approved settles nothing, and no vote is shown it', async () => {
+        const said = 'the dialog should close when the user clicks outside it';
+        for (const spec of [`## 6. web\n- a\n\n## Remediation\n\n### 2026-12-01 — review\n- [ ] MEDIUM · a.ts:3 · ${said}\n`,
+          `## 6. web\n- a\n\n## Remediation\n\n\`\`\`md\n## 6. web\n\`\`\`\n${said}\n\n### Decisions — build\n- ${said}\n\n## Rollback\nrevert\n`,
+          `## 6. web\r\n- a\r\n\r\n## 11. Remediation (log)\r\n${said}\r\n`, `# F\n## Findings\n${said}\n## Deferred\n${said}\n## Notes\n${said}\n`]) {
+          const c = { ...WRITTEN, spec };
+          expect(quoted(said, writtenTexts(c)), spec).toBe(false);
+          const p = promptFor({ ...NAME, header: 'behavior' }, c);
+          expect(p, spec).not.toContain(said);
+          if (/## Rollback/.test(spec)) expect(p).toContain('revert'); // only those sections leave
+        }
+        // a heading shown in a code block of the spec cuts nothing
+        const kept = `## 5\n\`\`\`\`md\n\`\`\`\n## Remediation\n\`\`\`\n\`\`\`\`\n${said}\n`;
+        expect(quoted(said, writtenTexts({ ...WRITTEN, spec: kept }))).toBe(true);
       });
       it('waits as soon as one of these is missing', async () => {
         const waits = async (first: Vote[], second = three(w(LANE)), autonomy: 'balanced' | 'autonomous' = 'autonomous'): Promise<string> => {

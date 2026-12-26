@@ -19,6 +19,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { fenceTracker } from './mdfence';
 
 export type SyncStatus = 'current' | 'merged' | 'conflict' | 'error';
 export interface SyncResult {
@@ -346,10 +347,10 @@ function unstash(wt: string, spec?: string): string[] {
  */
 export function mergeRemediation(merged: string): string | null {
   const out: string[] = [];
-  let section = ''; let fence = false;
+  let section = ''; const fence = fenceTracker();
   const text = merged.split('\n');
   const isNote = (l: string): boolean => !l.trim() || /^>/.test(l);
-  const see = (l: string): void => { if (/^\s*(```|~~~)/.test(l)) fence = !fence; else if (!fence && /^#{1,2} /.test(l)) section = l.trim(); };
+  const see = (l: string): void => { if (!fence(l) && /^#{1,2} /.test(l)) section = l.trim(); };
   for (let i = 0; i < text.length; i++) {
     if (!/^<{7}( |$)/.test(text[i])) { see(text[i]); out.push(text[i]); continue; }
     const side = { ours: [] as string[], base: [] as string[], theirs: [] as string[] };
@@ -360,7 +361,7 @@ export function mergeRemediation(merged: string): string | null {
       else if (at === 'theirs' && /^>{7}( |$)/.test(text[i])) { closed = true; break; }
       else side[at].push(text[i]);
     }
-    if (!closed || fence) return null;
+    if (!closed || fence.open()) return null;
     // neither had the section yet: each side brings its heading
     const starts = (ls: string[]): number => { const k = ls.findIndex((l) => l.trim()); return k >= 0 && ls[k].trim() === '## Remediation' ? k : -1; };
     const own = starts(side.ours); const put = starts(side.theirs);
