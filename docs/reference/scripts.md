@@ -195,6 +195,12 @@ shell acts on: write `"{log}"` in double quotes. Screenshots are taken at
 360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added. A PASS with checks
 skipped says so in its `reason`: `not checked: screenshot:web/, mobile`.
 
+A `commands.dev_ready` that is a URL is ready when it answers below 400; when it never is, the report says what it
+answered last. Over `https`, any certificate is accepted when the host is this machine (`localhost`, a name that leads
+to `127.0.0.1`): the probe asks whether the app is up. On another host the certificate is verified, by Node's own list of
+authorities and not the system's: for one signed by an authority of yours, set `NODE_EXTRA_CA_CERTS` to its file in
+the environment cohorte runs in.
+
 An empty command is nothing to run. `--check "smoke="` when the profile has no `commands.smoke` is `SKIPPED`
 (`nothing to run: the profile has no commands.smoke`), and an empty `--dev`, `--ready`, `--migrate` or `--migrate-down` is as if
 not given. When the profile does have that command, or knows no check of that name, the empty one is a mistake in the call: exit 2.

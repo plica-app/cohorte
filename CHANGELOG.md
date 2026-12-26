@@ -26,6 +26,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **An empty command of the profile is nothing to run:** skipped, and said, by the preflight and by verify.
 - **`verify-run --env` takes only what `verify.e2e_env` declares.** A variable in front of a cohorte script
   (`MAKEFLAGS=… node …/verify-run.cjs`) follows the same rule: the gate asks you, and refuses it in a background run.
+- **`commands.dev_ready` over `https`:** on this machine any certificate is accepted. On another host it is verified
+  without the system's list of authorities: for one of your own, set `NODE_EXTRA_CA_CERTS`. A probe that is never ready
+  says what the app answered.
 - **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;
   `cohorte autopilot <id> --status` prints it.
 

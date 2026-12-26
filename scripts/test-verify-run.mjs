@@ -23,6 +23,7 @@ import { join, parse } from "node:path";
 import { createServer, connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { generateKeyPairSync, sign } from "node:crypto";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PORT = join(root, "scripts", "verify-run.cjs");
@@ -181,6 +182,53 @@ async function background(d, port, bin = [NODE, PORT]) {
   check("exit 1, ready FAIL, smoke never ran", r.status === 1 && status(v, "ready") === "FAIL" && !status(v, "smoke"), JSON.stringify(v.checks));
   check("the note says how long it waited", note(v, "ready") === "not ready after 2s", note(v, "ready"));
   await assertStopped(d, other, "timeout");
+}
+
+// ── 3b. what a dev server answers to the probe ────────────────────────────────
+{
+  console.log("ready probe: Accept, https");
+  // Vite 4 and webpack-dev-server: the single-page fallback answers only a request that accepts HTML; else 404.
+  const SPA = `
+const spa = (q, r) => { r.writeHead(/text\\/html|\\*\\/\\*/.test(q.headers.accept || "") ? 200 : 404); r.end(); };
+const [port, mode] = process.argv.slice(2), fs = require("fs");
+fs.writeFileSync("server.pid", String(process.pid));
+const srv = mode === "https" ? require("https").createServer({ key: fs.readFileSync("key.pem"), cert: fs.readFileSync("cert.pem") }, spa)
+  : require("http").createServer(mode === "404" ? (q, r) => { r.writeHead(404); r.end(); } : spa);
+srv.listen(Number(port), "127.0.0.1");
+`;
+  const d = repo(); writeFileSync(join(d, "spa.js"), SPA);
+  const go = (port, mode, url, wait = "30") => run(d, ["run", "x", "--dev", `node spa.js ${port} ${mode}`, "--ready", url, "--ready-timeout", wait, "--check", `smoke=${OK}`]);
+  let port = await freePort();
+  let r = go(port, "http", `http://127.0.0.1:${port}/some/route`);
+  check("a route served by a single-page fallback (404 without `accept`) is ready", r.status === 0 && status(verdict(d), "ready") === "PASS", `${r.stdout}${r.stderr}`);
+  await assertStopped(d, port, "spa");
+
+  port = await freePort();
+  r = go(port, "404", `http://127.0.0.1:${port}/`, "2");
+  check("a server that answers no is not ready, and the note says what it answered", r.status === 1 && note(verdict(d), "ready") === "not ready after 2s — it answered HTTP 404", note(verdict(d), "ready"));
+
+  // A certificate signed by nobody Node knows (mkcert's look the same to it), for `localhost`.
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const der = (tag, ...parts) => { const b = Buffer.concat(parts); return Buffer.concat([Buffer.from(b.length < 128 ? [tag, b.length] : [tag, 0x82, b.length >> 8, b.length & 255]), b]); };
+  const algo = der(0x30, der(0x06, Buffer.from("2a8648ce3d040302", "hex"))); // ecdsa-with-SHA256
+  const name = der(0x30, der(0x31, der(0x30, der(0x06, Buffer.from("550403", "hex")), der(0x0c, Buffer.from("localhost")))));
+  const tbs = der(0x30, der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, Buffer.from([1])), algo, name,
+    der(0x30, der(0x17, Buffer.from("200101000000Z")), der(0x17, Buffer.from("491231235959Z"))), name, publicKey.export({ type: "spki", format: "der" }),
+    der(0xa3, der(0x30, der(0x30, der(0x06, Buffer.from("551d11", "hex")), der(0x04, der(0x30, der(0x82, Buffer.from("localhost"))))))));
+  const cert = der(0x30, tbs, algo, der(0x03, Buffer.from([0]), sign("sha256", tbs, privateKey)));
+  writeFileSync(join(d, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
+  writeFileSync(join(d, "cert.pem"), `-----BEGIN CERTIFICATE-----\n${cert.toString("base64").replace(/.{64}(?=.)/g, "$&\n")}\n-----END CERTIFICATE-----\n`);
+  port = await freePort();
+  r = go(port, "https", `https://localhost:${port}/`);
+  check("https on this machine, a certificate Node cannot verify: ready", r.status === 0 && status(verdict(d), "ready") === "PASS", `${r.stdout}${r.stderr}`);
+  await assertStopped(d, port, "https");
+
+  const { httpProbe } = createRequire(import.meta.url)("./verify-run.cjs");
+  const srv = spawn(NODE, ["spa.js", String(port), "https"], { cwd: d, stdio: "ignore" });
+  for (let i = 0; i < 100 && !(await portOpen(port)); i++) await pause(100);
+  const far = await httpProbe(`https://localhost:${port}/`, async () => false); // as if the name led to another machine
+  check("…on another host it is verified: not ready, and the reason names NODE_EXTRA_CA_CERTS", far.ok === false && /signed by an authority Node does not know.*NODE_EXTRA_CA_CERTS/.test(far.why), JSON.stringify(far));
+  srv.kill("SIGKILL");
 }
 
 // ── 4. dev server dies before ready ⇒ fast FAIL ───────────────────────────────

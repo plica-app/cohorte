@@ -106,7 +106,9 @@
 //     there, between "HEAD" and "none").
 //   - rollback-check reads a spec that starts with a BOM (Windows editors): the .sh did not see its front-matter
 //     and answered "no migrations" — failing open.
-//   - The ready probe of a URL is made by Node itself (no curl, wget or `node -e`); it ignores proxy variables.
+//   - The ready probe of a URL is made by Node itself (no curl, wget or `node -e`); it ignores proxy variables. Node does
+//     not read the system's certificate authorities, as curl did: on this machine any certificate is accepted; elsewhere
+//     one Node cannot verify is not ready, and the report names NODE_EXTRA_CA_CERTS.
 //   - There is no watchdog process beside each check: the timeout is this process's timer, and the leader carries
 //     a backstop of its own for the case where this process was killed outright.
 //   - On a timeout or a stop the tree gets SIGTERM, a grace period, then SIGKILL on POSIX; on Windows there is no
@@ -124,6 +126,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const dns = require('dns');
 const net = require('net');
 const http = require('http');
 const https = require('https');
@@ -303,18 +306,36 @@ async function leaderMain(args) {
 }
 
 // ── probes ────────────────────────────────────────────────────────────────────────────────────────────────────
-/** An http(s) URL answers below 400 within 3 s (what `curl -s -f --max-time 3` said). Redirects are not followed. */
-function httpOk(url) {
+const isLoopback = (ip) => /^(?:::ffff:)?127\.\d+\.\d+\.\d+$/i.test(ip) || ip === '::1';
+/** Does this host name lead to this machine, and nowhere else? */
+async function leadsHere(host) {
+  try { return (await dns.promises.lookup(host.replace(/^\[|\]$/g, ''), { all: true })).every((a) => isLoopback(a.address)); } catch { return false; }
+}
+// Certificates signed by an authority Node does not know. (Node reads its own list, not the system's, where mkcert puts its.)
+const UNKNOWN_CA = new Set(['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+/**
+ * Does an http(s) URL answer below 400 within 3 s (what `curl -s -f --max-time 3` said)? Redirects are not followed.
+ * → { ok, why }: `why` when something did answer, and it was no. On this machine any certificate will do: the
+ * question is whether the app is up, not who it is. Elsewhere it is verified. `here`: injectable for tests.
+ */
+function httpProbe(url, here = leadsHere) {
   return new Promise((resolve) => {
     let u;
-    try { u = new URL(url); } catch { resolve(false); return; }
+    try { u = new URL(url); } catch { resolve({ ok: false, why: 'not a URL' }); return; }
     let settled = false; let req = null;
-    const finish = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); if (req) req.destroy(); };
-    const timer = setTimeout(() => finish(false), 3000);
-    try {
-      req = (u.protocol === 'https:' ? https : http).get(u, { agent: false }, (res) => { res.resume(); finish(res.statusCode < 400); });
-      req.on('error', () => finish(false));
-    } catch { finish(false); }
+    const finish = (ok, why = '') => { if (settled) return; settled = true; clearTimeout(timer); resolve({ ok, why }); if (req) req.destroy(); };
+    const timer = setTimeout(() => finish(false, 'no answer within 3 s'), 3000);
+    const ask = (rejectUnauthorized) => {
+      if (settled) return;
+      try {
+        // `accept`, as curl sends it: without one, a dev server's single-page fallback (Vite 4, webpack) answers 404
+        req = (u.protocol === 'https:' ? https : http).get(u, { agent: false, headers: { accept: '*/*' }, rejectUnauthorized },
+          (res) => { res.resume(); finish(res.statusCode < 400, res.statusCode < 400 ? '' : `it answered HTTP ${res.statusCode}`); });
+        req.on('error', (e) => finish(false, UNKNOWN_CA.has(e.code) ? `the certificate of ${u.host} is signed by an authority Node does not know (${e.code}): set NODE_EXTRA_CA_CERTS to that authority's file in the environment cohorte runs in`
+          : /^(?:ERR_TLS|CERT_)/.test(e.code || '') ? `the certificate of ${u.host} is refused (${e.code})` : ''));
+      } catch { finish(false); }
+    };
+    if (u.protocol === 'https:') here(u.hostname).then((local) => ask(!local)); else ask(true);
   });
 }
 /** Something accepts connections on 127.0.0.1:<port>. */
@@ -727,8 +748,9 @@ async function runCmd(args, io) {
 
     Object.assign(env, appEnv);
 
+    let answer = ''; // what the last probe of the URL was told, when that was no
     const probe = async () => {
-      if (isUrl(ready)) { const ok = await httpOk(ready); guard(); return ok; }
+      if (isUrl(ready)) { const r = await httpProbe(ready); guard(); answer = r.why; return r.ok; }
       return (await timed(10, `${evdir}/.probe.log`, ready)).status === 0;
     };
 
@@ -767,7 +789,7 @@ async function runCmd(args, io) {
         await sleep(1000); guard();
       }
       if (!ok) {
-        addCheck('ready', 'FAIL', '', rt, ready, devLog, `not ready after ${rt}s`);
+        addCheck('ready', 'FAIL', '', rt, ready, devLog, `not ready after ${rt}s${answer ? ` — ${answer}` : ''}`);
         verdictAndExit('the app never became ready');
       }
       addCheck('ready', 'PASS', 0, nowS() - t0, ready, devLog, '');
@@ -894,7 +916,7 @@ function rollbackCheckOf(spec, io = {}) {
   return { status, stdout, stderr };
 }
 
-module.exports = { main, rollbackCheck: rollbackCheckOf };
+module.exports = { main, rollbackCheck: rollbackCheckOf, httpProbe };
 // runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
 // exception is one line.
 if (require.main === module) runMain(main, { name: 'verify-run' });
