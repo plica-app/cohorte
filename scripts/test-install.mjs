@@ -17,7 +17,7 @@ import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
@@ -505,10 +505,8 @@ console.log("install — the pipeline's scripts run from the installed folder al
   const { d, git } = gitRepo();
   write(join(d, "a.txt"), "a\n");
   git("add", "-A"); git("commit", "-q", "-m", "init");
-  // (a session of Claude Code puts a folder of its own ~/.claude first in PATH: the look-up of a scanner must not go there)
-  const PATH = (process.env.PATH || "").split(delimiter).filter((p) => !/[\\/]\.claude/.test(p)).join(delimiter);
   const run = (name, ...a) => spawnSync(process.execPath, [join(dir, `${name}.cjs`), ...a], { cwd: d, encoding: "utf8",
-    env: { ...process.env, PATH, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } });
+    env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } });
   const outcome = (r) => `${r.status} ${r.stdout}${r.stderr}`.slice(0, 400);
   const pre = run("preflight", "specs/reports/x.txt", "node --version");
   check("preflight.cjs runs a command and stamps", pre.status === 0 && existsSync(join(d, ".claude/preflight.ok")), outcome(pre));
