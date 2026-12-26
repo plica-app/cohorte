@@ -76,6 +76,9 @@ them current (COH-48):
   step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker left in a file that
   merge conflicted on (a file that only quotes a conflict is not one) is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
   `git commit` with markers, and `ship-check.sh` a ship with any.
+- **Your hooks have time**: a commit, a push or a merge cohorte runs itself goes through the project's own git hooks and
+  may take 10 minutes. Past that it is stopped, and the message names the hook; a push is checked on the remote before
+  it is called failed.
 - **A ticket that waited on its dependency** (1.5.6, COH-53) takes the default branch before its lead and again
   before its first build — a fast-forward when it has nothing of its own, its untracked spec kept over main's copy.
   A conflict there is a CP2 `conflict` listing the files, never a NOT-READY of the lead.

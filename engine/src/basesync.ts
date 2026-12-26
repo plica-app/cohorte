@@ -54,10 +54,33 @@ export interface SyncOpts {
 }
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', GIT_MERGE_AUTOEDIT: 'no' };
-function git(cwd: string, args: string[], timeout = 60000): { code: number; out: string; err: string } {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout, env: ENV });
-  return { code: r.status === null ? -1 : r.status, out: r.stdout || '', err: (r.stderr || '') + (r.error ? String(r.error.message) : '') };
+/**
+ * How long git may take. A commit, a push and a merge run the PROJECT's own hooks — a linter before the commit, a whole
+ * type check before the push: 48 s measured on a loaded machine — so they get a bound of their own; every other call
+ * answers at once or not at all. Nothing takes a process blocked here for dead: a lease, a drive and a run are held by
+ * a pid and its start time (proc.ts), never by a sign of life.
+ */
+export const GIT_BOUNDS = { short: 60_000, hooks: 10 * 60_000 };
+interface GitResult { code: number; out: string; err: string; /** Stopped at its bound. */ late?: boolean }
+function git(cwd: string, args: string[], timeout = GIT_BOUNDS.short): GitResult {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout, env: ENV, maxBuffer: 64 * 1024 * 1024 });
+  return { code: r.status === null ? -1 : r.status, out: r.stdout || '', err: (r.stderr || '') + (r.error ? String(r.error.message) : ''), ...((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? { late: true } : {}) };
 }
+/**
+ * A git command that runs the project's hooks. Past its bound the error names the likely cause: the first of `hooks` the
+ * project has. A commit already made when a hook that runs AFTER it was stopped (post-commit, post-merge) is made.
+ */
+function hooked(wt: string, args: string[], hooks: string[]): GitResult {
+  const before = headSha(wt);
+  const r = git(wt, args, GIT_BOUNDS.hooks);
+  if (!r.late) return r;
+  if (before && headSha(wt) !== before) return { ...r, code: 0, late: false };
+  const has = hooks.find((h) => { const f = git(wt, ['rev-parse', '--git-path', `hooks/${h}`]).out.trim(); return !!f && fs.existsSync(path.resolve(wt, f)); });
+  const n = GIT_BOUNDS.hooks >= 60_000 ? `${Math.round(GIT_BOUNDS.hooks / 60_000)} min` : `${GIT_BOUNDS.hooks / 1000} s`;
+  return { ...r, err: has ? `the project's ${has} hook ran more than ${n}` : `git ${hooks[0] === 'pre-push' ? 'push' : 'commit'} did not end in ${n}` };
+}
+const COMMIT_HOOKS = ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'post-commit'];
+const MERGE_HOOKS = ['pre-merge-commit', 'commit-msg', 'prepare-commit-msg', 'post-merge'];
 const lines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 /** The ref the branch must contain: origin/<default> after a fetch, else the local <default>. */
@@ -124,7 +147,7 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   }
   // COH-53: nothing of its own (a ticket framed before its dependency merged): fast-forward onto the default branch
   if (wasClean && git(wt, ['merge-base', '--is-ancestor', 'HEAD', base]).code === 0
-    && asideOf(wt, () => git(wt, ['merge', '--ff-only', '-q', base], 120000), res).code === 0) {
+    && asideOf(wt, () => hooked(wt, ['merge', '--ff-only', '-q', base], MERGE_HOOKS), res).code === 0) {
     res.status = 'merged'; res.fastForward = true; res.detail = `fast-forwarded to ${base}${keptNote(res)}`;
     if (o.migrationsDir) renumbered(wt, base, o, true, res);
     dropPreflight(wt);
@@ -135,12 +158,12 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   // the autopilot's work stays uncommitted until ship: put aside by the engine (never --autostash) and put back after
   const stashed = !wasClean && stash(wt, base);
   if (!wasClean && !stashed) { res.detail = 'the uncommitted work could not be put aside before merging'; return res; }
-  const m = asideOf(wt, () => git(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], 120000), res);
+  const m = asideOf(wt, () => hooked(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], MERGE_HOOKS), res);
   if (m.code !== 0) {
     const conflicts = unmergedFiles(wt);
     const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
     res.conflicts = conflicts;
-    res.status = merging || conflicts.length ? 'conflict' : 'error';
+    res.status = (merging && !m.late) || conflicts.length ? 'conflict' : 'error'; // stopped in a hook: no conflict to resolve
     if (merging && conflicts.length && !o.abortOnConflict) {
       // left in progress: the markers are in the tree for the fix stage; the stash (if any) waits for finishMerge
       noteConflicts(wt, conflicts);
@@ -178,7 +201,7 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   if (!res.renumbered.length) return false;
   res.detail += `; renumbered ${res.renumbered.map((r) => `${r.from} → ${r.to}`).join(', ')}`;
   // committed work stays committed: the renames join it in one commit (uncommitted work ships with them)
-  if (wasClean) git(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`]);
+  if (wasClean) hooked(wt, [...identity(wt), 'commit', '-q', '-m', `chore: renumber migrations past ${base}'s`], COMMIT_HOOKS);
   return true;
 }
 
@@ -204,7 +227,7 @@ export function commitWork(wt: string, message: string, files: string[] = []): {
   for (let i = 0; i < fresh.length; i += 100) git(wt, ['add', '--', ...fresh.slice(i, i + 100)]);
   const staged = lines(git(wt, ['diff', '--cached', '--name-only']).out);
   if (!staged.length) return { ok: true, committed: false, files: staged, detail: 'nothing to commit' };
-  const c = git(wt, [...identity(wt), 'commit', '-q', '-m', message]);
+  const c = hooked(wt, [...identity(wt), 'commit', '-q', '-m', message], COMMIT_HOOKS);
   if (c.code !== 0) return { ok: false, committed: false, files: staged, detail: ((c.err || c.out).trim().split('\n').slice(-2).join(' ') || 'git commit failed').slice(0, 300) };
   return { ok: true, committed: true, files: staged, detail: `committed ${staged.length} file${staged.length === 1 ? '' : 's'}` };
 }
@@ -218,15 +241,23 @@ export function filesOfBranch(wt: string, def: string, head: string): string[] |
   return d.code === 0 ? lines(d.out) : null;
 }
 
+/** Never forced. Stopped at its bound, the remote says whether the branch arrived before it is called failed. */
+function push(wt: string, branch: string): GitResult {
+  const p = hooked(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], ['pre-push']);
+  if (!p.late) return p;
+  const there = git(wt, ['ls-remote', 'origin', `refs/heads/${branch}`], 30_000);
+  const head = headSha(wt);
+  return there.code === 0 && head && there.out.split(/\s/)[0] === head ? { code: 0, out: '', err: 'pushed (git was slow to end, the branch is on origin)' } : p;
+}
 /** COH-64: the feature's branch pushed to its open PR as it is now (never forced). */
 export function pushBranch(wt: string, branch: string): { ok: boolean; detail: string } {
-  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${branch}`], 60000);
+  const p = push(wt, branch);
   return { ok: p.code === 0, detail: p.code === 0 ? (p.err || p.out).trim().split('\n').slice(-1)[0] || 'pushed' : (p.err || '').trim().split('\n').slice(-2).join(' ') };
 }
 
 function pushTo(wt: string, o: SyncOpts, res: SyncResult): void {
   if (!o.push) return;
-  const p = git(wt, ['push', 'origin', `HEAD:refs/heads/${o.push}`], 60000);
+  const p = push(wt, o.push);
   res.pushed = p.code === 0;
   if (!res.pushed) res.detail += `; the push failed: ${(p.err || '').trim().split('\n').slice(-2).join(' ')}`;
 }
@@ -241,7 +272,7 @@ function branchOf(wt: string): string | null {
  * while the default branch got a copy of it. Those files are set aside, the merge runs, and they are put back over
  * what it brought: the worktree's copy stays the one that evolves (it shows as a change against the default branch).
  */
-function asideOf(wt: string, run: () => { code: number; out: string; err: string }, res: SyncResult): { code: number; out: string; err: string } {
+function asideOf(wt: string, run: () => GitResult, res: SyncResult): GitResult {
   const first = run();
   if (first.code === 0 || !/untracked working tree files would be (overwritten|removed)/.test(first.err + first.out)) return first;
   const files = (first.err + first.out).split('\n').filter((l) => /^\t/.test(l)).map((l) => l.trim()).filter((f) => f && !f.split('/').includes('..'));
@@ -424,7 +455,7 @@ export function finishMerge(wt: string, spec?: string): { clean: boolean; commit
     const pending = st.unmerged;
     if (pending.length) git(wt, ['add', '--', ...pending]);
     git(wt, ['add', '-u']);
-    const c = git(wt, [...identity(wt), 'commit', '--no-edit', '-q']);
+    const c = hooked(wt, [...identity(wt), 'commit', '--no-edit', '-q'], COMMIT_HOOKS);
     if (c.code !== 0) return { clean: false, committed, files: unmergedFiles(wt), detail: `the merge could not be committed: ${(c.err || c.out).trim().split('\n').pop()}` };
     committed = true;
     dropPreflight(wt);

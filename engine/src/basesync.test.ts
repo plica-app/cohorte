@@ -4,13 +4,13 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 import { Flow } from './flow';
 import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
-import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeRemediation } from './basesync';
+import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -794,6 +794,72 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
       expect(flow.migrationBrief(project, a)).toMatch(/number it 9 /); // stable
       expect(flow.features.get(project.id, 'b')!.migrationSlot).toBe(10);
     } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the project\'s hooks have the time they need, and are named when they take more', () => {
+  const hook = (proj: string, name: string, body: string): void => { const f = path.join(proj, '.git', 'hooks', name); write(f, `#!/bin/sh\n${body}\n`); fs.chmodSync(f, 0o755); };
+  const bounded = (b: Partial<typeof GIT_BOUNDS>, run: () => void): void => { const was = { ...GIT_BOUNDS }; Object.assign(GIT_BOUNDS, b); try { run(); } finally { Object.assign(GIT_BOUNDS, was); } };
+  const onOrigin = (r: ReturnType<typeof repos>, b: string): string => spawnSync('git', ['-C', r.origin, 'rev-parse', '-q', '--verify', `refs/heads/${b}`], { encoding: 'utf8' }).stdout.trim();
+
+  it('a commit and a push outlast the bound of the other git calls', () => {
+    expect(GIT_BOUNDS.hooks).toBe(10 * 60_000);
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      hook(r.proj, 'pre-commit', 'sleep 2'); hook(r.proj, 'pre-push', 'sleep 2');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      bounded({ short: 1000 }, () => {
+        expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: true, committed: true });
+        expect(pushBranch(wt, 'feature/h')).toMatchObject({ ok: true });
+      });
+      expect(onOrigin(r, 'feature/h')).toBe(git(wt, 'rev-parse', 'HEAD'));
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('past it, the message names the hook — a commit, a push, a merge — and a stopped merge is no conflict', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'mine.txt'), 'm\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine');
+      hook(r.proj, 'pre-push', 'exec sleep 5'); hook(r.proj, 'pre-commit', 'exec sleep 5'); hook(r.proj, 'pre-merge-commit', 'exec sleep 5');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      bounded({ hooks: 1000 }, () => {
+        expect(pushBranch(wt, 'feature/h')).toEqual({ ok: false, detail: "the project's pre-push hook ran more than 1 s" });
+        expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: false, committed: false, detail: "the project's pre-commit hook ran more than 1 s" });
+      });
+      git(wt, 'checkout', '-q', 'HEAD', '--', 'app.txt');
+      for (const h of ['pre-push', 'pre-commit']) fs.rmSync(path.join(r.proj, '.git', 'hooks', h));
+      fs.renameSync(path.join(r.proj, '.git', 'hooks', 'pre-merge-commit'), path.join(r.base, 'later'));
+      r.landOnMain({ 'b.txt': 'b\n' }, 'sibling');
+      fs.renameSync(path.join(r.base, 'later'), path.join(r.proj, '.git', 'hooks', 'pre-merge-commit'));
+      bounded({ hooks: 1000 }, () => {
+        const s = syncWithDefault(wt, 'main');
+        expect(s).toMatchObject({ status: 'error', conflicts: [] }); expect(s.detail).toMatch(/pre-merge-commit hook ran more than 1 s/);
+      });
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('a commit made before a hook that runs after it was stopped is a commit', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      hook(r.proj, 'post-commit', 'exec sleep 5');
+      write(path.join(wt, 'app.txt'), 'x\n');
+      const before = git(wt, 'rev-parse', 'HEAD');
+      bounded({ hooks: 2000 }, () => expect(commitWork(wt, 'fix: x')).toMatchObject({ ok: true, committed: true }));
+      expect(git(wt, 'rev-parse', 'HEAD~1')).toBe(before);
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+  it('a push that arrived although git was stopped is a push', () => {
+    const r = repos();
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'app.txt'), 'x\n'); commitWork(wt, 'fix: x');
+      // the remote has the branch, git still waits: a post-receive hook that does not end
+      const f = path.join(r.origin, 'hooks', 'post-receive'); write(f, '#!/bin/sh\nexec sleep 5\n'); fs.chmodSync(f, 0o755);
+      bounded({ hooks: 2000 }, () => { const p = pushBranch(wt, 'feature/h'); expect(p.ok, p.detail).toBe(true); });
+      expect(onOrigin(r, 'feature/h')).toBe(git(wt, 'rev-parse', 'HEAD'));
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
   });
 });
 
