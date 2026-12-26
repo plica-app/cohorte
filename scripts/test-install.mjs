@@ -477,6 +477,76 @@ console.log("doctor — folder trust (project allow rules are ignored under clau
   check("a trusted parent folder counts", parent.status === "ok" && /through/.test(parent.detail), JSON.stringify(parent));
 }
 
+// ── H1b. the pipeline's scripts, from a virgin install ───────────────────────
+// Every caller writes `node <core>/pipeline/scripts/<name>.cjs`. A module a script requires and the installer
+// forgets only shows on a machine where the package is not around: so each installed file is started from there.
+console.log("install — the pipeline's scripts run from the installed folder alone");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const dir = join(sb.g, "cohorte", "pipeline", "scripts");
+  const names = readdirSync(dir).filter((n) => n.endsWith(".cjs")).sort();
+  check("the eight scripts are installed", names.map((n) => n.slice(0, -4)).join()
+    === "feature-diff,journal-count,kanban-move,phase-clock,preflight,secret-scan,ship-check,verify-run", names.join());
+  const helpers = walk(join(dir, "lib")).filter((f) => f.endsWith(".cjs"));
+  const src = readdirSync(join(root, "scripts", "lib")).filter((n) => n.endsWith(".cjs"));
+  check("…with every helper of scripts/lib", helpers.length === src.length, `${helpers.length} of ${src.length}`);
+  // one process per file: a require that fails, or that reaches out of the install, is named
+  const probe = `const M=require("node:module"),fs=require("node:fs"),path=require("node:path");
+    const base=fs.realpathSync(process.argv[1])+path.sep;const orig=M._resolveFilename;const out=[];
+    M._resolveFilename=function(...a){const r=orig.apply(this,a);if(path.isAbsolute(r)&&!fs.realpathSync(r).startsWith(base))out.push(r);return r;};
+    const m=require(process.argv[2]);if(!m||!Object.keys(m).length)out.push("exports nothing");
+    if(out.length){console.error(out.join("\\n"));process.exit(1);}`;
+  for (const f of [...names.map((n) => join(dir, n)), ...helpers]) {
+    const r = spawnSync(process.execPath, ["-e", probe, join(sb.g, "cohorte"), f], { cwd: sb.home, encoding: "utf8" });
+    check(`${relative(dir, f).split("\\").join("/")} loads, from the install only`, r.status === 0, (r.stderr || "").slice(0, 400));
+  }
+  // the lazy requires: each script really runs, far enough to need its helpers
+  const { d, git } = gitRepo();
+  write(join(d, "a.txt"), "a\n");
+  git("add", "-A"); git("commit", "-q", "-m", "init");
+  const run = (name, ...a) => spawnSync(process.execPath, [join(dir, `${name}.cjs`), ...a], { cwd: d, encoding: "utf8",
+    env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } });
+  const outcome = (r) => `${r.status} ${r.stdout}${r.stderr}`.slice(0, 400);
+  const pre = run("preflight", "specs/reports/x.txt", "node --version");
+  check("preflight.cjs runs a command and stamps", pre.status === 0 && existsSync(join(d, ".claude/preflight.ok")), outcome(pre));
+  const fd = run("feature-diff", "--base", "HEAD", "--digest");
+  check("feature-diff.cjs prints a digest", fd.status === 0 && /^[0-9a-f]{16}$/.test(fd.stdout.trim()), outcome(fd));
+  const kb = run("kanban-move", "--check", "--project", "x");
+  check("kanban-move.cjs reads the machine config (the core's own yaml parser)", kb.status === 0 && /^kanban: /.test(kb.stdout), outcome(kb));
+  const pc = run("phase-clock", "start", "x", "fix");
+  check("phase-clock.cjs prints the epoch", pc.status === 0 && /^\d+$/.test(pc.stdout.trim()), outcome(pc));
+  const jc = run("journal-count", ".");
+  check("journal-count.cjs runs", jc.status === 0, outcome(jc));
+  const sc = run("ship-check", "x", "--json");
+  check("ship-check.cjs answers", sc.status === 1 && JSON.parse(sc.stdout).schema === "cohorte.ship-check/1", outcome(sc));
+  const vr = run("verify-run", "stop", "x");
+  check("verify-run.cjs answers", !/Cannot find module/.test(vr.stderr) && vr.status !== null, outcome(vr));
+  const ss = run("secret-scan", "gitleaks", "--default", "no-such-branch");
+  check("secret-scan.cjs without a base ⇒ exit 2, never a pass", ss.status === 2, outcome(ss));
+}
+
+// ── H1c. a project from before the Node scripts ──────────────────────────────
+console.log("sync and doctor — agents that still call the .sh scripts");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const agent = (ext, pre) => `---\nname: backend\n---\nRun ${pre}~/.claude/cohorte/pipeline/scripts/feature-diff.${ext} --default main --numstat\n`;
+  write(join(d, ".claude/agents/backend.md"), agent("sh", ""));
+  write(join(d, ".claude/agents/web.md"), agent("cjs", "node "));
+  const oldRule = "Bash(~/.claude/cohorte/pipeline/scripts/feature-diff.sh:*)";
+  write(join(d, ".claude/settings.json"), JSON.stringify({ permissions: { allow: [oldRule] } }));
+  const r = cli(sb, "sync", d);
+  check("sync names the agent, why, and /cohorte-update — and still succeeds",
+    r.status === 0 && /backend\.md still call the \.sh scripts/.test(r.out) && /\/cohorte-update/.test(r.out) && !/web\.md/.test(r.out), r.out);
+  const allow = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+  check("…the old allow rule is left, the new one is there", allow.includes(oldRule) && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs:*)"));
+  write(join(d, ".claude/agents/backend.md"), agent("cjs", "node "));
+  const again = cli(sb, "sync", d);
+  check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
+}
+
 // ── H2. sync — a repo with its own hooks and rules ───────────────────────────
 console.log("sync — keeps a repo's own settings, adds the pipeline's");
 {
@@ -498,15 +568,18 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     cmds.includes("node ~/my-hook.js") && cmds.filter((c) => c.includes("cohorte-gate.py")).length === 2, JSON.stringify(cmds));
   const allow = s.permissions.allow;
   check("the repo's allow rules are kept, the pipeline scripts allowed, no duplicates",
-    allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
+    allow.includes("Bash(git status:*)") && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/kanban-move.cjs:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
     ["Bash(git switch:*)", "Bash(date:*)", "Bash(git rev-parse:*)"].every((r) => allow.includes(r)), JSON.stringify(allow));
   const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)",
     "Bash(shasum:*)", "Bash(sha256sum:*)", "Bash(test:*)", "Bash(stat:*)", "Bash(diff:*)", "Bash(jq:*)", "Bash(command -v:*)"];
   check("sync allows the read-only shell commands (COH-34)", READ_ONLY.every((r) => allow.includes(r)), JSON.stringify(allow));
-  const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh").split("\\").join("/")}:*)`;
-  check("sync allows each core script by its absolute path too, bare and through bash (COH-35)",
-    allow.includes(absScript) && allow.includes(absScript.replace("Bash(", "Bash(bash ")) && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/phase-clock.sh:*)"), JSON.stringify(allow));
+  const absScript = `Bash(node ${join(sb.g, "cohorte/pipeline/scripts/phase-clock.cjs").split("\\").join("/")}:*)`;
+  check("sync allows each core script by its absolute path too (COH-35)",
+    allow.includes(absScript) && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/phase-clock.cjs:*)"), JSON.stringify(allow));
+  check("…every shipped script, and none of the deprecated .sh names",
+    ["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "secret-scan", "ship-check", "verify-run"]
+      .every((n) => allow.includes(`Bash(node ~/.claude/cohorte/pipeline/scripts/${n}.cjs:*)`)) && !allow.some((x) => /\.sh\b/.test(x)), JSON.stringify(allow));
   const cfgAbs = sb.g.split("\\").join("/");
   const spill = `Read(/${cfgAbs.startsWith("/") ? "" : "/"}${cfgAbs}/projects/**/tool-results/**)`;
   check("sync allows Reads of Claude Code's tool-results spill files, absolute and ~ forms (COH-36)",
@@ -585,7 +658,7 @@ console.log("install — the vault path is read back as typed");
     const text = read(join(sb.g, "cohorte.config.yaml"));
     const got = yaml.parse(text).obsidian.vault_path;
     check(`${what} (${typed})`, got === typed, `read back ${JSON.stringify(got)} from ${(text.match(/^.*cfg:vault_path.*$/m) || [""])[0]}`);
-    // scripts/kanban-move.sh copies what stands between the first quote and the next same one
+    // the kanban script copied what stands between the first quote and the next same one
     const line = (text.match(/vault_path:\s*(.*)$/m) || ["", ""])[1];
     if (!(typed.includes("'") && /[\\"]/.test(typed))) {
       check("…and the kanban script's reader gets the same", line.slice(1, line.indexOf(line[0], 1)) === typed, line);

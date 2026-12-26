@@ -5,7 +5,7 @@
 // does pin is every piece of glue the commands rely on, in the order a feature uses them:
 //
 //   install → sync a fixture repo → doctor green → a feature branch adds a NEW file
-//   (untracked: the 2.x review never saw those) → feature-diff.sh reports it → preflight.sh
+//   (untracked: the 2.x review never saw those) → feature-diff.cjs reports it → preflight.cjs
 //   red aborts, green stamps → the committed gate lets the review dispatch through on a fresh
 //   stamp and asks once the tree moves → the gate denies a force-push to main and protects
 //   its own files → kanban card moves → uninstall --project, uninstall → nothing left.
@@ -56,7 +56,7 @@ console.log("1. install");
 check("cohorte install exits 0", cli("install").status === 0);
 const core = join(g, "cohorte");
 const script = (n) => join(core, "pipeline", "scripts", n);
-for (const n of ["preflight.sh", "kanban-move.sh", "feature-diff.sh"]) check(`${n} shipped`, existsSync(script(n)));
+for (const n of ["preflight.cjs", "kanban-move.cjs", "feature-diff.cjs"]) check(`${n} shipped`, existsSync(script(n)));
 
 // ── 2. a fixture repo, wired ──────────────────────────────────────────────────
 console.log("2. a project, wired by sync");
@@ -92,30 +92,30 @@ check("doctor reports no bad check on the wired, committed repo", doc.status ===
 console.log("3. a feature that only adds a file");
 git("switch", "-q", "-c", "feature/mul");
 write(join(repo, "apps/api/mul.js"), "module.exports = (a, b) => a * b;\n");
-const numstat = sh(`"${script("feature-diff.sh")}" --default main --numstat`, repo);
-check("feature-diff.sh sees the untracked file (2.x reviewed an empty diff here)",
+const numstat = sh(`node "${script("feature-diff.cjs")}" --default main --numstat`, repo);
+check("feature-diff.cjs sees the untracked file (2.x reviewed an empty diff here)",
   numstat.status === 0 && /apps\/api\/mul\.js/.test(numstat.out), numstat.out);
 check("…and leaves the real index untouched", !/mul\.js/.test(git("diff", "--cached", "--name-only").stdout));
-const outTo = sh(`"${script("feature-diff.sh")}" --default main --numstat --out specs/reports/n.txt`, repo);
-check("feature-diff.sh --out writes the same answer under specs/reports/ and prints only its path (COH-58)",
+const outTo = sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out specs/reports/n.txt`, repo);
+check("feature-diff.cjs --out writes the same answer under specs/reports/ and prints only its path (COH-58)",
   outTo.status === 0 && /^specs\/reports\/n\.txt · \d+ lines$/.test(outTo.out.trim()) && readFileSync(join(repo, "specs/reports/n.txt"), "utf8") === numstat.out, JSON.stringify(outTo));
 for (const bad of ["x.txt", "specs/reports/../../x.txt", "/tmp/x.txt", "specs/reports/"]) {
-  check(`…--out ${bad} is refused`, sh(`"${script("feature-diff.sh")}" --default main --numstat --out ${bad}`, repo).status === 2);
+  check(`…--out ${bad} is refused`, sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out ${bad}`, repo).status === 2);
 }
-const digest1 = sh(`"${script("feature-diff.sh")}" --default main --digest`, repo).out.trim();
+const digest1 = sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim();
 check("the freshness digest is a stable hash", /^[0-9a-f]{16}$/.test(digest1)
-  && sh(`"${script("feature-diff.sh")}" --default main --digest`, repo).out.trim() === digest1, digest1);
+  && sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim() === digest1, digest1);
 
 // ── 4. preflight: red aborts, green stamps ────────────────────────────────────
 console.log("4. preflight");
 mkdirSync(join(repo, "specs/reports"), { recursive: true });
-const red = sh(`"${script("preflight.sh")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
+const red = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
 check("a red check exits 1 and writes no stamp", red.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), red.out);
 // A quiet variant piped into tail: without pipefail the pipeline's status is tail's and a red run
 // stamped GREEN — found by the real-model run (scripts/ci/llm-e2e.sh).
-const redTail = sh(`"${script("preflight.sh")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
+const redTail = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
 check("a red check piped into `| tail` is still red (pipefail)", redTail.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), redTail.out);
-const green = sh(`"${script("preflight.sh")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
+const green = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
 check("a green run stamps .claude/preflight.ok", green.status === 0 && existsSync(join(repo, ".claude/preflight.ok")), green.out);
 
 // ── 5. the committed gate, as Claude Code runs it ─────────────────────────────
@@ -141,12 +141,12 @@ check("the agent cannot rewrite the gate config from the shell",
   hook("Bash|Task|Agent", "Bash", { command: "echo {} > .claude/gate-config.json" }) === "deny");
 check("an Edit of the gate config needs the human",
   hook("Write|Edit|MultiEdit|NotebookEdit", "Edit", { file_path: join(repo, ".claude/gate-config.json"), old_string: "a", new_string: "b" }) === "ask");
-// preflight.sh runs what it is handed and Claude Code approves the call (the scripts folder is
+// preflight.cjs runs what it is handed and Claude Code approves the call (the scripts folder is
 // allowlisted): the profile's own command goes through, anything else needs the human.
-const pre = (c) => hook("Bash|Task|Agent", "Bash", { command: `"${script("preflight.sh")}" specs/reports/mul.preflight.txt ${c}` });
-check("preflight.sh with the profile's own command (synced into profile.json) goes through", pre('"npm test --silent"') === "allow", pre('"npm test --silent"'));
+const pre = (c) => hook("Bash|Task|Agent", "Bash", { command: `node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt ${c}` });
+check("preflight.cjs with the profile's own command (synced into profile.json) goes through", pre('"npm test --silent"') === "allow", pre('"npm test --silent"'));
 check("…and its quiet fallback too", pre('"npm test --silent 2>&1 | tail -40"') === "allow");
-check("preflight.sh handed a command the profile does not declare ⇒ ask", pre(`"node -e 'require(1)'"`) === "ask", pre(`"node -e 'require(1)'"`));
+check("preflight.cjs handed a command the profile does not declare ⇒ ask", pre(`"node -e 'require(1)'"`) === "ask", pre(`"node -e 'require(1)'"`));
 check("an ordinary Write passes", hook("Write|Edit|MultiEdit|NotebookEdit", "Write", { file_path: join(repo, "apps/api/x.js"), content: "x" }) === "allow");
 // Ownership, through the whole chain: PIPELINE.md → `cohorte sync` → .claude/profile.json → the
 // registered hook. A field-name or path-resolution mismatch anywhere would only show in a session.
@@ -172,8 +172,8 @@ console.log("6. kanban");
 const board = join(scratch("cohorte-e2e-vault-"), "Tasks.md");
 write(board, ["---", "", "kanban-plugin: board", "", "---", "", "## Ready to build", "", "- [ ] mul #mul", "",
   "## Review", "", "## Shipped", "", ""].join("\n"));
-const mv = sh(`"${script("kanban-move.sh")}" "${board}" mul Review`, repo);
-check("kanban-move.sh moves the card", mv.status === 0 && /## Review\n\n- \[ \] mul #mul/.test(read(board)), mv.out + read(board));
+const mv = sh(`node "${script("kanban-move.cjs")}" "${board}" mul Review`, repo);
+check("kanban-move.cjs moves the card", mv.status === 0 && /## Review\n\n- \[ \] mul #mul/.test(read(board)), mv.out + read(board));
 
 // ── 7. uninstall ──────────────────────────────────────────────────────────────
 console.log("7. uninstall");

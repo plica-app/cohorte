@@ -252,6 +252,40 @@ console.log("doctor.js — the /cohorte-check port");
       && !/cohorte-review/.test(by(s.checks, "agents").detail),
     by(s.checks, "agents").detail);
 
+  // an agent rendered before the pipeline's scripts became Node files
+  rmSync(join(d, ".claude", "agents", "orphan.md"));
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "Run ~/.claude/cohorte/pipeline/scripts/preflight.sh r.txt 'x'\n");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("an agent that still calls a .sh script ⇒ warn, named, /cohorte-update",
+    by(s.checks, "agents").status === "warn" && /backend\.md still call the \.sh/.test(by(s.checks, "agents").detail) && /cohorte-update/.test(by(s.checks, "agents").fix),
+    JSON.stringify(by(s.checks, "agents")));
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "Run node ~/.claude/cohorte/pipeline/scripts/preflight.cjs r.txt 'x', then bash scripts/preflight.sh\n");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  eq("…the node form, or the project's own script of that name, says nothing", by(s.checks, "agents").status, "ok");
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
+
+  // the profile's commands run without a shell: what will be refused is said here, with the line to write
+  const mdBefore = readFileSync(join(d, "PIPELINE.md"), "utf8");
+  const commandsRow = async (lines) => {
+    writeFileSync(join(d, "PIPELINE.md"), mdBefore.replace(/\nsurfaces:\n/, `\ncommands:\n${lines.map((l) => `  ${l}`).join("\n")}\nsurfaces:\n`));
+    return by((await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true })).checks, "commands");
+  };
+  eq("commands: no command in the profile ⇒ ok", by(s.checks, "commands").status, "ok");
+  let row = await commandsRow(['test: "npm test -- --silent 2>&1 | tail -40"', 'lint: "cd apps/api && npm run lint"']);
+  eq("commands: words, &&, a pipe, 2>&1 ⇒ ok", row.status, "ok");
+  row = await commandsRow(['test: "npm test"', 'lint: "npm run lint; npm run typecheck"', 'build: "vite build > out.txt"']);
+  check("commands: the ones that need a shell ⇒ warn, each named with its reason",
+    row.status === "warn" && /^2 command\(s\)/.test(row.detail) && /commands\.lint \(`;`\)/.test(row.detail) && /commands\.build \(`>`\)/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
+  check("commands: …and the fix is the line to write, then cohorte sync",
+    /commands\.lint to `npm run lint`? && `?npm run typecheck`/.test(row.fix) || /commands\.lint to `npm run lint` and `npm run typecheck`/.test(row.fix), JSON.stringify(row));
+  check("commands: …one with no mechanical rewrite says what to do", /commands\.build: .*out\.txt/.test(row.fix) && /cohorte sync$/.test(row.fix), JSON.stringify(row));
+  const oldScan = `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
+  row = await commandsRow(["security:", `  - ${JSON.stringify(oldScan)}`]);
+  check("commands: the old secret-scan recipe ⇒ warn: still run in this version, and the line that replaces it",
+    row.status === "warn" && /commands\.security\[0\] is the old secret-scan recipe/.test(row.detail) && !/need a shell/.test(row.detail)
+      && row.fix.includes("`node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main`"), JSON.stringify(row));
+  writeFileSync(join(d, "PIPELINE.md"), mdBefore);
+
   // .claude/profile.json freshness: content decides, mtime only names the cause.
   const pjPath = join(d, ".claude", "profile.json");
   const mdPath = join(d, "PIPELINE.md");
