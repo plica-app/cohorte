@@ -332,6 +332,8 @@ if (!WIN) {
     }
     const r = how === "stop" ? run(d, ["stop", "x"]) : run(d, ["run", "x", "--dev", `node dev.js ${port}`, "--ready", `http://127.0.0.1:${port}/`, "--check", `smoke=${OK}`]);
     check(`${how}: \`bash … verify-run:<token>\` is recognised and really stopped`, r.status === 0 && (how !== "stop" || r.stdout === `verify-run: stopped process group(s) ${old.pid}\n`) && await gone([old.pid, serverPid(d)]) && !(await portOpen(port)) && !existsSync(pgids(d)), r.stdout + r.stderr);
+    // a script that did not recognise it leaves it running: this test's own child, not left behind on a red run
+    if (old.exitCode === null && old.signalCode === null) { try { process.kill(-old.pid, "SIGKILL"); } catch { /* gone */ } }
   }
 }
 
