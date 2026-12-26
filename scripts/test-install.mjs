@@ -11,10 +11,10 @@
 //
 //   node scripts/test-install.mjs
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -204,6 +204,33 @@ console.log("install — a failure half-way is rolled back");
   check("once the obstacle is gone, the update completes", ok.status === 0 && !read(build).startsWith("edited"), ok.out);
   check("…and the edited copy was backed up first",
     walk(join(sb.g, "cohorte/backup")).some((f) => f.endsWith("cohorte-build.md") && read(f) === "edited\n"));
+}
+
+// ── D3. a script of the version before is running during the update ────────────
+if (!WIN) {
+  console.log("update — a shell script that is running keeps reading its own text");
+  const sb = sandbox();
+  cli(sb, "install");
+  const sh = join(sb.g, "cohorte/pipeline/scripts/preflight.sh");
+  const [started, go, done] = ["started", "go", "done"].map((n) => join(sb.home, n));
+  // (a shell goes back to its file after each command, at the place it had reached)
+  writeFileSync(sh, `#!/bin/bash\n: > '${started}'\nwhile [ ! -e '${go}' ]; do sleep 0.05; done\necho whole > '${done}'\nexit 7\n`);
+  chmodSync(sh, 0o755);
+  // a file reached through a link, and one whose mode its owner changed
+  const real = join(sb.home, "shared-build.md"); const linked = join(sb.g, "commands/cohorte-build.md");
+  writeFileSync(real, "edited\n"); rmSync(linked); symlinkSync(real, linked);
+  const kept = join(sb.g, "commands/cohorte-fix.md"); writeFileSync(kept, "edited\n"); chmodSync(kept, 0o660);
+  const running = spawn(sh, [], { stdio: "ignore" });
+  const code = new Promise((res) => running.once("exit", res));
+  for (let k = 0; k < 200 && !existsSync(started); k++) await new Promise((res) => setTimeout(res, 50));
+  const u = cli(sb, "update");
+  writeFileSync(go, "");
+  check("the running script ends as it was written, whatever the update put at its name",
+    u.status === 0 && await code === 7 && existsSync(done) && read(done) === "whole\n" && read(sh) === read(join(root, "scripts/preflight.sh")), `${await code} ${u.out}`);
+  check("…the new file is executable", (statSync(sh).mode & 0o777) === 0o755, (statSync(sh).mode & 0o777).toString(8));
+  check("…a link stays a link, and the file it leads to is updated", lstatSync(linked).isSymbolicLink() && read(real) !== "edited\n");
+  check("…a file keeps its mode", (statSync(kept).mode & 0o777) === 0o660 && read(kept) !== "edited\n", (statSync(kept).mode & 0o777).toString(8));
+  check("…and nothing is left beside them", !walk(sb.g).some((f) => f.endsWith(".tmp")));
 }
 
 // ── F. files retired between versions ─────────────────────────────────────────
