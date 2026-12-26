@@ -12,7 +12,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **A verification counts only for the code it ran on.** After a correction at CP3 and its fix, an item left open at CP2
   led straight back to "review and verification are clean — ready to ship" on the verification of the older code. The
   app is now verified again before CP3, whichever answer brought the ticket there, and also when you changed the code
-  by hand.
+  by hand; CP3 then says that no review read your change.
+- **An approval you gave covers only code reviewed and verified as it is now.** The repair of a red PR, or a ticket that
+  took `main` in after its CP3, comes back to CP3 when its verification was skipped or the code moved since.
 - **An item you left open is not asked again.** The next fix and review get the list of the items no stage can do that
   you deferred, each with an id, and carry it back however they word the item: only a new one stops the ticket.
 - **A new review only when the code changed.** Merging `main` without touching the ticket's own diff, or a fix round
@@ -21,13 +23,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   on the last commit, let `cohorte merge` through.
 - **Your project's git hooks have ten minutes** instead of one, and are named when they take more or refuse the commit.
 - **A pause or a cancel given during a long wait is obeyed** before the next push, merge or fix.
-- **Verify migrates the database of a fresh worktree** before it starts the app. A shared or remote database is migrated
-  only for a ticket that declares `migrations: true`.
+- **Verify migrates the database of a fresh worktree** before it starts the app. A remote database is migrated only
+  for a ticket that declares `migrations: true`, a shared one never.
 - **A PASS says what it did not check,** and so does CP3. A criterion that only the PR's checks or the merge can prove is
   listed in the PR.
 - **Fewer questions:** the decider answers a behaviour question when the spec already does, and learns from what you
   answer in the TUI or with `--follow`.
 - **`cohorte sync` writes no path of your machine in the committed `.claude/settings.json`.** The rules you wrote stay.
+- **A cohorte run never runs `cohorte sync`,** even where the project's settings allow it: it would set its own
+  permissions from a `PIPELINE.md` it may edit. You run it.
 - **The question a stopped stage asked is put to you at the terminal** before its CP2; `later` leaves it open.
 
 ## 1.10.0 — 2026-12-26

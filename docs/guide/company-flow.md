@@ -92,7 +92,12 @@ security BLOCK, `continue` is not offered: it would only open the same CP2 again
 
 A verification counts only for the code it ran on. After a fix, or a change you made by hand, it is set aside
 (`specs/reports/<id>.verify.stale.json`) and the app is verified again before CP3, whichever answer (`defer`,
-`continue`, `correct`, a resumed drive) brought the ticket there.
+`continue`, `correct`, a resumed drive) brought the ticket there. Code that changes again while it is verified is not
+verified for ever: CP3 says that the code moved, and a verification still due after three in a row is a CP2. A change you
+make by hand after the review is verified, not reviewed: CP3 says so.
+
+An approval already given covers only code that is both reviewed and verified as it is now. When `main` was merged in
+after your approval and the new verification was skipped, or the code moved since, CP3 opens again instead of the ship.
 
 A fix round that changes no code (it found nothing to change, or the correction was a question) starts no new review:
 the last verdict stands and the round's line says so. What is next runs — the verify again when it was the verify that
@@ -357,7 +362,8 @@ diff first), the verify, and **the commit is pushed to the same PR** — no seco
 
 **No second CP3, while it stays the repair you already approved.** You approved shipping this feature; what you must
 not lose is seeing a materially different change go out. So the push happens on that approval only when all of this
-holds: the review says SHIP and the verify passes with nothing left open; the round started from exactly what the PR
+holds: the review says SHIP and the verify passes with nothing left open, both on the code as it is now (a verify that
+was skipped, or a change made after either, is yours to look at); the round started from exactly what the PR
 had; nobody steered it (no `correct` note, no finding deferred on the way); it touched only files the approved PR
 already changed; and it changed at most 80 lines. Anything else opens CP3 with the reason — *the fix touched a file
 the approved PR did not: …* — and `approve` there pushes to the same PR. Merging stays yours in every case.
