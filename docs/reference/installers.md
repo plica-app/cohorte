@@ -132,8 +132,8 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
    written and sync says so;
 7. writes the allow rules that name a folder of **this machine** (the shipped scripts, the installed commands, under
    `~` or your home) to **`.claude/settings.local.json`**, never to the committed file. Rules an earlier version
-   committed there, from any machine, are moved to it: commit that change. Only the rules sync itself writes are moved;
-   one you wrote stays. A `settings.local.json` that is not valid JSON, or a `permissions.allow` that is not a list, is
+   committed there, from any machine, are moved to it: commit that change. Only a rule in the exact form sync writes, for
+   a folder named `.claude…`, is moved; any other stays. A `settings.local.json` that is not valid JSON, or a `permissions.allow` that is not a list, is
    left as it is, and sync says so. A run of the autopilot gets these rules on its command line, so a
    teammate who has not synced yet, or a feature's worktree, is not stopped by their absence.
 
@@ -195,7 +195,8 @@ cohorte uninstall --project [path]     # the gate wiring of one repo
   are not touched.
 - **`--purge`** additionally deletes your `~/.claude/cohorte.config.yaml`.
 - **`--project`** removes Cohorte's hook registrations from `.claude/settings.json` (foreign hooks
-  kept) and this machine's rules from `.claude/settings.local.json`, and deletes `.claude/hooks/cohorte-gate.py`,
+  kept) and this machine's rules from `.claude/settings.local.json` (those for another cohorte folder stay, and it says
+  how many), and deletes `.claude/hooks/cohorte-gate.py`,
   `.claude/pipeline.json` and `.claude/profile.json`. It leaves `PIPELINE.md`,
   `.claude/gate-config.json`, the surface agents, `specs/` (including `specs/_template.md`), the
   isolation scripts and the `.gitignore` lines — those are yours to delete.

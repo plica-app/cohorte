@@ -568,19 +568,30 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const left = (s2.hooks?.PreToolUse || []).flatMap((g) => g.hooks.map((h) => h.command));
   check("removes the gate, its registration and the pointer — the repo's own hook stays",
     !existsSync(join(d, ".claude/hooks/cohorte-gate.py")) && !existsSync(join(d, ".claude/pipeline.json")) && JSON.stringify(left) === JSON.stringify(["node ~/my-hook.js"]), JSON.stringify(left));
-  check("…and this machine's rules leave settings.local.json, the rest of it stays", JSON.stringify(localOf()) === JSON.stringify({ model: "opus", permissions: { allow: ["Bash(make:*)"] } }), JSON.stringify(localOf()));
+  // the ones moved there for another folder stay, and the real path of a link that is gone: nothing says that sync wrote them
+  const others = [...old.filter((r) => !r.includes("~/.claude/")), ...localOf().permissions.allow.filter((r) => r.includes("elsewhere-projects"))];
+  check("…and this machine's rules leave settings.local.json, the rest of it stays", JSON.stringify(localOf()) === JSON.stringify({ model: "opus", permissions: { allow: ["Bash(make:*)", ...others] } }), JSON.stringify(localOf()));
+  check("…and it says which it left", new RegExp(`left ${old.length - 1} rule\\(s\\) of \\.claude.settings\\.local\\.json that name another cohorte folder`).test(u.out), u.out);
   // what a person wrote stays, however close it looks; what another machine wrote moves, it never vanishes
   {
     const e = gitRepo().d;
     const mine = ["Bash(~/tools/cohorte/pipeline/scripts/mine.sh:*)", "Bash(~/.claude/cohorte/pipeline/scripts/my-own.sh:*)", "Bash(bash ~/.claude/cohorte/pipeline/scripts/preflight.sh --fast:*)",
+      "Bash(/opt/team/cohorte/pipeline/scripts/loop.sh:*)", "Bash(node /opt/ci/cohorte/lib/project.js sync:*)", "Bash(bash ~/x.sh /y/.claude/cohorte/pipeline/scripts/preflight.sh:*)", "Read(//srv/projects/**/tool-results/**)",
       "Bash(node ~/x/cohorte/lib/project.js sync --mine:*)", "Read(//srv/logs/**/tool-results/**)", "Read(~/.claude-notes/cohorte/docs/**)"];
     const theirs = ["Bash(/Users/jane/.claude/cohorte/pipeline/scripts/preflight.sh:*)", "Read(//Users/jane/.claude/cohorte/**)", "Bash(node /Users/jane/.claude/cohorte/lib/project.js sync:*)"];
     write(join(e, ".claude/settings.json"), JSON.stringify({ permissions: { allow: [...mine, ...theirs, "Bash(~/.claude/cohorte/pipeline/scripts/preflight.sh:*)"] } }));
     const at = (f) => JSON.parse(read(join(e, f))).permissions.allow;
+    const older = "Bash(~/.claude/cohorte/pipeline/scripts/loop-detach.sh:*)"; // a script this version no longer ships
+    write(join(e, ".claude/settings.local.json"), JSON.stringify({ permissions: { allow: [older, "Bash(~/.claude-team/cohorte/pipeline/scripts/loop.sh:*)"] } }));
     const y = cli(sb, "sync", e);
     check("sync removes no rule a person wrote", y.status === 0 && mine.every((r) => at(".claude/settings.json").includes(r)), JSON.stringify(at(".claude/settings.json")));
     check("…a rule of another machine moves to settings.local.json, this one's leave the shared file", theirs.every((r) => at(".claude/settings.local.json").includes(r) && !at(".claude/settings.json").includes(r))
       && at(".claude/settings.local.json").includes("Bash(~/.claude/cohorte/pipeline/scripts/preflight.sh:*)") && !at(".claude/settings.json").includes("Bash(~/.claude/cohorte/pipeline/scripts/preflight.sh:*)"), JSON.stringify(at(".claude/settings.local.json")));
+    const un = cli(sb, "uninstall", "--project", e);
+    const kept = at(".claude/settings.local.json");
+    check("…uninstall --project deletes no rule but this machine's own", un.status === 0 && mine.every((r) => at(".claude/settings.json").includes(r)) && theirs.every((r) => kept.includes(r))
+      && kept.includes("Bash(~/.claude-team/cohorte/pipeline/scripts/loop.sh:*)") && !kept.includes(older) && kept.length === theirs.length + 1, JSON.stringify(kept));
+    cli(sb, "sync", e);
     // a local file nobody can parse: left as it is, said, and the rest of the sync is done
     const broken = '{ "permissions": { "allow": ["Bash(make:*)"], } }';
     write(join(e, ".claude/settings.local.json"), broken);
@@ -601,7 +612,7 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   // a tracked local file is as shared as the other: nothing of this machine goes there
   git("add", "-f", ".claude/settings.local.json"); git("commit", "-q", "-m", "tracked");
   const t = cli(sb, "sync", d);
-  check("a settings.local.json git tracks is left alone, and sync says what to do", t.status === 0 && localOf().permissions.allow.length === 1 && /git rm --cached \.claude\/settings\.local\.json/.test(t.out), t.out);
+  check("a settings.local.json git tracks is left alone, and sync says what to do", t.status === 0 && localOf().permissions.allow.length === 1 + others.length && /git rm --cached \.claude\/settings\.local\.json/.test(t.out), t.out);
   cli(sb, "uninstall", "--project", d);
   check("keeps the project's own files", existsSync(join(d, ".claude/agents/backend.md")) && /backend|\.claude\/agents/.test(u.out), u.out);
 }
