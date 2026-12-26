@@ -57,6 +57,9 @@ try {
     ["export CI=1 && pnpm test", "CI=1 pnpm test", /`export`/],
     ["export CI=1 NODE_ENV=test; pnpm build | tail -3 && pnpm test", "CI=1 NODE_ENV=test pnpm build | CI=1 NODE_ENV=test tail -3 && CI=1 NODE_ENV=test pnpm test", /`;`|`export`/],
     ["pnpm lint 2>/dev/null; eslint src/*.ts # both", "pnpm lint && eslint 'src/*.ts'", /`>`|`;`|`#`/],
+    ["git diff --check -- src/{a,b}", "git diff --check -- src/a src/b", /brace expansion/],
+    ["cat f{1..3}.txt x{a,b}y{c,d}", "cat f1.txt f2.txt f3.txt xayc xayd xbyc xbyd", /brace expansion/],
+    ["CACHE=~/c pnpm test", "CACHE=\"$HOME\"/c pnpm test", /`~` inside `KEY=…`/],
     ["echo \"a; b\" ; echo 'c  d'", "echo \"a; b\" && echo 'c  d'", /`;`/],
   ];
   for (const [cmd, want, why] of mechanical) {
@@ -107,13 +110,41 @@ try {
     check("every suggested rewrite is itself inside the subset", bad.length === 0, bad);
     check("a reason is the runner's own reason (one wording for the doctor and for a refused run)", L.checkCommand("a; b").reason === L.parseCommandLine("a; b", {}).reason);
     check("refusalText names the reason and the subset", /it needs a shell \(`;`\).*words, quotes, KEY=value prefixes, \$NAME, `&&`, `\|` and `2>&1`/.test(L.refusalText("`;`")), L.refusalText("`;`"));
-    for (const name of ["export", "unset", "source", ".", "exit", "set", "eval", "exec", "alias", "trap"]) {
+    for (const name of ["export", "unset", "source", ".", "exit", "set", "eval", "exec", "alias", "ulimit", "umask", "pushd", "declare", "test", "printf", "trap"]) {
       const p = L.parseCommandLine(`${name} X=1 && node x.js`, {});
       if (p.ok || !/shell builtin/.test(p.reason)) { check(`parseCommandLine refuses the shell-only builtin \`${name}\``, false, p); break; }
-      if (name === "trap") check("parseCommandLine refuses the builtins that only change a shell (export, unset, source, ., exit, set, eval, exec, alias, trap) — nothing is run", true);
+      if (name === "trap") check("parseCommandLine refuses the builtins that only change a shell (export, exit, set, ulimit, umask, pushd, declare…) and those a program of the same name imitates (test, printf) — nothing is run", true);
     }
-    check("…as a later step and inside a pipeline too; quoted, it is a program name like any other", !inside("a && exit 1") && !inside("a | exit") && inside("'exit' 1") && inside("echo exit"));
+    check("…as a later step and inside a pipeline too; quoted, it is the builtin all the same (bash: only a keyword stops being one)", !inside("a && exit 1") && !inside("a | exit") && !inside("'exit' 1") && inside("'if' 1") && inside("echo exit"));
     check("a lone `KEY=value` is refused with its own reason (bash set a shell variable and went green)", /`KEY=value` with no command after it/.test(L.parseCommandLine("FOO=bar", {}).reason) && /KEY=value/.test(L.parseCommandLine("FOO=bar && a", {}).reason));
+  }
+
+  section("what a shell reads its own way is refused, never run nearly the same (each of these stamped a red check green)");
+  {
+    const env = { HOME: "/home/u", PATHS: "src/a src/b", GLOB: "*.ts", FILE: "a.ts", PORT: "" };
+    const why = (cmd, o = {}) => { const p = L.parseCommandLine(cmd, { ...env, ...o.env }, { cwd: o.cwd || d }); return p.ok ? p.steps.map((x) => x.pipeline.map((y) => y.argv)) : p.reason; };
+    for (const [cmd, say] of [["git diff --check -- src/{a,b}", /brace expansion/], ["x {1..3}", /brace expansion/], ["x {port},{log}", /brace expansion/],
+      ["git diff --check -- $PATHS", /unquoted `\$PATHS` whose value/], ["eslint $GLOB", /unquoted `\$GLOB` whose value/], ["eslint src/${GLOB}", /unquoted `\$GLOB`/],
+      ["T=~/x node t.js", /inside `KEY=…`/], ["T=a:~/x node t.js", /inside `KEY=…`/], ["ls ~root", /`~`/],
+      ["x $UID", /`\$UID` \(a variable of the shell/], ["x $RANDOM", /RANDOM/], ["x \"$PPID\"", /PPID/], ["x $SHLVL", /SHLVL/], ["x $HOSTNAME", /not in the environment/], ["UID=0 x", /`UID=`/],
+      ["ulimit -n 4096 && x", /`ulimit`/], ["umask 022 && x", /`umask`/], ["pushd api && x", /`pushd`/], ["declare A=1 && x", /`declare`/], ["time x", /`time`/], ["A+=1 x", /KEY\+=value/],
+      ["cd api | x", /`cd` in a pipeline/], ["cd -P api && x", /`cd` with anything but/], ["echo -e a", /echo -e/], ["a |& b", /\|&/]]) {
+      const got = why(cmd);
+      check(`refused: ${cmd}`, typeof got === "string" && say.test(got), got);
+    }
+    const reads = (cmd, want, o) => check(`read as bash reads it: ${cmd}`, JSON.stringify(why(cmd, o)) === JSON.stringify(want), why(cmd, o));
+    reads("curl http://localhost:{port}/ --log {log} {} @{u}", [[["curl", "http://localhost:{port}/", "--log", "{log}", "{}", "@{u}"]]]);
+    reads("git diff -- \"$PATHS\" $FILE $PORT 'src/{a,b}'", [[["git", "diff", "--", "src/a src/b", "a.ts", "src/{a,b}"]]]);
+    reads("$PORT A=1 x", [[["A=1", "x"]]]);
+    if (!WIN) {
+      reads("cd api && git -C $PWD/x status", [[["cd", "api"]], [["git", "-C", `${realpathSync(d)}/api/x`, "status"]]]);
+      reads("x $PWD", [[["x", realpathSync(d)]]], { env: { PWD: "/" } }); // a stale PWD is not the folder it runs in
+      check("$home is not $HOME", JSON.stringify(why("x $home")) === '[[["x"]]]', why("x $home"));
+    }
+    const q = L.checkCommand("git diff --check -- $PATHS", { env });
+    check("an unquoted variable: the quoted form is suggested, and the note says when that is wrong", q && q.rewrite === "git diff --check -- \"$PATHS\"" && /as ONE argument — if it is a list/.test(q.note), q);
+    check("the doctor reads with the environment it runs in (the same reader, the same answer)", L.checkCommand("x $COHORTE_T", { env: { COHORTE_T: "a b" } }) !== null && L.checkCommand("x $COHORTE_T", { env: { COHORTE_T: "ab" } }) === null
+      && L.checkProfileCommands({ commands: { lint: "x $COHORTE_T" } }, { env: { COHORTE_T: "a b" } }).length === 1);
   }
 
   section("a rewrite does what the original did under a shell");

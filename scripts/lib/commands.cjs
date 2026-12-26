@@ -6,8 +6,11 @@
 //   words · 'single' and "double" quotes · \ escapes · KEY=value prefixes · $NAME and ${NAME} · a leading ~/ ·
 //   `a && b` · `a | b` (pipefail) · `2>&1` · and, alone in a step, `:` `true` `false` `cd <dir>` `echo` ·
 //   a leading `set -o pipefail;`, dropped: pipelines always have it here
-// Anything else — `;`, `||`, `&`, a redirection, `( )`, `$( )`, backticks, an unquoted glob, a `#` comment, a line
-// break, a shell-only builtin (`export`, `exit`, `source`…) — is refused with a reason and nothing is run.
+// Anything else — `;`, `||`, `&`, a redirection, `( )`, `$( )`, backticks, an unquoted glob, a brace expansion, an
+// unquoted $NAME whose value holds blanks, a variable of the shell itself (`$UID`), a `#` comment, a line break, any
+// other builtin (`export`, `exit`, `test`…) — is refused with a reason and nothing is run: a line runs exactly as
+// bash would run it, or not at all. Whether it can may depend on a variable's value, so the check reads the
+// environment (`opts.env`, by default this process's): `cohorte doctor` answers for the terminal it is run in.
 //
 //   checkCommand(text, opts)        → null when the command is inside the subset, else { reason, rewrite, note }
 //   checkProfileCommands(profile)   → [{ key, command, reason, rewrite, note }] — one per command outside it
@@ -34,10 +37,10 @@ const refusalText = (reason) => `it needs a shell (${reason}), and profile comma
 /**
  * What a script (preflight, verify-run) prints, and exits 2 on, when it is handed a command outside the subset:
  * the command and the reason, then the rewrite when there is a mechanical one, else what to do.
- * opts: name (the check's name, when it has one) · list (the command is one entry of a list). → lines, each ending in \n
+ * opts: name (the check's name, when it has one) · list (the command is one entry of a list) · env, cwd. → lines, each ending in \n
  */
 function refusalLines(tool, cmd, reason, opts = {}) {
-  const found = checkCommand(cmd, { list: !!opts.list });
+  const found = checkCommand(cmd, { list: !!opts.list, env: opts.env, cwd: opts.cwd });
   let lines = `${tool}: ${opts.name ? `${opts.name}: ` : ''}not run — ${refusalText(reason)}: ${cmd}\n`;
   if (found && found.rewrite !== null) {
     const entries = [].concat(found.rewrite);
@@ -145,6 +148,22 @@ function legacySecretScan(text) {
   return { args, rewrite: `node ${m[1]}secret-scan.cjs ${args.join(' ')}` };
 }
 
+/** What a shell writes for a plain word with braces: `src/{a,b}` → [src/a, src/b] · null when it is not that simple. */
+function expandBraces(word) {
+  const m = /^([^{}]*)\{([^{}]*)\}(.*)$/.exec(word);
+  if (!m) return null;
+  const range = /^(\d{1,4})\.\.(\d{1,4})$/.exec(m[2]);
+  let items = m[2].includes(',') ? m[2].split(',') : null;
+  if (!items && range && !/^0\d/.test(range[1]) && !/^0\d/.test(range[2])) {
+    const [a, b] = [Number(range[1]), Number(range[2])];
+    if (Math.abs(b - a) < 20) items = Array.from({ length: Math.abs(b - a) + 1 }, (_, k) => String(a < b ? a + k : a - k));
+  }
+  if (!items) return null;
+  const rests = /[{}]/.test(m[3]) ? expandBraces(m[3]) : [m[3]];
+  const out = rests && items.flatMap((x) => rests.map((r) => m[1] + x + r));
+  return out && out.length <= 20 && out.every((w) => w && !/[~,]/.test(w)) ? out : null;
+}
+
 // ── one mechanical step at a time ────────────────────────────────────────────────────────────────────────────────
 // Each rule: the tokens → null when it does not apply · { tokens | entries, note } when it does.
 const RULES = [
@@ -231,7 +250,27 @@ const RULES = [
   function glob(tokens) {
     const hit = (t) => t.kind === 'word' && t.glob && t.plain;
     if (!tokens.some(hit)) return null;
+    if (tokens.some((t) => hit(t) && /\{.*(?:,|\.\.).*\}/.test(t.text))) return null; // a shell expands the braces first
     return { tokens: tokens.map((t) => (hit(t) ? { ...t, text: `'${t.text}'`, glob: false, plain: false } : t)), note: 'the pattern is quoted, so the program receives it as written — right for tools that expand patterns themselves (eslint, prettier, vitest, tsc); if the command relied on the shell to list the files, ' + WRAP };
+  },
+  function braces(tokens, opts) {
+    if (!/^a brace expansion/.test(opts.reason)) return null;
+    const out = tokens.map((t) => {
+      const words = t.kind === 'word' && t.plain && !t.glob && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text) ? expandBraces(t.text) : null;
+      return words ? { ...t, text: words.join(' ') } : t;
+    });
+    return out.some((t, k) => t !== tokens[k]) ? { tokens: out, note: 'the braces are written out, as a shell expands them' } : null;
+  },
+  function homeInValue(tokens, opts) { // `KEY=~/x cmd` → `KEY="$HOME"/x cmd`
+    if (!/inside `KEY=…`/.test(opts.reason)) return null;
+    const hit = (t) => t.kind === 'word' && t.plain && /^[A-Za-z_][A-Za-z0-9_]*=~(?:\/|$)/.test(t.text) && !/:~/.test(t.text);
+    return tokens.some(hit) ? { tokens: tokens.map((t) => (hit(t) ? { ...t, plain: false, text: t.text.replace('=~', '="$HOME"') } : t)), note: '`~` in a value is written `"$HOME"`, which is what a shell makes of it' } : null;
+  },
+  function quoteVariable(tokens, opts) { // `eslint $FILE` → `eslint "$FILE"`
+    const m = /^an unquoted `\$([A-Za-z_][A-Za-z0-9_]*)` whose value/.exec(opts.reason);
+    if (!m) return null;
+    const hit = (t) => t.kind === 'word' && !/["'\\`(]/.test(t.text) && new RegExp(`\\$(?:${m[1]}(?![A-Za-z0-9_])|\\{${m[1]}\\})`).test(t.text) && !/^~/.test(t.text);
+    return tokens.some(hit) ? { tokens: tokens.map((t) => (hit(t) ? { ...t, plain: false, text: `"${t.text}"` } : t)), note: `\`$${m[1]}\` is quoted, so the program receives its value as ONE argument — if it is a list (a shell split it at its blanks), write the words out instead` } : null;
   },
 ];
 
@@ -251,6 +290,10 @@ function advice(tokens, reason) {
   if (/substitution|`\$` expansion/.test(reason)) return `the value is computed by a shell: ${WRAP}, or pass it through the environment (\`$NAME\` is understood)`;
   if (/unclosed|trailing backslash/.test(reason)) return 'fix the quoting: every quote needs its closing one';
   if (/shell builtin/.test(reason)) return `there is no shell to change: set a variable with a \`KEY=value\` prefix on the command itself, enter a folder with \`cd <dir> && …\`; for the rest ${WRAP}`;
+  if (/^a brace expansion/.test(reason)) return 'write each word out (`src/a src/b` for `src/{a,b}`), or quote the braces when they are meant literally';
+  if (/variable of the shell itself|not in the environment/.test(reason)) return `give the value in the environment under a name of your own (\`$NAME\` is understood), or ${WRAP}`;
+  if (/^an unquoted `\$/.test(reason)) return 'quote the variable (`"$NAME"`) when its value is one argument; write the words out when it is a list';
+  if (/^an? `~/.test(reason)) return 'write `"$HOME/…"`';
   if (/KEY=value/.test(reason)) return 'a variable set on its own line belonged to the shell: write the value where it is used, or put `KEY=value` directly in front of the command that needs it';
   if (/empty command|no command/.test(reason)) return 'write the command, or remove the entry';
   return WRAP;
@@ -259,9 +302,11 @@ function advice(tokens, reason) {
 /**
  * Is `text` inside the subset? → null when it is · { reason, rewrite, note } when it is not.
  * opts.list: the command is an entry of a list (commands.security): a rewrite may then be several entries (an array).
+ * opts.env, opts.cwd: what it will run with (default: this process's).
  */
 function checkCommand(text, opts = {}) {
-  const first = parseCommandLine(text, {});
+  const read = (t) => parseCommandLine(t, opts.env || process.env, { cwd: opts.cwd });
+  const first = read(text);
   if (first.ok) return null;
   let entries = [String(text)];
   const notes = [];
@@ -271,11 +316,11 @@ function checkCommand(text, opts = {}) {
     const next = [];
     let changed = false;
     for (const e of entries) {
-      const p = parseCommandLine(e, {});
+      const p = read(e);
       if (p.ok) { next.push(e); continue; }
       const tokens = tokenize(e);
       let applied = null;
-      for (const rule of RULES) { applied = rule(tokens, { list: !!opts.list }); if (applied) break; }
+      for (const rule of RULES) { applied = rule(tokens, { list: !!opts.list, reason: p.reason }); if (applied) break; }
       if (!applied) { stuck = { tokens, reason: p.reason }; break; }
       if (!notes.includes(applied.note)) notes.push(applied.note);
       if (applied.entries) next.push(...applied.entries); else { const t = join(applied.tokens); if (t) next.push(t); }
@@ -285,7 +330,7 @@ function checkCommand(text, opts = {}) {
     entries = next;
     if (!changed) break;
   }
-  const done = !stuck && entries.length > 0 && entries.every((e) => parseCommandLine(e, {}).ok) && entries.join('\n') !== String(text);
+  const done = !stuck && entries.length > 0 && entries.every((e) => read(e).ok) && entries.join('\n') !== String(text);
   if (!done) {
     const at = stuck || { tokens: tokenize(text), reason: first.reason };
     return { reason: first.reason, rewrite: null, note: advice(at.tokens, at.reason) + (stuck && stuck.reason !== first.reason ? ` (after the mechanical part, what is left still needs a shell: ${stuck.reason})` : '') };
@@ -316,11 +361,11 @@ function profileCommands(profile) {
   for (const [k, v] of Object.entries(obj(verify.surfaces))) add(`verify.surfaces.${k}.smoke`, obj(v).smoke);
   return out;
 }
-/** The commands of `profile` that are outside the subset. → [{ key, command, reason, rewrite, note }] — [] when all are inside. */
-function checkProfileCommands(profile) {
+/** The commands of `profile` that are outside the subset. → [{ key, command, reason, rewrite, note }] — [] when all are inside. opts: env, cwd (as checkCommand). */
+function checkProfileCommands(profile, opts = {}) {
   const out = [];
   for (const c of profileCommands(profile)) {
-    const r = checkCommand(c.command, { list: c.list });
+    const r = checkCommand(c.command, { ...opts, list: c.list });
     if (r) out.push({ key: c.key, command: c.command, ...r });
   }
   return out;
