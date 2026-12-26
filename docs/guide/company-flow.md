@@ -92,7 +92,9 @@ round cannot close it, so it is never sent round the fix loop: the fix stage nam
 count), and the autopilot opens CP2 the first time it is named — *no stage can do this: \<the item\> (\<why\>) —
 it needs \<what\> — give what is missing, then correct; or defer it to CP3*. `correct --note "…"` once you gave
 it: one fix run tries again (and says so again if it still cannot). `defer` (or `continue`) leaves it open: the
-rest goes on, and CP3 names it beside "ready to ship". No model is escalated for it, no second round is paid.
+rest goes on, and CP3 names it beside "ready to ship". The item gets an id (`OOR-1`) that the next fix and review
+carry back, so it is recognised however a review words it; only another item opens CP2 again, and names that one
+alone. No model is escalated for it, no second round is paid.
 
 **Model escalation is capped (1.5).** A failed stage is retried once, at most `autopilot.max_escalation` models
 above the stage's own (default 1); a fix round that makes no progress climbs the same way. A failure of the

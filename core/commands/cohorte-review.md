@@ -223,6 +223,9 @@ between the pipeline and any automated driver, which parses no prose:
   Sources: the reviewers' `out of reach:` lines (their `## Notes`), every open `## Remediation` item of the spec
   marked `— out of reach:` by `/cohorte-fix`, the entries of `specs/reports/$ARGUMENTS.fix.json` when it exists,
   and the context block's list when it gives one — one entry per distinct item, dropped once the item is done.
+  An item that list gives with an id (`OOR-1`) was already left open by the developer: carry it with that `"id"` and
+  its `item` text **unchanged**, tell the reviewers it is known (`do not restate` in the variable block), and never
+  write it a second time in other words — without its id it reads as a new item and stops the developer again.
   Like `unreviewed`, it is **separate from the counts on purpose**: such an item is in **no** `severity` row,
   not in `findings`, not in `blocking`, and never moves the verdict — a count there sends the feature to a fix
   round that cannot fix it, round after round. In the merged report they sit under `## Notes`, one line each

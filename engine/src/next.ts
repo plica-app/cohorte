@@ -21,7 +21,7 @@
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 import { reservationsReason } from './reservations';
-import { outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
+import { newItems, outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
 export interface Signals {
@@ -40,12 +40,14 @@ export interface Signals {
 /** `lastBlocking`: what the last fix round started from (fixLoad of the review BEFORE it) — never the review just read. */
 export interface Memory {
   rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[];
-  /** How many out-of-reach items the person already left open at CP2 (defer): only MORE than that stops the line again. */
+  /** The out-of-reach items the person already left open at CP2: only another one stops the line again. */
+  outOfReachOpen?: OutOfReach[];
+  /** The same from an older record, which kept only how many there were. */
   outOfReachAck?: number;
 }
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
-  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** how many out-of-reach items it names */ outOfReach?: number };
+  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** the out-of-reach items it names */ outOfReach?: OutOfReach[] };
 
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
@@ -93,8 +95,10 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
   const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
   // an item no stage can do stops the line the first time it is named; once the person left it open (defer), only a new one does
-  const outOfReach = (items: OutOfReach[]): Step | null => (items.length > (mem.outOfReachAck || 0)
-    ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(items), cause: 'out-of-reach', outOfReach: items.length } : null);
+  const outOfReach = (items: OutOfReach[]): Step | null => {
+    const fresh = mem.outOfReachOpen ? newItems(items, mem.outOfReachOpen) : items.length > (mem.outOfReachAck || 0) ? items : [];
+    return fresh.length ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(fresh), cause: 'out-of-reach', outOfReach: fresh } : null;
+  };
   const last = mem.stages[mem.stages.length - 1];
 
   // 1. the stage that just ended did not finish

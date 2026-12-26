@@ -207,7 +207,7 @@ describe('an item no stage can do — CP2 at its first occurrence, never round t
       // the review carries it in out_of_reach, in no severity row: no fix load, no CP2 again — verify comes next
       await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
       expect(s.started.map((x) => x.stage)).toEqual(['fix', 'review', 'verify']);
-      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachAck: 1 });
+      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachOpen: [{ ...figma, id: 'OOR-1' }] });
     } finally { s.done(); }
   });
 
@@ -536,6 +536,35 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
       expect(f.stages[f.stages.length - 1].aborted).toBeUndefined();
       fix();
       expect(realStart(s, f, 'review')).toMatch(/INCREMENTAL REVIEW[\s\S]*inc\.round\.diff/);
+    } finally { s.done(); }
+  });
+
+  it('items the developer left open reach the next fix and review with their ids; the fix\'s own list only adds the others', () => {
+    const s = setup();
+    try {
+      const f = s.feature('lo'); gitWt(f);
+      f.stages.push(stage('build'), stage('review'));
+      f.outOfReachOpen = [{ item: 'check on Windows that no process is left', why: 'no Windows here', needs: 'a person on Windows', id: 'OOR-1' }];
+      expect(realStart(s, f, 'verify')).not.toMatch(/OOR-1/);
+      f.stages.pop();
+      expect(realStart(s, f, 'fix')).toMatch(/- OOR-1: check on Windows that no process is left — needs: a person on Windows\nEach one still open goes into specs\/reports\/lo\.fix\.json's `out_of_reach` with its `id`/);
+      f.stages[f.stages.length - 1].status = 'done';
+      write(path.join(f.worktree as string, 'specs', 'reports', 'lo.fix.json'), JSON.stringify({ out_of_reach: [{ item: 'quit and look on Windows', id: 'OOR-1' }, { item: 'call the bank' }] }));
+      const review = realStart(s, f, 'review');
+      expect(review).toMatch(/OOR-1: check on Windows[\s\S]*lo\.verdict\.json's `out_of_reach`[\s\S]*never restated in other words/);
+      expect(review).toMatch(/Items the fix run before this review could not do[^\n]*\n- call the bank\n/);
+      expect(review).not.toMatch(/quit and look on Windows/);
+    } finally { s.done(); }
+  });
+
+  it('a CP2 opened by an earlier version kept no item: leaving it open keeps what the report names', () => {
+    const s = setup();
+    try {
+      const f = s.feature('leg');
+      write(path.join(f.worktree as string, 'specs', 'reports', 'leg.verdict.json'), JSON.stringify({ verdict: 'SHIP', out_of_reach: [{ item: 'call the bank' }] }));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', cause: 'out-of-reach', reason: 'no stage can do this: call the bank', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'leg', { action: 'defer', defer: true });
+      expect(s.flow.features.get(s.project.id, 'leg')!.outOfReachOpen).toEqual([{ item: 'call the bank', why: '', needs: '', id: 'OOR-1' }]);
     } finally { s.done(); }
   });
 });
