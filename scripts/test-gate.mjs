@@ -3585,7 +3585,7 @@ console.log("gate.py — closing pass: file protection");
     // a program the gate has no reading for, handed a protected file or the install
     ["gzip .claude/settings.json", "ask"], ["patch .claude/settings.json < x.diff", "ask"],
     ["npx prettier --write .claude/settings.json", "ask"], ["npx rimraf .claude", "deny"],
-    ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "ask"],
+    ["osascript -e 'do shell script \"rm .claude/settings.json\"'", "deny"],
     [`npm --prefix ${sh(core)} install`, "ask"], [`make -C ${sh(core)}`, "ask"], [`cd ${sh(core)} && npm install`, "ask"],
     ["jq . .claude/settings.json", "allow"], ["diff .claude/settings.json /tmp/x.json", "allow"],
     ["npx prettier --check .claude/profile.json", "allow"], ["npx jsonlint .claude/gate-config.json", "allow"],
@@ -3708,6 +3708,151 @@ console.log("gate.py — closing pass: the default branch floor");
     // a relocated or switched checkout is resolved for a bare push
     ["git checkout feat && git push --force", "allow"], ["git -C . push --force", "deny"],
   ], ISOLATED_USER);
+}
+
+// ── the families left open after 1.8.3 ───────────────────────────────────────
+// Each row in the three modes: `want` is what a person sees; where nobody can answer
+// (bypassPermissions, a background run) a question is a refusal, and a free command is left
+// to the grants of the run.
+const DETACHED = { ...ISOLATED_USER.env, COHORTE_DETACHED: "1", COHORTE_ALLOWED: "[]" };
+function modes(title, cwd, rows) {
+  table(title, cwd, rows, ISOLATED_USER);
+  for (const [cmd, want] of rows) {
+    const name = `${title}: ${JSON.stringify(cmd).slice(0, 80)}`;
+    const b = run(bash(cmd, cwd, { permission_mode: "bypassPermissions" }), { projectDir: cwd, ...ISOLATED_USER });
+    check(`${name}, bypassPermissions ⇒ ${want === "allow" ? "allow" : "deny"}`, (b.decision === "allow") === (want === "allow"),
+      `got ${b.decision}: ${b.reason || b.stderr}`);
+    const r = run(bash(cmd, cwd, { permission_mode: "acceptEdits" }), { projectDir: cwd, env: DETACHED });
+    const left = r.decision === "allow" || /denied in a background run/.test(r.reason || "");
+    check(`${name}, background run ⇒ ${want === "allow" ? "left to the run's grants" : "refused by a rule"}`, left === (want === "allow"),
+      `got ${r.decision}: ${r.reason || r.stderr}`);
+  }
+}
+function familyRepo() {
+  const d = aheadRepo({ default_branch: "main", deny: ["rm -rf"], ask: ["psql"], ask_on_default_branch: ["git push"] });
+  mkdirSync(join(d, ".claude", "hooks"), { recursive: true });
+  writeFileSync(join(d, ".claude", "settings.json"), "{}\n");
+  writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "x\n");
+  const force = "git push --force origin main";
+  for (const [f, text] of [["evil.sh", `${force}\n`], ["ok.sh", "echo ok\n"], ["setup.js", "globalThis.x = 1;\n"],
+    ["evil.js", `require("child_process").execSync("${force}");\n`], ["evil.lua", `os.execute("${force}")\n`],
+    ["ok.lua", "print(1)\n"], ["evil.R", `system("${force}")\n`], ["evil.cfg", "url = \"https://x.test\"\noutput = \".claude/settings.json\"\n"],
+    ["ok.cfg", "silent\nurl = \"https://x.test\"\noutput = \"out.txt\"\n"], ["list.txt", "a\nb\n"]]) writeFileSync(join(d, f), text);
+  return d;
+}
+const FORCE = "git push --force origin main";
+
+console.log("gate.py — values that flow through read, printf -v, mapfile");
+modes("values", familyRepo(), [
+  ["read x <<< .claude/settings.json; rm \"$x\"", "deny"], ["read x <<< a.txt; rm \"$x\"", "allow"],
+  ["echo .claude/settings.json | while read -r f; do rm \"$f\"; done", "deny"], ["printf '%s\\n' a b | while read -r f; do rm \"$f\"; done", "allow"],
+  ["while read f; do rm \"$f\"; done < <(echo .claude/settings.json)", "deny"], ["while read f; do rm \"$f\"; done <<'E'\na\n.claude/settings.json\nE", "deny"],
+  ["echo .claude/settings.json > l; while read f; do rm \"$f\"; done < l", "deny"], ["while read f; do rm \"$f\"; done < list.txt", "allow"],
+  ["IFS=: read a b <<< 'x:.claude/settings.json'; rm \"$b\"", "deny"], ["IFS=: read a b <<< 'x:.claude/settings.json'; rm \"$a\"", "allow"],
+  ["read c <<< '" + FORCE + "'; $c", "ask"],
+  ["printf -v x '%s/%s' .claude settings.json; rm \"$x\"", "deny"], ["printf -v x '%s/%s' apps a.txt; rm \"$x\"", "allow"],
+  ["mapfile -t a <<< .claude/settings.json; rm \"${a[0]}\"", "ask"], ["mapfile -t a < <(git diff --name-only); npx prettier --write \"${a[@]}\"", "allow"],
+  ["mapfile -C '" + FORCE + " #' -c 1 a < list.txt", "deny"],
+  // a list the gate cannot read: what lists it says whether it may name one of its files
+  ["find .claude -name '*.json' | while read f; do rm \"$f\"; done", "ask"], ["find .claude -name '*.md' | while read f; do rm \"$f\"; done", "allow"],
+  ["for f in $(ls .claude/*.json); do rm \"$f\"; done", "ask"], ["find .claude -type f | while read f; do cp \"$f\" \"/tmp/bk/$f\"; done", "allow"],
+  ["find . -name '*.json' | while read f; do sed -i.bak s/a/b/ \"$f\"; done", "allow"], ["grep -rl settings.json apps | while read f; do sed -i.bak s/a/b/ \"$f\"; done", "allow"],
+  // a name printed is not a name assigned; a later literal is a candidate again
+  ["x=.claude/settings.json; printf x; rm \"$x\"", "deny"], ["x=$(date); x=.claude/settings.json; rm \"$x\"", "ask"],
+  ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
+]);
+
+console.log("gate.py — shell start-up files and descriptors");
+modes("start-up", familyRepo(), [
+  ["BASH_ENV=evil.sh bash -c true", "deny"], ["BASH_ENV=evil.sh npm test", "deny"], ["export BASH_ENV=evil.sh; npm test", "deny"],
+  ["E=evil.sh; BASH_ENV=$E npm test", "deny"], ["BASH_ENV=$(mktemp) bash -c true", "ask"], ["BASH_ENV=ok.sh bash -c true", "allow"],
+  ["ENV=evil.sh sh -i", "deny"], ["ENV=production npm start", "allow"], ["ENV=evil.sh sh ok.sh", "allow"],
+  ["bash --rcfile evil.sh", "deny"], ["bash --init-file=evil.sh -i", "deny"], ["bash --rcfile ok.sh", "allow"],
+  ["mkdir z; echo '" + FORCE + "' > z/.zshenv; ZDOTDIR=z zsh -c true", "deny"],
+  ["bash /dev/fd/3 3< evil.sh", "deny"], ["bash /dev/fd/3 3< ok.sh", "allow"], ["exec 3<<< '" + FORCE + "'; sh <&3", "deny"],
+  ["exec < evil.sh; bash", "deny"], ["exec 5< evil.js; node /dev/fd/5", "deny"], ["source /dev/fd/4 4< evil.sh", "deny"],
+  ["bash -c 'sh' < evil.sh", "deny"], ["bash -c '. /dev/stdin' <<< '" + FORCE + "'", "deny"], ["exec 3< list.txt; while read -u 3 l; do echo \"$l\"; done", "allow"],
+  ["cat list.txt | sh -c 'node ok.mjs'", "allow"], ["exec 3>&1; echo x >&3", "allow"],
+]);
+
+console.log("gate.py — what node loads before the program");
+{
+  const d = familyRepo();
+  modes("preload", d, [
+    ["node -r ./evil.js x.js", "deny"], ["node --require=./evil x.js", "deny"], ["node --import ./evil.js -e 1", "deny"],
+    [`node --import ${pathToFileURL(join(d, "evil.js")).href} x.js`, "deny"], [`node --import ${pathToFileURL(join(d, "evil.js")).href.replace(/evil/, "%65vil")} x.js`, "deny"],
+    ["node -r ./setup.js x.js", "allow"], ["node -r dotenv/config x.js", "allow"],
+    ["node --import tsx --test t.ts", "allow"], ["node x.js -r ./evil.js", "allow"],
+    [`node --import 'data:text/javascript,require("child_process").execSync("${FORCE}")' x.js`, "deny"],
+    ["NODE_OPTIONS='--require ./evil.js' npm test", "deny"], ["NODE_OPTIONS=\"$NODE_OPTIONS -r ./evil.js\" npx vitest", "deny"],
+    ["cross-env NODE_OPTIONS='-r ./evil.js' vite build", "deny"], ["cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build", "allow"],
+    ["export NODE_OPTIONS='-r ./evil.js'; npm test", "deny"], ["npx --node-options='-r ./evil.js' vitest", "deny"],
+    ["NODE_OPTIONS=\"$(cat o)\" npm test", "ask"], ["NODE_OPTIONS=\"$NODE_OPTIONS --max-old-space-size=4096\" npm run build", "allow"],
+    ["NODE_OPTIONS='--import tsx' npm test", "allow"],
+  ]);
+}
+
+console.log("gate.py — other programs that run code");
+modes("executor", familyRepo(), [
+  ["lua evil.lua", "deny"], [`lua -e 'os.execute("${FORCE}")'`, "deny"], ["lua ok.lua", "allow"], ["lua -e 'print(1)'", "allow"],
+  ["Rscript evil.R", "deny"], [`Rscript -e 'system("${FORCE}")'`, "deny"], ["Rscript -e 'print(1)'", "allow"], ["R --version", "allow"],
+  ["php -r 'pcntl_exec(\"/usr/bin/git\", [\"push\", \"--force\", \"origin\", \"main\"]);'", "deny"], ["php -r 'echo 1;'", "allow"],
+  [`osascript -e 'do shell script "${FORCE}"'`, "deny"], ["osascript -e 'do shell script cmd'", "ask"], ["osascript -e 'do shell script \"ls\"'", "allow"],
+  ["osascript -e 'display notification \"done\"'", "allow"], [`osascript <<< 'do shell script "${FORCE}"'`, "deny"],
+  [`osascript -l JavaScript -e 'app.doShellScript("${FORCE}")'`, "deny"],
+  [`make --eval='x:;${FORCE}' x`, "deny"], [`make -f - x <<'E'\nx:\n\t${FORCE}\nE`, "deny"], [`make --eval='x:;$(C)' C='${FORCE}' x`, "deny"],
+  ["make --eval='x:;echo ok' x", "allow"], ["make CC=gcc test", "allow"],
+  [`echo '${FORCE}' | at now`, "deny"], ["at -f evil.sh now", "deny"], ["echo 'echo hi' | at now", "allow"], ["at -l", "allow"],
+  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "ask"], ["pwsh -EncodedCommand abc", "ask"],
+  ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
+]);
+
+console.log("gate.py — curl and wget to the host's API, curl -K, hub");
+modes("host API", familyRepo(), [
+  ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/main", "deny"], ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/feat-x", "allow"],
+  ["curl -XPUT https://api.github.com/repos/o/r/pulls/1/merge", "ask"], ["curl -s https://api.github.com/repos/o/r/pulls/1/merge", "allow"],
+  ["curl -X PUT \"$API/repos/o/r/pulls/1/merge\"", "ask"], ["curl -X DELETE \"$BASE/users/1\"", "allow"],
+  ["curl https://api.github.com/graphql -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}'", "ask"], ["curl https://api.github.com/graphql -d @q.json", "ask"],
+  ["curl -X PATCH https://api.github.com/repos/o/r -d '{\"default_branch\":\"x\"}'", "ask"], ["curl https://api.github.com/repos/o/r/issues -d '{\"title\":\"x\"}'", "allow"],
+  ["curl -X DELETE https://ghe.corp/api/v3/repos/o/r/git/refs/heads/main", "deny"], ["curl -X DELETE http://localhost:3000/api/v3/repos/o/r/git/refs/heads/main", "allow"],
+  ["curl -X PUT https://gitlab.com/api/v4/projects/1/merge_requests/2/merge", "ask"],
+  ["wget --method=DELETE https://api.github.com/repos/o/r/git/refs/heads/main", "deny"], ["wget -q https://api.github.com/repos/o/r", "allow"],
+  ["curl -K evil.cfg", "deny"], ["curl -sK - <<< 'output=.claude/settings.json'", "deny"], ["curl -K ok.cfg", "allow"], ["curl -K <(gen) https://x.test", "ask"],
+  ["hub push --force origin main", "deny"], ["hub push origin feat", "allow"], ["hub api -t -X DELETE repos/o/r/git/refs/heads/main", "deny"],
+  ["hub api repos/o/r", "allow"], ["hub delete o/r", "ask"], ["hub browse", "allow"],
+]);
+
+console.log("gate.py — a repository or an archive that lands in the gate's folder");
+modes("landing", familyRepo(), [
+  ["git worktree add .claude/hooks", "ask"], ["git worktree add -b x .claude/hooks", "ask"], ["git worktree add -b x .claude/worktrees/x", "allow"], ["git worktree add \".claude/worktrees/$B\" \"$B\"", "allow"],
+  ["git worktree add ../x", "allow"], ["git init .claude/hooks", "ask"], ["cd .claude/hooks && git init", "ask"], ["git init", "allow"],
+  ["git clone https://x.test/y .claude/hooks", "ask"], ["git clone https://x.test/y vendor/y", "allow"],
+  ["git submodule add https://x.test/y .claude/hooks", "ask"], ["git -C .claude submodule add https://x.test/y hooks", "ask"], ["git submodule add https://x.test/y vendor/y", "allow"],
+  ["7za x a.7z -o.claude/hooks", "ask"], ["7za x a.7z -oout", "allow"], ["cd .claude/hooks && pax -r -f a.pax", "ask"], ["pax -r -f a.pax", "allow"],
+  ["pax -rw src .claude/hooks", "ask"], ["find . | cpio -pdm .claude/hooks", "ask"], ["find . | cpio -pdm ../bak", "allow"], ["cpio -id < a.cpio", "allow"],
+  ["tar --transform 's,^,.claude/hooks/,' -xf a.tar", "ask"], ["tar --transform 's,^,x/,' -xf a.tar", "allow"],
+]);
+
+console.log("gate.py — container names, options and tags are not commands");
+modes("container", familyRepo(), [
+  ["docker exec psql ls", "allow"], ["docker exec -it db psql", "ask"], ["docker compose exec psql ls", "allow"], ["docker compose exec -T db psql -c x", "ask"],
+  ["docker run -d --name psql -p 5432:5432 postgres", "allow"], ["docker run --rm psql -c x", "ask"], ["docker run --rm postgres psql -h db", "ask"],
+  ["docker run --entrypoint=psql img", "ask"], ["docker run --rm alpine/git push --force origin main", "deny"], ["docker run --zz x psql", "ask"],
+  ["docker build -t psql .", "allow"], ["docker service logs psql", "allow"], ["kubectl exec psql -- ls", "allow"], ["kubectl exec db -- psql", "ask"],
+  ["docker exec db rm -rf /x", "deny"],
+]);
+
+console.log("gate.py — rustup's listings are allowed, what installs or runs is not");
+{
+  const d = familyRepo();
+  for (const [cmd, want] of [["rustup target list --installed", true], ["rustup toolchain list", true], ["rustup component list", true], ["rustup show", true],
+    ["rustup show active-toolchain", true], ["rustup which cargo", true], ["rustup --version", true], ["rustup target list --installed | grep linux", true],
+    ["rustup target add wasm32-wasip1", false], ["rustup toolchain install nightly", false], ["rustup run stable cargo test", false], ["rustup update", false],
+    ["rustup +nightly target list", false], ["rustup target list --toolchain nightly", false], ["rustup default nightly", false], ["rustup target list > list.txt", false],
+    ["rustup $X list", false], ["rustup", false]]) {
+    const r = run(bash(cmd, d, { permission_mode: "acceptEdits" }), { projectDir: d, env: DETACHED });
+    check(`rustup, background run: ${JSON.stringify(cmd)} ⇒ ${want ? "allow" : "deny"}`, r.decision === (want ? "allow" : "deny"), `got ${r.decision}: ${r.reason || r.stderr}`);
+  }
 }
 
 console.log("gate.py — source modules (core/hooks/gate/)");
