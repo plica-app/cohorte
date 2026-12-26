@@ -41,6 +41,9 @@ command in it is one of:
    an exact profile package script with `-w <package name>` added; `rustup` that only lists (`target list
    --installed`, `toolchain list`, `component list`, `show`, `which <tool>`, `--version`), no toolchain named.
 
+In all of them, only with expansions and builtin operands whose effect is known in bash and in zsh
+(shell.py parse_plain, plain_builtin); one that is not ends the approval of the whole call.
+
 Anything else — a substitution that isn't itself safe, process substitution, a subshell,
 `eval`/`source`/a non-literal `sh -c`/`xargs`, an unquoted expansion where it could become an option, a word
 any gate-config pattern or Claude Code settings deny/ask rule names — leaves the decision to
@@ -55,8 +58,8 @@ from .context import config_dirs
 from .runtime import expand_home
 from .config import git_top_and_common
 from .shell import (
-    ASSIGN_RE, cmd_name, command_math, decides, harmless_assign, HARMLESS_VAR_RE, MATH_NAME_RE, math_sets, math_text,
-    parse_command, ParseError, printf_parts, RESERVED_HEADER, RESERVED_SKIP, seg_math, Word,
+    ASSIGN_RE, cmd_name, harmless_assign, HARMLESS_VAR_RE, parse_plain, ParseError, plain_builtin, RESERVED_HEADER,
+    RESERVED_SKIP, Word,
 )
 from .patterns import READ_ONLY
 from .indirect import Indirection
@@ -232,8 +235,6 @@ class SafeCommands(object):
         self._inside = {}
         self.cwd = ctx.cwd0        # where the chain stands: a `cd` inside the project moves it…
         self.cwd_known = True      # …any other one loses it (only reads and temp writes go on)
-        self.assigned = set()      # variables the command itself sets (`printf -v NAME`)
-        self.texts = set()         # those whose value is not known to be a number
         self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
         self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
@@ -476,11 +477,11 @@ class SafeCommands(object):
             if n == p or n == norm_cmd(p + QUIET_SUFFIX):
                 return self._settings_ok(cmd) and "a command of the project's profile"
         try:
-            segs = parse_command(cmd)
-            if not segs or not any(s.words for s in segs):
+            segs, plain = parse_plain(cmd)
+            if not plain or not any(s.words for s in segs):
                 return None
             self.scripts = []
-            self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
+            self.cwd, self.cwd_known = self.ctx.cwd0, True
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
@@ -494,24 +495,26 @@ class SafeCommands(object):
         """Whether every simple command of `cmd` is either one `granted(text)` accepts (a grant
         of the run, COHORTE_ALLOWED) or one that is safe on its own, judged where the chain
         stands (`cd src && git add -A`). A granted command is taken as the grant takes it, its
-        words only; any other part is judged whole, redirections included. Never an allow by
-        itself: the caller only stops refusing the call."""
+        words only, but what its `$(…)` run is judged; any other part is judged whole,
+        redirections included. Never an allow by itself: the caller only stops refusing the call."""
         try:
-            segs = parse_command(cmd)
+            segs, plain = parse_plain(cmd)
         except ParseError:
             return False
+        if not plain:
+            return False
         self.scripts = []
-        self.cwd, self.cwd_known, self.assigned, self.texts = self.ctx.cwd0, True, set(), set()
+        self.cwd, self.cwd_known = self.ctx.cwd0, True
         n = 0
         for seg in segs:
-            maths, gives = seg_math(seg)
-            if decides(n for n, _ in gives) or any(decides(math_sets(m)) for m in maths):
-                return False
-            if seg.words:
-                n += 1
-                if granted(" ".join(w.raw for w in seg.words)):
-                    continue
             try:
+                if seg.words:
+                    n += 1
+                    if granted(" ".join(w.raw for w in seg.words)):
+                        self.substs(seg)
+                        if not plain_builtin(seg.words[0].value, seg.words[1:]):
+                            return False
+                        continue
                 self.seg(seg)
             except (ParseError, NotSafe):
                 return False
@@ -535,18 +538,7 @@ class SafeCommands(object):
     def seg(self, seg):
         if seg.subshell or seg.funcdef or seg.sep == "&":
             raise NotSafe()
-        for h in seg.heredocs:
-            for sub in h.substs:
-                self.apart(sub)
-        for w in seg.words:
-            if w.raw.startswith("<(") or w.raw.startswith(">("):
-                raise NotSafe()
-            for sub in w.substs:
-                self.apart(sub)
-        maths, gives = seg_math(seg)
-        self.expressions(maths)
-        for name, text in gives:
-            self.given(name, text)
+        self.substs(seg)
         words = list(seg.words)
         here = self.cwd_known
         if words and here and self.e2e_seg(words):
@@ -557,9 +549,7 @@ class SafeCommands(object):
         while words and ASSIGN_RE.match(words[0].raw):
             if not HARMLESS_VAR_RE.match(words[0].raw):
                 raise NotSafe()
-            w = words.pop(0)
-            if not w.value.partition("=")[2].isdigit():
-                self.texts.add(w.value.partition("=")[0])
+            words.pop(0)
         if not words:
             if seg.redirs:
                 raise NotSafe()
@@ -579,9 +569,6 @@ class SafeCommands(object):
         name = head.value
         if name in ("cd", "pushd", "popd"):
             return self.chdir(name, words[1:])
-        self.expressions(command_math(name, words[1:]), True)
-        if name == "printf":
-            self.printf(words[1:])
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
@@ -591,6 +578,8 @@ class SafeCommands(object):
                 raise NotSafe()
             name = b
         args = words[1:]
+        if not plain_builtin(name, args):
+            raise NotSafe()
         if name in STRICT_ARGS and name not in TMP_WRITERS:
             after_dd = False
             for w in args:
@@ -645,39 +634,6 @@ class SafeCommands(object):
         if name == "git":
             self.git(args)
 
-    def given(self, name, text):
-        """The variable `name` is given the value `text`. One that decides what runs after it, or
-        where a write lands, ends the approval."""
-        if decides([name]):
-            raise NotSafe()
-        self.assigned.add(name)
-        if not text.isdigit():
-            self.texts.add(name)        # (an expression that reads it may run more than a number)
-
-    def expressions(self, texts, words=False):
-        """The expressions a command evaluates; `words`: text of its words, where a `$(…)` between
-        single quotes runs all the same."""
-        for t in texts:
-            if words and re.search(r"\$\(|`", t):
-                raise NotSafe()
-            t = math_text(t) if words else t
-            names = math_sets(t)
-            # (a variable whose text is an expression runs it)
-            if decides(names) or self.texts.intersection(MATH_NAME_RE.findall(t)):
-                raise NotSafe()
-            self.assigned.update(names)
-
-    def printf(self, args):
-        """`printf -v NAME …` gives NAME a value."""
-        var, fmt, rest = printf_parts(args)
-        if var is not None:
-            number = fmt is not None and fmt.value in ("%s", "%d") or not rest
-            self.given(None if var.dynamic else var.value.split("[", 1)[0],
-                       (rest or [fmt or var])[0].value if number and len(rest) < 2 else "")
-        elif len(args) > 2 and args[0].dynamic and not args[0].value.strip("\x00") and (
-                args[0].substs or self.assigned.intersection(MATH_NAME_RE.findall(args[0].raw))):
-            raise NotSafe()             # (`printf "$(echo -v)" NAME …`)
-
     def bad_flag(self, name, v, harmless=""):
         """Is `v` an option that makes the read-only `name` write or run something — as the
         command reads it: a long option shortened to any prefix (`sort --outp=f`, `git grep
@@ -721,6 +677,12 @@ class SafeCommands(object):
                     return False
         return False
 
+    def substs(self, seg):
+        """What the expansions of the command run is judged like the call."""
+        for w in seg.words + [r.target for r in seg.redirs] + seg.heredocs:
+            for sub in w.substs:
+                self.apart(sub)
+
     def apart(self, segs):
         """A substitution runs in its own shell: what it does to the directory stays there."""
         keep = (self.cwd, self.cwd_known)
@@ -739,7 +701,8 @@ class SafeCommands(object):
         if name == "cd" and len(vals) == 1 and vals[0].dynamic and self.cwd_known:
             target = self.known_dir(vals[0])
         elif name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
-                and vals[0].value not in ("-", ""):
+                and re.match(r"(?:~(?:/|\Z)|[^-+=~])", vals[0].value):
+            # (`cd -`, zsh's `cd +1`, `cd ~2`, `cd ~name`: a folder of the stack, or of someone)
             p = expand_home(vals[0].value)
             if not (os.path.isabs(p) or p.startswith("/")):
                 p = os.path.join(self.cwd, p) if self.cwd_known and self.cwd else None
@@ -775,11 +738,10 @@ class SafeCommands(object):
             return None
         target = None
         if var in ("$PWD", "${PWD}"):
-            if "PWD" not in self.assigned:
-                target = self.cwd
+            target = self.cwd
         elif var in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"):
             env = os.environ.get("CLAUDE_PROJECT_DIR") or ""
-            if "CLAUDE_PROJECT_DIR" not in self.assigned and env and os.path.isabs(env) \
+            if env and os.path.isabs(env) \
                     and os.path.isdir(env) and self.inside(self.cwd) \
                     and not (parts and os.path.lexists(os.sep + parts[0])):
                 target = os.path.normpath(env)
@@ -800,8 +762,7 @@ class SafeCommands(object):
         --max-warnings 0`): none may send the command to another folder or hand it another file
         to run (RETARGET_OPTS), none may name a file the gate depends on, and every path among
         them — a word or the value of `--opt=value` — stays inside the project or the
-        temporary directory. A word computed at run time is accepted as before, unless the
-        command itself set the variable.
+        temporary directory. A word computed at run time is accepted as before.
 
         `script`: the command is a package script run (`npm test`, `pnpm run lint`). After a
         literal `--` (`passed`: the profile command already holds one) its words are no longer the package manager's: they go to the tool the
@@ -813,8 +774,6 @@ class SafeCommands(object):
         such entry — nothing can be read, run or written under it."""
         for w in words:
             if w.dynamic:
-                if any(re.search(r"\$\{?%s(?![A-Za-z0-9_])" % re.escape(n), w.raw) for n in self.assigned):
-                    return False
                 continue
             v = w.value
             if script and v == "--":
@@ -1000,9 +959,6 @@ class SafeCommands(object):
     def redirs(self, seg):
         for r in seg.redirs:
             if r.op in ("<", "<<", "<<-", "<<<"):
-                if r.target.substs:
-                    for sub in r.target.substs:
-                        self.segs(sub)
                 continue
             if r.op in (">&", "<&") and DUP_RE.match(r.target.value) and not r.target.dynamic:
                 continue
@@ -1449,7 +1405,7 @@ class SafeCommands(object):
             raise NotSafe()
         script = args[1].value
         self.scripts.append(script)
-        inner = parse_command(script)
-        if not inner or not any(s.words for s in inner):
+        inner, plain = parse_plain(script)
+        if not plain or not any(s.words for s in inner):
             raise NotSafe()
         self.apart(inner)

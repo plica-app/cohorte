@@ -13,7 +13,7 @@ import os
 import re
 
 from .runtime import home_dir, warn
-from .shell import decides, math_sets, parse_command, ParseError, seg_math
+from .shell import parse_plain, ParseError, plain_builtin
 
 # ── approvals ────────────────────────────────────────────────────────────────
 # /cohorte-review's documented fallback when a surface has no bridled variant
@@ -154,23 +154,21 @@ class Approvals(object):
     @staticmethod
     def simple_commands(text):
         """[(text, plain)] for each simple command, where plain = no substitution, subshell,
-        heredoc, function or file redirection (only those can be approved by an allow rule);
+        heredoc, function or file redirection, and no expansion of the whole text that may do
+        more than give a text (shell.py parse_plain): only those can be approved by an allow rule.
         None when the text can't be parsed."""
         try:
-            segs = parse_command(text)
+            segs, plain_text = parse_plain(text)
         except ParseError:
             return None
         out = []
         for seg in segs:
-            # an expression that gives PATH another value changes what the command after it is
-            maths, gives = seg_math(seg)
-            out += [("((%s))" % m, False) for m in maths if decides(math_sets(m))]
-            out += [("${%s:=…}" % n, False) for n, _ in gives if decides([n])]
             if not seg.words:
                 continue
-            plain = not (seg.subshell or seg.funcdef or seg.heredocs
-                         or any(w.substs for w in seg.words)
-                         or any(r.target.substs for r in seg.redirs))
+            plain = plain_text and plain_builtin(seg.words[0].value, seg.words[1:]) and not (
+                seg.subshell or seg.funcdef or seg.heredocs
+                or any(w.substs for w in seg.words)
+                or any(r.target.substs for r in seg.redirs))
             for r in seg.redirs:
                 if r.target.dynamic:
                     plain = False

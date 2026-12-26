@@ -16,7 +16,7 @@ from .shell import (
     ASSIGN_RE, assigned_word, cmd_name, command_math, command_prefix, DYN, ENV_NAME_RE, GIT_ENV_VARS, INTERP_RE,
     is_assignment, is_flag_word, MATH_NAME_RE, math_sets, math_text, MATH_VALUE_RE, parse_command, ParseError, KNOWN_VARS,
     rebound_vars, RESERVED_HEADER, RESERVED_SKIP, seg_math, SHELLS, static_env, SCRIPT_INTERPS, static_basename, static_word,
-    VAR_NAME_RE, wildcard_word,
+    VAR_NAME_RE, wildcard_word, zsh_ansi,
 )
 from .git import (
     config_write, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE, PUSH_DEFAULT_PLAIN,
@@ -293,6 +293,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         if plain != text:
             # `preﬂight.cjs` is preflight.cjs on some disks and another file on others: both are judged
             self.analyze_text(plain, state.copy(), depth)
+        other = zsh_ansi(text)
+        if other != text:
+            try:
+                parse_command(other)
+                self.analyze_text(other, state.copy(), depth)
+            except ParseError:
+                pass                        # (no `$'…'` of the shell, then: a `$` that ends a quoted text)
         blocked = rebound_vars(text, KNOWN_VARS)
         if blocked:
             # the text may assign one of them: its value is not the hook's
