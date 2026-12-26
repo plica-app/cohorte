@@ -355,13 +355,17 @@ console.log("ship-check.cjs — bugs fixed in the port, CRLF and BOM, a path wit
   W(f.d, NAME, MARKED);
   const untracked = shipOnly(f.d, ID, "--json");
   check("conflict markers in an untracked file with an accented name ⇒ conflicts fails, naming it", statusOf(untracked, "conflicts") === "fail" && detailOf(untracked, "conflicts").includes(NAME), detailOf(untracked, "conflicts"));
-  // …and tracked: this is where the .sh went blind (the name came back quoted, the file was "gone").
+  // …and tracked, or staged and no longer unmerged: a C-quoted name read as a path is a file that does not exist.
   W(f.d, NAME, "const a = 1;\n"); git(f.d, "add", "-A", "--", "src"); git(f.d, "commit", "-qm", "feat: the feature, committed");
   W(f.d, NAME, MARKED);
   const tracked = shipOnly(f.d, ID, "--json");
-  check("conflict markers in a TRACKED file with an accented name ⇒ conflicts fails, naming it (the .sh let it through)",
+  check("conflict markers in a TRACKED file with an accented name ⇒ conflicts fails, naming it",
     tracked.status === 1 && statusOf(tracked, "conflicts") === "fail" && detailOf(tracked, "conflicts").includes(NAME), detailOf(tracked, "conflicts"));
-  if (HAS_SH) check("…the .sh reports no conflict on that same checkout (the bug)", statusOf(shOnly(f.d, ID, "--json"), "conflicts") === "pass");
+  if (HAS_SH) check("…so does the .sh, since the same fix reached it (audit ship-check-quoted-paths-skip-marker-scan)", statusOf(shOnly(f.d, ID, "--json"), "conflicts") === "fail");
+  const st = fixture();
+  W(st.d, "docs/résumé.md", MARKED); git(st.d, "add", "-A");
+  const staged = shipOnly(st.d, ID, "--json");
+  check("conflict markers in a STAGED file with an accented name (a merge resolved by `git add`) ⇒ conflicts fails, naming it", statusOf(staged, "conflicts") === "fail" && detailOf(staged, "conflicts").includes("docs/résumé.md"), detailOf(staged, "conflicts"));
 
   const cr = fixture();
   W(cr.d, "src/orders.js", "export const list = () => [];\r\n>>>>>>>\r\n");

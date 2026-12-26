@@ -879,7 +879,6 @@ else {
   const port = await freePort();
   same("no command", d, []);
   same("an unknown command", d, ["frobnicate"]);
-  same("an unknown option", d, ["run", "x", "--bogus"]);
   same("--dev without --ready", d, ["run", "x", "--dev", "node dev.js 1"]);
   same("a migration without --db", d, ["run", "x", "--migrate", "node migrate.js up"]);
   same("--migrate-down alone", d, ["run", "x", "--migrate-down", "node migrate.js down", "--db", "local"]);

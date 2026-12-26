@@ -243,6 +243,19 @@ console.log("auto resolution");
   const r = run(["auto", "glob", "ready"], { cwd: repo, config: cfg });
   check("the global kanban.columns mapping is used when the board has none of its own", r.status === 0 && columnOf(b, "glob") === "À faire" && r.out === "moved #glob -> À faire", `${r.err} ${r.out}`);
 }
+// audit KANBAN-BOARD-KEY-TWO-PARSERS: the engine (lib/yaml.js) finds a board keyed by a name with a space, or by a
+// quoted key — the script reads the same file and must find the same board.
+for (const [label, key, name] of [["a project name with a space", "My App", "My App"], ["a quoted board key", '"My App"', "My App"],
+  ["a single-quoted board key holding a colon", "'web: v2'", '"web: v2"']]) {
+  const { d, vault, b } = vaultWithBoard({ "Ready to build": ["- [ ] Feature  #feat-k"] });
+  const cfg = config(d, { project: key, vault, boardColumns: 'shipped: "Ship"' });
+  const repo = scratch();
+  profile(repo, name);
+  const r = run(["auto", "feat-k", "shipped"], { cwd: repo, config: cfg });
+  check(`${label} ⇒ its board and its per-board columns are found`, r.status === 0 && columnOf(b, "feat-k") === "Ship", `${r.err} ${r.out}`);
+  const viaEngine = L.yaml().parse(read(cfg)).kanban.boards[name.replace(/^"|"$/g, "")];
+  check(`${label} ⇒ lib/yaml.js reads the same board`, viaEngine && viaEngine.board === "Demo/Tasks.md", JSON.stringify(viaEngine));
+}
 {
   const repo = scratch();
   profile(repo, "demo");
@@ -588,10 +601,6 @@ const sh = (args, { cwd, config: cfg, env } = {}) => {
     check(`a board key with ${label} resolves, to the board the engine resolves`, r.status === 0 && r.out === `kanban: project "${name}" -> ${join(vault, engine)}` && join(vault, engine) === b, r.out);
     const m = run(["auto", "sp", "building"], { cwd: repo, config: cfg });
     check("…and the card moves", m.status === 0 && columnOf(b, "sp") === "Building", `${m.status} ${m.out} ${m.err}`);
-    if (hasSh && key !== name) {
-      const old = sh(["--check"], { cwd: repo, config: cfg });
-      check("…(the .sh said no board was configured)", old.stdout.includes("no board configured"), old.stdout);
-    }
   }
 }
 {

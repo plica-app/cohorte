@@ -5,6 +5,7 @@
 //
 //   node phase-clock.cjs start   <feature-id> <phase>
 //   node phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'
+//   node phase-clock.cjs fingerprint ['<blocking item>' ...]
 //
 // `start` writes the current epoch to specs/reports/<feature-id>.<phase>.start (creating
 // specs/reports/) and prints it. `metrics` appends ONE line to the MAIN checkout's
@@ -16,6 +17,11 @@
 // metrics line inline. Compound calls like those trigger a permission prompt every time, and the epoch lived in
 // shared temp paths that two worktrees overwrote for each other. The start file lives under the feature's own
 // specs/reports/, which is per checkout and gitignored.
+//
+// `fingerprint` prints verdict.json's `fingerprint`: the first 16 hex chars of sha256 over the items, sorted
+// bytewise, one per line — and an empty line for an empty list. /cohorte-review used to spell it as
+// `printf … | LC_ALL=C sort | sha256sum | cut -c1-16`: a compound call an unattended stage may not run, of
+// programs Windows does not have.
 //
 // Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug or not a file name Windows can hold, phase not a
 // word, surfaces not a JSON object).
@@ -29,9 +35,18 @@
 //   - an interrupt ends with 130 / 143 / 129 (lib/entry.cjs), as every port.
 
 const path = require('path');
-const { appendLine, writeText, readText, mainCheckout, badFileName, runMain } = require('./lib/index.cjs');
+const crypto = require('crypto');
+const { appendLine, writeText, readText, mainCheckout, badFileName, byteOrder, runMain } = require('./lib/index.cjs');
 
-const USAGE = "usage: phase-clock.cjs start <feature-id> <phase>\n       phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'\n";
+const USAGE = "usage: phase-clock.cjs start <feature-id> <phase>\n       phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'\n       phase-clock.cjs fingerprint ['<blocking item>' ...]\n";
+
+/** The first 16 hex chars of sha256 over the items, sorted bytewise, one per line · '' for none. */
+function fingerprint(items) {
+  if (!items.length) return '';
+  // an item holding a line break is several lines, as `printf '%s\n' … | sort` made of it
+  const lines = items.join('\n').split('\n').sort(byteOrder);
+  return crypto.createHash('sha256').update(`${lines.join('\n')}\n`).digest('hex').slice(0, 16);
+}
 
 /** Runs the command; returns the exit code. `io`: { cwd, out(text), err(text), now() } — injectable for tests. */
 function main(argv, io = {}) {
@@ -41,6 +56,7 @@ function main(argv, io = {}) {
   const now = Math.floor((io.now ? io.now() : Date.now()) / 1000);
 
   const [mode = '', feature = '', phase = '', surfaces = ''] = argv;
+  if (mode === 'fingerprint') { out(`${fingerprint(argv.slice(1))}\n`); return 0; }
   if (mode !== 'start' && mode !== 'metrics') { err(USAGE); return 2; }
   if (!/^[A-Za-z0-9._-]+$/.test(feature)) { err(`phase-clock: feature id must be a slug: '${feature}'\n`); return 2; }
   if (!/^[a-z0-9-]+$/.test(phase)) { err(`phase-clock: phase must be a lowercase word: '${phase}'\n`); return 2; }
@@ -78,7 +94,7 @@ function main(argv, io = {}) {
   return 0;
 }
 
-module.exports = { main };
+module.exports = { main, fingerprint };
 // runMain (lib/entry.cjs): no process.exit() after writing, a closed stdout/stderr is not a crash, an uncaught
 // exception is one line.
 if (require.main === module) runMain(main, { name: 'phase-clock' });

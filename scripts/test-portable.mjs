@@ -672,7 +672,7 @@ for(let i=0;i<+n;i++)L.withLock(lock,{timeoutMs:60000},()=>{const v=Number(fs.re
       for (const n of names) {
         for (const args of [[], ["--help"], ["-h"]]) {
           const r = spawnSync(NODE, [S(n), ...args], { cwd: d, encoding: "utf8" });
-          if (r.status !== 2 || r.stdout !== "" || !r.stderr.startsWith(`usage: ${n}.cjs `) || r.stderr.split("\n").length > 3) off.push(`${n} ${args.join(" ")} → ${r.status} ${JSON.stringify(r.stderr.slice(0, 80))}`);
+          if (r.status !== 2 || r.stdout !== "" || !r.stderr.startsWith(`usage: ${n}.cjs `) || r.stderr.split("\n").length > 4) off.push(`${n} ${args.join(" ")} → ${r.status} ${JSON.stringify(r.stderr.slice(0, 80))}`);
         }
       }
       check(`no argument, --help and -h: each of the ${names.length} scripts prints \`usage: <name>.cjs …\` on stderr and exits 2 — never 0`, off.length === 0, off);

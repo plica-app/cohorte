@@ -6,6 +6,7 @@
 //   node scripts/test-phase-clock.mjs
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, tmpdir } from "node:os";
@@ -99,6 +100,18 @@ try {
   const out = pc(plain, "metrics", "feat-z", "build", '{"a":"ok"}');
   check("outside a git repository the sink is the current folder's .claude", out.status === 0 && read(join(plain, ".claude", "pipeline-metrics.jsonl")) === out.stdout, `${out.status} ${out.stderr}`);
 
+  // fingerprint (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS): one plain command, the bytes of the old pipe —
+  // sha256 over the items sorted bytewise, one per line, first 16 hex chars.
+  const items = ["web|apps/web/b.tsx|z last", "backend|apps/api/a.ts|it's missing auth", "Zed|é|x", "é|a"];
+  const want = createHash("sha256").update([...items].sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y))).join("\n") + "\n").digest("hex").slice(0, 16);
+  const fp = pc(wt, "fingerprint", ...items);
+  check("fingerprint prints 16 hex chars of sha256 over the sorted items", fp.status === 0 && fp.stdout === `${want}\n` && fp.stderr === "", `${fp.status} ${fp.stdout} ${fp.stderr} want ${want}`);
+  check("…the known value of two items, so the rule cannot drift with its test", pc(wt, "fingerprint", "b", "a").stdout === "911169ddaaf146af\n");
+  check("…the same whatever order the items come in", pc(wt, "fingerprint", ...[...items].reverse()).stdout.trim() === want);
+  const fp0 = pc(wt, "fingerprint");
+  check("fingerprint of an empty list is the empty string", fp0.status === 0 && fp0.stdout === "\n", `${fp0.status} ${fp0.stdout}`);
+  check("an item that looks like an option is an item", /^[0-9a-f]{16}\n$/.test(pc(wt, "fingerprint", "-h").stdout));
+
   // in process: main(argv, io) returns the exit code — a fixed clock makes the arithmetic exact
   const { main: run } = require("./phase-clock.cjs");
   const io = (now) => { const o = { cwd: wt, text: "", errText: "", now: () => now }; o.out = (s) => { o.text += s; }; o.err = (s) => { o.errText += s; }; return o; };
@@ -112,7 +125,8 @@ try {
     const sh = (cwd, ...a2) => spawnSync("sh", [SH, ...a2], { cwd, env, encoding: "utf8" });
     const norm = (s) => s.replace(/"ts":"[^"]+"/, '"ts":"T"').replace(/"seconds":\d+/, '"seconds":N').replace(/^\d+\n$/, "EPOCH\n");
     const cases = [["start", "par-1", "build"], ["metrics", "par-1", "build", '{"backend":"ok","web":"error"}'], ["metrics", "par-1", "review", '{"backend":"SHIP:0"}'],
-      ["start", "../x", "fix"], ["start", "par-1", "Bad"], ["start", "", "fix"], ["metrics", "par-1", "build", "ok"], ["metrics", "par-1", "build"]];
+      ["start", "../x", "fix"], ["start", "par-1", "Bad"], ["start", "", "fix"], ["metrics", "par-1", "build", "ok"], ["metrics", "par-1", "build"],
+      ["fingerprint"], ["fingerprint", ""], ["fingerprint", "b", "a"], ["fingerprint", ...items], ["fingerprint", "x\ny", "a b", "-h"], ["fingerprint", "a", "a"]];
     const diffs = [];
     for (const c of cases) {
       const x = pc(wt, ...c); const y = sh(wt, ...c);
