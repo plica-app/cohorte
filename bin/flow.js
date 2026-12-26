@@ -100,6 +100,7 @@ function usage() {
         CP2 continue | correct | reframe | abandon  (+ defer when the review is not converging, or on an item no stage
             can do; no continue on a security BLOCK)
         CP3 approve (ships: opens the PR) | correct | abandon
+        correct and reframe need your words: --note, or asked for at a terminal
   cohorte autopilot <ticket>                  run build → review → fix → verify here, ask CP2/CP3 and questions here
   cohorte autopilot <ticket> --follow         attach to a detached drive: its log, and its questions asked here
   cohorte autopilot <ticket> --status         where it stands, what it waits for, the drive's last lines
@@ -233,6 +234,7 @@ function restOf(f, flow) {
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
   // a merge decided in a terminal that detached, never started: said, as the approved ship above (not a silent `merging`)
   if (f.pending && f.phase === 'merging' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the merge was decided and did not start — cohorte autopilot ${f.id} starts it` };
+  if (f.pending && f.phase === 'framing' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the lead was not asked to re-frame yet — cohorte autopilot ${f.id} asks it` };
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
   if (f.phase === 'framing' && f.sessionLead) return { code: EXIT.ok, waiting: 'framing', reason: `framed in your Claude Code session, in ${f.worktree}` };
@@ -622,6 +624,13 @@ async function run(argv, globalDir) {
     const l = await reader.next();
     if (!l || l.trim().toLowerCase() !== 'yes') throw new PersonError('not confirmed — nothing was done');
   };
+  /** The words an action needs, asked at the terminal when --note did not bring them — before the `yes`, if it takes one. */
+  const words = async (question) => {
+    out.prompt(`${question} `);
+    const l = await reader.next();
+    if (!l || !l.trim()) throw new PersonError('nothing typed — nothing was changed');
+    return l.trim();
+  };
   if (verb === 'watch' && o.all) return watch({ o, eng, out, projects: registry.load(globalDir), json });
   const root = repoOf(path.resolve(o.project || process.cwd()));
   // idempotent; refuses a repo without cohorte. A read does not register the project: it reads it as it is
@@ -861,6 +870,9 @@ async function run(argv, globalDir) {
     const cp = f.checkpoint?.kind || (f.sessionLead && ['framing', 'cp1'].includes(f.phase) ? 'cp1' : null);
     const act = cp === 'cp1' && pos[0] === 'correct' ? 'reply' : pos[0];
     const relayable = (cp === 'cp1' && ['approve', 'reply'].includes(act)) || (cp === 'cp2' && ['continue', 'correct'].includes(act));
+    const needs = { cp1: { reply: 'What do you answer the lead?' }, cp2: { reframe: 'What should the lead change?', correct: 'What should be corrected?' }, cp3: { correct: 'What should be corrected?' } };
+    const question = cp && needs[cp][act];
+    if (question && interactive && !(o.note && String(o.note).trim())) o.note = await words(question);
     if (!relayable) { await confirm(act === 'abandon' ? `Abandon ${id}` : cp === 'cp3' && act === 'approve' ? `CP3 — ship ${id} (opens the PR)` : `${String(cp || f.phase).toUpperCase()} ${act} on ${id}`); confirmed = true; }
     else if (!tty) {
       if (!o.note || !String(o.note).trim()) throw new UsageError(`not typed at a terminal: --note "<the developer's own words>" is required — it is recorded with the ${String(cp).toUpperCase()} answer`);
@@ -879,13 +891,13 @@ async function run(argv, globalDir) {
   // audit detach-eq-true-spawn-chain: the background half (`--driven`) never detaches again, however --detach reached it
   if (o.detach && !driven && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
-    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer) is applied here — recorded as the
+    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer/reframe) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
     // terminal (which may close: the stage would die with it, and a question it asks would be lost)
     const background = async (args) => { const c = await detach({ args, id, p, eng, out, drives, history }); await revived(id); return c; };
     const cpNow = verb === 'checkpoint' ? flow.features.get(p.id, id)?.checkpoint?.kind : null;
     const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
-      || (cpNow === 'cp2' && ['continue', 'correct', 'defer'].includes(pos[0])));
+      || (cpNow === 'cp2' && ['continue', 'correct', 'defer', 'reframe'].includes(pos[0])));
     if (deferrable) {
       flow.checkpoint(p.id, id, { action: pos[0], text: o.note, defer: true });
       out.line(`${cpNow.toUpperCase()} · ${pos[0]} — recorded; what it starts runs in the background`);

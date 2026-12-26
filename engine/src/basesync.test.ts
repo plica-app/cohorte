@@ -1187,6 +1187,30 @@ describe('nothing is reviewed, verified or offered to ship before a build of the
   }));
 });
 
+describe('reframe decided at a terminal that detaches', () => {
+  it('the lead is asked by the drive that resumes it; a lead that cannot be asked leaves a CP2 that says so', () => {
+    const r = repos(); const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const f = flow.features.create(project.id, 'q', 'Q'); f.worktree = r.worktree('q'); f.leadRunId = 'lead';
+      const said: string[] = []; let refuse: string | null = null;
+      (flow.runs as unknown as { get: unknown }).get = (id: string) => (id === 'lead' ? { id: 'lead', status: 'done' } : undefined);
+      (flow.runs as unknown as { reply: unknown }).reply = (_r: unknown, text: string) => { if (!refuse) said.push(text); return refuse; };
+      const decide = (): void => {
+        flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the review is not converging', openedAt: iso() });
+        flow.checkpoint(project.id, 'q', { action: 'reframe', text: 'split it', defer: true });
+        expect(f).toMatchObject({ phase: 'framing', checkpoint: null, pending: { stage: 'reframe', decision: 'cp2-reframe' } });
+      };
+      decide(); expect(said).toEqual([]);
+      flow.resume(project.id, 'q');
+      expect(said).toHaveLength(1); expect(said[0]).toMatch(/paused at CP2: the review is not converging\.\nThe developer asks you to re-frame: split it\n/);
+      expect(f).toMatchObject({ phase: 'framing', pending: null });
+      refuse = 'the session is gone'; decide();
+      flow.resume(project.id, 'q');
+      expect(f.phase).toBe('cp2'); expect(f.checkpoint!.reason).toMatch(/could not be asked to re-frame \(the session is gone\)/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('two tickets that each add their line to a journal of the pipeline', () => {
   const J = 'specs/_decisions.md'; const B = 'specs/refactor-backlog.md';
   const at = '# Decisions\n\n## Live\n\n- 1 · a · one\n';

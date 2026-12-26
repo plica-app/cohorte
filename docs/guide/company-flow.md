@@ -57,7 +57,10 @@ readiness check again instead of re-reading the old verdict, and a NOT-READY ver
 by itself. A build that stopped at its readiness check is not a done build, a CP1 approval starts the autopilot's
 memory afresh, and a review that finds an empty diff right after a build builds again. A CP2 `conflict` lists the
 files a merge of the default branch left conflicting: `correct` starts a fix stage that resolves the markers,
-`continue` goes on once you resolved them yourself.
+`continue` goes on once you resolved them yourself. Before the first build, both lead to the build: nothing is reviewed,
+verified or offered to ship until a build of the approved plan has ended (yours counts, when it wrote its build report).
+Two tickets that each added a line at the same place of `specs/_decisions.md` or `specs/refactor-backlog.md` are no
+conflict: both lines are kept, main's first.
 
 **Background stages ask nothing (1.5.6, COH-51).** A detached ship and closing run without a permission prompt:
 work files (the commit message, the PR body) go under the worktree's `specs/reports/`, never `/tmp`; the main
@@ -213,7 +216,7 @@ registration), so any tool may poll them; every `--json` output is versioned (se
 | Take it | `cohorte take <id>` (the lead frames it here, CP1 at the end) | `/cohorte-plan <id>` — takes it with `--no-lead`: the session is the lead |
 | Reply to the lead | `cohorte lead <id> --note …` | the session itself |
 | CP1 Approve | `cohorte checkpoint <id> approve [--detach]` — the spec freezes, the autopilot runs | `/cohorte-plan` relays your "approved": `cohorte checkpoint <id> approve --detach --note "<your words>"` |
-| CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note` |
+| CP2 Continue / Correct / Re-frame / Abandon | `cohorte checkpoint <id> continue\|correct\|reframe\|abandon [--note …]` | continue / correct may be relayed with `--note`; typed without it, correct and reframe ask for your words |
 | Watch the autopilot, answer its questions | `cohorte autopilot <id>` (in the foreground), or `--follow` a detached one, `--status` | — |
 | CP3 Ship / Correct | `cohorte checkpoint <id> approve` (you type `yes`) / `correct --note …` | — |
 | Merge | `cohorte merge <id>` (you type `yes`); a PR behind main takes main first (1.6.5) — see below | — |

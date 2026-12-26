@@ -600,6 +600,26 @@ try {
     check("…the build ran in the detached drive, not in the terminal", fK.stages.filter((x) => x.stage === "build").at(-1)?.status !== "stopped" && fK.decisions.some((x) => x.by === "human" && x.chosen === "yup") && !(fK.questions || []).length, JSON.stringify({ s: fK.stages.map((x) => x.stage + ":" + x.status), q: fK.questions }));
     try { process.kill(cd.json?.detached?.pid, "SIGKILL"); } catch { /* ended */ }
     await post(`${P}/settings`, { autonomy: "balanced" });
+
+    console.log("an action that needs words asks for them at a terminal, before the yes");
+    await until("the feature is back at CP2", async () => { cli(["autopilot", K, "--json"]); return (await call(`${P}/features/${K}`)).json.phase === "cp2"; }, 30000);
+    const still = async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp2" && !f.corrections.some((c) => c.checkpoint === "cp2"); };
+    const ASKS = /What should the lead change\?/;
+    const none = term(["checkpoint", K, "reframe"], "\n");
+    check("reframe with no --note asks what the lead should change; an empty answer changes nothing, and says so", none.code === 5 && ASKS.test(none.out) && /nothing typed — nothing was changed/.test(none.out) && !/type yes/.test(none.out) && await still(), `${none.code} ${none.out}`);
+    const noYes = term(["checkpoint", K, "reframe"], "split it\nno\n");
+    check("…then the yes: without it nothing changes", noYes.code === 5 && ASKS.test(noYes.out) && noYes.out.search(ASKS) < noYes.out.indexOf("type yes to confirm") && await still(), `${noYes.code} ${noYes.out}`);
+    const co = term(["checkpoint", K, "correct"], "\n");
+    check("CP2 correct asks too", co.code === 5 && /What should be corrected\?/.test(co.out) && await still(), `${co.code} ${co.out}`);
+    const pi = cli(["checkpoint", K, "reframe"], "split it\nyes\n");
+    check("from a pipe: refused as before, nothing asked", pi.code === 5 && !ASKS.test(pi.out + pi.err) && await still(), `${pi.code} ${pi.err}`);
+    const ni = term(["checkpoint", K, "reframe", "--no-interactive"], "yes\n");
+    check("--no-interactive: unchanged, it asks for no words", ni.code === 1 && !ASKS.test(ni.out) && /say what the lead should change/.test(ni.out) && await still(), `${ni.code} ${ni.out}`);
+    const rd = term(["checkpoint", K, "reframe", "--detach", "--json"], "split it in two\nyes\n");
+    check("reframe --detach at a terminal: decided here, the lead's turn in a background drive", rd.code === 0 && rd.json?.detached?.pid > 0 && !/in the foreground/.test(rd.out), `${rd.code} ${rd.out.slice(-500)}`);
+    const back = await until("the lead posts its new plan (CP1)", async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp1" ? f : null; }, 30000);
+    check("…asked with those words, on the person's decision", back && !back.pending && !back.integrity && back.corrections.some((c) => c.checkpoint === "cp2" && c.text === "split it in two")
+      && /"kind":"cp2-reframe","by":"cli"/.test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), JSON.stringify(back && [back.pending, back.integrity, back.corrections]));
   }
 
   console.log("a terminal that closes, or quits at once, leaves no agent at work (audit orphaned-claude-never-reaped)");

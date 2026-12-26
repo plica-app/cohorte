@@ -386,6 +386,12 @@ export class Flow {
       const models = this.settings.get(p.id).models;
       if (stage === 'ship') this.shipFresh(p, f, input || f.id, why || 'approved at CP3');
       else if (stage === 'merge') { this.features.phase(f, 'pr'); this.mergeStart(p, f); }
+      else if (stage === 'reframe') { // the lead's turn, on the words typed at CP2
+        const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
+        const err = run ? this.runs.reply(Flow.leadReads(p, f, run), input || '') : 'the lead conversation is gone';
+        if (err) this.features.phase(f, 'cp2', { kind: 'cp2', reason: `the lead could not be asked to re-frame (${err}) — reframe again, or abandon`, openedAt: now() });
+        else { this.own(f); this.features.save(f); }
+      }
       // COH-47: what a typed CP2/CP3 decision started, run by the detached drive (never the terminal that typed it)
       else if (stage === 'fix' || stage === 'review') { this.features.phase(f, 'autopilot'); this.startStage(p, f, stage, models[stage], input || f.id, why || ''); }
       else { this.features.phase(f, 'autopilot'); this.features.save(f); void this.track(this.advance(p, f), f); }
@@ -396,7 +402,7 @@ export class Flow {
 
   /** The phase a `pending` step waits in: where the decision that left it put the feature. */
   static pendingPhase(stage: NonNullable<Feature['pending']>['stage']): Feature['phase'] {
-    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : 'autopilot';
+    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : stage === 'reframe' ? 'framing' : 'autopilot';
   }
 
   /** The person's decision a `pending` step rests on (checked on file before the background drive starts it). */
@@ -1243,11 +1249,12 @@ export class Flow {
         if (!text) throw new FlowError('say what the lead should change');
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (!run) throw new FlowError('the lead conversation is gone', 410);
-        const err = this.runs.reply(Flow.leadReads(p, f, run), `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`);
+        const brief = `The autopilot paused at CP2: ${f.checkpoint?.reason}.\nThe developer asks you to re-frame: ${text}\nUpdate the spec (it may be frozen: edit it in place, keep it frozen) and post a new cohorte-plan block.`;
+        const err = later ? null : this.runs.reply(Flow.leadReads(p, f, run), brief);
         if (err) throw new FlowError(err, 409);
         f.corrections.push({ at: now(), checkpoint: 'cp2', text });
         f.freezeOpen = false; // a new plan is asked for: CP1 again
-        this.own(f);
+        if (later) pend('reframe', 'cp2-reframe', brief); else this.own(f);
         this.features.phase(f, 'framing');
       } else throw new FlowError(`CP2 takes ${f.checkpoint?.cause === 'security' ? '' : 'continue, '}${f.checkpoint?.cause === 'not-converging' || f.checkpoint?.cause === 'out-of-reach' ? 'defer, ' : ''}correct, reframe or abandon`);
     } else if (cp === 'cp3') {
