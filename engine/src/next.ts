@@ -15,13 +15,14 @@
 //   - the fix stage or the review named an item NO stage can do (a tool, an access, a credential the runs do not have:
 //     outofreach.ts): at once, with the item and what the person can do — never a fix round, never a bigger model.
 // From the second review on, only CRITICAL/HIGH/security send the feature back to a fix round (the profile's
-// autopilot.block_after_first_round); MEDIUM/LOW go to the report's Deferred block.
+// autopilot.block_after_first_round); MEDIUM/LOW go to the report's Deferred block. What a verdict still counts as HIGH or
+// MEDIUM is open at any round: ship-check refuses it, so it is never called clean here.
 // CP3 opens when review and verification are clean: what ships is the human's call.
 
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 import { reservationsReason } from './reservations';
-import { keepClassArgs, type Raised } from './classed';
+import { keepClassArgs, parkArgs, type Raised } from './classed';
 import { newItems, outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
@@ -41,6 +42,10 @@ export interface Signals {
   outOfReach?: { fix: OutOfReach[]; review: OutOfReach[] };
   /** Findings the last review raised above the class an earlier one gave the same code, with no new evidence (classed.ts). */
   raised?: Raised[];
+  /** Why ship-check would refuse the last review's verdict (pipeline.ts verdictRefusal): never called clean. */
+  refused?: string | null;
+  /** The HIGH and MEDIUM findings of that verdict are the ones its report lists, and none is security: they may be parked. */
+  parkable?: boolean;
   /** The first finding of the last review's report, in its own words — what "not converging" names as still open. */
   open?: string | null;
 }
@@ -60,6 +65,10 @@ export type Step =
 
 /** The note of the review run that puts raised findings back in their class. */
 export const KEPT = 'findings raised with no new evidence keep their class';
+/** The note of the short review run that parks what the review before it was told to, and left in its counts. */
+export const PARKED = 'findings below the blocking threshold are parked';
+/** The note of a review run again because ship-check cannot take the verdict the last one wrote. */
+export const REWRITTEN = 'the last review left a verdict the ship cannot use — reviewed again';
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
 /** What the fix → review loop has cost so far (every fix and review run of the feature). */
@@ -69,12 +78,15 @@ export const loopCost = (stages: StageRecord[]): number => stages.filter((x) => 
  * Audit BLOCKING-COUNT-VS-FIX-LOOP: what a fix round has to bring down — the verdict's `blocking` (CRITICAL + security,
  * as /cohorte-review counts it) plus the HIGH (and MEDIUM) findings the profile's threshold still sends back to a fix
  * from the second review on. `blocking` alone stays 0 through every loop a SHIP with HIGH findings starts, so it read
- * 4 → 1 HIGH as "not going down". Null: the verdict carries no count.
+ * 4 → 1 HIGH as "not going down". A verdict that counts only findings below the threshold weighs less than one that
+ * blocks, and less with each one gone: 3 MEDIUM → 1 is progress, 1 HIGH → 1 MEDIUM too. Null: the verdict carries no count.
  */
 export function fixLoad(v: Signals['verdict'], policy: AutopilotPolicy = POLICY): number | null {
   if (!v || v.blocking === null) return null;
   const t = policy.blockAfterFirstRound;
-  return v.blocking + (t !== 'critical' ? v.high : 0) + (t === 'medium' ? v.medium : 0);
+  const load = v.blocking + (t !== 'critical' ? v.high : 0) + (t === 'medium' ? v.medium : 0);
+  const below = v.high + v.medium;
+  return load || below / (below + 1);
 }
 
 /**
@@ -88,14 +100,14 @@ export const reviewed = (stages: StageRecord[]): StageRecord[] => stages.filter(
  * What a review that does not converge still has open, in plain words — never a bare count of `blocking`, which is 0
  * through every loop a SHIP with HIGH findings (or a failing verify) starts: "0 blocking findings, not going down".
  */
-export function stillOpen(sig: Signals, threshold: 'critical' | 'high' | 'medium'): string {
+export function stillOpen(sig: Signals): string {
   const v = sig.verdict;
   const parts: string[] = [];
   if (v?.blocking) parts.push(`${v.blocking} blocking`);
-  if (v && threshold !== 'critical' && v.high) parts.push(`${v.high} HIGH`);
-  if (v && threshold === 'medium' && v.medium) parts.push(`${v.medium} MEDIUM`);
+  if (v?.high) parts.push(`${v.high} HIGH`);
+  if (v?.medium) parts.push(`${v.medium} MEDIUM`);
   if (parts.length) {
-    const n = (v?.blocking || 0) + (threshold !== 'critical' ? v?.high || 0 : 0) + (threshold === 'medium' ? v?.medium || 0 : 0);
+    const n = (v?.blocking || 0) + (v?.high || 0) + (v?.medium || 0);
     return `${parts.join(', ')} finding${n === 1 ? '' : 's'} still open${sig.open ? ` — ${n === 1 ? '' : 'the first: '}${sig.open}` : ''}`;
   }
   if (sig.verify === 'FAIL') return 'the runtime verification still fails';
@@ -217,11 +229,12 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   if (next === 'cohorte-verify' && sig.verify === 'FAIL' && lastDone?.stage !== 'verify') next = 'cohorte-verify-again';
   const built = mem.stages.some(builtDone);
 
-  // a SHIP that still carries HIGH/MEDIUM findings is not a clean bill: /cohorte-ship would refuse it
-  // COH-37: from the second review on, only what reaches the profile's threshold still blocks (MEDIUM/LOW are deferred)
-  const firstRound = reviewed(mem.stages).length <= 1;
-  const t = firstRound ? 'medium' : policy.blockAfterFirstRound;
-  const dirtyShip = sig.verdict?.verdict === 'SHIP' && ((t !== 'critical' && sig.verdict.high > 0) || (t === 'medium' && sig.verdict.medium > 0));
+  // a SHIP that still counts HIGH/MEDIUM findings is not a clean bill, at any round: ship-check refuses it. The profile's
+  // threshold (COH-37) says what a review after a fix round PARKS, out of those counts — never what may ship in them
+  const ship = sig.verdict?.verdict === 'SHIP' ? sig.verdict : null;
+  const dirtyShip = !!ship && (ship.high > 0 || ship.medium > 0);
+  const parks = [...mem.stages].reverse().find((x) => x.stage === 'review' && x.status === 'done')?.parks || 'medium';
+  const over = (parks !== 'critical' ? ship?.high || 0 : 0) + (parks === 'medium' ? ship?.medium || 0 : 0); // not its to park
 
   if (next === 'cohorte-build') {
     if (built && (sig.buildDead || sig.pipeline.stages.find((x) => x.key === 'build')?.state === 'blocked')) return cp2('a surface failed or died during the build');
@@ -235,12 +248,18 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');
   // all that blocks is an old finding under a higher class: it goes back to its class, no fix round is paid for it. Once:
   // a review that raises it again after that is read as it is written
-  const raised = (sig.raised || []).filter((r) => r.to === 'HIGH' || t === 'medium');
-  if (dirtyShip && next !== 'cohorte-fix' && sig.verify !== 'FAIL' && sig.verdict && raised.length >= sig.verdict.high + (t === 'medium' ? sig.verdict.medium : 0) && lastDone?.note !== KEPT) {
+  const sinceRead = mem.stages.slice(mem.stages.findLastIndex((x) => x.stage === 'review' && x.status === 'done' && x.note !== KEPT && x.note !== PARKED) + 1);
+  const tried = (note: string): boolean => sinceRead.some((x) => x.status === 'done' && x.note === note);
+  const raised = (sig.raised || []).filter((r) => (r.to === 'HIGH' ? parks !== 'critical' : parks === 'medium'));
+  if (over && next !== 'cohorte-fix' && sig.verify !== 'FAIL' && raised.length >= over && !tried(KEPT)) {
     return { kind: 'run', stage: 'review', model: modelFor('review', s), args: `${id} ${keepClassArgs(raised)}`, note: KEPT };
   }
+  // all that is left is what that review was told to park, and counted instead: a short run files it and writes the clean
+  // bill (its DoD ticks are a reviewer's to give, not the engine's). Once — still counted after that, it is a finding
+  if (dirtyShip && !over && sig.parkable && next !== 'cohorte-fix' && sig.verify !== 'FAIL' && !tried(PARKED))
+    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: `${id} ${parkArgs(parks)}`, note: PARKED };
   if (wantsFix) {
-    const open = stillOpen(sig, t);
+    const open = stillOpen(sig);
     const after = `after ${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'}`;
     if (mem.rounds >= s.maxRounds) return notConverging(`${open}, ${after}`);
     // a fix round that found nothing to change will not find more on a second try, nor on a bigger model
@@ -250,14 +269,23 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     const cost = loopCost(mem.stages);
     if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget; ${open}`);
     const blocking = fixLoad(sig.verdict, policy);
-    const stuck = mem.rounds >= 2 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
+    // two reviews compare across the fix between them: one that read new code (main merged in) starts its own count
+    const read = mem.stages.filter((x) => x.status === 'done' && ['build', 'fix', 'review'].includes(x.stage) && !x.aborted && x.note !== KEPT && x.note !== PARKED);
+    const compared = !(read.at(-1)?.stage === 'review' && read.at(-2)?.stage === 'review');
+    const stuck = compared && mem.rounds >= 2 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
     if (stuck) return notConverging(`${open}, ${after}, no fewer than before the last one`);
-    const noProgress = mem.rounds >= 1 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
+    const noProgress = compared && mem.rounds >= 1 && blocking !== null && mem.lastBlocking !== null && blocking >= mem.lastBlocking;
     const model = noProgress ? escalateWithin(modelFor('fix', s), modelFor('fix', s), policy.maxEscalation) : modelFor('fix', s);
     let args = id;
     if (next === 'cohorte-verify' && sig.verify === 'FAIL') args = `${id} the runtime verification failed — read specs/reports/${id}.verify.json for the failing checks`;
     else if (next !== 'cohorte-fix' && dirtyShip) args = `${id} the review passed with HIGH/MEDIUM findings left — fix them (specs/reports/${id}.md)`;
     return { kind: 'run', stage: 'fix', model, args, note: noProgress && model !== modelFor('fix', s) ? 'no progress last round — one model up' : '' };
+  }
+  // a SHIP whose file ship-check cannot take (a count or a list missing, another ticket's): reviewed again, once
+  if (ship && sig.refused) {
+    if (mem.stages.slice(mem.answered || 0).some((x) => x.stage === 'review' && x.status === 'done' && x.note === REWRITTEN))
+      return cp2(`the review wrote a verdict the ship cannot use, twice (${sig.refused}) — look at specs/reports/${id}.verdict.json, then continue: it is reviewed again`);
+    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: REWRITTEN };
   }
   const inARow = verifiesInARow(mem.stages, mem.answered).count;
   if (next === 'cohorte-verify' || next === 'cohorte-verify-again') {

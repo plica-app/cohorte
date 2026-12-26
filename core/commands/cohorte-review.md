@@ -28,7 +28,7 @@ whether the PR's code may run on this machine before anything executes. No `--pr
 
 Everything below this line is the normal pipeline-feature flow.
 
-## Autopilot rounds — when the context block says INCREMENTAL REVIEW, ALREADY CLASSED, DEFER-REST or KEEP-CLASS
+## Autopilot rounds — when the context block says INCREMENTAL REVIEW, ALREADY CLASSED, DEFER-REST, KEEP-CLASS or PARK-BELOW
 
 The autopilot (`cohorte autopilot`, `cohorte run`) tells you in the run's context block when a review is not a
 first one. Absent ⇒ skip this section.
@@ -55,6 +55,10 @@ first one. Absent ⇒ skip this section.
 - **KEEP-CLASS** (the context names the findings) — no new review: exactly as DEFER-REST below, for **those
   findings only**, each under the class the context gives it. The reason in `## Deferred` is "classed <class> by an
   earlier review of the same code, no new evidence", and `verdict.json` carries no `deferred_by`.
+- **PARK-BELOW** (the last review was told a threshold, and counted findings below it in `severity`) — no new review:
+  exactly as DEFER-REST below, for the non-security findings of the classes the context names, **those only**, each
+  under its own class. The reason in `## Deferred` is "below the blocking threshold after the first round", and
+  `verdict.json` carries no `deferred_by`. A security finding is never parked: leave it where it is, and count it.
 - **DEFER-REST** (the developer chose `defer` at CP2 — "the review is not converging") — no new review:
   move every open non-security finding of `specs/reports/$ARGUMENTS.md` to `## Deferred` ("deferred by the
   developer at CP2"), route them through §3.5, rewrite `verdict.json` (`verdict: SHIP`, `blocking: 0`, `severity`

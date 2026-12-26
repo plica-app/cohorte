@@ -124,6 +124,9 @@ export interface StageRecord {
   verdict?: string | null;
   /** A review that aborted before it reviewed anything (verdict.json's `aborted`: preflight, empty-diff…): not a review round. */
   aborted?: string;
+  /** A review told to park what is below this class (after a fix round: the profile's threshold; `critical`: a DEFER-REST).
+   *  Absent: it read the whole feature, and what it found is open like a first review's. */
+  parks?: 'critical' | 'high' | 'medium';
   /** A failed run whose cause is its environment, not its code (command not found, npm ci failed…): never retried. */
   envCause?: string;
   /** The person answered this stage's stop with continue at CP2: it runs again on the same model, never escalated (COH-45). */

@@ -88,7 +88,10 @@ machine is no defect of the ticket — it is there for you to decide with.
 earlier finding is resolved; the rest of the feature is re-reviewed only for CRITICAL, HIGH and security. From
 the second review on, only CRITICAL/HIGH/security send the feature back to a fix round — MEDIUM and LOW go to
 the report's **Deferred** block, which CP3 lists so you can turn any of them into a ticket (the threshold is the
-profile's `autopilot.block_after_first_round`). Past `maxRounds` fix rounds, or once the fix and review runs
+profile's `autopilot.block_after_first_round`). Only what a review parked there may ship: a HIGH or a MEDIUM it still
+counts is never called clean, since the ship refuses it. After a review that read new code (`main` was merged in) it
+is fixed, like in a first round; after a review that should have parked it, a short run parks it. An approval given
+at CP3 waits for that, then ships. Past `maxRounds` fix rounds, or once the fix and review runs
 cost more than `autopilot.review_budget_usd` (default $10), CP2 says plainly *the review is not converging* —
 with what is still open, in the review's own words (`1 HIGH finding still open — <the finding>, after 2 fix
 rounds…`), never a bare count — and offers `defer` (park what is left, then verify and CP3) or `abandon`. On a

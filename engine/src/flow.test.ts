@@ -562,12 +562,14 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
       };
       fix();
       expect(realStart(s, f, 'review')).not.toMatch(/INCREMENTAL REVIEW/); // the first review that reviews: the whole feature, MEDIUM included
+      expect(f.stages.at(-1)!.parks).toBeUndefined();
       f.stages.pop();
 
       await endReview(s, f, { id: 'inc', phase: 'review', verdict: 'REVISE', blocking: 1, severity: { CRITICAL: 1 } });
       expect(f.stages[f.stages.length - 1].aborted).toBeUndefined();
       fix();
       expect(realStart(s, f, 'review')).toMatch(/INCREMENTAL REVIEW[\s\S]*inc\.round\.diff/);
+      expect(f.stages.at(-1)).toMatchObject({ stage: 'review', parks: 'high' }); // what it was told to park is on its record
     } finally { s.done(); }
   });
 
