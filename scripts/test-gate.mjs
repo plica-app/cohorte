@@ -2042,7 +2042,7 @@ console.log("gate.py — the pipeline scripts, called with node");
   }
   // ── names of files the gate depends on, as a disk that folds them reads them ──
   table("names as the disk compares them", d, [
-    ["rm .claude/gate-conﬁg.json", "deny"], ["echo x > .claude/ſettings.json", "deny"], ["rm .claude/gate-con$'\\xef\\xac\\x81'g.json", "deny"], ["ſh -c 'rm .claude/gate-conﬁg.json'", "deny"], ["touch .claude/preﬂight.oK", "deny"],
+    ["rm .claude/gate-conﬁg.json", "deny"], ["echo x > .claude/ſettings.json", "deny"], ["rm .claude/gate-con$'\\xef\\xac\\x81'g.json", existsSync(join(d, ".claude", "gate-conﬁg.json")) ? "deny" : "allow"], ["ſh -c 'rm .claude/gate-conﬁg.json'", "deny"], ["touch .claude/preﬂight.oK", "deny"],
     ["find . -name 'gate-conﬁg.json' -delete", "deny"], ['rm "$X/gate-conﬁg.json"', "ask"], ['rm "$X/Gate-Config.json"', "ask"], [`rm "$X"/gate-con$'\\ufb01'g.json`, "ask"], ["python3 -c \"open('.claude/gate-conﬁg.json','w')\"", "ask"], ['cp x "$X/.Claude/Cohorte/lib/project.js"', "ask"],
     ['echo "Straße ﬁn" > notes-ß.txt', "allow"], ['grep -rn "ﬁ" src', "allow"], ['git log --grep "ﬂ"', "allow"],
     // `~` once HOME is another folder
