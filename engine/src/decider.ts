@@ -7,24 +7,35 @@
 // to the next model up. Still split, or no source to cite, or a category a human must own ⇒ it goes to the
 // developer, with the decider's best reading attached so they decide in one click.
 //
-// It NEVER settles: a behaviour or UX the business would see, a contract change, security, cost, or anything
-// irreversible. Those are the developer's, whatever the votes say.
+// It NEVER settles a contract change, security, cost, or anything irreversible: those are the developer's, whatever the
+// votes say. A behaviour or UX the business would see is the developer's too — unless they have already written the
+// answer (the plan, the spec, the design brief, a decision, a past answer). Agents mark `behavior` whatever touches a
+// screen, and re-asking what the brief says word for word teaches people to click the first option. So such a question
+// is voted, and settled only when all of this holds (`behaviorRefusal`): every vote picks the same option; every vote
+// quotes a text whose words are really in what it was given (checked here, not taken on its word); no vote sees
+// anything against it — another text, a new fact, a reason to depart from what is written; and the bigger model,
+// asked again, says the same under the same rules. Never at `prudent`.
 
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import type { Autonomy, DecisionAdvice, DecisionSource, PendingQuestion, Plan } from '../shared/api';
+import { fenced } from './mdfence';
 
 export const CATEGORIES = ['reversible', 'visible', 'behavior', 'contract', 'cost', 'security', 'irreversible'] as const;
 export type Category = (typeof CATEGORIES)[number];
 const HUMAN_ONLY: readonly Category[] = ['behavior', 'contract', 'cost', 'security', 'irreversible'];
-const SOURCE_KINDS: readonly DecisionSource['kind'][] = ['spec', 'plan', 'decision', 'convention', 'preference', 'code', 'none']; // a vote never claims `recommendation`
-const SETTLED: readonly DecisionSource['kind'][] = ['spec', 'plan', 'decision', 'convention', 'preference'];
+const SOURCE_KINDS: readonly DecisionSource['kind'][] = ['spec', 'design', 'plan', 'decision', 'convention', 'preference', 'code', 'none']; // a vote never claims `recommendation`
+const SETTLED: readonly DecisionSource['kind'][] = ['spec', 'design', 'plan', 'decision', 'convention', 'preference'];
 
 /** `failed`: the vote never happened (no reply, an error, nothing parseable) — it says nothing about the question. */
-export interface Vote { choice: string | null; category: Category; source: DecisionSource; rationale: string; failed?: true }
+export interface Vote { choice: string | null; category: Category; source: DecisionSource; rationale: string; failed?: true;
+  /** What the vote sees against its own answer (null: nothing, said so; absent: it did not say). */
+  against?: string | null }
 /** `failed`: how many of `votes` never happened. `cited`: how many named a source, whatever they picked. */
-export interface Tally { choice: string | null; agreement: number; votes: number; failed: number; cited: number; category: Category; source: DecisionSource; rationale: string }
+export interface Tally { choice: string | null; agreement: number; votes: number; failed: number; cited: number; category: Category; source: DecisionSource; rationale: string;
+  /** What each vote cites, and the first thing one of them sees against the answer (behaviorRefusal). */
+  cites: DecisionSource[]; against: string | null }
 export type Outcome =
   | { decided: true; choice: string; tally: Tally; model: string }
   | { decided: false; advice: DecisionAdvice };
@@ -52,7 +63,8 @@ export function parseVote(text: string, options: string[]): Vote {
   const category = (CATEGORIES as readonly string[]).includes(o.category) ? (o.category as Category) : 'behavior'; // unknown ⇒ the cautious reading
   const s = o.source && typeof o.source === 'object' ? o.source : {};
   const kind = (SOURCE_KINDS as readonly string[]).includes(s.kind) ? s.kind : 'none';
-  return { choice, category, source: { kind, ref: clip(s.ref, 200), quote: clip(s.quote, 400) }, rationale: clip(o.rationale, 600) };
+  return { choice, category, source: { kind, ref: clip(s.ref, 200), quote: clip(s.quote, 400) }, rationale: clip(o.rationale, 600),
+    ...(o.against === null ? { against: null } : typeof o.against === 'string' && o.against.trim() ? { against: /^(null|none|nothing)\.?$/i.test(o.against.trim()) ? null : clip(o.against, 300) } : {}) };
 }
 
 /** Majority choice, its share of the votes, and the MOST severe category any vote saw. */
@@ -66,7 +78,8 @@ export function tally(votes: Vote[]): Tally {
   const backing = votes.filter((v) => v.choice === choice);
   const cited = backing.find((v) => v.source.kind !== 'none') || backing[0];
   const failed = votes.filter((v) => v.failed).length;
-  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, failed, cited: votes.filter((v) => v.source.kind !== 'none').length, category, source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
+  return { choice, agreement: votes.length ? best / votes.length : 0, votes: votes.length, failed, cited: votes.filter((v) => v.source.kind !== 'none').length, category,
+    cites: votes.map((v) => v.source), against: votes.find((v) => v.against)?.against || (votes.some((v) => v.against === undefined) ? 'a vote did not say whether anything goes against it' : null), source: cited?.source || { kind: 'none', ref: '', quote: '' }, rationale: cited?.rationale || '' };
 }
 
 /** Whether a tally may be acted on at this autonomy. `null` = yes; otherwise why not. */
@@ -79,6 +92,58 @@ export function refusal(t: Tally, autonomy: Autonomy): string | null {
   if (autonomy === 'prudent' && !SETTLED.includes(t.source.kind)) return 'prudent: needs a written decision, not a code precedent';
   const need = autonomy === 'autonomous' ? 2 / 3 : 1;
   if (t.agreement + 1e-9 < need) return `the votes split (${Math.round(t.agreement * t.votes)}/${t.votes})`;
+  return null;
+}
+
+const plain = (s: string): string => s.toLowerCase().normalize('NFKC').replace(/[*_`"“”«»]/g, '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+/** Sections the stages write into a spec (or a design brief) once the developer has approved the plan. */
+const REPORTED = '(?:remediation|findings?|deferred|out of reach|not reviewed)';
+const AGENTS_WROTE = new RegExp([
+  `^(?:${REPORTED}|notes?|decisions?)\\s*(?:$|[(:,—–-])`,
+  // their variants: "Remediation log", "Deferred items", "Findings of the review", "Review findings", "Open findings"
+  `^${REPORTED}\\s+(?:log|items?|findings?|list|rounds?|history|addressed|of|from|by|after|left)\\b`, `\\b${REPORTED}$`,
+  // …and "Build notes", "Notes from the build", "Decisions / notes" — "Design decisions" or "Notes / constraints" are the lead's
+  '^(?:build|implementation|implementer|review|reviewer|fix|verify|verification|agents?)\\s+(?:notes?|log|report|decisions?)\\b',
+  '^(?:notes?|decisions?|log|report)\\s+(?:from|of|by)\\s+(?:the\\s+)?(?:build|implement\\w*|review\\w*|fix|verif\\w*|agents?|stages?)\\b',
+  `^(?:notes?|decisions?)\\s*(?:/|&|and)\\s*(?:notes?|decisions?|${REPORTED})\\b`].join('|'), 'i');
+/** The same as a title written another way: the document's top level, an underlined one, a line in bold. */
+const TITLED = new RegExp(`^${REPORTED}\\b`, 'i');
+/** The text without them: a finding, or an answer a stage gave itself, is no word of the developer's. */
+export function approvedText(md: string): string {
+  const lines = md.split(/\r?\n/); const code = fenced(lines);
+  let cut = 0; // the level of the heading being left out
+  let titled = false; // the document's own title is no section
+  return lines.filter((l, i) => {
+    if (code[i]) return !cut;
+    const h = /^ {0,3}(#{1,6})\s+(?:§?\s*\d+(?:\.\d+)*[.)]?\s*)?(.*?)(?:\s+#+)?\s*$/.exec(l);
+    const says = h ? h[2].replace(/[*_`]/g, '').trim() : '';
+    if (h && (!cut || h[1].length <= cut)) cut = (h[1].length > 1 ? AGENTS_WROTE.test(says) : titled && TITLED.test(says)) ? h[1].length : 0;
+    // a title written another way only opens such a section: what closes it is a heading
+    else if (!h && !cut && ((/^\s*(\*\*|__).+\1:?\s*$/.test(l) || (/^ {0,3}(?:-{2,}|=+)\s*$/.test(lines[i + 1] || '') && !/^\s*[-*+>|]/.test(l))) && TITLED.test(l.replace(/[*_`]/g, '').trim()))) cut = 7;
+    if (h) titled = true;
+    return !cut;
+  }).join('\n');
+}
+
+/** The texts a behaviour may be settled from: what the developer wrote or validated, never a decision they contested. */
+export const writtenTexts = (ctx: DeciderContext): string[] => [planText(ctx.plan), approvedText(ctx.spec), approvedText(ctx.design || ''), liveDecisions(ctx.decisions), ctx.conventions,
+  ...ctx.preferences.filter((p) => p.kind !== 'contested').map((p) => `Q: ${p.question} → ${p.answer}`)].map(plain).filter(Boolean);
+/** Whether these words are really in one of the texts (a quote may leave out a middle with "…"). */
+export function quoted(quote: string, texts: string[]): boolean {
+  const parts = plain(quote).split(/\s*(?:…|\.{3}|\[…\])\s*/).filter(Boolean);
+  if (parts.join(' ').length < 12) return false;
+  return texts.some((t) => { let at = 0; return parts.every((p) => { const i = t.indexOf(p, at); at = i + p.length; return i >= 0; }); });
+}
+/** Whether the votes show that a question about a behaviour is answered in writing. `null` = yes; otherwise why not. */
+export function behaviorRefusal(t: Tally, ctx: DeciderContext, autonomy: Autonomy): string | null {
+  const no = (why: string): string => `a behavior decision is yours (${why})`;
+  if (autonomy === 'prudent') return no('prudent');
+  if (t.failed) return no(`${t.failed}/${t.votes} votes got no answer from the model`);
+  if (!t.choice) return no('nothing written answers it');
+  if (t.agreement < 1) return no(`the votes split ${Math.round(t.agreement * t.votes)}/${t.votes}`);
+  const texts = writtenTexts(ctx);
+  if (!t.cites.length || t.cites.some((c) => !SETTLED.includes(c.kind) || !quoted(c.quote, texts))) return no('nothing written answers it word for word');
+  if (t.against) return no(t.against);
   return null;
 }
 
@@ -121,11 +186,20 @@ export class Preferences {
 // ---------------------------------------------------------------------------------------------------------------
 // The prompt
 
-export interface DeciderContext { plan: Plan | null; spec: string; decisions: string; conventions: string; preferences: Preference[]; stage: string; feature: string }
+export interface DeciderContext { plan: Plan | null; spec: string; /** the design brief (specs/design/<id>.md) */ design?: string; decisions: string; conventions: string; preferences: Preference[]; stage: string; feature: string }
+
+const planText = (p: Plan | null): string => (p ? [p.summary, ...p.criteria.map((c) => `${c.id} ${c.text}`), ...p.assumptions.map((a) => `assumed: ${a}`)].join('\n') : '');
+/** The decisions in force: the file's ## Live section (all of it when it has none) — a superseded one settles nothing. */
+export function liveDecisions(md: string): string {
+  const m = /^## Live[ \t]*\r?$([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(md);
+  return (m ? m[1] : md).trim();
+}
+/** The END of a text that is too long: decisions are appended, the newest are the ones that hold. */
+const clipHead = (s: string, n: number): string => (s.length > n ? `…${s.slice(s.length - n).replace(/^[^\n]*\n/, '\n')}` : s);
 
 export function promptFor(q: PendingQuestion, ctx: DeciderContext): string {
   const prefs = ctx.preferences.map((p) => `- Q: ${p.question} → ${p.answer} (${p.kind === 'answer' ? 'the developer answered' : p.kind === 'confirmed' ? 'decided for them, they confirmed' : `decided for them, they CONTESTED${p.note ? `: ${p.note}` : ''}`})`).join('\n');
-  const plan = ctx.plan ? [ctx.plan.summary, ...ctx.plan.criteria.map((c) => `${c.id} ${c.text}`), ...ctx.plan.assumptions.map((a) => `assumed: ${a}`)].join('\n') : '';
+  const plan = planText(ctx.plan);
   return [
     'You are the DECIDER of a software team. An agent of an automated pipeline asked the question below while working on',
     `feature "${ctx.feature}" (stage: ${ctx.stage}). You answer on the developer's behalf ONLY when what is already settled`,
@@ -143,16 +217,22 @@ export function promptFor(q: PendingQuestion, ctx: DeciderContext): string {
     '',
     'Reply with ONLY this JSON object, nothing else:',
     '{"choice": "<one option label, exactly as written, or null>", "category": "<one category>",',
-    ' "source": {"kind": "plan|spec|decision|convention|preference|code|none", "ref": "<section, line or id>", "quote": "<the words that settle it>"},',
+    ' "source": {"kind": "plan|spec|design|decision|convention|preference|code|none", "ref": "<section, line or id>", "quote": "<the words that settle it, copied exactly from the texts below>"},',
+    ' "against": <null, or "<what goes against this answer>">,',
     ' "rationale": "<one sentence>"}',
+    '"against" is null ONLY when the quoted words answer this very question and nothing stands against them. Otherwise say what',
+    'does: another text that says something else (unless one says which wins), a case or a fact in the question the quoted words',
+    'do not cover, a reason the asker gives to depart from what is written, a quote about something close but not the same.',
+    'What the question itself reports (a design frame, the code, a test) is not a source; when it contradicts your quote, say so.',
     '',
     `QUESTION${q.header ? ` [${q.header}]` : ''}: ${q.question}`,
     'OPTIONS:',
     ...q.options.map((o) => `- ${o.label}${o.description ? ` — ${o.description}` : ''}`),
     '',
     '=== PLAN (validated by the developer at CP1) ===', plan || '(none)',
-    '', '=== SPEC ===', clip(ctx.spec, 24000) || '(none)',
-    '', '=== PROJECT DECISIONS (specs/_decisions.md) ===', clip(ctx.decisions, 6000) || '(none)',
+    '', '=== SPEC ===', clip(approvedText(ctx.spec), 24000) || '(none)',
+    ...(ctx.design ? ['', '=== DESIGN BRIEF ===', clip(approvedText(ctx.design), 12000)] : []),
+    '', '=== PROJECT DECISIONS (specs/_decisions.md, newest last) ===', clipHead(liveDecisions(ctx.decisions), 6000) || '(none)',
     '', '=== CONVENTIONS (PIPELINE.md) ===', clip(ctx.conventions, 6000) || '(none)',
     '', '=== THE DEVELOPER\'S PAST ANSWERS ===', prefs || '(none yet)',
   ].join('\n');
@@ -206,16 +286,26 @@ export class Decider {
     const declared = headerCategory(q.header);
     const advice = (t: Tally | null, why: string): Outcome => ({ decided: false, advice: { choice: t?.choice ?? null, rationale: t?.rationale || '', agreement: t?.agreement ?? 0, category: t?.category || declared || '', escalated: why } });
     if (q.multiSelect || !q.options.length) return advice(null, 'multi-select or open question');
-    if (declared && HUMAN_ONLY.includes(declared)) return advice(null, `the agent marked it ${declared}`);
+    if (declared && HUMAN_ONLY.includes(declared) && (declared !== 'behavior' || s.autonomy === 'prudent')) return advice(null, `the agent marked it ${declared}`);
     const options = q.options.map((o) => o.label);
     const prompt = promptFor(q, ctx);
-    const first = await this.round(prompt, s.model, s.votes, cwd, options);
+    // what the agent marked a behaviour stays one, however lightly the votes class it
+    const round = async (model: string): Promise<Tally> => { const t = await this.round(prompt, model, s.votes, cwd, options); return declared === 'behavior' && !HUMAN_ONLY.includes(t.category) ? { ...t, category: 'behavior' } : t; };
+    const first = await round(s.model);
+    if (first.category === 'behavior') {
+      const no = behaviorRefusal(first, ctx, s.autonomy);
+      if (no) return advice(first, no);
+      const again = await round(s.escalation);
+      const no2 = again.category !== 'behavior' && HUMAN_ONLY.includes(again.category) ? refusal(again, s.autonomy)
+        : behaviorRefusal(again, ctx, s.autonomy) || (again.choice !== first.choice ? 'a behavior decision is yours (the two models read it differently)' : null);
+      return no2 ? advice(again, no2) : { decided: true, choice: again.choice as string, tally: { ...again, category: 'behavior' }, model: s.escalation };
+    }
     const why1 = refusal(first, s.autonomy);
     if (!why1) return { decided: true, choice: first.choice as string, tally: first, model: s.model };
     if (reversibleDefault(first, q, s.autonomy)) return reversibleDefault(first, q, s.autonomy) as Outcome;
     // Escalate only a split: a refusal on category or source would be the same on a bigger model.
     if (!/votes split|no option/.test(why1) || s.escalation === s.model) return advice(first, why1);
-    const second = await this.round(prompt, s.escalation, s.votes, cwd, options);
+    const second = await round(s.escalation);
     const why2 = refusal(second, s.autonomy);
     if (!why2) return { decided: true, choice: second.choice as string, tally: second, model: s.escalation };
     return reversibleDefault(second, q, s.autonomy) || advice(second, why2);

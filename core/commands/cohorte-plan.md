@@ -64,7 +64,13 @@ have run it): the **size budget** (≤ ~300 lines — propose a split into two t
 **§5 CONTRACT** precise enough that every surface builds with zero further questions, the
 **new-surface heads-up**, **migrations → `## Rollback`** (and `node <core>/pipeline/scripts/verify-run.cjs rollback-check` before the
 freeze — when the flow runs you, the engine runs that check again after your freeze and sends you back once to
-fill `## Rollback` if it fails; a check you skipped is never a reason to flag the spec), DoD lines tagged `· runtime: <check>` only where a running app proves them. Carry the ticket's
+fill `## Rollback` if it fails; a check you skipped is never a reason to flag the spec), DoD lines tagged `· runtime: <check>` only where a running app proves them, `· pr-checks` where only the
+PR's CI does, `· post-merge` where only the deployed app does (never for something a stage can check here).
+**Never plan a step no stage may run.** Build, review, fix and verify run in the background: the gate refuses them
+`git add`/`commit`/`push`, a PR, and starting a CI workflow (`gh workflow run`), and nobody is there to allow it. Only
+ship commits and pushes, after CP3. So a result that only the CI can give (another OS, a device farm) is not a §6 step
+"before review": it is a §9 line tagged `· pr-checks` — the PR runs it, and a red check comes back to the autopilot, which
+fixes it. If the CI does not run that job on a PR, changing the workflow file so that it does is a normal task. Carry the ticket's
 business criteria into §9 as DoD lines, worded as checks.
 Fill §2's **Effect on the product** from what the ticket changes for its users, in `PRODUCT.md`'s words and
 sections (read it first when it exists): `/cohorte-build` folds those lines into `PRODUCT.md`, so a vague
@@ -77,7 +83,8 @@ or technical line there becomes a wrong product map. A purely technical ticket s
 §Conventions, `specs/_decisions.md` §Live, `PRODUCT.md`); no build, no agent:
 
 1. every §9 criterion is covered by at least one §6 task (or the contract that a task implements);
-2. no task does something §2 leaves out — nothing in **Out (non-goals)**, nothing no criterion asks for;
+2. no task does something §2 leaves out — nothing in **Out (non-goals)**, nothing no criterion asks for —
+   and none tells a stage to commit, push or start a workflow (§2 above);
 3. nothing contradicts a §Conventions rule or a standing decision;
 4. nothing contradicts `PRODUCT.md`, and §2's **Effect on the product** matches what the tasks deliver;
 5. **the design files open** — only when `design.enabled` and the ticket or the spec names design files (a

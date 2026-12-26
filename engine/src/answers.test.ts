@@ -4,10 +4,13 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Runs, remoteAnswerable, type Run } from './runs';
 import { RunStore } from './history';
+import { Flow } from './flow';
+import { Jobs } from './jobs';
+import { registry } from './legacy';
 import { Leases } from './lease';
 import { alive, isSelf, self, startOf } from './proc';
 
@@ -87,6 +90,34 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
     expect(by).toEqual(['remote']);
   });
 
+  it('what a person types in the TUI or in --follow teaches the decider; the same file with nothing on the decision log does not', async () => {
+    const globalDir = path.join(dir, 'cfg-learn'); const proj = path.join(dir, 'proj-learn'); const dataDir = path.join(dir, 'data-learn');
+    fs.mkdirSync(globalDir, { recursive: true }); fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(proj, 'PIPELINE.md'), '# p\n');
+    spawnSync('git', ['init', '-q', proj]);
+    const { project } = registry.add(globalDir, proj);
+    const store = path.join(dataDir, 'runs');
+    const side = () => { const r = runs(store); return { r, flow: new Flow({ globalDir, runs: r, jobs: new Jobs(), dataDir, by: 'cli' }) }; };
+    const learned = async (typed: boolean) => {
+      const drive = side();
+      drive.r.hooks.onQuestion = () => false;
+      process.env.FAKE_ASK = 'question';
+      const run = drive.r.start({ projectId: project.id, cwd: dir, command: '/cohorte-build f1', meta: { role: 'stage', stage: 'build', featureId: 'f1' } });
+      expect(await until(() => run.pending.size === 1)).toBe(true);
+      drive.r.annotate(run, 'r1', { advice: { choice: 'A', rationale: '', agreement: 0.5, category: 'visible', escalated: 'split vote' } });
+      await sleep(100);
+      const screen = side(); // the TUI: another process of the person's
+      const seen = screen.r.get(run.id) as Run;
+      const before = drive.flow.prefs.list(project.id).length;
+      expect(typed ? screen.flow.answerRun(seen, 'r1', 'allow', { 'Which?': 'B' }) : screen.r.respond(seen, 'r1', 'allow', { 'Which?': 'B' })).toBe(true);
+      expect(await until(() => run.status !== 'running')).toBe(true);
+      expect(texts(run)).toContain('"Which?":"B"');
+      return drive.flow.prefs.list(project.id).slice(before);
+    };
+    expect(await learned(false)).toEqual([]);
+    expect(await learned(true)).toMatchObject([{ feature: 'f1', question: 'Which?', answer: 'B', kind: 'answer' }]);
+  });
+
   it('a question the decider holds is out of reach of another process', async () => {
     const store = path.join(dir, 'runs-held');
     const mine = runs(store);
@@ -137,6 +168,24 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
     const run = r.start({ projectId: 'p9', cwd: dir, command: '/cohorte-build f1' });
     expect(await until(() => fs.existsSync(path.join(dir, 'env.json')))).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'env.json'), 'utf8'))).toEqual({ id: run.id, p: 'p9' });
+    r.stop(run);
+  });
+
+  it('a run gets the rules that name this machine\'s core on its command line: no committed file holds them', async () => {
+    const dump = path.join(dir, 'args-dump.js'); const out = path.join(dir, 'args.json');
+    fs.writeFileSync(dump, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
+    fs.chmodSync(dump, 0o755);
+    const globalDir = path.join(dir, 'cfg');
+    fs.mkdirSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts'), { recursive: true });
+    for (const n of ['ship-check.sh', 'ship-check.cjs']) fs.writeFileSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts', n), '');
+    const r = new Runs({ bin: dump });
+    new Flow({ globalDir, runs: r, jobs: new Jobs(), dataDir: path.join(dir, 'data-args'), by: 'cli' });
+    const run = r.start({ projectId: 'p9', cwd: dir, command: '/cohorte-build f1' });
+    expect(await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith(']'))).toBe(true);
+    const args = JSON.parse(fs.readFileSync(out, 'utf8')) as string[];
+    const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow as string[];
+    expect(allow.some((x) => x.includes(`${globalDir}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
+    expect(allow).not.toContain('Bash(git status:*)'); // a portable rule is the project's, in its committed settings
     r.stop(run);
   });
 });

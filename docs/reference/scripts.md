@@ -152,7 +152,7 @@ from the feature's checkout, it reads every condition from files and names each 
 | `preflight` | `.claude/preflight.ok` holds this tree's content digest (skipped when `gate-config.json` turns the preflight off) |
 | `rollback` | `verify-run.cjs rollback-check` (a `migrations: true` spec has a filled `## Rollback`) |
 | `verify` | runtime gate configured ⇒ `verify.json` not `FAIL`; a `PASS` on `reviewed_digest`, or the human's yes (`--confirmed verify`) for absent / `SKIPPED` / stale |
-| `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`) |
+| `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`); items tagged `· pr-checks` / `· post-merge` are named by `later-dod` (skip) and never asked about |
 
 Exit **0** all hold · **1** a condition fails (nothing waives it) · **3** only the human's questions
 are left (`confirm`) · **2** usage / not a git checkout. `--json` prints
@@ -172,7 +172,7 @@ Owns everything a prompt must not improvise about processes: starts `commands.de
 group, waits for `commands.dev_ready` (a URL or a probe), runs the smoke / e2e checks under timeouts,
 optionally screenshots (a local Playwright only), runs migrations up — and down-then-up when
 `commands.migrate_down` is set — **only on a dev database** (`verify.db: shared` is refused unless the
-worktree has its own DB), and **stops the server on every exit path**. Writes
+worktree has its own DB; with `--migrate-optional`, for a ticket that declares no migration, a failing one is `SKIPPED` with its reason and nothing runs on that database), and **stops the server on every exit path**. Writes
 `specs/reports/<id>.verify.json` (`PASS`/`FAIL`/`SKIPPED`, checks, evidence, the digest of the tree it
 verified — `/cohorte-ship` compares it). Every command it is handed is read first
 ([how](#commands)) — one that is refused ⇒ exit 2, a `FAIL` report, nothing started — then judged by the gate; the
@@ -192,7 +192,8 @@ takes only what `verify.e2e_env` of the project's `.claude/profile.json` declare
 (`MAKEFLAGS=--eval=…`). The gate applies the same rule. Another variable goes in `PIPELINE.md`, then `cohorte sync`, or
 in front of the command itself. A command that uses `{log}` is refused when the path of the log holds a character a
 shell acts on: write `"{log}"` in double quotes. Screenshots are taken at
-360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added.
+360 px and 1280 px; with the e2e PASS and every route captured, a `mobile` check PASS is added. A PASS with checks
+skipped says so in its `reason`: `not checked: screenshot:web/, mobile`.
 
 Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell where there is no bash (nothing was started) · `3` SKIPPED (nothing verified) · `4` needs the human's confirmation.
 

@@ -55,7 +55,7 @@ in one Bash call with the **timeout at 600000 ms**:
 
 ```
 node <core>/pipeline/scripts/verify-run.cjs run $ARGUMENTS --digest-base <reviewed_base> \
-  [--migrate "<commands.migrate>" [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
+  [--migrate "<commands.migrate>" [--migrate-optional] [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
      --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false> \
      --slots <isolation.registry, default .worktrees/slots.tsv>] \
   [--dev "<verify.dev_server.command, else commands.dev>" --ready "<verify.dev_server.ready, else commands.dev_ready>"] \
@@ -82,8 +82,13 @@ never as a defect in the feature's code.
 - Screenshots: the routes the diff touched (`verify.surfaces.<key>.routes`, a file pattern with `{route}`) and the
   ones the design brief names, else `verify.surfaces.<key>.paths` — each at 360 px and desktop. With the e2e PASS and
   every one captured, the script adds a `mobile` check PASS.
-- The `--migrate…` group goes in **only** when the spec says `migrations: true`. Add `--skip
-  "rollback=…"` when it does but the profile has no down command.
+- The `--migrate…` group goes in when the spec says `migrations: true`, or when this worktree has a database **of its
+  own** (`isolation.db_per_worktree` and a row for its branch in `isolation.registry`) — then with `--migrate-optional`:
+  a failure there is SKIPPED with its reason, never a defect of a ticket that declares no migration. Otherwise leave it
+  out: the database is somebody's. Without `migrations: true`, leave it out too when `verify.db` is not set and the
+  database URL names another machine; and always when `verify.db` is `shared` and this worktree has none of its own.
+  `--migrate-down` goes in **only** when the spec says `migrations: true`; add `--skip "rollback=…"` when it does but
+  the profile has no down command. Under the autopilot the plan's flags already say what applies.
 - `--screenshot` is left out when `verify.screenshots: off`. Use one per `verify.surfaces.<key>.paths`
   entry of a touched surface. The `base_url` defaults to `dev_ready`'s origin.
 - `--dev` without `--ready` is a usage error by design.
@@ -138,7 +143,9 @@ out — is not proven. The developer reads it, criterion by criterion, before th
 ## 4. Report
 
 One line for the verdict and one per check (`<name> · <status> · <note>`), then the items you
-ticked. Then route:
+ticked. A PASS speaks for what ran: when a check was SKIPPED, the verdict line and your last message say in plain
+words what was **not** checked and why ("no screenshot was taken: Playwright is not installed here") — never
+"verified" or "clean" alone. Then route:
 - **PASS** ⇒ `/cohorte-ship $ARGUMENTS`. Name any bare `· runtime` items the human should look at
   first, with their screenshot paths.
 - **FAIL** ⇒ a runtime finding. Have the human run `/cohorte-fix $ARGUMENTS` with the failing

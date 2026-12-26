@@ -167,6 +167,10 @@ async function main(argv, io = {}) {
       parsed.push(p.steps);
     }
 
+    // an empty command of the profile is nothing to run: said, never a failure
+    const blank = given.length - cmds.length;
+    if (blank) { const s = `preflight: ${blank} empty command(s): nothing to run\n`; fs.writeSync(fd, s); out(s); }
+
     const controller = new AbortController();
     const interrupted = { code: 0 };
     const restore = abortOn([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(WIN ? [['SIGBREAK', 130]] : [])], controller, interrupted);

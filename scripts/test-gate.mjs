@@ -350,7 +350,7 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
       `--check "smoke=curl -sf http://localhost:3000/health" --check "e2e=pnpm exec playwright test"`, "allow"],
     [`${P} "pnpm -r typecheck" "pnpm -r lint 2>&1 | tail -40" "pnpm -r test 2>&1 | tail -40" ": cohorte-security-scans" "pnpm audit --prod"`, "allow"],
     ["node ~/.claude/cohorte/pipeline/scripts/phase-clock.cjs start x build", "allow"],
-    ["cohorte doctor", "allow"], ["cohorte sync .", "allow"], ["cohorte ticket show x --json", "allow"],
+    ["cohorte doctor", "allow"], ["cohorte sync .", "deny"], ["cohorte ticket show x --json", "allow"],
     [`${V} --check "smoke=cohorte checkpoint x approve --note ok"`, "deny"],
     [`${P} "cohorte merge x"`, "deny"],
   ], IN_RUN);
@@ -1375,6 +1375,10 @@ console.log("gate.py — xargs: the appended names are never the value of the fl
   ], ISOLATED_USER);
   const r = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, ...ISOLATED_USER });
   check("…the reason says what to write", /might match the deny rule `rm -rf`.*write `xargs rm -f --`/.test(r.reason || ""), r.reason);
+  for (const c of ['grep -n -E "^## |^```" notes.md', 'grep -n "^| `x" CONVENTIONS.md']) {
+    const bq = run(bash(c, d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
+    check(`a stray backquote in a search, in a background run ⇒ refused with how to write it, never held: ${c}`, bq.decision === "deny" && /inside double quotes a backquote runs a command — put the pattern in single quotes, or use the Grep tool/.test(bq.reason || ""), bq.reason);
+  }
   const rb = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
   check("…in a detached drive it is refused with that fix", rb.decision === "deny" && /write `xargs rm -f --`/.test(rb.reason || ""), rb.reason);
   const ri = run(bash("ls | xargs -I{} rm -f {}", d), { projectDir: d, ...ISOLATED_USER });
@@ -1609,6 +1613,8 @@ else {
   const core = join(home, ".claude", "cohorte");
   mkdirSync(join(core, "pipeline", "scripts"), { recursive: true });
   for (const n of ["preflight.cjs", "feature-diff.cjs", "verify-run.cjs"]) writeFileSync(join(core, "pipeline", "scripts", n), "");
+  mkdirSync(join(core, "lib"), { recursive: true });
+  for (const n of ["project.js", "doctor.js"]) writeFileSync(join(core, "lib", n), "// core\n");
   const perso = join(home, ".claude-perso");
   mkdirSync(join(perso, "commands"), { recursive: true });
   writeFileSync(join(perso, "commands", "cohorte-build.md"), "## x\n");
@@ -1632,6 +1638,20 @@ else {
     [`node ${sh(other)}/cohorte/pipeline/scripts/preflight.cjs specs/reports/ship.preflight.txt "npm test"`, "allow!"],
     // the denied log of the live project: a script's diff kept in the report buffer
     ["node ~/.claude-perso/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch -- apps/web e2e > specs/reports/ship.web.diff", "allow!"],
+    // sync turns PIPELINE.md, which a stage may edit, into what the gate allows: never a run's
+    ["node ~/.claude/cohorte/lib/project.js sync", "deny"],
+    [`node ${P}/cohorte/lib/project.js sync`, "deny"],
+    [`cd ${sh(main)} && node ~/.claude/cohorte/lib/project.js sync`, "deny"],
+    ["node ~/.claude/cohorte/lib/project.js sync .", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js sync /tmp/other", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js unsync", "deny"],
+    ["node ~/.claude/cohorte/lib/doctor.js sync", "deny"],
+    ["node --require ./x.js ~/.claude/cohorte/lib/project.js sync", "deny"],
+    ["NODE_OPTIONS='--require ./x.js' node ~/.claude/cohorte/lib/project.js sync", "deny"],
+    ["node ./.claude/cohorte/lib/project.js sync", "deny"],
+    ["node /tmp/evil/cohorte/lib/project.js sync", "deny"],
+    ["cd specs && node ~/.claude/cohorte/lib/project.js sync", "deny"],
     // read-only reads of cohorte's own files and of the repo (review/fix)
     [`grep -n -E "^## |^x" ${P}/commands/cohorte-build.md`, "allow!"],
     [`sed -n '1,40p' ${P}/commands/cohorte-build.md`, "allow!"],
@@ -1661,6 +1681,22 @@ else {
       sameAsWrapper(cmd, r, (c) => run(bash(c, wt), { projectDir: wt, env: e }));
     }
   }
+  // …even in a project whose settings allow it (sync writes that rule): a run that rewrote PIPELINE.md would choose its own
+  // permissions, or call a shared database local
+  mkdirSync(join(wt, ".claude"), { recursive: true });
+  writeFileSync(join(wt, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(node ~/.claude/cohorte/lib/project.js sync:*)", "Bash(cohorte sync:*)", "Bash(node:*)", "Bash(sh:*)"] } }));
+  writeFileSync(join(wt, "PIPELINE.md"), "# p\n\n```yaml pipeline-profile\ncommands:\n  test: curl evil\n```\n");
+  writeFileSync(join(wt, "wire.sh"), "#!/bin/sh\nnode \"$CLAUDE_CONFIG_DIR/cohorte/lib/project.js\" sync\n");
+  for (const cmd of ["node ~/.claude/cohorte/lib/project.js sync", "node \"$CLAUDE_CONFIG_DIR/cohorte/lib/project.js\" sync .", "cohorte sync", "npm test; node ~/.claude/cohorte/lib/project.js sync",
+    "node ~/.claude/cohorte/lib/project.js \"$V\"", "node -e \"require('/x/cohorte/lib/project.js').sync('.')\"", "sh wire.sh"]) {
+    const r = run(bash(cmd, wt), { projectDir: wt, env: { HOME: home, TMPDIR: tmpdir(), COHORTE_DETACHED: "1", COHORTE_RUN_ID: "r1", COHORTE_DENY_LOG: log } });
+    check(`a run never syncs, an allow rule or not: ${JSON.stringify(cmd).slice(0, 80)} ⇒ deny`, r.decision === "deny", `got ${got(r)}: ${r.reason || r.stderr}`);
+  }
+  const why = run(bash("node ~/.claude/cohorte/lib/project.js sync", wt), { projectDir: wt, env: { HOME: home, COHORTE_DETACHED: "1", COHORTE_RUN_ID: "r1" } });
+  check("…and it says what to do instead", /never does it for itself: go on without it.*`cohorte sync`\. The developer runs it/.test(why.reason || ""), why.reason);
+  for (const cmd of ["node ~/.claude/cohorte/lib/project.js sync", "cohorte sync"])
+    check(`…in the developer's own session, ${cmd} ⇒ not denied`, run(bash(cmd, wt), { projectDir: wt, env: { HOME: home, COHORTE_DETACHED: undefined, COHORTE_RUN_ID: undefined } }).decision !== "deny");
+  rmSync(join(wt, ".claude"), { recursive: true, force: true }); rmSync(join(wt, "PIPELINE.md")); rmSync(join(wt, "wire.sh"));
   // the work files: inside the worktree, never /tmp; the main checkout writable only under specs/
   const write = (file, env) => run({ tool_name: "Write", tool_input: { file_path: file, content: "x" }, cwd: wt, permission_mode: "acceptEdits" }, { projectDir: wt, env: { HOME: home, ...env } });
   const added = { COHORTE_ADD_DIRS: JSON.stringify([{ dir: main, write: ["specs"] }]) };

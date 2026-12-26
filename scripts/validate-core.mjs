@@ -290,7 +290,8 @@ for (const path of [...allDocs, ...readdirSync(join(root, "core/workflows")).map
   const verbs = JSON.parse((flowCli.match(/const VERBS = (\[[^\]]*\])/) || [, "[]"])[1].replace(/'/g, '"'));
   for (const [file, needles] of [
     ["core/commands/cohorte-ticket.md", ["cohorte ticket create --status validate", "cohorte ticket list --json", "it refuses it from you"]],
-    ["core/commands/cohorte-plan.md", ["cohorte ticket show $ARGUMENTS --json", "cohorte take $ARGUMENTS --no-lead", "cohorte checkpoint $ARGUMENTS approve --detach --note", "cohorte autopilot $ARGUMENTS --follow", "CP1 APPROVED"]],
+    ["core/commands/cohorte-plan.md", ["cohorte ticket show $ARGUMENTS --json", "cohorte take $ARGUMENTS --no-lead", "cohorte checkpoint $ARGUMENTS approve --detach --note", "cohorte autopilot $ARGUMENTS --follow", "CP1 APPROVED", "Never plan a step no stage may run"]],
+    ["core/commands/cohorte-build.md", ["is not yours to run"]],
     ["core/commands/cohorte-spec.md", ["cohorte ticket show <id> --json", "cohorte adopt <id>"]],
   ]) {
     const flat = read(file).replace(/\s+/g, " ");

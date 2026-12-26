@@ -57,8 +57,13 @@ verified. To let the pipeline check rollbacks on the dev DB, move it to `gate.as
 
 ### Databases — dev only, never shared
 
-Migrations run only when the spec says `migrations: true`.
-`commands.migrate` runs before the app starts. When `commands.migrate_down` is set, the script then
+`commands.migrate` runs before the app starts in two cases only: the spec says `migrations: true`, or the worktree has
+a database of its own (below) — a new one is empty, one that has lived is behind the default branch. Any other database
+is used as it is. In the second case the ticket declares no migration, so a failing one is no defect of it: the check is
+`SKIPPED` with its reason (`--migrate-optional`), nothing runs on that database, and no fix starts.
+When `verify.db` is not set and the database URL (the environment, the worktree's env files) names another machine,
+only a ticket that declares a migration applies one: set `verify.db: local` if that database is really yours.
+When the spec says `migrations: true` and `commands.migrate_down` is set, the script then
 runs down followed by `migrate` again, as one `rollback` check. `verify.db: shared` (a team DB,
 staging) refuses every migration unless `isolation.db_per_worktree` is true **and** the run is in a
 feature worktree that `new-feature.sh` registered (a row in `isolation.registry` for the branch's

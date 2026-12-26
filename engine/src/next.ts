@@ -21,7 +21,8 @@
 import type { CheckpointCause, CheckpointKind, PipelineInfo, ProjectSettings, StageRecord } from '../shared/api';
 import { POLICY, escalateWithin, type AutopilotPolicy } from './settings';
 import { reservationsReason } from './reservations';
-import { outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
+import { keepClassArgs, type Raised } from './classed';
+import { newItems, outOfReachLeft, outOfReachReason, type OutOfReach } from './outofreach';
 
 export type Stage = 'build' | 'review' | 'fix' | 'verify';
 export interface Signals {
@@ -29,24 +30,36 @@ export interface Signals {
   readiness: string | null;
   verdict: { verdict: string | null; blocking: number | null; high: number; medium: number; aborted: string | null } | null;
   verify: string | null;
+  /** What that verify did not prove, in plain words (verifyplan.ts notChecked): CP3 says it, nothing stops on it. */
+  notChecked?: string[];
   buildDead: boolean;
+  /** No build of this plan has ended (flow.ts isBuilt): nothing to review, verify or ship yet, whatever the reports say. */
+  unbuilt?: boolean;
   /** COH-49: the reservations that deserve a look after the first build, each one exact line (reservations.ts). */
   reservations?: string[];
   /** The items no stage can do (outofreach.ts): what the last fix run reported, what the last review's verdict carries. */
   outOfReach?: { fix: OutOfReach[]; review: OutOfReach[] };
+  /** Findings the last review raised above the class an earlier one gave the same code, with no new evidence (classed.ts). */
+  raised?: Raised[];
   /** The first finding of the last review's report, in its own words — what "not converging" names as still open. */
   open?: string | null;
 }
 /** `lastBlocking`: what the last fix round started from (fixLoad of the review BEFORE it) — never the review just read. */
 export interface Memory {
   rounds: number; lastBlocking: number | null; reservationsAck: boolean; failures: Record<string, number>; stages: StageRecord[];
-  /** How many out-of-reach items the person already left open at CP2 (defer): only MORE than that stops the line again. */
+  /** The out-of-reach items the person already left open at CP2: only another one stops the line again. */
+  outOfReachOpen?: OutOfReach[];
+  /** The same from an older record, which kept only how many there were. */
   outOfReachAck?: number;
+  /** How many of `stages` the person had before them at their last `continue`: verifications are counted from there. */
+  answered?: number;
 }
 export type Step =
   | { kind: 'run'; stage: Stage; model: string; args: string; note: string }
-  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** how many out-of-reach items it names */ outOfReach?: number };
+  | { kind: 'checkpoint'; cp: CheckpointKind; reason: string; cause?: CheckpointCause; /** the out-of-reach items it names */ outOfReach?: OutOfReach[] };
 
+/** The note of the review run that puts raised findings back in their class. */
+export const KEPT = 'findings raised with no new evidence keep their class';
 const modelFor = (stage: Stage, s: ProjectSettings): string => s.models[stage];
 
 /** What the fix → review loop has cost so far (every fix and review run of the feature). */
@@ -89,17 +102,58 @@ export function stillOpen(sig: Signals, threshold: 'critical' | 'high' | 'medium
   return v?.verdict ? `the review still says ${v.verdict}` : 'the review left no usable verdict';
 }
 
+/** CP3's first words: "clean" only when nothing was skipped. */
+export const readyToShip = (gaps: string[]): string => (gaps[0]?.startsWith('nothing was checked') ? `the review is clean — ready to ship, but ${gaps.join('; ')}`
+  : gaps.length ? `the review is clean and every check that ran passed — ready to ship, but not everything was checked: ${gaps.join('; ')}`
+  : 'review and verification are clean — ready to ship');
+
+/**
+ * The last stage that ran. Main merged in since is recorded among them (`sync`), and does not make a stopped build a
+ * finished one: it hid it, and the review ran next. A conflict resolved by hand does end the fix that was to resolve it.
+ */
+export function lastStage(stages: StageRecord[]): StageRecord | undefined {
+  const i = stages.map((x) => x.stage !== 'sync').lastIndexOf(true);
+  const s = stages[i];
+  const settled = s?.stage === 'fix' && /^resolve conflicts/.test(s.note || '') ? stages.slice(i + 1).find((x) => /^conflicts resolved/.test(x.note || '')) : undefined;
+  return settled || s || stages[stages.length - 1];
+}
+
+/** The note of the record that sets a verification aside: the code moved after it, with no stage to say so. */
+export const CODE_MOVED = 'the code changed after the last verification — verified again';
+/**
+ * The verifications that ended one after the other, with nothing built, fixed, reviewed or merged in between (`moved`:
+ * one of them was run again because the code had changed). What bounds them whatever makes each one due.
+ */
+export function verifiesInARow(stages: StageRecord[], answered = 0): { count: number; moved: boolean } {
+  let count = 0; let moved = false;
+  for (const x of stages.slice(answered).reverse()) {
+    if (x.status !== 'done') continue;
+    if (x.stage === 'verify') count += 1;
+    else if (x.stage === 'sync' && x.note === CODE_MOVED) moved = true;
+    else break;
+  }
+  return { count, moved };
+}
+const MAX_VERIFIES = 3;
+const UNBUILT = 'nothing was built for this plan yet';
+
 export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettings, policy: AutopilotPolicy = POLICY): Step {
   const cp2 = (reason: string, cause?: CheckpointCause): Step => ({ kind: 'checkpoint', cp: 'cp2', reason, ...(cause ? { cause } : {}) });
   const notConverging = (why: string): Step => cp2(`the review is not converging (${why}) — defer the rest and go to CP3, or abandon`, 'not-converging');
   // an item no stage can do stops the line the first time it is named; once the person left it open (defer), only a new one does
-  const outOfReach = (items: OutOfReach[]): Step | null => (items.length > (mem.outOfReachAck || 0)
-    ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(items), cause: 'out-of-reach', outOfReach: items.length } : null);
-  const last = mem.stages[mem.stages.length - 1];
+  const outOfReach = (items: OutOfReach[]): Step | null => {
+    const fresh = mem.outOfReachOpen ? newItems(items, mem.outOfReachOpen) : items.length > (mem.outOfReachAck || 0) ? items : [];
+    return fresh.length ? { kind: 'checkpoint', cp: 'cp2', reason: outOfReachReason(fresh), cause: 'out-of-reach', outOfReach: fresh } : null;
+  };
+  const last = lastStage(mem.stages);
+
+  const build = (note: string): Step => ({ kind: 'run', stage: 'build', model: modelFor('build', s), args: id, note });
 
   // 1. the stage that just ended did not finish
   if (last && last.status !== 'done' && last.stage !== 'ship') {
     if (last.status === 'stopped') return cp2(`you stopped the ${last.stage} run`);
+    // a review or a verify of a plan nobody built had nothing to read: it is not run again, the build is
+    if (sig.unbuilt && ['review', 'verify'].includes(last.stage) && sig.readiness !== 'NOT-READY') return build(UNBUILT);
     // COH-45: the person answered the stop with continue — the same stage again, on the same model
     if (last.retrySame && ['build', 'review', 'fix', 'verify'].includes(last.stage)) {
       const st = last.stage as Stage;
@@ -128,8 +182,11 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     // the fix run said an item cannot be done here: a review would only find it open again, and send it to another fix
     const stop = outOfReach(sig.outOfReach?.fix || []);
     if (stop) return stop;
-    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
+    if (sig.unbuilt) return build(UNBUILT); // it resolved a conflict, or answered a correction, before the build
+    // it changed no code: a review of the same digest would only say the same again. Its verdict stands, and routes below
+    if (!lastDone.unchanged || !sig.verdict || sig.verdict.aborted) return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: 'after a fix round' };
   }
+  if (sig.unbuilt) return build(mem.stages.some((x) => x.stage !== 'sync') ? UNBUILT : '');
   // COH-53: a build that stopped at its readiness check built nothing — it is not a done build
   const builtDone = (x: StageRecord): boolean => x.stage === 'build' && x.status === 'done' && !x.notReady;
   // a review that aborted certifies nothing: a red preflight is a fix round, anything else a human's call
@@ -176,10 +233,20 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     return { kind: 'run', stage: 'review', model: modelFor('review', s), args: id, note: '' };
   }
   const wantsFix = next === 'cohorte-fix' || dirtyShip || (next === 'cohorte-verify' && sig.verify === 'FAIL');
+  // all that blocks is an old finding under a higher class: it goes back to its class, no fix round is paid for it. Once:
+  // a review that raises it again after that is read as it is written
+  const raised = (sig.raised || []).filter((r) => r.to === 'HIGH' || t === 'medium');
+  if (dirtyShip && next !== 'cohorte-fix' && sig.verify !== 'FAIL' && sig.verdict && raised.length >= sig.verdict.high + (t === 'medium' ? sig.verdict.medium : 0) && lastDone?.note !== KEPT) {
+    return { kind: 'run', stage: 'review', model: modelFor('review', s), args: `${id} ${keepClassArgs(raised)}`, note: KEPT };
+  }
   if (wantsFix) {
     const open = stillOpen(sig, t);
     const after = `after ${mem.rounds} fix round${mem.rounds === 1 ? '' : 's'}`;
     if (mem.rounds >= s.maxRounds) return notConverging(`${open}, ${after}`);
+    // a fix round that found nothing to change will not find more on a second try, nor on a bigger model
+    const fixes = mem.stages.filter((x) => x.status === 'done' && (x.stage === 'fix' || x.stage === 'review'));
+    if (lastDone?.unchanged || (sig.verify === 'FAIL' && lastDone?.stage === 'verify' && fixes[fixes.length - 1]?.unchanged))
+      return notConverging(`${open}, and the last fix round changed no code`);
     const cost = loopCost(mem.stages);
     if (policy.reviewBudgetUsd > 0 && cost >= policy.reviewBudgetUsd) return notConverging(`the fix and review rounds cost $${cost.toFixed(2)}, over the $${policy.reviewBudgetUsd} budget; ${open}`);
     const blocking = fixLoad(sig.verdict, policy);
@@ -192,18 +259,19 @@ export function nextStep(id: string, sig: Signals, mem: Memory, s: ProjectSettin
     else if (next !== 'cohorte-fix' && dirtyShip) args = `${id} the review passed with HIGH/MEDIUM findings left — fix them (specs/reports/${id}.md)`;
     return { kind: 'run', stage: 'fix', model, args, note: noProgress && model !== modelFor('fix', s) ? 'no progress last round — one model up' : '' };
   }
+  const inARow = verifiesInARow(mem.stages, mem.answered).count;
   if (next === 'cohorte-verify' || next === 'cohorte-verify-again') {
     // a verify that finished without its verify.json would be started again forever: stop the line instead
     if (lastDone?.stage === 'verify' && next === 'cohorte-verify' && !sig.verify) return cp2('the verify run ended without writing its verify.json');
+    if (inARow >= MAX_VERIFIES) return cp2(`the verification ran ${inARow} times in a row, and it is still due — look at specs/reports/${id}.verify.json, and at what changes the code while it runs, then continue`);
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: id, note: '' };
   }
   // COH-52: a verify PASS that never ran the e2e the profile declares proves no flow — verify again; twice, a person looks
   if (next === 'cohorte-ship' && sig.verify === 'INCOMPLETE') {
-    const tail = mem.stages.filter((x) => x.status === 'done').slice(-2);
-    if (tail.length === 2 && tail.every((x) => x.stage === 'verify')) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.cjs, then continue');
+    if (inARow >= 2) return cp2('the verify ran twice without running the e2e the profile declares (commands.e2e) — check the profile and verify-run.cjs, then continue');
     return { kind: 'run', stage: 'verify', model: modelFor('verify', s), args: `${id} the last verify did not run the e2e the profile declares (commands.e2e) — run it: a failing e2e is a FAIL`, note: 'the e2e never ran' };
   }
-  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `review and verification are clean — ready to ship${outOfReachLeft(left)}` };
+  if (next === 'cohorte-ship') return { kind: 'checkpoint', cp: 'cp3', reason: `${readyToShip(sig.notChecked || [])}${outOfReachLeft(left)}` };
   if (next === 'cohorte-spec') return cp2('the spec is not frozen');
   return cp2(sig.pipeline.next ? `unexpected next step: ${sig.pipeline.next.command}` : 'nothing left to run, but nothing shipped either');
 }

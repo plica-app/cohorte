@@ -92,6 +92,30 @@ describe('COH-45 — a stop answered with continue is never escalated', () => {
       .toMatchObject({ kind: 'run', stage: 'build', model: 'opus' });
   });
 
+  it('nextStep: main merged in between does not make the stopped stage a finished one', () => {
+    // a real build stopped on a question, answered with continue: `sync` was recorded, and the review ran on a build
+    // that never ended — its question, and the answer to it, went to the review
+    const sync = stage('sync' as never, { status: 'done', note: 'merged origin/main' });
+    const built = { ...sig, pipeline: { stage: 'cohorte-build', status: 'done', stages: [], next: { command: 'cohorte-review', args: 'f', why: '' } } as never };
+    expect(nextStep('f', built, mem([stage('build', { status: 'failed', retrySame: true }), sync]), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'build', model: 'sonnet' });
+    expect(nextStep('f', built, mem([stage('build', { status: 'stopped' }), sync]), DEFAULTS)).toMatchObject({ kind: 'checkpoint', cp: 'cp2' });
+    expect(nextStep('f', built, mem([stage('build', { status: 'done' }), sync]), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'review' });
+    // …but a conflict the developer resolved by hand ends the fix stage that was to resolve it
+    const fix = stage('fix', { status: 'failed', retrySame: true, note: 'resolve conflicts — merge origin/main (x merged)' });
+    expect(nextStep('f', built, mem([stage('build', { status: 'done' }), fix, { ...sync, note: 'conflicts resolved — the merge is committed' }]), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'review' });
+  });
+
+  it('CP2 continue marks the stopped stage even when main was merged in while it waited', () => {
+    const { base, project, flow } = setup();
+    try {
+      const f = flow.features.create(project.id, 'q', 'Q');
+      f.stages.push(stage('build', { status: 'stopped' }), stage('sync' as never, { status: 'done', note: 'merged origin/main' }));
+      flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'the build asked a question', openedAt: iso(0) });
+      flow.checkpoint(project.id, 'q', { action: 'continue' });
+      expect(flow.features.get(project.id, 'q')!.stages[0]).toMatchObject({ retrySame: true, status: 'failed' });
+    } finally { flow.stop(); fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
   it('CP2 continue over a stage stopped on a permission marks it to run again on the same model', async () => {
     const { base, project, flow } = setup();
     try {

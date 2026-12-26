@@ -23,6 +23,8 @@
 //                              a program run anything (`MAKEFLAGS=--eval=…`), and no list of names would hold them
 //                              all. Read from .claude/profile.json, which the gate keeps agents from writing
 //   --migrate "<cmd>"          apply migrations before the app starts
+//   --migrate-optional         the ticket declares no migration: a failing --migrate is SKIPPED with its reason, and
+//                              nothing runs on that database (never a FAIL)
 //   --migrate-down "<cmd>"     down, then --migrate again (check `rollback`)
 //   --db local|shared          required with any migration flag (profile verify.db)
 //   --db-per-worktree true|false   (profile isolation.db_per_worktree)
@@ -112,7 +114,9 @@
 //   - A log file name replaces each character outside [A-Za-z0-9._-] by one `_` (the .sh: one per byte under
 //     LC_ALL=C, so `é` gave `__` there and `_` here).
 //   - A --check / --skip / --env value holding a line break stays ONE entry (the .sh split it in several). In a
-//     command, a line break outside quotes is never read as a space; an empty command is refused (`--check "smoke="`, exit 2), which the .sh reported PASS.
+//     command, a line break outside quotes is never read as a space.
+//   - `--check "smoke="` when the profile has no such command is SKIPPED, `nothing to run` (the .sh reported PASS); when
+//     the profile has one, or knows no such name, it is a usage error (exit 2).
 //   - An empty --out is a usage error (exit 2): it named a folder at the root of the disk.
 //   - {log} is substituted with forward slashes in a command on Windows (a `\` is an escape character there); in
 //     an --env value it is the native path.
@@ -127,7 +131,7 @@ const crypto = require('crypto');
 const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
-  git, repoTop, mainCheckout, outsideCheckout, procStart, readProfile, pick, runMain,
+  git, repoTop, mainCheckout, outsideCheckout, procStart, readProfile, pick, usable, runMain,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -349,6 +353,17 @@ function declaredEnv(profiles, name, value, logs) {
   });
 }
 
+const COMMAND_KEYS = new Set(['smoke', 'e2e', 'test', 'test_quiet', 'lint', 'lint_quiet', 'typecheck', 'build', 'format', 'generate']);
+/** Where the profile keeps the command of the check `name` (`smoke`, `smoke:<surface>`), whether it fills it in or not; null: nowhere. */
+function commandKey(name, profile) {
+  if (!profile) return null;
+  const at = name.indexOf(':'); const kind = at < 0 ? name : name.slice(0, at); const surface = name.slice(at + 1);
+  if (!COMMAND_KEYS.has(kind)) return null;
+  if (at < 0) return `commands.${kind}`;
+  const listed = Array.isArray(profile.surfaces) && profile.surfaces.some((s) => s && s.key === surface);
+  return listed || pick(profile, `verify.surfaces.${surface}`) !== undefined ? `verify.surfaces.${surface}.${kind}` : null;
+}
+
 /**
  * May `log` take the place of {log} in this command? The project gate judged the command with `{log}` in it, and a shell
  * may read what is put there: a path that a shell would act on (`--out 'x;evil'`) is not put in a command line.
@@ -376,11 +391,12 @@ async function runCmd(args, io) {
 
   // Arguments, left to right: the first problem wins, as in the .sh's loop.
   const o = { out: 'specs/reports', dev: '', ready: '', migrate: '', down: '', db: '', dbwt: 'false', slots: '.worktrees/slots.tsv',
-    digestBase: '', readyTo: '90', checkTo: '600', deadline: '540', portFrom: '', confirmed: false, checks: [], shots: [], skips: [], envs: [] };
+    digestBase: '', readyTo: '90', checkTo: '600', deadline: '540', portFrom: '', confirmed: false, migrateOptional: false, checks: [], shots: [], skips: [], envs: [] };
   let nshots = 0;
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
     if (a === '--confirmed') { o.confirmed = true; continue; }
+    if (a === '--migrate-optional') { o.migrateOptional = true; continue; }
     if (!Object.hasOwn(VALUE_FLAGS, a) && !Object.hasOwn(LIST_FLAGS, a)) die(`unknown option: ${a}`);
     if (i + 1 >= args.length) die(`${a} needs a value`);
     const v = args[++i];
@@ -393,6 +409,7 @@ async function runCmd(args, io) {
     if (a === '--screenshot') nshots++;
     if (LIST_FLAGS[a]) o[LIST_FLAGS[a]].push(v); else o[VALUE_FLAGS[a]] = v;
   }
+  for (const k of ['dev', 'ready', 'migrate', 'down']) if (!o[k].trim()) o[k] = ''; // an empty command of the profile: there is none
   if (o.dev && !o.ready) die('--dev needs --ready (a server nobody probes is a guess)');
   if ((o.migrate || o.down) && o.db !== 'local' && o.db !== 'shared') die('--db local|shared is required with a migration flag');
   if (o.down && !o.migrate) die('--migrate-down needs --migrate (down, then up again)');
@@ -413,6 +430,19 @@ async function runCmd(args, io) {
       const [name, value] = cut(ev);
       if (!declaredEnv(profiles, name, value, [devLogAbs, devLogRel])) die(`--env ${ev}: verify.e2e_env in .claude/profile.json does not declare this variable with this value — nothing was started. Declare it in PIPELINE.md and run \`cohorte sync\`, or write it in front of the command itself (\`${name}=… <command>\`)`);
     }
+  }
+  // `--check "smoke="`: the profile has no such command ⇒ nothing to run, and the run says so (SKIPPED). It has one, or
+  // the name is none of its ⇒ the empty command is the caller's: a usage error, never a check that passes on nothing.
+  const all = o.checks.filter(Boolean); o.checks = [];
+  let profile;
+  for (const c of all) {
+    const [name, cmd] = cut(c);
+    if (cmd.trim()) { o.checks.push(c); continue; }
+    if (profile === undefined) profile = readProfile([top, mainCheckout(top)]);
+    const key = commandKey(name, profile);
+    if (!key) die(`--check "${c}": no command to run${profile ? ', and it is no command of the profile' : ', and there is no profile that would say why'} — give one, or --skip "${name}=<reason>"`);
+    if (usable(pick(profile, key))) die(`--check "${c}": no command to run, and the profile has one (${key}: ${pick(profile, key)}) — pass it as it is there`);
+    o.skips.push(`${name}=nothing to run: the profile has no ${key}`);
   }
   for (const c of [o.dev, isUrl(o.ready) ? '' : o.ready, ...o.checks]) {
     if (!logFits(c, devLogAbs)) die(`a command uses {log}, and the path of the log holds a character a shell acts on (${devLogAbs}) — write "{log}" in double quotes in the profile, or give --out a plain folder name; nothing was started: ${c}`);
@@ -453,13 +483,14 @@ async function runCmd(args, io) {
 
   // ── results ──
   const checksJson = []; const evidence = []; let mdRows = '';
-  let anyPass = false; let anyFail = false; let e2eState = '';
+  let anyPass = false; let anyFail = false; let e2eState = ''; const notChecked = [];
   let digest = ''; let digestAfter = ''; let finalWritten = false;
   const addEvidence = (p) => { if (!evidence.includes(p)) evidence.push(p); };
   /** addCheck(name, PASS|FAIL|SKIPPED, exit|'' , seconds, cmd, log, note) */
   const addCheck = (name, status, exit, seconds, cmd, log, note) => {
     if (status === 'PASS') anyPass = true;
     if (status === 'FAIL') anyFail = true;
+    if (status === 'SKIPPED') notChecked.push(name);
     if ((name === 'e2e' || name.startsWith('e2e:')) && e2eState !== 'FAIL') e2eState = status;
     checksJson.push(`{"name":"${jsonStr(name)}","status":"${status}","exit":${exit === '' ? 'null' : exit},"seconds":${seconds || 0},"cmd":"${jsonStr(cmd)}","log":"${jsonStr(log)}","note":"${jsonStr(note)}"}`);
     mdRows += `| \`${name}\` | ${status} | ${log ? `\`${log}\`` : ''} | ${note} |\n`;
@@ -485,16 +516,16 @@ async function runCmd(args, io) {
   const refused = [];
   // what the app and the checks see besides (a migration does not): set before they start
   const appEnv = { VERIFY_ARTIFACTS: abs(evdir), ...(isUrl(ready) ? { VERIFY_BASE_URL: (/^https?:\/\/[^/]+/.exec(ready) || [ready])[0] } : {}) };
-  const readCmd = (name, cmd, always, more = appEnv) => {
-    if (!cmd && !always) return;
+  const readCmd = (name, cmd, more = appEnv) => {
+    if (!cmd) return;
     const p = readCommand(cmd, { ...env, ...more }, { cwd: top });
     if (!p.ok) refused.push([name, cmd, p.reason]);
   };
-  readCmd('migrate', migrate, false, {});
-  readCmd('migrate-down', down, false, {});
+  readCmd('migrate', migrate, {});
+  readCmd('migrate-down', down, {});
   readCmd('dev', dev);
   if (ready && !isUrl(ready)) readCmd('ready', ready);
-  for (const [name, cmd] of checks) readCmd(name, cmd, true); // `--check name=`: an empty command verifies nothing
+  for (const [name, cmd] of checks) readCmd(name, cmd);
   if (refused.length) {
     for (const [name, cmd, reason] of refused) {
       err(refusalLines('verify-run', cmd, reason, { name, env, cwd: top }));
@@ -611,8 +642,10 @@ async function runCmd(args, io) {
   };
   const verdictAndExit = (reason) => {
     const [v, code] = anyFail ? ['FAIL', 1] : anyPass ? ['PASS', 0] : ['SKIPPED', 3];
-    writeReport(v, reason);
-    out(`verify-run: ${v} — ${json}\n`);
+    // a PASS is about what ran: what did not run is said with it, never read as checked
+    const why = [reason, v === 'PASS' && notChecked.length ? `not checked: ${notChecked.join(', ')}` : ''].filter(Boolean).join(' — ');
+    writeReport(v, why);
+    out(`verify-run: ${v}${why ? ` (${why})` : ''} — ${json}\n`);
     throw new Exit(code);
   };
   /** runStep(name, cmd, timeout) → true on PASS */
@@ -659,7 +692,16 @@ async function runCmd(args, io) {
     }
 
     if (migrate) {
-      if (!(await runStep('migrate', migrate, checkTo))) verdictAndExit('migrations did not apply — the app was not started');
+      if (o.migrateOptional && !denied.has('migrate')) {
+        const left = remaining(); const tmo = checkTo < left ? checkTo : left; const mlog = `${evdir}/migrate.log`; const t0 = nowS();
+        const st = tmo > 0 ? (await timed(tmo, mlog, migrate)).status : 124;
+        if (st !== 0) {
+          const why = `the database could not be brought up to date (${st === 124 ? `timed out after ${tmo}s` : `exit ${st}`})`;
+          addCheck('migrate', 'SKIPPED', st, nowS() - t0, migrate, tmo > 0 ? mlog : '', `${why} — this ticket declares no migration`);
+          verdictAndExit(`${why}, and this ticket declares no migration: nothing was run on it`);
+        }
+        addCheck('migrate', 'PASS', 0, nowS() - t0, migrate, mlog, '');
+      } else if (!(await runStep('migrate', migrate, checkTo))) verdictAndExit('migrations did not apply — the app was not started');
       if (down) {
         if (denied.has('migrate-down')) addCheck('rollback', 'SKIPPED', '', 0, down, '', 'denied by the project gate (gate.deny) — rollback not verified');
         else {

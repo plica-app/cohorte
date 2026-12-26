@@ -97,6 +97,9 @@ true after every merge. One line per change; `none — technical change` when no
 > `· runtime: <check>` marks an item only a running app can prove: `/cohorte-verify` ticks it when its
 > check (`smoke`, `e2e`, `rollback`, `mobile`, `smoke:<surface>`…) passed — `mobile`: the e2e passed and every route the
 > diff touched rendered at 360 px. A bare `· runtime` needs a human eye.
+> What nothing here can prove before the PR is tagged too, and is then never asked about at ship: `· pr-checks` — only
+> the PR's own CI shows it (another OS, a job of the host); `· post-merge` — only the merged, deployed app shows it (a
+> DNS, a production cron, a store build). Both go into the PR's description, what to look at said in the item.
 
 ## 10. Assumptions & open questions
 

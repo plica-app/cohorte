@@ -22,7 +22,8 @@
 //   rollback     verify-run rollback-check: `migrations: true` needs a filled ## Rollback
 //   verify       when the runtime gate is configured: specs/reports/<id>.verify.json is not FAIL; a PASS
 //                whose digest is not reviewed_digest, SKIPPED or absent needs `--confirmed verify`
-//   dod          every Acceptance criteria / DoD item ticked, or `--confirmed dod`
+//   dod          every Acceptance criteria / DoD item ticked, or `--confirmed dod` — an item tagged
+//                `· pr-checks` or `· post-merge` cannot be proven before the PR: never a question, `later-dod: skip`
 //
 // `--confirmed` records that the HUMAN answered /cohorte-ship's question ("not verified at runtime —
 // ship anyway?", "ship with open DoD items?"). It is the lead's to pass, on a yes it heard — never a
@@ -285,7 +286,7 @@ function main(argv, io = {}) {
   // ── the DoD ────────────────────────────────────────────────────────────────
   if (specText !== null) {
     const lines = specText.replace(/\r/g, '').split('\n');
-    let inside = false; const open = []; let na = 0;
+    let inside = false; const open = []; const later = []; let na = 0;
     // COH-43: a forward-only database (no commands.migrate_down / commands.rollback, e.g. D1) has no rollback to
     // prove — its `· runtime: rollback` item is N/A, not an open item the human is asked about
     const forwardOnly = profile !== null && !P('commands.migrate_down', '') && !P('commands.rollback', '');
@@ -293,10 +294,14 @@ function main(argv, io = {}) {
       if (/^#{1,3} /.test(l)) { inside = /acceptance criteria|definition of done|\bdod\b/i.test(l); continue; }
       if (!(inside && /^\s*[-*] \[ \]/.test(l))) continue;
       if (forwardOnly && /·\s*runtime:\s*rollback\b/.test(l)) { na += 1; continue; }
+      // only the PR's own checks, or the merged and deployed app, can prove it: asking "ship anyway?" has one answer.
+      // It is named here and goes into the PR's description (cohorte-release)
+      if (/·\s*(pr-checks|post-merge)\b/.test(l)) { later.push(l.replace(/^\s*[-*] \[ \]\s*/, '').slice(0, 80)); continue; }
       open.push(l.replace(/^\s*[-*] \[ \]\s*/, '').slice(0, 80));
     }
     if (na) add('rollback-dod', 'skip', 'N/A — the profile has no commands.migrate_down (forward-only database): no rollback to prove');
-    if (!open.length) add('dod', 'pass', 'every DoD item is ticked');
+    if (later.length) add('later-dod', 'skip', `${later.length} item(s) only the PR's checks or the merge can prove: ${later.slice(0, 3).join(' · ')}${later.length > 3 ? ' …' : ''} — listed in the PR, not asked`);
+    if (!open.length) add('dod', 'pass', later.length ? 'every DoD item that can be proven before the PR is ticked' : 'every DoD item is ticked');
     else add('dod', confirmed.has('dod') ? 'pass' : 'confirm', `${open.length} open DoD item(s): ${open.slice(0, 3).join(' · ')}${open.length > 3 ? ' …' : ''}${confirmed.has('dod') ? ' — shipping confirmed by the human' : ' — ask the human'}`);
   }
 

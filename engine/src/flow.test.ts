@@ -207,7 +207,7 @@ describe('an item no stage can do — CP2 at its first occurrence, never round t
       // the review carries it in out_of_reach, in no severity row: no fix load, no CP2 again — verify comes next
       await reviewEnds(s, f, { ...clean, out_of_reach: [figma] });
       expect(s.started.map((x) => x.stage)).toEqual(['fix', 'review', 'verify']);
-      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachAck: 1 });
+      expect(s.flow.features.get(s.project.id, 'figma')).toMatchObject({ phase: 'autopilot', outOfReachOpen: [{ ...figma, id: 'OOR-1' }] });
     } finally { s.done(); }
   });
 
@@ -493,12 +493,12 @@ describe('audit PO-REF-LINKS-UNRESOLVED — the PO\'s parent and dependsOn are r
 
 describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an aborted one and its fix is a first review', () => {
   /** The flow's own startStage (the stub of setup() aside), its run recorded instead of spawned: the prompt it sends. */
-  const realStart = (s: ReturnType<typeof setup>, f: Feature, st: string): string => {
+  const realStart = (s: ReturnType<typeof setup>, f: Feature, st: string, note = ''): string => {
     let prompt = '';
     write(path.join(s.base, 'claude', 'commands', `cohorte-${st}.md`), `# ${st} $ARGUMENTS\n`);
     (s.flow.runs as unknown as { start: unknown }).start = (o: { prompt: string }) => { prompt = o.prompt; return { id: `real-${f.stages.length}`, startedAt: iso() }; };
     (s.flow as unknown as { trustOf: unknown }).trustOf = () => {}; // the folder-trust check reads Claude Code's own user store: not this test's business
-    (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, '');
+    (Flow.prototype as unknown as { startStage: (...a: unknown[]) => unknown }).startStage.call(s.flow, s.project, f, st, 'sonnet', f.id, note);
     return prompt;
   };
   const gitWt = (f: Feature): void => {
@@ -513,6 +513,38 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     await (s.flow as unknown as { onStageEnd: (r: unknown, f: Feature) => Promise<void> }).onStageEnd(
       { id: f.currentRunId, projectId: f.projectId, status: 'done', endedAt: iso(), result: { costUsd: 0.1 }, meta: { role: 'stage', stage: 'review', featureId: f.id }, events: [] }, f);
   };
+
+  it('the answers kept for a stopped stage pass over the fix of a conflict, to the stage after it', () => {
+    const s = setup();
+    try {
+      const f = s.feature('kept'); gitWt(f);
+      f.questions = [{ runId: 'b', requestId: 'q1', stage: 'build', at: iso(), questions: [{ question: 'who may export?', header: 'security', multiSelect: false, options: [] }], answers: { 'who may export?': 'admins' }, answeredAt: iso() }] as typeof f.questions;
+      expect(realStart(s, f, 'fix', 'resolve conflicts — merge origin/main')).not.toContain('who may export?');
+      expect(realStart(s, f, 'build')).toContain('who may export? → answer: admins');
+      expect(f.questions).toEqual([]);
+    } finally { s.done(); }
+  });
+
+  it('the note typed with CP3 approve reaches the ship run as the developer\'s decision, with what it may settle — a relayed one, or none, does not', () => {
+    const s = setup();
+    try {
+      const f = s.feature('note'); gitWt(f);
+      const approve = (body: Record<string, unknown>): string => {
+        s.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+        s.flow.checkpoint(s.project.id, f.id, { action: 'approve', defer: true, ...body });
+        return realStart(s, s.flow.features.get(s.project.id, f.id)!, 'ship');
+      };
+      const p = approve({ text: 'ship it, the two runtime items\nare for after the merge' });
+      expect(p).toContain('the developer wrote (their own decision, quoted):\n\n  > ship it, the two runtime items\n  > are for after the merge\n');
+      expect(p).toMatch(/do not ask those again, pass their names \(`dod`, `verify`\) to `--confirmed`/);
+      expect(p).toMatch(/It settles nothing else: a security finding, a `fail` of ship-check or a refusal of the gate stands/);
+      expect(realStart(s, f, 'review')).not.toContain('runtime items');
+      for (const body of [{}, { text: 'an agent says so', relayed: true }]) {
+        const q = approve(body);
+        expect(q).toContain('APPROVED shipping at CP3'); expect(q).not.toMatch(/the developer wrote|runtime items|an agent says so/);
+      }
+    } finally { s.done(); }
+  });
 
   it.skipIf(process.platform === 'win32')('preflight red → fix → review: no INCREMENTAL note; after a review that did review, the note is there', async () => {
     const s = setup();
@@ -536,6 +568,56 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
       expect(f.stages[f.stages.length - 1].aborted).toBeUndefined();
       fix();
       expect(realStart(s, f, 'review')).toMatch(/INCREMENTAL REVIEW[\s\S]*inc\.round\.diff/);
+    } finally { s.done(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('any later review gets what the earlier ones classed in code that has not changed since', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('cl'); gitWt(f);
+      f.stages.push(stage('build'));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'held for the test', openedAt: iso() });
+      const rep = (name: string): string => path.join(f.worktree as string, 'specs', 'reports', `cl.${name}`);
+      write(rep('md'), '## Findings\n\n- **[HIGH]** `a.ts:1` · quality · wrong → **Fix:** x\n\n## Deferred\n\n- **[MEDIUM]** `b.ts:2` · quality · slow → **Fix:** y · out of scope: later\n');
+      await endReview(s, f, { id: 'cl', phase: 'review', verdict: 'SHIP', blocking: 0, severity: { HIGH: 1 } });
+      expect(f.classed!.map((c) => `${c.id} ${c.severity} ${c.file}`)).toEqual(['C1 HIGH a.ts', 'C2 MEDIUM b.ts']);
+      write(path.join(f.worktree as string, 'a.ts'), 'export const a = 2;\n'); // the fix round changed a.ts
+      expect(realStart(s, f, 'review')).toMatch(/ALREADY CLASSED — specs\/reports\/cl\.classed\.md[\s\S]*new evidence/);
+      expect(fs.readFileSync(rep('classed.md'), 'utf8')).toMatch(/- C2 · MEDIUM · `b\.ts:2`/);
+      expect(fs.readFileSync(rep('classed.md'), 'utf8')).not.toMatch(/C1/);
+      f.stages.pop();
+      write(rep('md'), '## Findings\n\n- **[HIGH]** `b.ts:2` · quality · blocks everything → **Fix:** y · seen: C2\n');
+      await endReview(s, f, { id: 'cl', phase: 'review', verdict: 'SHIP', blocking: 0, severity: { HIGH: 1 } });
+      expect(f.raised).toMatchObject([{ id: 'C2', from: 'MEDIUM', to: 'HIGH' }]);
+    } finally { s.done(); }
+  });
+
+  it('items the developer left open reach the next fix and review with their ids; the fix\'s own list only adds the others', () => {
+    const s = setup();
+    try {
+      const f = s.feature('lo'); gitWt(f);
+      f.stages.push(stage('build'), stage('review'));
+      f.outOfReachOpen = [{ item: 'check on Windows that no process is left', why: 'no Windows here', needs: 'a person on Windows', id: 'OOR-1' }];
+      expect(realStart(s, f, 'verify')).not.toMatch(/OOR-1/);
+      f.stages.pop();
+      expect(realStart(s, f, 'fix')).toMatch(/- OOR-1: check on Windows that no process is left — needs: a person on Windows\nEach one still open goes into specs\/reports\/lo\.fix\.json's `out_of_reach` with its `id`/);
+      f.stages[f.stages.length - 1].status = 'done';
+      write(path.join(f.worktree as string, 'specs', 'reports', 'lo.fix.json'), JSON.stringify({ out_of_reach: [{ item: 'quit and look on Windows', id: 'OOR-1' }, { item: 'call the bank' }] }));
+      const review = realStart(s, f, 'review');
+      expect(review).toMatch(/OOR-1: check on Windows[\s\S]*lo\.verdict\.json's `out_of_reach`[\s\S]*never restated in other words/);
+      expect(review).toMatch(/Items the fix run before this review could not do[^\n]*\n- call the bank\n/);
+      expect(review).not.toMatch(/quit and look on Windows/);
+    } finally { s.done(); }
+  });
+
+  it('a CP2 opened by an earlier version kept no item: leaving it open keeps what the report names', () => {
+    const s = setup();
+    try {
+      const f = s.feature('leg');
+      write(path.join(f.worktree as string, 'specs', 'reports', 'leg.verdict.json'), JSON.stringify({ verdict: 'SHIP', out_of_reach: [{ item: 'call the bank' }] }));
+      s.flow.features.phase(f, 'cp2', { kind: 'cp2', cause: 'out-of-reach', reason: 'no stage can do this: call the bank', openedAt: iso() });
+      s.flow.checkpoint(s.project.id, 'leg', { action: 'defer', defer: true });
+      expect(s.flow.features.get(s.project.id, 'leg')!.outOfReachOpen).toEqual([{ item: 'call the bank', why: '', needs: '', id: 'OOR-1' }]);
     } finally { s.done(); }
   });
 });
@@ -589,6 +671,19 @@ describe('design access — a spec that names design files no stage can open say
       expect(co).toHaveLength(2);
       expect(co![0]).toMatch(/cannot open the design files[\s\S]*no "figma" server in[\s\S]*cohorte sync[\s\S]*claude mcp login figma/);
       expect(co![1]).toBe('C3 has no task');
+    } finally { s.done(); }
+  });
+
+  it('a spec with a step no background stage may run says so at CP1', async () => {
+    const s = setup();
+    try {
+      const f = s.feature('d0', { spec: 'draft' });
+      const file = path.join(f.worktree as string, 'specs', 'd0.md');
+      write(file, `${SPEC('d0', '[]')}\n## 6. Surface tasks\n### lead\n1. Commit and push \`feat/d0\`.\n2. Run \`gh workflow run ci.yml\`.\n`);
+      const co = await planEnds(s, f, { coherence: ['C3 has no task'] });
+      expect(co).toHaveLength(2); expect(co![1]).toMatch(/asks a stage to commit, push or start a CI workflow[\s\S]*pr-checks/);
+      write(file, SPEC('d0', '[]'));
+      expect(await planEnds(s, f)).toEqual([]);
     } finally { s.done(); }
   });
 
@@ -1256,6 +1351,34 @@ describe('yieldStage — a detached drive leaves the next stage to a fresh proce
       } finally { next.stop(); }
       const late = s.make(); // nobody took it: it is not left there for ever
       try { expect(late.features.get(s.project.id, 'heir')).toMatchObject({ phase: 'cp2', checkpoint: { kind: 'cp2' } }); } finally { late.stop(); }
+    } finally { s.done(); }
+  });
+});
+
+describe('the lead reads the main checkout — PRODUCT.md, the profile, specs/ — and writes nothing in it', () => {
+  it('a new lead and one resumed from an earlier version both get the folder; the worktree\'s own PRODUCT.md comes first', () => {
+    const s = setup();
+    try {
+      const t = s.flow.tracker(s.project).create({ title: 'Export', type: 'feature' });
+      const f = s.feature(t.id);
+      const started: { prompt: string; addDirs?: unknown }[] = [];
+      write(path.join(s.base, 'claude', 'commands', 'cohorte-plan.md'), '# plan $ARGUMENTS\n');
+      const runs = s.flow.runs as unknown as { start: unknown; reply: unknown; get: unknown };
+      runs.start = (o: { prompt: string }) => { started.push(o); return { id: 'lead-1', startedAt: iso() }; };
+      const on = s.flow as unknown as { trustOf: unknown; syncBeforeLead: unknown; startLead: (...a: unknown[]) => void };
+      on.trustOf = () => {}; on.syncBeforeLead = () => {};
+      write(path.join(s.project.root, 'PRODUCT.md'), '# main\n');
+      on.startLead(s.project, f);
+      expect(started[0].addDirs).toEqual([{ dir: s.project.root, write: [] }]);
+      expect(started[0].prompt).toContain(`Product map: ${path.join(s.project.root, 'PRODUCT.md')}`);
+      write(path.join(f.worktree as string, 'PRODUCT.md'), '# mine\n');
+      on.startLead(s.project, f);
+      expect(started[1].prompt).toContain(`Product map: ${path.join(f.worktree as string, 'PRODUCT.md')}`);
+
+      const old = { id: 'lead-1', status: 'done', meta: { role: 'lead' } } as { addDirs?: unknown };
+      runs.get = () => old; runs.reply = () => null;
+      s.flow.replyLead(s.project.id, f.id, 'go on');
+      expect(old.addDirs).toEqual([{ dir: s.project.root, write: [] }]);
     } finally { s.done(); }
   });
 });

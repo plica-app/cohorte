@@ -13,7 +13,9 @@ export interface PipelineInfo {
 export type JobStatus = 'starting' | 'running' | 'done' | 'failed' | 'stopped';
 
 
-export interface Finding { severity: string; file: string; line: number | null; category: string; problem: string; fix: string; outOfScope: string }
+export interface Finding { severity: string; file: string; line: number | null; category: string; problem: string; fix: string; outOfScope: string;
+  /** The id of the earlier finding it is (`C2`, classed.ts), and what is new since when its class changed. */
+  seen?: string; evidence?: string }
 export interface FindingsReport { findings: Finding[]; deferred: Finding[]; verdict: string | null }
 
 export interface Command { name: string; description: string; argumentHint: string }
@@ -128,6 +130,8 @@ export interface StageRecord {
   retrySame?: boolean;
   /** A fix round's starting tree (git write-tree of the worktree): what the next review diffs against (COH-37). */
   tree?: string;
+  /** A fix round that left the code (and what the spec asks) exactly as the last review read it: that review stands. */
+  unchanged?: boolean;
   /** COH-53: a build that stopped at its readiness check (NOT-READY): it built nothing — never counted as a done build. */
   notReady?: boolean;
 }
@@ -142,7 +146,7 @@ export interface AutonomyReport {
   duration: { totalMs: number; waitingOnHumanMs: number };
 }
 /** `recommendation`: a reversible choice nothing written settles — the asking agent's own recommended option was taken. */
-export interface DecisionSource { kind: 'spec' | 'decision' | 'convention' | 'preference' | 'code' | 'plan' | 'recommendation' | 'none'; ref: string; quote: string }
+export interface DecisionSource { kind: 'spec' | 'design' | 'decision' | 'convention' | 'preference' | 'code' | 'plan' | 'recommendation' | 'none'; ref: string; quote: string }
 export interface DecisionRecord {
   id: string; at: string; runId: string; stage: string; question: string; header: string; options: string[]; chosen: string;
   /** `remote`: answered from another process than the one running the stage (a host for a terminal's run, a terminal
@@ -156,14 +160,16 @@ export interface FeatureView {
   id: string; projectId: string; ticketId: string; title: string; worktree: string | null; branch: string | null;
   phase: FeaturePhase; checkpoint: Checkpoint | null; leadRunId: string | null; currentRunId: string | null;
   stages: StageRecord[]; rounds: number; decisions: DecisionRecord[]; corrections: Correction[];
-  pr: { number: number; url: string; state: string; checks: PullInfo['checks'] } | null; plan: Plan | null;
+  /** `pushed`: the commit cohorte pushed to it last, until the forge shows it; `red`: its checks were read red and not
+   *  green since (engine/src/flow.ts notePull). */
+  pr: { number: number; url: string; state: string; checks: PullInfo['checks']; pushed?: { head: string; at: string } | null; red?: boolean } | null; plan: Plan | null;
   error: string | null; warning: string | null; createdAt: string; updatedAt: string; costUsd: number;
   /** The process with a run of this feature in flight — a `cohorte` verb in a terminal, or a detached drive. Absent when idle. */
   driver?: FeatureDriver | null;
   /** A person decided a step (CP3 ship or correct, CP2 continue/correct/defer, merge) in a terminal that then detached:
    *  the background drive starts it (COH-47). `decision`: the person's decision on file it rests on (default: cp3-approve
    *  for ship, merge for merge); `input`/`why`: the stage's input and note. */
-  pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
+  pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance' | 'reframe'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
   /** Its detached drive left the next stage to a fresh process (cohorte was updated under it): for two minutes the idle
    *  autopilot is that hand-over, not a driver that died. Cleared by the advance() that starts the stage. */
   yielded?: { at: string } | null;

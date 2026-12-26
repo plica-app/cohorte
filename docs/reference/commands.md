@@ -42,7 +42,8 @@ adopts the spec it froze.
 - **`/cohorte-plan <ticket>`** — framing with the developer. Proposes an approach and asks the decisions
   the developer must own (by class), writes `specs/<ticket>.md` as a draft from `/cohorte-spec`'s
   doctrine, checks the spec holds together (every criterion has a task, nothing beyond the scope, no clash
-  with the conventions, decisions or `PRODUCT.md` — its `coherence` list, never a block), posts a
+  with the conventions, decisions or `PRODUCT.md` — its `coherence` list, never a block; the engine adds the
+  design files no stage can open, and a step no background stage may run: commit, push, start a workflow), posts a
   ` ```cohorte-plan ` block for CP1, and freezes on `CP1 APPROVED`. In a plain session
   it reads the ticket with `cohorte ticket show`, takes it with `cohorte take <id> --no-lead`, and on the
   developer's approval freezes and runs `cohorte checkpoint <id> approve --detach`.
@@ -76,7 +77,7 @@ decision, with no second question; `cohorte run` asks `yes` before a CP3 ship, a
 | `cohorte ticket ask --drop RUN` | drop the conversation (no ticket is filed) |
 | `cohorte take <id> [--no-lead]` | worktree + feature record (id = ticket id), then the lead frames it → CP1. `--no-lead`: the calling session is the lead |
 | `cohorte lead <id> --note TEXT` | reply to the lead, print its next turn |
-| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` (at the CP2 of a PR's red checks, `continue` and `correct` start the fix round pushed to the same PR) — `defer` too when the review is not converging (the open findings are parked, then verify and CP3) or when CP2 names an item no stage can do (it stays open until CP3, the rest goes on), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started |
+| `cohorte checkpoint <id> <action> [--note TEXT]` | CP1 `approve` `correct` `abandon` · CP2 `continue` `correct` `reframe` `abandon` (at the CP2 of a PR's red checks, `continue` and `correct` start the fix round pushed to the same PR) — `defer` too when the review is not converging (the open findings are parked, then verify and CP3) or when CP2 names an item no stage can do (it stays open until CP3, the rest goes on), and no `continue` on a security BLOCK (correct or abandon) · CP3 `approve` `correct` `abandon`; then follows what it started. `correct` and `reframe` need your words: typed at a terminal without `--note`, the verb asks for them (one line; an empty one changes nothing), then for the `yes` where one is due. With `--detach`, the decision is recorded in the terminal and what it starts — the ship, the fix, the lead's turn of a `reframe` — runs in the background |
 | `cohorte autopilot <id>` | build → review → fix → verify in the terminal: a line per stage, the decider's decisions, CP2/CP3 and handed-over questions asked here. On a feature at its PR it reads the PR: merged, it closes the ticket; **its checks red on a job that failed**, it writes what failed to `specs/reports/<id>.pr-checks.md` and starts the fix round pushed to the same PR — or opens the CP2 (`pr-checks`) that asks first ([after the PR](/guide/company-flow#after-the-pr-its-checks-go-red)) |
 | `cohorte autopilot <id> --follow` / `--status` | attach to a detached drive (its log, its questions asked here) / where it stands |
 | `cohorte autopilot <id> --pause` / `--cancel` / `--resume` | stop at CP2 when the stage in flight ends / stop it now / go on from that CP2 (CP2 `continue`; from a pipe, with `--note`), or withdraw a pause not applied yet — see [JSON](json.md) |
@@ -123,7 +124,8 @@ A person-only decision typed at a terminal with `--detach` (CP3 `approve`/`corre
 `continue`/`correct`/`defer`, `merge`) is recorded there, and the stage it starts (the ship, the fix, the
 review → verify, the merge) runs in the background drive — never in that terminal, which may close. A question
 a stage asked and nobody answered before its drive stopped or died is kept on the feature:
-`cohorte autopilot <id> --follow` (with no drive running) asks it, and the answer — or a CP2 `--note`, handed over with it — reaches
+`cohorte autopilot <id>` typed in a terminal asks it, with its options, before the CP2 it opened (so does
+`--follow` with no drive running), and the answer — or a CP2 `--note`, handed over with it — reaches
 the stage when it resumes (COH-47).
 
 ## `/cohorte-setup`
@@ -246,7 +248,8 @@ See the [parallel features guide](../guide/parallel-features.md).
 
 The "does it actually work" step between a `SHIP` verdict and `/cohorte-ship` — the only phase that
 runs the app. One call to `verify-run.cjs run`, which owns every process: applies `commands.migrate`
-when the spec says `migrations: true` and checks `commands.migrate_down` down-then-up (dev DB only —
+when the spec says `migrations: true` or the worktree has a database of its own (a failure is then `SKIPPED`, never a
+defect of a ticket without migrations), checks `commands.migrate_down` down-then-up when the spec says `migrations: true` (dev DB only —
 `verify.db: shared` is refused unless a registered feature worktree has its own DB), starts `commands.dev` in its own
 process group, waits for `commands.dev_ready`, runs `commands.smoke` / `verify.surfaces.<key>.smoke`
 / `commands.e2e` under timeouts, takes screenshots when a local Playwright CLI exists, and **always

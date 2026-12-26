@@ -392,6 +392,29 @@ if (!WIN) {
   check("in a worktree without the file, the main checkout's profile.json counts", w.status === 0, w.stderr);
 }
 
+// ── 6c4. an empty command: nothing to run when the profile has none ──
+{
+  console.log("an empty command");
+  const d = repo(); const skipped = (r, name, key) => r.status === 0 && status(verdict(d), name) === "SKIPPED" && verdict(d).checks.find((c) => c.name === name).note === `nothing to run: the profile has no ${key}` && verdict(d).reason.includes(name);
+  const usage = (r, says) => r.status === 2 && says.test(r.stderr) && !existsSync(join(d, "ran.txt"));
+  declare(d, {}, { commands: { smoke: "", e2e: "node ok.js", lint: "<lint command>" }, surfaces: [{ key: "web" }] });
+  const with_ = (name, cmd = "") => run(d, ["run", "x", "--check", `${name}=${cmd}`, "--check", `other=${OK}`]);
+  check("`smoke=` and the profile's smoke is empty ⇒ SKIPPED, `nothing to run`, the rest runs and the PASS says so", skipped(with_("smoke"), "smoke", "commands.smoke"), JSON.stringify(verdict(d)));
+  check("…only blanks, a command the profile does not mention, one still a <placeholder>, a surface with no smoke: the same", skipped(with_("smoke", "  "), "smoke", "commands.smoke") && skipped(with_("build"), "build", "commands.build")
+    && skipped(with_("lint"), "lint", "commands.lint") && skipped(with_("smoke:web"), "smoke:web", "verify.surfaces.web.smoke"), JSON.stringify(verdict(d)));
+  let r = run(d, ["run", "x", "--check", "smoke="]);
+  check("nothing else to run ⇒ SKIPPED (exit 3), neither a PASS nor a failure", r.status === 3 && verdict(d).verdict === "SKIPPED", r.stdout + r.stderr);
+  r = run(d, ["run", "x", "--migrate", "", "--migrate-down", " ", "--dev", " ", "--ready", "", "--check", `smoke=${OK}`]);
+  check("an empty --migrate, --migrate-down, --dev, --ready: as if not given", r.status === 0 && verdict(d).checks.length === 1, r.stdout + r.stderr);
+  rmSync(join(d, "specs/reports"), { recursive: true, force: true });
+  check("the profile HAS that command ⇒ the caller's mistake: exit 2, it names it, nothing started", usage(run(d, ["run", "x", "--check", "o=node touch.js ran.txt", "--check", "e2e="]), /commands\.e2e: node ok\.js/) && !existsSync(join(d, "specs/reports/x.verify.json")));
+  check("…a name that is none of the profile's, a surface it does not have: the same", usage(with_("whatever"), /no command of the profile/) && usage(with_("smoke:mobile"), /no command of the profile/));
+  rmSync(join(d, ".claude"), { recursive: true, force: true });
+  check("…and no profile at all", usage(with_("smoke"), /there is no profile/));
+  writeFileSync(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: p\ncommands:\n  test: x\n```\n");
+  check("a project not synced yet: its PIPELINE.md answers", skipped(with_("smoke"), "smoke", "commands.smoke"));
+}
+
 // ── 6d. --out and the id never reach the machine-wide install ───────────────────
 {
   console.log("outputs stay out of the cohorte install");
@@ -506,6 +529,19 @@ require("http").createServer((q, r) => r.end("ok")).listen(${port}, "127.0.0.1")
   r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--db", "local", "--dev", "node dev.js 1", "--ready", OK]);
   check("failing up ⇒ FAIL, app never started", r.status === 1 && status(verdict(d), "migrate") === "FAIL" && !existsSync(join(d, "server.pid")));
 
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up fail", "--migrate-optional", "--db", "local", "--dev", "node dev.js 1", "--ready", OK, "--check", "smoke=false"]);
+  v = verdict(d);
+  check("--migrate-optional: a failing up ⇒ SKIPPED with its reason, nothing fails on that database, app never started", r.status === 3 && v.verdict === "SKIPPED" && status(v, "migrate") === "SKIPPED"
+    && /exit \d+/.test(v.checks.find((c) => c.name === "migrate").note) && !v.checks.some((c) => c.status === "FAIL") && !existsSync(join(d, "server.pid")), JSON.stringify(v));
+  check("…the line and the report say why", /SKIPPED \(the database could not be brought up to date \(exit \d+\), and this ticket declares no migration: nothing was run on it\)/.test(r.stdout) && /^the database could not/.test(v.reason), r.stdout);
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "sleep 30", "--migrate-optional", "--db", "local", "--check-timeout", "1", "--check", `smoke=${OK}`]);
+  check("…one that hangs is stopped and SKIPPED too", r.status === 3 && /timed out after 1s/.test(verdict(d).reason) && verdict(d).checks[0].exit === 124, r.stdout + r.stderr);
+  d = repo();
+  r = run(d, ["run", "x", "--migrate", "node migrate.js up", "--migrate-optional", "--db", "local", "--check", `smoke=${OK}`]);
+  check("…a working one is a PASS like any other", r.status === 0 && status(verdict(d), "migrate") === "PASS", r.stdout + r.stderr);
+
   check("a migration flag without --db is a usage error", run(repo(), ["run", "x", "--migrate", "node migrate.js up"]).status === 2);
 }
 
@@ -615,6 +651,7 @@ function fakePlaywright(d) {
   const base = ["run", "x", "--dev", `node dev.js ${port}`, "--ready", `http://127.0.0.1:${port}/`, "--screenshot", `home=http://127.0.0.1:${port}/`];
   let r = run(d, base);
   let v = verdict(d);
+  check("a PASS says what it did not check, in its line and in the reports", /PASS \(not checked: screenshot:home, mobile\)/.test(r.stdout) && v.reason === "not checked: screenshot:home, mobile", r.stdout);
   check("no local Playwright ⇒ screenshot SKIPPED, verdict still PASS", r.status === 0 && status(v, "screenshot:home") === "SKIPPED", JSON.stringify(v.checks));
   const callsLog = fakePlaywright(d);
   r = run(d, base);
@@ -848,7 +885,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   rmSync(join(d, "and.txt"));
   for (const [what, cmd] of [["a `;`", "node ok.js; node ok.js"], ["a redirection", "node ok.js > out.txt"], ["`||`", "node fail3.js || node ok.js"],
     ["a command substitution", "node eq.js $(node ok.js) x"], ["a glob", "node ok.js *.js"], ["a background `&`", "node ok.js &"], ["an unclosed quote", "node ok.js 'x"],
-    ["a line break between two commands", "node ok.js\nnode fail3.js"], ["a `\\` line continuation", "node ok.js \\\nfail3.js"], ["nothing in it", ""]]) {
+    ["a line break between two commands", "node ok.js\nnode fail3.js"], ["a `\\` line continuation", "node ok.js \\\nfail3.js"]]) {
     writeFileSync(join(d, "specs", "reports", "x.verify.json"), '{"verdict":"PASS"}\n'); // an older PASS
     rmSync(join(d, "ran.txt"), { force: true });
     r = run(d, ["run", "x", "--check", "before=node touch.js ran.txt", "--check", `smoke=${cmd}`, "--check", `after=${OK}`], noBash);
@@ -919,7 +956,7 @@ require("http").get("http://127.0.0.1:" + process.env.E2E_PORT + "/", (r) => { r
   const key = Object.keys(v || {}).join(",");
   check("the keys and their order are the .sh's", key === "id,phase,ts,verdict,reason,head,digest_base,digest,digest_after,checks,evidence"
     && Object.keys(v.checks[0]).join(",") === "name,status,exit,seconds,cmd,log,note", key);
-  check("stdout is the checks, then the verdict line", r.stdout.endsWith("  PASS  smoke\nverify-run: PASS — specs/reports/x.verify.json\n"), r.stdout);
+  check("stdout is the checks, then the verdict line", r.stdout.endsWith("  PASS  smoke\nverify-run: PASS (not checked: e2e) — specs/reports/x.verify.json\n"), r.stdout);
 
   const fresh = tmp("verify-unborn-");
   git(fresh, "init", "-q", "-b", "main");

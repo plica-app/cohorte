@@ -147,7 +147,8 @@ When the agents return:
   One entry per open Remediation item marked `out of reach` (§2 — those of earlier rounds too, while they are
   open), and per item an agent's handoff says it could not do for the same kind of reason (`DESIGN NOT OPENED`,
   a `## Design files` line, a `TODO / not done` blocked on a missing tool or access): mark that one in
-  Remediation the same way, never tick it. The autopilot reads this file, parses no prose: on an entry it stops
+  Remediation the same way, never tick it. An item the context block lists with an id (`OOR-1`: the developer already
+  left it open) keeps that `"id"` and its `item` text unchanged. The autopilot reads this file, parses no prose: on an entry it stops
   at once and asks the developer — give what is missing, or leave the item open — instead of paying a review
   and another fix round for an item nobody can close. Your last message says the same, plainly.
 - Tell the human: re-test by hand if the failures were runtime ones, and `/cohorte-review $ARGUMENTS` for the

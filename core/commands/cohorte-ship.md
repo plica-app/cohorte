@@ -45,7 +45,8 @@ not github ⇒ ask the human what happened to the PR):
   - **exit 3** ⇒ only questions for the human are left (`confirm`: `verify`, `dod`). Ask each one as
     written below; on an explicit yes to all, re-run with `--confirmed <the names>` (e.g.
     `--confirmed verify,dod`) and continue only on exit 0. A no ⇒ stop. Never pass `--confirmed` for a
-    question the human did not answer yes to in this session.
+    question the human did not answer yes to in this session — or in the note of their CP3 approval, when the
+    autopilot quotes one in your brief: what it settles is answered, and not asked again.
   - **exit 0** ⇒ every condition holds; it wrote `.claude/ship.ok`, the stamp the gate checks before
     the release agent's `git push` / `gh pr create` (a push of code that differs from what passed is
     asked, and refused unattended).
@@ -74,7 +75,10 @@ not github ⇒ ask the human what happened to the PR):
     settle it).
   - **DoD** — every `- [ ]` under §`Acceptance criteria / DoD` ticked, else `confirm`: list the open
     ones and ask the human to confirm shipping anyway (they may be deferred on purpose). Verify, don't
-    tick — `/cohorte-review` owns the ticking, `/cohorte-verify` the `· runtime` items.
+    tick — `/cohorte-review` owns the ticking, `/cohorte-verify` the `· runtime` items. Items tagged `· pr-checks` or
+    `· post-merge` cannot be proven before the PR exists: the check names them (`later-dod: skip`), the PR's **Still to
+    prove** section lists them, and nobody is asked. An open item with no tag that plainly is one of those (it needs the
+    PR's CI, or the deployed app) is asked about once, saying so — never retagged here.
   - **Branch** — HEAD is `<prefix>$ARGUMENTS` (below), never the default branch.
 - Show `git status` + `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --numstat`
   (what ships, new files included); confirm the branch is `<prefix>$ARGUMENTS`, where `<prefix>`

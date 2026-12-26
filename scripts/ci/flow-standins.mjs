@@ -268,9 +268,12 @@ rl.on("line", (line) => {
     text("fixed from the CI log"); return done("fixed", 0.2);
   }
   if (cmd === "cohorte-fix") {
+    const change = () => W("api/x.ts", R("api/x.ts") + "// fixed\\n"); // a fix that changes no code gets no new review
     const kept = (prompt.match(/admin role\\? → answer: ([^\\n]+)/) || [])[1]; // answered since its run stopped: applied, not asked again
-    if (kept) { text("fixed with the kept answer " + kept); return done("fixed", 0.2); }
-    return ask("security", "Should the export require the admin role?", ["Yes (Recommended)", "No"], (r) => { text("fixed: " + JSON.stringify(r.updatedInput && r.updatedInput.answers)); done("fixed", 0.2); });
+    const again = path.join(process.cwd(), "specs/reports/.ask-again"); // a stage that asks at the terminal that runs it, whatever was answered before
+    if (fs.existsSync(again)) fs.unlinkSync(again); else
+    if (kept) { change(); W("specs/reports/.kept-fix-answer", kept); text("fixed with the kept answer " + kept); return done("fixed", 0.2); }
+    return ask("security", "Should the export require the admin role?", ["Yes (Recommended)", "No"], (r) => { change(); text("fixed: " + JSON.stringify(r.updatedInput && r.updatedInput.answers)); done("fixed", 0.2); });
   }
   if (cmd === "cohorte-verify" && fs.existsSync(path.join(process.cwd(), "specs/reports/.ask-permission"))) {   // a permission only a terminal may grant
     pending = (r) => { W("specs/reports/" + id + ".verify.json", JSON.stringify({ verdict: "PASS" })); text("verified, docker " + r.behavior); done("verified", 0.05); };

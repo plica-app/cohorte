@@ -109,9 +109,10 @@ try {
   r = pf(main, [R, "node ok.js", "", "node fail3.js", "node touch.js ran-after.txt"]);
   check("the first failure stops the run: what follows is not run", r.status === 1 && !existsSync(join(main, "ran-after.txt")) && stampOf(main) === null, `${r.status}`);
   r = pf(main, [R, "node ok.js", "", "   ", "node ok.js"]);
-  check("empty arguments are skipped and not counted", r.status === 0 && r.stdout === `PREFLIGHT PASS (2 checks green) — full log: ${R}\n`, r.stdout);
-  check("the report is `\\n$ <cmd>\\n<output>` per check, LF", read(report) === "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n"
-    || read(report).replace(/ok err\nok out/g, "ok out\nok err") === "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n", JSON.stringify(read(report)));
+  const said = "preflight: 2 empty command(s): nothing to run\n";
+  check("empty arguments are nothing to run: skipped, not counted, and said", r.status === 0 && r.stdout === `${said}PREFLIGHT PASS (2 checks green) — full log: ${R}\n`, r.stdout);
+  check("the report is `\\n$ <cmd>\\n<output>` per check, LF", read(report) === said + "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n"
+    || read(report).replace(/ok err\nok out/g, "ok out\nok err") === said + "\n$ node ok.js\nok out\nok err\n\n$ node ok.js\nok out\nok err\n", JSON.stringify(read(report)));
   const deep = "out dir/é/deep/r.txt";
   r = pf(main, [deep, "node ok.js"]);
   check("the report's folders are created (a space and an accent in them)", r.status === 0 && read(join(main, "out dir", "é", "deep", "r.txt")).includes("ok out") && r.stdout.endsWith(`full log: ${deep}\n`), r.stdout + r.stderr);
