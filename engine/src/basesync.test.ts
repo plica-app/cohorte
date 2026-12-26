@@ -11,7 +11,7 @@ import { Runs } from './runs';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
 import { featureDiff } from './carry';
-import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
+import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeJournal, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
 import type { StageRecord } from '../shared/api';
 
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -1185,6 +1185,49 @@ describe('nothing is reviewed, verified or offered to ship before a build of the
     expect(f.phase).toBe('autopilot'); expect(ran()).toEqual(['review']);
     expect(fs.readFileSync(path.join(wt, 'specs', 'p.md'), 'utf8')).toContain('status: in-review');
   }));
+});
+
+describe('two tickets that each add their line to a journal of the pipeline', () => {
+  const J = 'specs/_decisions.md'; const B = 'specs/refactor-backlog.md';
+  const at = '# Decisions\n\n## Live\n\n- 1 · a · one\n';
+  const tail = '\n## Superseded\n';
+  const setup2 = () => {
+    const r = repos(); r.landOnMain({ [J]: at + tail, [B]: `## api\n- old\n` }, 'journals');
+    return { r, wt: r.worktree('j') };
+  };
+  const has = (wt: string, f: string): string => fs.readFileSync(path.join(wt, f), 'utf8').replace(/\r\n/g, '\n');
+
+  it.each([['committed', true], ['uncommitted', false]])('both lines kept, main\'s first, and the merge is made — the ticket\'s work %s', (_, committed) => {
+    const { r, wt } = setup2();
+    try {
+      write(path.join(wt, J), `${at}- 2 · a · mine${'\n'}${tail}`); write(path.join(wt, B), '## api\n- old\n- mine\n');
+      if (committed) { git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine'); }
+      r.landOnMain({ [J]: `${at}- 2 · a · theirs\n${tail}`, [B]: '## api\n- old\n- theirs\n' });
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'merged', conflicts: [] });
+      expect(has(wt, J)).toBe(`${at}- 2 · a · theirs\n- 2 · a · mine\n${tail}`);
+      expect(has(wt, B)).toBe('## api\n- old\n- theirs\n- mine\n');
+      expect(conflictState(wt)).toEqual({ merging: false, unmerged: [], markers: [] });
+      expect(git(wt, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD')).toBe('');
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a line changed on both sides, or another file in conflict, is still a conflict — of those files only', () => {
+    const { r, wt } = setup2();
+    try {
+      write(path.join(wt, J), `${at}- mine\n${tail}`); write(path.join(wt, B), '## api\n- old, mine\n'); write(path.join(wt, 'app.txt'), 'mine\n');
+      git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'mine');
+      r.landOnMain({ [J]: `${at}- theirs\n${tail}`, [B]: '## api\n- old, theirs\n', 'app.txt': 'theirs\n' });
+      const s = syncWithDefault(wt, 'main');
+      expect(s.status).toBe('conflict'); expect(s.conflicts.sort()).toEqual(['app.txt', B].sort());
+      expect(has(wt, J)).toContain('- theirs\n- mine\n');
+    } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('only added list lines: a heading, prose, or a removed line is not', () => {
+    const hunk = (o: string, b: string, t: string): string => `a\n<<<<<<< o\n${o}||||||| b\n${b}=======\n${t}>>>>>>> t\nz`;
+    expect(mergeJournal(hunk('- x\n- s\n', '', '- s\n- y\n'), 'ours')).toBe('a\n- x\n- s\n- y\nz');
+    for (const h of [hunk('## x\n', '', '- y\n'), hunk('prose\n', '', '- y\n'), hunk('', '- b\n', '- b\n- y\n'), 'a\n<<<<<<< o\n- x\n']) expect(mergeJournal(h, 'ours')).toBeNull();
+  });
 });
 
 describe('COH-53 — the NOT-READY dead end', () => {

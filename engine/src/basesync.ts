@@ -159,7 +159,13 @@ export function syncWithDefault(wt: string, def: string, o: SyncOpts = {}): Sync
   // the autopilot's work stays uncommitted until ship: put aside by the engine (never --autostash) and put back after
   const stashed = !wasClean && stash(wt, base);
   if (!wasClean && !stashed) { res.detail = 'the uncommitted work could not be put aside before merging'; return res; }
-  const m = asideOf(wt, () => hooked(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], MERGE_HOOKS), res);
+  let m = asideOf(wt, () => hooked(wt, [...identity(wt), 'merge', '--no-edit', '--no-ff', '-m', `Merge ${base} into ${branchOf(wt) || 'HEAD'}`, base], MERGE_HOOKS), res);
+  if (m.code !== 0 && !m.late) {
+    // two tickets that each added their line to a journal: both lines stand. Nothing else in conflict: the merge is made
+    const kept = unmergedFiles(wt).filter((f) => JOURNALS.includes(f) && keepBothEntries(wt, f, (t) => mergeJournal(t, 'theirs')));
+    if (kept.length) git(wt, ['add', '--', ...kept]);
+    if (kept.length && !unmergedFiles(wt).length) m = hooked(wt, [...identity(wt), 'commit', '-q', '--no-edit'], COMMIT_HOOKS);
+  }
   if (m.code !== 0) {
     const conflicts = unmergedFiles(wt);
     const merging = git(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
@@ -329,7 +335,7 @@ function unstash(wt: string, spec?: string): string[] {
   const unmerged = unmergedFiles(wt);
   if (pop.code === 0 && !unmerged.length) return [];
   // two entries written at the same place of the ticket's own `## Remediation` are not a conflict: both are kept
-  const conflicts = unmerged.filter((f) => !(f === spec && keepBothEntries(wt, f)));
+  const conflicts = unmerged.filter((f) => !((f === spec && keepBothEntries(wt, f, mergeRemediation)) || (JOURNALS.includes(f) && keepBothEntries(wt, f, (t) => mergeJournal(t, 'ours')))));
   if (!unmerged.length) return [`(the stash ${ref} could not be applied: ${(pop.err || pop.out).trim().split('\n').pop() || 'unknown error'})`];
   git(wt, ['reset', '-q']);
   const still = ownStash(wt);
@@ -385,8 +391,34 @@ function entriesOf(ls: string[]): string[] {
   for (const l of ls) { if (/^### /.test(l)) all.push([]); all[all.length - 1].push(l); }
   return all.map((e) => e.join('\n').trim()).filter(Boolean);
 }
-/** Resolves a spec git left unmerged when its only conflicts are such entries. False: nothing was touched. */
-function keepBothEntries(wt: string, file: string): boolean {
+/** The files of the pipeline every ticket adds its own lines to (templates/decisions.template.md, /cohorte-review §3.5). */
+const JOURNALS = ['specs/_decisions.md', 'specs/refactor-backlog.md'];
+/**
+ * Two sides that each only ADDED list lines at the same place of such a file: both kept, the default branch's first
+ * (`main`: the side it is on), a line both added once. Null as soon as one hunk is anything else — a line changed, moved
+ * or removed, a heading, a fence, prose: a person's or a fix stage's to resolve.
+ */
+export function mergeJournal(merged: string, main: 'ours' | 'theirs'): string | null {
+  const out: string[] = [];
+  const text = merged.split('\n');
+  for (let i = 0; i < text.length; i++) {
+    if (!/^<{7}( |$)/.test(text[i])) { out.push(text[i]); continue; }
+    const side = { ours: [] as string[], base: [] as string[], theirs: [] as string[] };
+    let at: keyof typeof side = 'ours'; let closed = false;
+    for (i++; i < text.length; i++) {
+      if (at === 'ours' && /^\|{7}( |$)/.test(text[i])) at = 'base';
+      else if (at === 'base' && text[i] === '=======') at = 'theirs';
+      else if (at === 'theirs' && /^>{7}( |$)/.test(text[i])) { closed = true; break; }
+      else side[at].push(text[i]);
+    }
+    if (!closed || side.base.length || ![...side.ours, ...side.theirs].every((l) => /^- \S/.test(l))) return null;
+    const [first, second] = main === 'ours' ? [side.ours, side.theirs] : [side.theirs, side.ours];
+    out.push(...first, ...second.filter((l) => !first.includes(l)));
+  }
+  return out.join('\n');
+}
+/** Resolves a file git left unmerged when `resolve` can keep both sides of all its conflicts. False: nothing was touched. */
+function keepBothEntries(wt: string, file: string, resolve: (merged: string) => string | null): boolean {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-spec-'));
   try {
     const at = (n: number, name: string): string | null => { const b = git(wt, ['show', `:${n}:${file}`]); if (b.code !== 0) return null; const p = path.join(dir, name); fs.writeFileSync(p, b.out); return p; };
@@ -394,7 +426,7 @@ function keepBothEntries(wt: string, file: string): boolean {
     if (!base || !ours || !theirs) return false;
     const m = git(wt, ['merge-file', '-p', '--diff3', ours, base, theirs]); // exits with the number of conflicts
     if (m.code < 1 || m.code > 127) return false;
-    const text = mergeRemediation(m.out);
+    const text = resolve(m.out);
     if (text === null) return false;
     fs.writeFileSync(path.join(wt, file), text);
     return true;
