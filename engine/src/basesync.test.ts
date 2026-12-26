@@ -152,7 +152,7 @@ describe('audit sibling-stage-orphaned — a process that drives one ticket neve
   const atCp3 = (r: ReturnType<typeof repos>, flow: Flow, projectId: string, id: string, body: string) => {
     const wt = r.worktree(id); frozen(wt, id);
     write(path.join(wt, 'app.txt'), body);
-    for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, severity: {} }, verify: { verdict: 'PASS' } }))
+    for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }, verify: { verdict: 'PASS' } }))
       write(path.join(wt, 'specs', 'reports', `${id}.${k}.json`), JSON.stringify(v));
     const f = flow.features.create(projectId, id, id.toUpperCase()); f.worktree = wt; f.branch = `feature/${id}`; f.reservationsAck = true;
     f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
@@ -671,7 +671,7 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       write(path.join(wt, 's.txt'), 's\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 's');
       const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `s.${k}.json`), JSON.stringify(v));
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }); rep('verify', { verdict: 'PASS' });
       const f = flow.features.create(project.id, 's', 'S'); f.worktree = wt; f.branch = 'feature/s'; f.reservationsAck = true;
       f.stages.push({ stage: 'verify', runId: 'v1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
       flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
@@ -684,7 +684,7 @@ describe('COH-48 — CP3 never ships a stale branch', () => {
       // COH-53: the review and the verify certified the tree before the merge — both run again before the ship
       expect(started.map((x) => x.stage)).toEqual(['review']);
       expect(fs.existsSync(path.join(wt, 'specs', 'reports', 's.verdict.json'))).toBe(false);
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} });
       let h = flow.features.get(project.id, 's')!; certify(h);
       h.stages[h.stages.length - 1].status = 'done'; h.currentRunId = null; flow.features.save(h);
       await flow.advance(project, h);
@@ -767,7 +767,7 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
       git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'classes');
       const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `c.${k}.json`), JSON.stringify(v));
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }); rep('verify', { verdict: 'PASS' });
       const f = flow.features.create(project.id, 'c', 'C'); f.worktree = wt; f.branch = 'feature/c'; f.reservationsAck = true; certify(f);
       f.stages.push({ stage: 'verify', runId: 'v1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
       flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
@@ -1040,7 +1040,7 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
       write(path.join(wt, 'app.txt'), 'one\nTWO from t12\nthree\n');
       const rep = reports(wt, 't12');
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }); rep('verify', { verdict: 'PASS' });
       const a = flow.features.create(project.id, 't11', 'T11');
       const f = flow.features.create(project.id, 't12', 'T12'); f.worktree = wt; f.branch = 'feature/t12'; f.reservationsAck = true;
       f.stages.push({ stage: 'build', runId: 'b', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
@@ -1056,7 +1056,7 @@ describe('COH-53 — a follow-main merge never hides a conflict; a ticket waitin
       expect(fs.existsSync(path.join(wt, 'specs', 'reports', 't12.verify.json'))).toBe(false);
       // the fix ended but left a marker: a CP2 that names the file — never CP3
       g.stages[g.stages.length - 1].status = 'done'; g.stages[g.stages.length - 1].note = 'resolve conflicts — merge origin/main (t11 merged)'; g.currentRunId = null; flow.features.save(g);
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' }); // even with clean reports on disk
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }); rep('verify', { verdict: 'PASS' }); // even with clean reports on disk
       await flow.advance(project, g);
       g = flow.features.get(project.id, 't12')!;
       expect(g.phase).toBe('cp2');
@@ -1356,7 +1356,7 @@ describe('COH-53 — a CP3 approval that merges main first is no integrity breac
       write(path.join(wt, 'cards.txt'), 'c\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'cards');
       const rep = (k: string, v: unknown): void => write(path.join(wt, 'specs', 'reports', `cards.${k}.json`), JSON.stringify(v));
       rep('readiness', { verdict: 'READY' }); rep('build', { surfaces: { api: 'ok' }, dead: [] });
-      rep('verdict', { verdict: 'SHIP', blocking: 0, severity: {} }); rep('verify', { verdict: 'PASS' });
+      rep('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }); rep('verify', { verdict: 'PASS' });
       const f = flow.features.create(project.id, 'cards', 'Cards'); f.worktree = wt; f.branch = 'feature/cards'; f.reservationsAck = true;
       f.stages.push({ stage: 'build', runId: 'b1', model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso() });
       flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
@@ -1380,7 +1380,7 @@ describe('COH-53 — a CP3 approval that merges main first is no integrity breac
         expect(seen().integrity ?? null).toBeNull();
         await flow.advance(project, g);
       };
-      await finish('verdict', { verdict: 'SHIP', blocking: 0, severity: {} });
+      await finish('verdict', { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} });
       await finish('verify', { verdict: 'PASS' });
       expect(started.map((x) => x.stage)).toEqual(['review', 'verify', 'ship']);
       expect(seen().phase).toBe('shipping');

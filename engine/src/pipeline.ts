@@ -23,6 +23,24 @@ export function reportsOf(root: string, id: string): Record<'readiness' | 'build
   return { readiness: r('readiness'), build: r('build'), verdict: r('verdict'), verify: r('verify'), fix: r('fix') };
 }
 
+/**
+ * Why ship-check.sh would refuse this review verdict, in its terms — null when it would take it. The same conditions as
+ * its `verdict` check, which decides at the ship: shipverdict.test.ts runs both on the same files. No verdict: null.
+ */
+export function verdictRefusal(v: Json, id: string): string | null {
+  if (!v) return null;
+  const sev = v.severity && typeof v.severity === 'object' ? v.severity as Record<string, unknown> : null;
+  const why: string[] = [];
+  if (v.id !== undefined && v.id !== id) why.push(`it is the verdict of ${String(v.id)}`);
+  if (v.aborted) why.push(`the review aborted (${String(v.aborted)})`);
+  if (v.verdict !== 'SHIP') why.push(`the verdict is ${String(v.verdict)}, not SHIP`);
+  if (!Array.isArray(v.unreviewed)) why.push('`unreviewed` is missing');
+  else if (v.unreviewed.length) why.push(`surfaces left unreviewed: ${v.unreviewed.join(', ')}`);
+  if (!sev) why.push('`severity` is missing');
+  else for (const k of ['HIGH', 'MEDIUM']) if (Number(sev[k] || 0) !== 0) why.push(`${String(sev[k])} ${k} finding(s)`);
+  return why.length ? why.join('; ') : null;
+}
+
 /** `builtBefore`: known to be built though no build report is here (adopted from another machine, a PR already open). */
 export function pipelineOf(root: string, spec: { id: string; status?: string; kind?: string }, builtBefore = false): PipelineInfo {
   const status = String(spec.status || 'draft');

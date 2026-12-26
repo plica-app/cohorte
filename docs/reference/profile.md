@@ -251,7 +251,7 @@ See [Gate & permissions](/reference/gate) for how the project gate (`.claude/hoo
 
 ```yaml
 autopilot:
-  block_after_first_round: high   # critical | high | medium — from the second review on, what still blocks (security always)
+  block_after_first_round: high   # critical | high | medium — in a review after a fix round, what still blocks; the rest is parked (security always blocks)
   review_budget_usd: 10           # the fix → review loop's cost before CP2 says "not converging" (0: no cap)
   max_escalation: 1               # models above a stage's own a retry may climb (0–3; 0: never)
   pr_fix_rounds: 2                # fix rounds pushed to an open PR whose checks are red before CP2 says it stops (0–5; 0: never)

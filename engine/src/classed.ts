@@ -63,3 +63,6 @@ export const classedLines = (id: string): string[] => [
 /** What the KEEP-CLASS run is asked. */
 export const keepClassArgs = (raised: Raised[]): string => `KEEP-CLASS: these findings are on code that has not changed and an earlier review classed them lower, with no new evidence stated: ${
   raised.map((r) => `${r.id} \`${r.file}${r.line ? `:${r.line}` : ''}\` stays ${r.from}, not ${r.to}`).join('; ')} — do not review again: follow /cohorte-review §Autopilot rounds (KEEP-CLASS)`;
+
+/** What the PARK-BELOW run is asked: `parks`, the class from which a finding still blocks. */
+export const parkArgs = (parks: 'critical' | 'high' | 'medium'): string => `PARK-BELOW: the last review counted ${parks === 'critical' ? 'HIGH or MEDIUM' : 'MEDIUM'} findings it was told to park — do not review again: follow /cohorte-review §Autopilot rounds (PARK-BELOW) for every non-security ${parks === 'critical' ? 'HIGH and MEDIUM' : 'MEDIUM'} finding of its report`;
