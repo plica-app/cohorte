@@ -7,18 +7,28 @@
 import crypto from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import type { JobStatus } from '../shared/api';
+import { descendants } from './proc';
 
 const MAX_LINES = 2000;
 const MAX_LINE = 4000;
 const KILL_GRACE_MS = 4000;
 
+const send = (pid: number, signal: NodeJS.Signals): void => { try { process.kill(pid, signal); } catch { /* already gone */ } };
+
+/**
+ * A SIGTERM goes to the job's group: a job that starts groups of its own (preflight's checks) stops them itself. A
+ * SIGKILL leaves it no chance to, so it goes to those groups and to every descendant too — only what is under the job
+ * at this moment, read from the OS, never a pid kept from before. (`child` not reaped: its pid is still its own.)
+ */
 function killTree(child: ChildProcess | null, signal: NodeJS.Signals): void {
   if (!child || child.exitCode !== null || child.signalCode) return;
   if (!child.pid) return;
-  try {
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    else process.kill(-child.pid, signal);
-  } catch { /* already gone */ }
+  if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ } return; }
+  if (signal !== 'SIGKILL') { send(-child.pid, signal); return; }
+  send(-child.pid, 'SIGSTOP'); // it starts nothing more while its tree is read
+  const tree = descendants(child.pid);
+  send(-child.pid, 'SIGKILL');
+  for (const p of tree) send(p.group === p.pid ? -p.pid : p.pid, 'SIGKILL'); // the group of one that leads it
 }
 
 export interface JobStartOpts {

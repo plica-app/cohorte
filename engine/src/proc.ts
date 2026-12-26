@@ -77,6 +77,26 @@ export function ancestors(max = 40): ProcId[] {
   return out;
 }
 
+/** Every live process under `root`, itself left out, as it is now: { pid, its process group } (POSIX; [] when unknown). */
+export function descendants(root: number): Array<{ pid: number; group: number }> {
+  const kids = new Map<number, Array<{ pid: number; group: number }>>();
+  const add = (pid: number, ppid: number, group: number): void => { kids.set(ppid, [...(kids.get(ppid) || []), { pid, group }]); };
+  if (process.platform === 'linux') {
+    let names: string[] = [];
+    try { names = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch { /* no /proc */ }
+    for (const n of names) {
+      try { const st = fs.readFileSync(`/proc/${n}/stat`, 'utf8'); const f = st.slice(st.lastIndexOf(')') + 2).split(' '); add(Number(n), Number(f[1]), Number(f[2])); } catch { /* ended */ }
+    }
+  } else if (process.platform !== 'win32') {
+    const r = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid='], { encoding: 'utf8', timeout: 3000, maxBuffer: 16 * 1024 * 1024 });
+    for (const l of (r.stdout || '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(l); if (m) add(Number(m[1]), Number(m[2]), Number(m[3])); }
+  }
+  const out: Array<{ pid: number; group: number }> = [];
+  const queue = [root];
+  while (queue.length) for (const k of kids.get(queue.pop() as number) || []) { out.push(k); queue.push(k.pid); }
+  return out;
+}
+
 /** Whether a record names this very process. */
 export const isSelf = (h: { pid?: unknown; start?: unknown } | null | undefined): boolean =>
   !!h && h.pid === process.pid && (typeof h.start !== 'number' || Math.abs(h.start - (self.start as number)) <= SLACK_S);
