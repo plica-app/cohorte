@@ -11410,12 +11410,23 @@ class SafeCommands(object):
 
     def core_script(self, words):
         i = 0
+        if words[0].value == "node":
+            return len(words) == 3 and words[2].value == "sync" and not words[2].dynamic \
+                and self.in_core(words[1], ("lib",), "project.js") and self.at_top()
         if words[0].value in ("bash", "sh") and len(words) > 1:
             if words[1].value.startswith("-"):
                 return False
             i = 1
-        w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(".sh"):
+        return self.in_core(words[i], ("pipeline", "scripts"))
+
+    def at_top(self):
+        """The chain stands at the root of its checkout."""
+        top = git_top_and_common(self.cwd)[0] if self.cwd else None
+        return bool(top) and os.path.normcase(os.path.realpath(self.cwd)) == os.path.normcase(top)
+
+    def in_core(self, w, folder, name=None):
+        """The word is the path of a file right in <core>/<folder>: `name`, or any `.sh`."""
+        if w.dynamic or w.glob or not w.value.endswith(".sh" if name is None else "/" + name):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -11428,7 +11439,7 @@ class SafeCommands(object):
         for core in self.ctx.core_dirs:
             if not core.endswith(os.sep + "cohorte"):
                 continue
-            sd = os.path.join(core, "pipeline", "scripts")
+            sd = os.path.join(core, *folder)
             want = {os.path.normcase(sd)}
             if os.name != "nt":
                 want.add(os.path.normcase(os.path.realpath(sd)))

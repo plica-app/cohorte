@@ -1573,6 +1573,8 @@ else {
   const core = join(home, ".claude", "cohorte");
   mkdirSync(join(core, "pipeline", "scripts"), { recursive: true });
   for (const n of ["preflight.sh", "feature-diff.sh", "verify-run.sh"]) writeFileSync(join(core, "pipeline", "scripts", n), "#!/bin/sh\nexit 0\n");
+  mkdirSync(join(core, "lib"), { recursive: true });
+  for (const n of ["project.js", "doctor.js"]) writeFileSync(join(core, "lib", n), "// core\n");
   const perso = join(home, ".claude-perso");
   mkdirSync(join(perso, "commands"), { recursive: true });
   writeFileSync(join(perso, "commands", "cohorte-build.md"), "## x\n");
@@ -1596,6 +1598,19 @@ else {
     [`${sh(other)}/cohorte/pipeline/scripts/preflight.sh specs/reports/ship.preflight.txt "npm test"`, "allow!"],
     // the denied log of the live project: a script's diff kept in the report buffer
     ["~/.claude-perso/cohorte/pipeline/scripts/feature-diff.sh --default main --patch -- apps/web e2e > specs/reports/ship.web.diff", "allow!"],
+    // the wiring of a clone where it never ran: exactly `node <core>/lib/project.js sync`, in the checkout
+    ["node ~/.claude/cohorte/lib/project.js sync", "allow!"],
+    [`node ${P}/cohorte/lib/project.js sync`, "allow!"],
+    ["node ~/.claude/cohorte/lib/project.js sync .", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js sync /tmp/other", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js", "deny"],
+    ["node ~/.claude/cohorte/lib/project.js unsync", "deny"],
+    ["node ~/.claude/cohorte/lib/doctor.js sync", "deny"],
+    ["node --require ./x.js ~/.claude/cohorte/lib/project.js sync", "deny"],
+    ["NODE_OPTIONS='--require ./x.js' node ~/.claude/cohorte/lib/project.js sync", "deny"],
+    ["node ./.claude/cohorte/lib/project.js sync", "deny"],
+    ["node /tmp/evil/cohorte/lib/project.js sync", "deny"],
+    ["cd specs && node ~/.claude/cohorte/lib/project.js sync", "deny"],
     // read-only reads of cohorte's own files and of the repo (review/fix)
     [`grep -n -E "^## |^x" ${P}/commands/cohorte-build.md`, "allow!"],
     [`sed -n '1,40p' ${P}/commands/cohorte-build.md`, "allow!"],

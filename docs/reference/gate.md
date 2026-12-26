@@ -696,6 +696,8 @@ must be one of:
      `$CLAUDE_CONFIG_DIR`, `~/.claude`, and every other `~/.claude*` folder holding a `cohorte/` install — so
      `~/.claude-perso/cohorte/pipeline/scripts/preflight.sh …` (often a symlink to `~/.claude/cohorte`) is allowed even
      when the hook runs without `CLAUDE_CONFIG_DIR` in its environment;
+   - exactly `node <core>/lib/project.js sync`, no option and no folder, from the root of the checkout (it wires a clone
+     where sync never ran; the allow rule for it is one sync writes itself);
    - a redirection, `rm` (never `-r`), `rmdir`, `touch` or `mkdir` whose targets lie under a checkout's
      `specs/reports/` (the gitignored report buffer: `feature-diff.sh … > specs/reports/<id>.api.diff`, the closing's
      `rm -f specs/reports/<id>.verify/*`), never through `..`;
