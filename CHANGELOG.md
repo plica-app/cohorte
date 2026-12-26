@@ -7,6 +7,18 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.9.2 — 2026-12-26
+
+- **The gate reads more ways of hiding a command.** Values that go through `read`, `mapfile` or `printf -v`, shell
+  start-up files and descriptors, code that node loads first (`-r`, `--import`, `NODE_OPTIONS`), and commands inside
+  lua, R, AppleScript, `make --eval` or `at` are judged; what cannot be read is confirmed, and refused in a background
+  run. PowerShell is confirmed unless it only prints.
+- **`curl`, `wget` and `hub` get the same answer as `gh api`** when they merge, move the default branch or change its
+  protection on GitHub or GitLab.
+- **A worktree, repository or archive that would land in the gate's own folder** is asked about.
+- **Fixed:** a container, tag or `--name` called like a gated command (`docker exec app psql …`) no longer asks, and
+  `rustup target list` and the other rustup listings are no longer refused in background runs.
+
 ## 1.9.1 — 2026-12-26
 
 - **The report on a PR's red checks shows the error.** On its first real use it named `CACHE_ON_FAILURE: false` as the
