@@ -239,6 +239,9 @@ try {
     gh.set(branch, { checks: ci("CANCELLED") });
     await new Promise((r) => setTimeout(r, 3000));
     check("a cancelled job on its PR: the run starts nothing for it", phase().phase === "pr" && !phase().checkpoint && !(gh.read().logCalls || []).length, JSON.stringify([phase().phase, phase().checkpoint]));
+    check("…its red is on the record, read by the run's own poll", await wait(() => phase().pr?.checks === "failure"), JSON.stringify(phase().pr));
+    gh.set(branch, { checks: null });
+    check("…green again on the forge: the poll says so, with nobody asking", await wait(() => phase().pr?.checks === "success"), JSON.stringify(phase().pr));
     gh.set(branch, { checks: ci("FAILURE") });
     check("a failed job on its PR: the run's drive reads it — CP2, cause pr-checks, the job and its first error", await wait(() => phase().phase === "cp2" && phase().checkpoint?.cause === "pr-checks" && !eng.flow.drivenElsewhere(phase()))
       && /the job "CI \/ build \(windows-latest\)" failed — first error: error: unused import: `unused`/.test(phase().checkpoint.reason), JSON.stringify([phase().phase, phase().checkpoint]));

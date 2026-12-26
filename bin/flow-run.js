@@ -556,7 +556,9 @@ async function closeMerged(h, rows, { quiet, event }) {
       if (!pull) continue;
       // its checks went red on a job that failed: its drive reads what failed and starts the fix round — or opens the
       // CP2 that waits on you, as any CP2 of the run does. (Cancelled, timed out, still running: nothing to start.)
-      if (pull.state === 'OPEN' && eng.flow.prFixDue(p.id, r.id, pull)) {
+      // …and what it read is kept: a red repaired since stayed on the record, and `cohorte merge` refused a green PR
+      const seen = pull.state === 'OPEN' ? eng.flow.seenPull(p.id, r.id, pull) : null;
+      if (seen && eng.flow.prFixDue(p.id, r.id, seen)) {
         if (eng.flow.drivenElsewhere(f)) continue;
         event(r.id, `the checks of its PR are red (${pull.survey.failed.map((c) => c.name).slice(0, 3).join(', ')}) — reading what failed`);
         await detach({ args: ['autopilot', r.id], id: r.id, p, eng, out: quiet, drives, history });

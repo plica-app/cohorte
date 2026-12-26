@@ -205,6 +205,10 @@ function renumbered(wt: string, base: string, o: SyncOpts, wasClean: boolean, re
   return true;
 }
 
+/** Whether commit `a` is behind `b` (an ancestor of it, not `b` itself), as far as this worktree knows. */
+export function isBehind(wt: string, a: string, b: string): boolean {
+  return a !== b && git(wt, ['merge-base', '--is-ancestor', a, b]).code === 0;
+}
 /** The worktree's HEAD commit, or null. */
 export function headSha(wt: string): string | null {
   const r = git(wt, ['rev-parse', 'HEAD']);

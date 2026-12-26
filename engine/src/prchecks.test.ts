@@ -463,6 +463,80 @@ describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves 
     } finally { w.done(); }
   });
 
+  const GREEN = [run('build (windows-latest)', 'SUCCESS')];
+  it('read right after the push, the forge still shows the commit before it: its red, or its green, is never taken for the pushed one\'s', async () => {
+    const w = world();
+    try {
+      await w.look(RED);
+      const old = git(w.wt, 'rev-parse', 'HEAD');
+      await w.round(small(w.wt));
+      expect(w.get().pr).toMatchObject({ checks: 'pending' });
+      expect((await w.look(RED, { head: old })).pr!.checks).toBe('pending');   // the drive's own look, seconds after the push
+      expect((await w.look(GREEN, { head: old })).pr!.checks).toBe('pending');
+      expect(w.get()).toMatchObject({ phase: 'pr', checkpoint: null });
+      expect((await w.look([])).pr!.checks).toBe('pending');                   // the new commit, no check registered on it yet
+      expect((await w.look(GREEN)).pr!.checks).toBe('success');
+      expect((await w.look(RED)).phase).toBe('cp2');                           // …and a red of the pushed commit is a red
+    } finally { w.done(); }
+  });
+  it('a commit pushed from elsewhere after ours is read as the forge says it', async () => {
+    const w = world();
+    try {
+      await w.look(RED); await w.round(small(w.wt));
+      expect((await w.look(GREEN, { head: '1234567890123456789012345678901234567890' })).pr!.checks).toBe('success');
+    } finally { w.done(); }
+  });
+
+  const forge = (w: { wt: string }, rollup: unknown[], o: { head?: string; state?: string } = {}): void => {
+    process.env.GH_OUT = JSON.stringify([{ number: 305, state: o.state || 'OPEN', url: 'https://github.com/o/r/pull/305', title: 't', isDraft: false, reviewDecision: null, statusCheckRollup: rollup, headRefOid: o.head || git(w.wt, 'rev-parse', 'HEAD') }]);
+  };
+  const remember = (w: ReturnType<typeof world>): void => { const f = w.get(); f.pr = { ...f.pr!, checks: 'failure' }; w.flow.features.save(f); };
+  it('merge: a red that is only remembered is read again first — green now: the merge goes on', () => {
+    const w = world();
+    try {
+      remember(w); forge(w, GREEN);
+      w.flow.merge(w.project.id, 'x', { defer: true });
+      expect(w.get()).toMatchObject({ phase: 'merging', pr: { checks: 'success' } });
+    } finally { w.done(); }
+  });
+  it('merge: still red, a push the forge does not show yet, merged already, or a forge that does not answer: refused, and it says which', () => {
+    const w = world();
+    const refused = (): string => { try { w.flow.merge(w.project.id, 'x', { defer: true }); } catch (e) { return (e as Error).message; } return 'merged'; };
+    try {
+      remember(w); forge(w, RED);
+      expect(refused()).toMatch(/^the PR checks are red — /);
+      const f0 = w.get(); f0.pr = { ...f0.pr!, checks: 'pending', pushed: git(w.wt, 'rev-parse', 'HEAD') }; w.flow.features.save(f0);
+      forge(w, GREEN, { head: git(w.wt, 'rev-parse', 'HEAD~1') });
+      expect(refused()).toMatch(/does not show the last push to PR #305 yet: a merge now would merge the commit before it/);
+      remember(w); forge(w, GREEN, { state: 'MERGED' });
+      expect(refused()).toMatch(/PR #305 is merged already/);
+      const f = w.get(); f.pr = { ...f.pr!, state: 'OPEN', checks: 'failure' }; w.flow.features.save(f);
+      process.env.GH_OUT = 'not json';
+      expect(refused()).toMatch(/the PR checks are red in the last state cohorte read of PR #305, an old one: the forge could not be read now \(gh pr list answered something that is not JSON\)/);
+      expect(w.get()).toMatchObject({ phase: 'pr', pr: { checks: 'failure' } });
+      expect(w.get().pending).toBeFalsy();
+      expect(w.flow.human.has(w.project.id, 'x', 'merge')).toBe(false);
+    } finally { w.done(); }
+  });
+  it('merge at the CP2 of red checks that are green now: the checkpoint closes and the merge goes on', async () => {
+    const w = world({ autonomy: 'prudent' });
+    try {
+      await w.look(RED); expect(w.get().phase).toBe('cp2');
+      forge(w, GREEN);
+      w.flow.merge(w.project.id, 'x', { defer: true });
+      expect(w.get()).toMatchObject({ phase: 'merging', checkpoint: null });
+    } finally { w.done(); }
+  });
+  it('what a watcher read of a PR (the epic\'s run) is kept on the record', () => {
+    const w = world();
+    try {
+      remember(w);
+      const pull = { number: 305, state: 'OPEN', url: 'u', title: 't', draft: false, review: null, checks: 'success' as const, head: git(w.wt, 'rev-parse', 'HEAD'), survey: { failed: [], other: [], pending: 0 } };
+      expect(w.flow.seenPull(w.project.id, 'x', pull)).toMatchObject({ checks: 'success' });
+      expect(w.get().pr!.checks).toBe('success');
+    } finally { w.done(); }
+  });
+
   it('no log can be read (another CI, a log that expired): the CP2 still names the job, the report says where to look', async () => {
     const w = world({ autonomy: 'prudent' });
     try {

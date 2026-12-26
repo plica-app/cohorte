@@ -49,7 +49,7 @@ import { rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
 import { checkCommands, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
-import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
+import { commitWork, conflictBrief, conflictState, containsDefault, defaultRef, filesOfBranch, finishMerge, headSha, isBehind, isDirty, mergeBase, migrationNumbers, pushBranch, reserveMigration, syncWithDefault, type SyncResult } from './basesync';
 import { excerpt, firstError, fixBrief, fixable, notTheCode, redReason, reportText, secondLook, type ChecksReport } from './prchecks';
 import { AUTOPILOT_NOTE, FlowError, READ_ONLY, contextBlock, designCoherence, designLines, expandCommand, mcp, now, productUpdatesLine, readText, textsOf } from './agents';
 import type {
@@ -1623,6 +1623,23 @@ export class Flow {
 
   private mergeHeld(p: Project, id: string, defer: boolean): Job | null {
     const f = this.mustFeature(p.id, id);
+    // a red is only what the last look saw (a repair pushed since, a job run again): the forge is asked before it refuses.
+    // So is a push the forge had not taken yet: a merge would merge the commit before it
+    let unread: string | null = null;
+    if (f.pr && f.branch && Flow.atPR(f) && !f.integrity && (f.pr.checks === 'failure' || f.checkpoint?.cause === 'pr-checks' || f.pr.pushed)) {
+      const read = gitinfo.pullReadSync(p.root, f.branch);
+      if (!read.ok) unread = read.error;
+      else if (!read.pull) unread = `gh finds no PR for ${f.branch}`;
+      else {
+        const { late } = this.notePull(f, read.pull);
+        if (f.phase === 'cp2' && f.pr.checks === 'success') this.greenAgain(p, f);
+        this.features.save(f);
+        this.changed(p.id);
+        if (read.pull.state === 'MERGED') throw new FlowError(`PR #${f.pr.number} is merged already — \`cohorte autopilot ${id}\` closes the ticket`, 409);
+        if (late) throw new FlowError(`the forge does not show the last push to PR #${f.pr.number} yet: a merge now would merge the commit before it — try again in a moment`, 409);
+      }
+    }
+    if (unread && f.pr?.checks === 'failure') throw new FlowError(`the PR checks are red in the last state cohorte read of PR #${f.pr.number}, an old one: the forge could not be read now (${unread}) — merge again once it answers`, 409);
     // the PR's red checks are being dealt with: say where, never "there is no open PR"
     if (f.pr && f.checkpoint?.cause === 'pr-checks') throw new FlowError(`the PR checks are red — answer the checkpoint first: \`cohorte checkpoint ${id} continue\` starts the fix round that is pushed to the same PR (or \`cohorte autopilot ${id}\` at a terminal)`, 409);
     if (f.pr && f.prFix?.active && f.phase !== 'pr') throw new FlowError(`the PR checks are red — their fix is under way (${f.phase}): follow it with \`cohorte autopilot ${id}\`, merge once it is pushed and green`, 409);
@@ -1642,7 +1659,6 @@ export class Flow {
       const r = this.syncBase(p, f, f.baseStale ? `${f.baseStale.after} merged` : 'before the merge');
       if (r.status === 'conflict') { this.changed(p.id); return null; }
       if (r.status === 'merged') {
-        f.pr = { ...f.pr, checks: r.pushed ? 'pending' : f.pr.checks };
         f.warning = `${this.defaultBranch(p)} was merged into the PR first${r.pushed ? '' : ' (not pushed)'}: merge it once its checks are green`;
         this.features.phase(f, 'pr');
         this.changed(p.id);
@@ -1658,7 +1674,7 @@ export class Flow {
       f.stages.push({ stage: 'sync', runId: `push-${Date.now()}`, model: '', status: r.ok ? 'done' : 'failed', costUsd: 0, startedAt: at, endedAt: at,
         note: (r.ok ? `pushed to PR #${f.pr.number} what the last sync could not push` : `${Flow.NOT_PUSHED}the push failed again: ${r.detail}`).slice(0, 200) });
       if (r.ok) {
-        f.pr = { ...f.pr, checks: 'pending' };
+        this.pushedPR(f);
         f.warning = `${this.defaultBranch(p)} was merged into the PR first: merge it once its checks are green`;
         this.features.phase(f, 'pr');
       } else {
@@ -1718,6 +1734,47 @@ export class Flow {
     try { await this.pollPRHeld(p, f); } finally { this.release(p.id, f.id); }
   }
 
+  /** cohorte pushed to the open PR: what its checks said is of the commit before. */
+  private pushedPR(f: Feature): void {
+    if (f.pr) f.pr = { ...f.pr, checks: 'pending', pushed: f.worktree ? headSha(f.worktree) : null };
+  }
+  /**
+   * What the forge says of the PR, on the record — every read goes through here. Seconds after a push it still answers
+   * with the commit before it (`late`), then with the new one and no check on it yet: a red or a green read then is not
+   * the pushed commit's, and stayed on the record as if it were. Both are `pending`. A commit pushed from elsewhere
+   * after ours is taken as the forge says it.
+   */
+  private notePull(f: Feature, pull: PullInfo): { seen: PullInfo; late: boolean } {
+    const pushed = pull.state === 'OPEN' && f.pr?.number === pull.number ? f.pr.pushed || null : null;
+    const late = !!pushed && !!pull.head && !!f.worktree && isBehind(f.worktree, pull.head, pushed);
+    // no check yet on a PR whose checks a fix round just repaired: they are being registered
+    const none = !!pushed && pull.head === pushed && pull.checks === null && f.prFix?.pr === pull.number;
+    const seen: PullInfo = late || none ? { ...pull, checks: 'pending' } : pull;
+    f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: seen.checks, ...(late || none ? { pushed } : {}) };
+    return { seen, late };
+  }
+  /** The CP2 of red checks no longer stands (green again, or merged): the feature is back at its PR. */
+  private greenAgain(p: Project, f: Feature): void {
+    f.warning = f.pr?.state === 'MERGED' ? null : `the checks of PR #${f.pr?.number} are green again: the checkpoint about them is closed`;
+    this.features.phase(f, 'pr');
+    this.setTicket(p, f.id, { status: 'pr' });
+  }
+  /**
+   * A process that only watches the PR (the epic's orchestrator) read it: kept on the record, so what the merge, the
+   * board and the inbox say is no older than its last look. Returns it as recorded; null when it is not at its PR.
+   */
+  seenPull(projectId: string, id: string, pull: PullInfo): PullInfo | null {
+    if (this.leases.acquire(projectId, id, this.by)) return null; // a process drives it: it reads the PR itself
+    try {
+      const f = this.features.get(projectId, id);
+      if (!f || f.phase !== 'pr' || f.integrity || !f.pr) return null;
+      const before = JSON.stringify(f.pr);
+      const { seen } = this.notePull(f, pull);
+      if (JSON.stringify(f.pr) !== before) { this.features.save(f); this.changed(projectId); }
+      return seen;
+    } finally { this.release(projectId, id); }
+  }
+
   private async pollPRHeld(p: Project, f: Feature): Promise<void> {
     this.features.get(p.id, f.id);
     if (!Flow.atPR(f) || !f.branch || f.integrity) return;
@@ -1729,11 +1786,9 @@ export class Flow {
       this.features.get(p.id, f.id); // as it is now: gh took a moment, and the person may have answered meanwhile
       const pull = read.pull;
       if (!pull || !Flow.atPR(f) || f.phase !== 'cp2') return;
-      f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks };
-      if (pull.state !== 'MERGED' && pull.checks !== 'success') { this.features.save(f); return; }
-      f.warning = pull.state === 'MERGED' ? null : `the checks of PR #${pull.number} are green again: the checkpoint about them is closed`;
-      this.features.phase(f, 'pr');
-      this.setTicket(p, f.id, { status: 'pr' });
+      this.notePull(f, pull);
+      if (pull.state !== 'MERGED' && f.pr?.checks !== 'success') { this.features.save(f); return; }
+      this.greenAgain(p, f);
       if (pull.state === 'MERGED') await this.onMerged(p, f);
       this.changed(p.id);
       return;
@@ -1743,11 +1798,11 @@ export class Flow {
     const unread = !!ship && (ship.note || '').startsWith(Flow.PR_UNREAD);
     const pull = read.pull;
     if (!pull) { if (unread) { this.noPull(f, ship); this.setTicket(p, f.id, { status: 'checkpoint' }); this.changed(p.id); } return; }
-    f.pr = { number: pull.number, url: pull.url, state: pull.state, checks: pull.checks };
+    const { seen } = this.notePull(f, pull);
     if (unread) { (ship as Feature['stages'][number]).note = ''; f.warning = null; this.setTicket(p, f.id, { pr: `#${pull.number}` }); }
     this.features.save(f);
     if (pull.state === 'MERGED') await this.onMerged(p, f);
-    else if (pull.state === 'OPEN') await this.redChecks(p, f, pull);
+    else if (pull.state === 'OPEN') await this.redChecks(p, f, seen);
     this.changed(p.id);
   }
 
@@ -1995,6 +2050,7 @@ export class Flow {
         // audit sync-push-failure-not-retried: an open PR whose push failed is on record as such (Flow.unpushed): the
         // PR's head is not this tree, and the merge pushes again before it merges anything
         const unpushed = f.phase === 'pr' && !r.pushed;
+        if (f.phase === 'pr' && r.pushed) this.pushedPR(f);
         f.stages.push({ stage: 'sync', runId: `sync-${Date.now()}`, model: '', status: 'done', costUsd: 0, startedAt: at, endedAt: at, note: `${unpushed ? Flow.NOT_PUSHED : ''}${r.detail}${said}`.slice(0, 200) });
         f.warning = `${why}: ${r.detail}${said}${unpushed ? ' (not pushed)' : ''}`;
         // COH-53: otherwise both certified another tree: they run again (an open PR is shipped)
@@ -2383,7 +2439,7 @@ export class Flow {
       return true;
     }
     if (fixed) { fixed.active = false; fixed.look = null; fixed.steered = false; fixed.tree = null; f.warning = `the fix for the red checks was pushed to PR #${f.pr.number}${c.committed ? ` (${c.files.length} file${c.files.length === 1 ? '' : 's'})` : ' — nothing new to commit'}: its checks run again`; }
-    f.pr = { ...f.pr, checks: 'pending' };
+    this.pushedPR(f);
     f.error = null;
     this.features.phase(f, 'pr');
     this.setTicket(p, f.id, { status: 'pr' });
