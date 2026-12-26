@@ -29,6 +29,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 - **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;
   `cohorte autopilot <id> --status` prints it.
 
+## 1.11.1 — 2026-12-26
+
+- **A review that still counts a HIGH or a MEDIUM is never called clean.** After `main` was merged in, a full review with
+  one MEDIUM led to "clean" and to a ship run that could only refuse it, then back to CP3, where approving started the
+  same again. That MEDIUM is now fixed like in a first round, within the same limits; one that a review after a fix round
+  should have parked is parked by a short run, never when it is a security finding.
+- **`approve` at CP3 starts no ship that is sure to be refused:** what the review found comes first, and the ship follows
+  on the approval you gave.
+
 ## 1.11.0 — 2026-12-26
 
 - **A verification counts only for the code it ran on.** After a correction at CP3 and its fix, an item left open at CP2

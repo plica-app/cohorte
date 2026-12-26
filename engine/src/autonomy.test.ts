@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
-import { nextStep, type Memory, type Signals } from './next';
+import { nextStep, PARKED, type Memory, type Signals } from './next';
 import { DEFAULTS, POLICY, environmentalCause, escalateWithin, policyOf } from './settings';
 import { autonomyOf, runAutonomy } from './autonomy';
 import { incrementalNote, snapshotTree, writeRound } from './rounds';
@@ -42,16 +42,18 @@ describe('COH-37 — the review converges', () => {
     expect(policyOf({ autopilot: { review_budget_usd: '2.5', max_escalation: '2' } })).toMatchObject({ reviewBudgetUsd: 2.5, maxEscalation: 2 });
     expect(policyOf({ autopilot: { max_escalation: 4 } }).maxEscalation).toBe(POLICY.maxEscalation);
   });
-  it('after the first round only CRITICAL/HIGH/security block: MEDIUMs are deferred, verify goes on', () => {
-    const stages = [st('build'), st('review'), st('fix'), st('review')];
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 2) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'verify' });
+  it('after the first round only CRITICAL/HIGH/security block: MEDIUMs are parked, never counted and shipped', () => {
+    const after = (parks: 'critical' | 'high' | 'medium') => [st('build'), st('review'), st('fix'), st('review', { parks })];
+    const stages = after('high');
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 0) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 2), parkable: true }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'review', note: PARKED });
     expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(1, 0) }), mem({ rounds: 1, stages }), s)).toMatchObject({ kind: 'run', stage: 'fix' });
     // the threshold is the profile's
     expect([policyOf(null).web, policyOf({ autopilot: { web: false } }).web, policyOf({ autopilot: { web: 'x' } }).web]).toEqual([true, false, true]); // COH-60
     const critical = policyOf({ autopilot: { block_after_first_round: 'critical' } });
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(1, 0) }), mem({ rounds: 1, stages }), s, critical)).toMatchObject({ kind: 'run', stage: 'verify' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(1, 0), parkable: true }), mem({ rounds: 1, stages: after('critical') }), s, critical)).toMatchObject({ kind: 'run', stage: 'review', note: PARKED });
     const medium = policyOf({ autopilot: { block_after_first_round: 'medium' } });
-    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 1) }), mem({ rounds: 1, stages }), s, medium)).toMatchObject({ kind: 'run', stage: 'fix' });
+    expect(nextStep('f', sig({ pipeline: pipe('cohorte-verify'), verdict: ship(0, 1), parkable: true }), mem({ rounds: 1, stages: after('medium') }), s, medium)).toMatchObject({ kind: 'run', stage: 'fix' });
   });
   it('out of rounds, over budget or treading water: "the review is not converging", with defer offered', () => {
     const v = { verdict: 'REVISE', blocking: 2, high: 0, medium: 0, aborted: null };

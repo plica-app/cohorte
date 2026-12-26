@@ -37,7 +37,7 @@ import { JiraProvider } from './providers/jira';
 import { Tracker, isTicketId, readTracker, ticketBrief, trackerFor } from './tracker';
 import { CODE_MOVED, fixLoad, lastStage, nextStep, reviewed, verifiesInARow, type Memory, type Signals, type Stage } from './next';
 import { notChecked, ownDb, remoteDb, tickRuntimeDoD, touchedFiles, verifyPlan, verifySignal, writeLocalEnv } from './verifyplan';
-import { pipelineOf, reportsOf } from './pipeline';
+import { pipelineOf, reportsOf, verdictRefusal } from './pipeline';
 import { parseReviewReport } from './findings';
 import { Leases } from './lease';
 import { lockedCoherence } from './lockedsteps';
@@ -1213,7 +1213,7 @@ export class Flow {
         const approval = last && last.stage === 'ship' && last.status === 'stopped' ? this.shipApproval(f) : null;
         if (last && last.status === 'stopped') last.status = 'failed';
         if (text) f.corrections.push({ at: now(), checkpoint: 'cp2', text });
-        if (approval) {
+        if (approval && !later && this.refusedFirst(p, f)) { /* what the review found comes before that ship */ } else if (approval) {
           if (later) pend('ship', 'cp2-continue', f.id, 'approved at CP3 — resumed');
           else this.startStage(p, f, 'ship', this.settings.get(p.id).models.ship, f.id, 'approved at CP3 — resumed');
           this.features.phase(f, 'shipping');
@@ -1334,10 +1334,15 @@ export class Flow {
     // the fix run's own report counts only when THAT run wrote it: an older one says nothing about this round
     const fix = [...f.stages.slice(f.epoch || 0)].reverse().find((x) => x.stage === 'fix' && x.status === 'done');
     const fixFresh = !!fix && (() => { try { return fs.statSync(path.join(wt, 'specs', 'reports', `${f.id}.fix.json`)).mtimeMs >= new Date(fix.startedAt).getTime() - 1000; } catch { return false; } })();
-    const first = rep.verdict && !rep.verdict.aborted ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))).findings[0] : null;
+    const found = rep.verdict && !rep.verdict.aborted ? parseReviewReport(readText(path.join(wt, 'specs', 'reports', `${f.id}.md`))).findings : [];
+    const first = found[0];
+    const counted = found.filter((x) => x.severity === 'HIGH' || x.severity === 'MEDIUM');
     return {
       outOfReach: { fix: fixFresh ? outOfReachOf(rep.fix) : [], review: outOfReachOf(rep.verdict) },
       raised: f.raised || [],
+      refused: verdictRefusal(rep.verdict, f.id),
+      parkable: !Number(rep.verdict?.security) && !counted.some((x) => x.category === 'security')
+        && ['HIGH', 'MEDIUM'].every((k) => counted.filter((x) => x.severity === k).length === (Number(sev[k]) || 0)),
       open: first ? `${first.file ? `${first.file} · ` : ''}${first.problem}`.slice(0, 200) : null,
       unbuilt: !this.isBuilt(f), pipeline: pipelineOf(wt, spec, !Flow.builds(f).some(Flow.buildEnded) && this.isBuilt(f)), readiness: typeof rep.readiness?.verdict === 'string' ? rep.readiness.verdict : null,
       verdict: rep.verdict ? { verdict: typeof rep.verdict.verdict === 'string' ? rep.verdict.verdict : null, blocking: typeof rep.verdict.blocking === 'number' ? rep.verdict.blocking : null,
@@ -1516,16 +1521,18 @@ export class Flow {
       } catch { /* a hint, never a reason not to verify */ }
     }
     // COH-37: a fix round's starting tree; the review after it reads what the round changed first
-    let tree: string | undefined;
+    let tree: string | undefined; let parks: StageRecord['parks'];
     if (stage === 'fix') tree = snapshotTree(f.worktree) || undefined;
-    if (stage === 'review' && !/^(DEFER-REST|KEEP-CLASS)\b/.test(text)) {
+    // the short runs that only file findings: what they may park is what the review before them could (a DEFER-REST: all)
+    if (stage === 'review') parks = /^DEFER-REST\b/.test(text) ? 'critical' : /^(KEEP-CLASS|PARK-BELOW)\b/.test(text) ? [...f.stages].reverse().find((x) => x.stage === 'review' && x.status === 'done')?.parks : undefined;
+    if (stage === 'review' && !/^(DEFER-REST|KEEP-CLASS|PARK-BELOW)\b/.test(text)) {
       const lastDone = [...f.stages].reverse().find((x) => x.status === 'done' && ['fix', 'review', 'build'].includes(x.stage));
       // audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW: incremental only over a review that did review. After a review
       // that aborted (preflight red) and its fix, this one is the FIRST: told to read the fix's diff first and to send
       // MEDIUM findings to ## Deferred, it never reviewed the feature
       const first = reviewed(f.stages.slice(f.epoch || 0)).length === 0;
       const round = !first && lastDone?.stage === 'fix' && lastDone.tree ? writeRound(f.worktree, f.id, lastDone.tree) : null;
-      if (round) extra += contextBlock([incrementalNote(f.id, round, policyOf(this.profileOf(p.root)).blockAfterFirstRound)]);
+      if (round) { parks = policyOf(this.profileOf(p.root)).blockAfterFirstRound; extra += contextBlock([incrementalNote(f.id, round, parks)]); }
       // what earlier reviews classed in code that has not changed since: it keeps its class (classed.ts)
       const known = f.classed?.length ? stillClassed(f.classed, f.classedTree ? changedSince(f.worktree, f.classedTree)?.files || null : null) : [];
       f.classed = known;
@@ -1561,7 +1568,7 @@ export class Flow {
     const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : WEB_STAGES.includes(stage) ? this.webOf(p) : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
       allowedTools, addDirs: Flow.mainDir(p, f), meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
-    f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}) });
+    f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}), ...(parks ? { parks } : {}) });
     f.currentRunId = run.id;
     this.own(f);
     this.features.save(f);
@@ -2585,7 +2592,23 @@ export class Flow {
     return true;
   }
 
+  /**
+   * Approved, and the review on file is one ship-check refuses: no ship run is paid to hear it. What it found is dealt
+   * with first, and the ship starts on this approval once all is clean (or a checkpoint says what stops it).
+   */
+  private refusedFirst(p: Project, f: Feature): boolean {
+    const refused = f.worktree ? verdictRefusal(reportsOf(f.worktree, f.id).verdict, f.id) : null;
+    if (!refused) return false;
+    f.shipOnClean = now();
+    f.warning = `approved, not shipped yet: the last review does not allow it (${refused}) — that comes first`;
+    this.features.phase(f, 'autopilot');
+    this.setTicket(p, f.id, { status: 'building' });
+    void this.track(this.advance(p, f), f);
+    return true;
+  }
+
   private shipFresh(p: Project, f: Feature, input: string, why: string): void {
+    if (this.refusedFirst(p, f)) return;
     if (this.repush(p, f, why)) return;
     const fresh = f.worktree ? containsDefault(f.worktree, this.defaultBranch(p)) : true;
     // COH-50: current, but a migration of the ticket may share its number with one on the default branch — renamed

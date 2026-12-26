@@ -1,6 +1,6 @@
 // nextStep's fix loop: what it measures between two reviews (audit BLOCKING-COUNT-VS-FIX-LOOP). Pure, no I/O.
 import { describe, expect, it } from 'vitest';
-import { CODE_MOVED, fixLoad, nextStep, reviewed, stillOpen, type Memory, type Signals } from './next';
+import { CODE_MOVED, fixLoad, nextStep, PARKED, reviewed, stillOpen, type Memory, type Signals } from './next';
 import { leaveOpen, newItems, outOfReachOf } from './outofreach';
 import { DEFAULTS, POLICY } from './settings';
 import type { StageRecord } from '../shared/api';
@@ -17,6 +17,10 @@ describe('fixLoad — what a fix round has to bring down', () => {
     expect(fixLoad(v)).toBe(5); // the default threshold: high
     expect(fixLoad(v, { ...POLICY, blockAfterFirstRound: 'critical' })).toBe(2);
     expect(fixLoad(v, { ...POLICY, blockAfterFirstRound: 'medium' })).toBe(9);
+    // below the threshold: less than one that blocks, and fewer is still progress
+    const ship0 = (high: number, medium: number): number => fixLoad(ship(high, medium)) as number;
+    expect(ship0(0, 0)).toBe(0); expect(ship0(0, 1)).toBeGreaterThan(0);
+    expect(ship0(0, 3)).toBeGreaterThan(ship0(0, 1)); expect(ship0(1, 0)).toBeGreaterThan(ship0(0, 9));
     expect(fixLoad({ ...v, blocking: null })).toBeNull(); // a verdict with no count is compared with nothing
     expect(fixLoad(null)).toBeNull();
   });
@@ -42,11 +46,10 @@ describe('"the review is not converging" says what is still open — never "0 bl
     expect(r).toBe('the review is not converging (1 HIGH finding still open — src/View.tsx · the empty state has no label, after 2 fix rounds, no fewer than before the last one) — defer the rest and go to CP3, or abandon');
     expect(r).not.toMatch(/\b0 blocking|not going down/);
   });
-  it('blocking and HIGH together; MEDIUM only where the threshold still sends it to a fix', () => {
+  it('blocking and HIGH together; MEDIUM too: whatever a verdict still counts is open', () => {
     const v = { verdict: 'REVISE', blocking: 2, high: 1, medium: 3, aborted: null };
-    expect(reason(sig(v, 'cohorte-fix'), { rounds: 2, lastBlocking: 3 })).toMatch(/\(2 blocking, 1 HIGH findings still open, after 2 fix rounds, no fewer/);
-    expect(stillOpen(sig(v), 'medium')).toBe('2 blocking, 1 HIGH, 3 MEDIUM findings still open');
-    expect(stillOpen(sig(v), 'critical')).toBe('2 blocking findings still open');
+    expect(reason(sig(v, 'cohorte-fix'), { rounds: 2, lastBlocking: 3 })).toMatch(/\(2 blocking, 1 HIGH, 3 MEDIUM findings still open, after 2 fix rounds, no fewer/);
+    expect(stillOpen(sig(v))).toBe('2 blocking, 1 HIGH, 3 MEDIUM findings still open');
   });
   it('a failing verify over a clean review (nothing counted): the verification, not a count of 0', () => {
     const s = { ...sig(ship(0)), verify: 'FAIL' };
@@ -56,8 +59,8 @@ describe('"the review is not converging" says what is still open — never "0 bl
   });
   it('out of rounds, over budget: the same words', () => {
     expect(reason(sig(ship(2)), { rounds: DEFAULTS.maxRounds, lastBlocking: 9 })).toMatch(new RegExp(`\\(2 HIGH findings still open, after ${DEFAULTS.maxRounds} fix rounds\\)`));
-    expect(stillOpen(sig({ verdict: 'REVISE', blocking: 0, high: 0, medium: 0, aborted: null }), 'high')).toBe('the review still says REVISE');
-    expect(stillOpen(sig(null), 'high')).toBe('the review left no usable verdict');
+    expect(stillOpen(sig({ verdict: 'REVISE', blocking: 0, high: 0, medium: 0, aborted: null }))).toBe('the review still says REVISE');
+    expect(stillOpen(sig(null))).toBe('the review left no usable verdict');
   });
 });
 
@@ -158,8 +161,9 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — a review that aborted 
   it('the first review that did review still sends a SHIP with MEDIUM findings to a fix', () => {
     const first = mem({ rounds: 1, stages: [st('build'), aborted, st('fix'), st('review')] });
     expect(nextStep('f', sig(ship(0, 3)), first, DEFAULTS)).toMatchObject({ kind: 'run', stage: 'fix' });
-    // …where a second real review defers them (the default threshold after the first round: high)
-    expect(nextStep('f', sig(ship(0, 3)), mem({ rounds: 1 }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'verify' });
+    // …where a second real review, told to park them, has them parked (the default threshold after the first round: high)
+    const second = [st('build'), st('review'), st('fix'), { ...st('review'), parks: 'high' as const }];
+    expect(nextStep('f', { ...sig(ship(0, 3)), parkable: true }, mem({ rounds: 1, stages: second }), DEFAULTS)).toMatchObject({ kind: 'run', stage: 'review', note: PARKED });
   });
 });
 

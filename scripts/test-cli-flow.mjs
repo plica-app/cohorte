@@ -727,7 +727,7 @@ try {
     const fb = rec(B, "Sib waiting");
     writeFileSync(join(fb.worktree, "specs", `${B}.md`), `---\nfeature_id: ${B}\ntitle: Sib waiting\nstatus: frozen\n---\n## 9. DoD\n- [x] C1 works\n`);
     mkdirSync(join(fb.worktree, "specs", "reports"), { recursive: true });
-    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: B, surfaces: { api: "ok" }, dead: [] }, verdict: { verdict: "SHIP", blocking: 0, severity: {} }, verify: { verdict: "PASS" } }))
+    for (const [k, v] of Object.entries({ readiness: { verdict: "READY" }, build: { id: B, surfaces: { api: "ok" }, dead: [] }, verdict: { verdict: "SHIP", blocking: 0, unreviewed: [], severity: {} }, verify: { verdict: "PASS" } }))
       writeFileSync(join(fb.worktree, "specs", "reports", `${B}.${k}.json`), JSON.stringify(v));
     writeFileSync(join(fb.worktree, "specs", "reports", ".slow-review"), "");
     fb.stages.push(stg("build"));

@@ -44,7 +44,7 @@ function reviewed(o: { commands?: Record<string, string>; stamp?: boolean; prefl
   write(path.join(wt, 'check.js'), 'process.exit(require("fs").existsSync("broken.txt") ? 1 : 0);\n');
   const b = git(wt, 'rev-parse', 'HEAD'); const d = featureDiff(wt, b)!;
   write(path.join(wt, 'specs', 'f.md'), `---\nfeature_id: f\nstatus: frozen\n${o.stamp === false ? '' : `reviewed_base: ${b}\nreviewed_digest: ${d.digest}\n`}---\n# f\n`);
-  for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, severity: {} }, verify: { verdict: 'PASS', digest: d.digest, digest_base: b } }))
+  for (const [k, v] of Object.entries({ readiness: { verdict: 'READY' }, build: { surfaces: { api: 'ok' }, dead: [] }, verdict: { verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {} }, verify: { verdict: 'PASS', digest: d.digest, digest_base: b } }))
     write(path.join(wt, 'specs', 'reports', `f.${k}.json`), JSON.stringify(v));
   if (o.preflight !== false) write(path.join(wt, '.claude', 'preflight.ok'), `1 ${b} ${contentTree(wt)}\n`);
 
@@ -342,7 +342,7 @@ describe('a verification counts only for the code it ran on', () => {
   const review = (t: T, oor: unknown[] = []): void => {
     const base = git(t.wt, 'merge-base', 'origin/main', 'HEAD');
     restamp(path.join(t.wt, 'specs', 'f.md'), { base, digest: featureDiff(t.wt, base)!.digest });
-    write(t.report('verdict'), JSON.stringify({ verdict: 'SHIP', blocking: 0, severity: {}, out_of_reach: oor }));
+    write(t.report('verdict'), JSON.stringify({ verdict: 'SHIP', blocking: 0, unreviewed: [], severity: {}, out_of_reach: oor }));
     ran(t, 'review');
   };
   const verify = (t: T, o: Record<string, unknown> = {}): void => {
@@ -370,6 +370,64 @@ describe('a verification counts only for the code it ran on', () => {
       await go(t);
       expect(t.started).toEqual(['verify', 'verify']);
     } finally { t.done(); }
+  });
+
+  const verdictOf = (t: T, severity: Record<string, number>, findings: string, o: Partial<StageRecord> = {}): void => {
+    review(t); const f = t.get(); Object.assign(f.stages.at(-1)!, o); t.flow.features.save(f);
+    write(t.report('verdict'), JSON.stringify({ id: 'f', verdict: 'SHIP', blocking: 0, security: 0, unreviewed: [], severity }));
+    write(t.report('verdict').replace('.verdict.json', '.md'), `## Findings\n\n${findings}`);
+  };
+  const MEDIUM = '- **[MEDIUM]** `mine.txt:1` · quality · the wording repeats → **Fix:** say it once\n';
+
+  // seen on a real run: a ship was paid for, refused by ship-check, and CP3 opened again on the same verdict
+  it.skipIf(process.platform === 'win32')('approved at CP3, main moved, reviewed again: a MEDIUM is fixed first — no ship, then one on that approval', async () => {
+    const t = reviewed();
+    try {
+      t.landOnMain({ 'broken.txt': 'x\n' }); // the checks are red on the merged tree: a full review
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' }); await t.rest();
+      expect(t.started).toEqual(['review']);
+      let f = t.get(); f.stages.pop(); t.flow.features.save(f);
+      verdictOf(t, { HIGH: 0, MEDIUM: 1, LOW: 3 }, MEDIUM); await go(t);
+      expect(t.started).toEqual(['review', 'fix']);
+      expect(t.get()).toMatchObject({ phase: 'autopilot', shipOnClean: expect.any(String) });
+      f = t.get(); f.stages.pop(); t.flow.features.save(f); write(path.join(t.wt, 'mine.txt'), 'said once\n'); ran(t, 'fix');
+      verdictOf(t, { HIGH: 0, MEDIUM: 0, LOW: 3 }, '', { parks: 'high' }); verify(t); await go(t);
+      expect(t.started).toEqual(['review', 'fix', 'ship']);
+    } finally { t.done(); }
+  });
+
+  it('approve at a CP3 opened on such a verdict starts no ship: what it found comes first, and it is said', async () => {
+    const t = reviewed();
+    try {
+      verdictOf(t, { HIGH: 0, MEDIUM: 1 }, MEDIUM); verify(t);
+      const f = t.get(); t.flow.features.phase(f, 'cp3', { kind: 'cp3', reason: 'ready', openedAt: iso() });
+      t.flow.checkpoint(t.project.id, 'f', { action: 'approve' }); await t.rest();
+      expect(t.started).toEqual(['fix']);
+      expect(t.get()).toMatchObject({ phase: 'autopilot', warning: expect.stringMatching(/^approved, not shipped yet: .*1 MEDIUM finding/) });
+    } finally { t.done(); }
+  });
+
+  it('continue on an approved ship that was stopped takes the same way', async () => {
+    const t = reviewed();
+    try {
+      verdictOf(t, { HIGH: 0, MEDIUM: 1 }, MEDIUM); verify(t);
+      t.flow.human.record(t.project.id, { feature: 'f', kind: 'cp3-approve', by: 'cli' }); ran(t, 'ship', { status: 'stopped', endedAt: null });
+      const f = t.get(); t.flow.features.phase(f, 'cp2', { kind: 'cp2', reason: 'stopped', openedAt: iso() });
+      expect(t.flow.shipApproval(f)).toBeTruthy();
+      t.flow.checkpoint(t.project.id, 'f', { action: 'continue' }); await t.rest();
+      expect(t.started).toEqual(['fix']);
+      expect(t.get()).toMatchObject({ phase: 'autopilot', shipOnClean: expect.any(String) });
+    } finally { t.done(); }
+  });
+
+  it('left in the counts by a review told to park it: parked by a short run — never when one is a security finding, or the counts disagree', async () => {
+    for (const [findings, medium, stage] of [[MEDIUM, 1, 'review'], [MEDIUM.replace('quality', 'security'), 1, 'fix'], [MEDIUM, 2, 'fix']] as const) {
+      const t = reviewed();
+      try {
+        write(path.join(t.wt, 'mine.txt'), 'changed\n'); ran(t, 'fix'); verdictOf(t, { HIGH: 0, MEDIUM: medium }, findings, { parks: 'high' }); await go(t);
+        expect(t.started, findings).toEqual([stage]);
+      } finally { t.done(); }
+    }
   });
 
   it('continue and a resumed drive go the same way; a fix that changed nothing leaves the verification standing', async () => {
