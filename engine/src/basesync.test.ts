@@ -850,6 +850,38 @@ describe.skipIf(process.platform === 'win32')('the project\'s hooks have the tim
       expect(git(wt, 'rev-parse', 'HEAD~1')).toBe(before);
     } finally { fs.rmSync(r.base, { recursive: true, force: true }); }
   });
+  it('every conflict resolved but the merge commit refused or cut by a hook: the CP2 says the commit failed and why, never "left conflicts" — continue commits it', async () => {
+    const r = repos();
+    const { project, flow, started } = flowFor(r.proj, r.base);
+    const checkpoint = async (hookBody: string) => {
+      hook(r.proj, 'pre-commit', hookBody);
+      const f = flow.features.get(project.id, 'h')!;
+      f.stages.push({ stage: 'fix', runId: `r${f.stages.length}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(), endedAt: iso(), note: 'resolve conflicts — merge origin/main (sib merged)' });
+      flow.features.phase(f, 'autopilot');
+      await flow.advance(project, f);
+      return flow.features.get(project.id, 'h')!;
+    };
+    try {
+      const wt = r.worktree('h');
+      write(path.join(wt, 'app.txt'), 'one\nTWO from h\nthree\n'); write(path.join(wt, 'specs', 'h.md'), '---\nfeature_id: h\nstatus: frozen\n---\n'); git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'h');
+      const h = flow.features.create(project.id, 'h', 'H'); h.worktree = wt; h.branch = 'feature/h'; flow.features.save(h);
+      r.landOnMain({ 'app.txt': 'one\nTWO from main\nthree\n' }, 'sib');
+      expect(syncWithDefault(wt, 'main')).toMatchObject({ status: 'conflict', inProgress: true });
+      write(path.join(wt, 'app.txt'), 'one\nTWO from both\nthree\n'); // the fix stage's work: no marker left; the merge commit is the engine's
+      const g = await checkpoint('echo "error: unused import" >&2; exit 1');
+      expect(g).toMatchObject({ phase: 'cp2', checkpoint: { cause: 'conflict' } });
+      expect(g.checkpoint!.reason).toMatch(/the merge commit failed: error: unused import/);
+      expect(g.checkpoint!.reason).not.toMatch(/left conflicts/);
+      const was = GIT_BOUNDS.hooks; GIT_BOUNDS.hooks = 1000;
+      try { expect((await checkpoint('exec sleep 5')).checkpoint!.reason).toMatch(/the merge commit failed: the project's pre-commit hook ran more than 1 s/); } finally { GIT_BOUNDS.hooks = was; }
+      flow.checkpoint(project.id, 'h', { action: 'correct', text: 'remove the import' });
+      expect(started.at(-1)!.args).toMatch(/no conflict is left.*the merge commit failed: the project's pre-commit hook/);
+      expect(started.at(-1)!.args).not.toMatch(/0 files/);
+      fs.rmSync(path.join(r.proj, '.git', 'hooks', 'pre-commit'));
+      expect(finishMerge(wt)).toMatchObject({ clean: true, committed: true });
+      expect(fs.readFileSync(path.join(wt, 'app.txt'), 'utf8')).toMatch(/TWO from both/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
   it('a push that arrived although git was stopped is a push', () => {
     const r = repos();
     try {

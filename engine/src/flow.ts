@@ -1227,7 +1227,9 @@ export class Flow {
           if (f.checkpoint?.cause === 'out-of-reach') input += ' — this answers the stop on an item no stage could do: what was missing may be there now, so try the Remediation items marked "out of reach" again (and say it again in fix.json if one still cannot be done)';
           if (f.checkpoint?.cause === 'conflict' && f.worktree) {
             const st = conflictState(f.worktree);
-            input += ` — and ${conflictBrief(this.defaultRef(p, f), [...new Set([...st.unmerged, ...st.markers])], this.generateCmd(p))}`;
+            const left = [...new Set([...st.unmerged, ...st.markers])];
+            input += st.merging && !left.length ? ` — the merge of ${this.defaultRef(p, f)} is in progress and no conflict is left in it: ${(/the merge commit failed: [\s\S]*?(?= — continue: )/.exec(f.checkpoint.reason) || ['its commit is still to be made'])[0]}. Repair what refuses the commit; do not run git (cohorte commits the merge once this stage ends)`
+              : ` — and ${conflictBrief(this.defaultRef(p, f), left, this.generateCmd(p))}`;
           }
           this.features.phase(f, 'autopilot');
           if (later) pend('fix', 'cp2-correct', input, 'correction from the developer at CP2');
@@ -2221,6 +2223,13 @@ export class Flow {
       Flow.staleReview(f); Flow.staleVerify(f);
       this.features.save(f);
       return true;
+    }
+    if (fin.failed) {
+      // everything is resolved (and staged): the commit alone was refused. It read "left conflicts in 5 files", the list
+      // from before the resolution, and sent someone looking for markers that were not there
+      this.features.phase(f, 'cp2', { kind: 'cp2', reason: `the conflicts with ${this.defaultRef(p, f)} are resolved, but ${fin.detail} — continue: commits it again · correct: a fix stage repairs what refuses it`, openedAt: now(), cause: 'conflict' });
+      this.setTicket(p, f.id, { status: 'building' });
+      return false;
     }
     const files = fin.files.length ? fin.files : [...new Set([...st.unmerged, ...st.markers])];
     const last = f.stages[f.stages.length - 1];

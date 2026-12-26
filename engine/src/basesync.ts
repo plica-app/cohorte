@@ -451,7 +451,8 @@ export function conflictState(wt: string): { merging: boolean; unmerged: string[
  * files staged), then cohorte's stash is put back (its own conflicts leave markers, never a stash). Markers left: the
  * merge stays in progress. `clean` = nothing conflicts any more.
  */
-export function finishMerge(wt: string, spec?: string): { clean: boolean; committed: boolean; files: string[]; detail: string } {
+/** `failed`: nothing is left to resolve, the merge commit itself was refused (a hook of the project, or its time) — why. */
+export function finishMerge(wt: string, spec?: string): { clean: boolean; committed: boolean; files: string[]; detail: string; failed?: string } {
   let st = conflictState(wt);
   let committed = false;
   if (st.merging) {
@@ -460,7 +461,11 @@ export function finishMerge(wt: string, spec?: string): { clean: boolean; commit
     if (pending.length) git(wt, ['add', '--', ...pending]);
     git(wt, ['add', '-u']);
     const c = hooked(wt, [...identity(wt), 'commit', '--no-edit', '-q'], COMMIT_HOOKS);
-    if (c.code !== 0) return { clean: false, committed, files: unmergedFiles(wt), detail: `the merge could not be committed: ${(c.err || c.out).trim().split('\n').pop()}` };
+    if (c.code !== 0) {
+      const failed = lines(c.err || c.out).slice(-3).join(' ').slice(0, 300) || `git commit exited ${c.code}`;
+      const files = unmergedFiles(wt);
+      return { clean: false, committed, files, detail: `the merge commit failed: ${failed}`, ...(files.length ? {} : { failed }) };
+    }
     committed = true;
     dropPreflight(wt);
   }
