@@ -225,5 +225,5 @@ try {
   rmSync(join(d, ".."), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-if (failures) { console.error(`\ntest-journal-count-node: ${failures} check(s) failed`); process.exit(1); }
-console.log("\ntest-journal-count-node: all checks passed");
+if (failures) { console.error(`\ntest-journal-count: ${failures} check(s) failed`); process.exit(1); }
+console.log("\ntest-journal-count: all checks passed");

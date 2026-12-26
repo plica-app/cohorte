@@ -18,6 +18,7 @@ describe.skipIf(process.platform === 'win32')('a ticket card on a board with its
     fs.writeFileSync(config, ['enabled: true', 'obsidian:', `  vault_path: "${vault}"`, 'kanban:', '  enabled: true', '  boards:', '    B:', '      board: "B/Tasks.md"',
       '      columns: { backlog: "A faire", building: "En cours", done: "Fini" }', ''].join('\n'));
     vi.stubEnv('COHORTE_CONFIG', config);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(vault, '.claude')); // the script asks whether the board lies in the install
     // this process runs in engine/, which is not project B's checkout: no PIPELINE.md here names it
     expect(fs.existsSync(path.join(process.cwd(), 'PIPELINE.md'))).toBe(false);
     const tr = new Tracker({ kind: 'obsidian', dir: path.join(vault, 'B', 'Tickets'), board, reason: '', projectName: 'B' }, vault);

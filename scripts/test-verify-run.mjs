@@ -41,7 +41,8 @@ const tmp = (prefix) => { const d = realpathSync(mkdtempSync(join(tmpdir(), pref
 // The developer's own ~/.claude/settings.json may allow anything: the gate cases read an empty user settings
 // directory instead.
 const userDir = tmp("verify-user-");
-const iso = { env: { ...process.env, CLAUDE_CONFIG_DIR: userDir } };
+process.env.CLAUDE_CONFIG_DIR = userDir; // for every run below, not only the gate's: --out is compared with the install
+const iso = { env: { ...process.env } };
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
 const hasPython = spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], { stdio: "ignore" }).status === 0;
 

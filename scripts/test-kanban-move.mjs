@@ -92,6 +92,8 @@ function profile(dir, name) {
   ].join("\n"));
 }
 
+// never the developer's: the script asks whether the board lies inside the machine-wide install
+process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), "cohorte-kanban-no-such-config");
 const envWith = (cfg, extra = {}) => ({ ...process.env, ...(cfg ? { COHORTE_CONFIG: cfg } : {}), ...extra });
 function raw(args, { cwd, config: cfg, env } = {}) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", env: envWith(cfg, env) });

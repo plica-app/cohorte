@@ -583,5 +583,5 @@ else {
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ } }
 console.log("");
-if (failures) { console.error(`test-ship-check-node: ${failures} of ${total} check(s) failed`); process.exit(1); }
-console.log(`test-ship-check-node: all ${total} checks passed`);
+if (failures) { console.error(`test-ship-check: ${failures} of ${total} check(s) failed`); process.exit(1); }
+console.log(`test-ship-check: all ${total} checks passed`);
