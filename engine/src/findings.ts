@@ -23,6 +23,7 @@ export function parseFinding(line: string): Finding | null {
   const parts = rest.split(/\s+·\s+/);
   let category = '';
   if (parts.length > 1 && /^(spec-violation|quality|security|complexity)$/i.test(parts[0].trim())) category = (parts.shift() as string).trim().toLowerCase();
+  else if (/^security\b/i.test(parts[0].trim())) category = 'security'; // "security (authz)", "security: …": its words stay in the text
   let evidence = ''; let seen = '';
   const kept = parts.filter((x) => {
     const e = /^new evidence:\s*(.+)$/i.exec(x.trim()); if (e) { evidence = e[1].trim(); return false; }

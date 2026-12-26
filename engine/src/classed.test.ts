@@ -40,6 +40,22 @@ describe('what reviews classed', () => {
   });
 });
 
+describe('the same words are not the same finding', () => {
+  const at = (sev: string, line: number, cat = 'quality', extra = '') => `- **[${sev}]** \`src/a.ts:${line}\` · ${cat} · missing null check on user → **Fix:** x${extra}`;
+  it('elsewhere in the file it is a new one; at the same place it is the one already classed', () => {
+    const before = classify([], report([at('MEDIUM', 10)]), '/w').classed;
+    expect(classify(before, report([at('HIGH', 200)]), '/w')).toMatchObject({ raised: [], classed: [{ id: 'C1', severity: 'MEDIUM', line: 10 }, { id: 'C2', severity: 'HIGH', line: 200 }] });
+    expect(classify(before, report([at('HIGH', 11)]), '/w').raised).toMatchObject([{ id: 'C1', from: 'MEDIUM', to: 'HIGH' }]);
+  });
+  it('any category that starts with security is security: never classed, never put back', () => {
+    const before = classify([], report([at('MEDIUM', 10)]), '/w').classed;
+    for (const cat of ['security (authz)', 'Security: authz', 'security-headers']) {
+      expect(classify(before, report([at('HIGH', 10, cat, ' · seen: C1')]), '/w')).toEqual({ classed: before, raised: [] });
+      expect(classify([], report([at('MEDIUM', 10, cat)]), '/w').classed).toEqual([]);
+    }
+  });
+});
+
 describe('the autopilot does not pay a fix round for a raised class', () => {
   const st = (s: string, o: Partial<StageRecord> = {}): StageRecord => ({ stage: s, runId: s, model: 'sonnet', status: 'done', costUsd: 1, startedAt: '', endedAt: '', ...o });
   const sig = (high: number, raised: number): Signals => ({ pipeline: { stages: [], next: { command: 'cohorte-verify', args: 'f', why: '' }, verdict: null }, readiness: 'READY', verify: null, buildDead: false,

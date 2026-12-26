@@ -7,8 +7,8 @@
 // class it states what is new: `· new evidence: …`. A finding raised without it does not start a fix round: when nothing
 // else blocks, a short review run puts it back where it was (KEEP-CLASS, /cohorte-review §Autopilot rounds).
 //
-// Never for a security finding, nor one raised to CRITICAL: those always stop the line. A finding with no `seen:` is a
-// new one, however close its words are — an id is the reviewer's own word that it is the same.
+// Never for a security finding, nor one raised to CRITICAL: those always stop the line. An id is the reviewer's own word
+// that it is the same finding; without one, the same words are the same finding only at the same place in the file.
 
 import path from 'path';
 import type { Finding, FindingsReport } from '../shared/api';
@@ -21,6 +21,9 @@ const ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 const MAX = 40;
 const rel = (file: string, wt: string): string => (path.isAbsolute(file) ? path.relative(wt, file) : file).split(path.sep).join('/').replace(/^\.\//, '');
 
+/** The same place in a file: a line or two apart (a reviewer points at the call or at the statement), or neither named. */
+const near = (a: number | null, b: number | null): boolean => (a === null || b === null ? a === b : Math.abs(a - b) <= 3);
+
 /** The entries whose code is as it was: neither their file nor another one their text names is among `changed` (null: unknown). */
 export function stillClassed(list: Classed[], changed: string[] | null): Classed[] {
   return changed ? list.filter((c) => !changed.some((f) => c.file === f || c.problem.includes(f))) : [];
@@ -32,9 +35,9 @@ export function classify(before: Classed[], report: FindingsReport, wt: string):
   const raised: Raised[] = [];
   let n = Math.max(0, ...before.map((c) => Number(c.id.slice(1)) || 0));
   const one = (f: Finding, open: boolean): void => {
-    if (f.category === 'security') return;
+    if (/^\s*security/i.test(f.category)) return;
     const file = rel(f.file, wt);
-    const known = out.find((c) => c.id === f.seen) || out.find((c) => c.file === file && sameWords(c.problem, f.problem));
+    const known = out.find((c) => c.id === f.seen) || out.find((c) => c.file === file && near(c.line, f.line) && sameWords(c.problem, f.problem));
     if (!known) { out.push({ id: `C${++n}`, severity: f.severity, file, line: f.line, category: f.category, problem: f.problem.slice(0, 300) }); return; }
     if (f.severity === known.severity) return;
     if (f.evidence) { known.severity = f.severity; return; }
