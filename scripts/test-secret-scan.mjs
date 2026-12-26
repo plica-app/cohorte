@@ -47,12 +47,14 @@ writeFileSync(fake, `const fs = require("fs"); const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c)).on("end", () => {
   const input = Buffer.concat(chunks);
   fs.writeFileSync(process.env.SCAN_SEEN, JSON.stringify({ name: process.argv[2], argv: process.argv.slice(3), stdin: input.toString("base64"), cwd: process.cwd() }));
+  if (process.env.SCAN_SAYS) { const [code, out, err] = JSON.parse(process.env.SCAN_SAYS); process.stdout.write(out); process.stderr.write(err); process.exitCode = code; return; }
   const hit = input.includes("SECRET_TOKEN=");
   if (process.argv.includes("--json")) { // as trufflehog 3 does: a result per line, its log on stderr
     const raws = [...input.toString("latin1").matchAll(/SECRET_TOKEN=(\\S*)/g)].map((m) => m[1]);
     for (const Raw of raws) console.log(JSON.stringify({ SourceName: "trufflehog - stdin", DetectorName: "Fake", Verified: Raw.startsWith("live"), VerificationError: Raw.startsWith("odd") ? "Get https://example.invalid/" + Raw : undefined, Raw, RawV2: Raw + ":pair", SecretParts: { key: Raw } }));
     if (process.env.SCAN_NOISE) { console.log("Raw result: " + raws[0]); console.error("panic near " + raws[0]); }
-    console.error(JSON.stringify({ level: "info-0", msg: "finished scanning" }) + "\\n" + JSON.stringify({ level: "error", msg: "error verifying " + raws[0], error: "Get https://example.invalid/bot" + raws[0] }));
+    console.error(JSON.stringify({ level: "info-0", msg: "finished scanning" }));
+    if (hit) console.error(JSON.stringify({ level: "error", msg: "error verifying " + raws[0], error: "Get https://example.invalid/bot" + raws[0] }));
   } else console.log(process.argv[2] + (hit ? ": leak SECRET_TOKEN" : ": no leaks"));
   process.exitCode = hit ? Number(process.env.SCAN_HIT_CODE || 1) : 0;
 });\n`);
@@ -115,28 +117,57 @@ try {
     const committedLeak = repo({});
     W(committedLeak, "late.ts", "SECRET_TOKEN=committed-on-the-branch\n"); git(committedLeak, "add", "-A"); git(committedLeak, "commit", "-q", "-m", "wip");
     check("a secret already COMMITTED on the feature branch is found too (the diff is against the merge-base)", scan(committedLeak, ["gitleaks", "--default", "main"]).status === 1);
-    const excluded = repo({ "specs/x.md": "SECRET_TOKEN=in-the-spec\n", ".claude/notes.md": "SECRET_TOKEN=pipeline-state\n", "src/a.ts": "ok\n" });
-    check("specs/ and .claude/ are not feature code: left out, as in every feature diff", scan(excluded, ["gitleaks", "--default", "main"]).status === 0);
+    for (const f of ["specs/x.md", ".claude/notes.md"]) {
+      r = scan(repo({ [f]: "SECRET_TOKEN=abc\n", "src/a.ts": "ok\n" }), ["gitleaks", "--default", "main"]);
+      check(`${f} is committed with the feature: scanned too`, r.status === 1 && sawWhat().stdin.includes(`+++ b/${f}\n+SECRET_TOKEN=abc\n`), `${r.status} ${r.stderr}`);
+    }
+    const own = repo({ "a.ts": "SECRET_TOKEN=abc\n", ".gitignore": "node_modules\n" });
+    scan(own, ["gitleaks", "--default", "main"]); W(own, "a.ts", "ok\n"); W(own, "specs/reports/x.review.md", "SECRET_TOKEN=quoted\n");
+    r = scan(own, ["gitleaks", "--default", "main"]);
+    check("its own files are never scanned, even where git does not ignore specs/reports/ — and that is said", r.status === 0 && r.stderr === "secret-scan: note — not ignored by git, and not scanned (specs/reports/ belongs in .gitignore): specs/reports\n", `${r.status} ${r.stderr}`);
+    const odd = repo({ "a.ts": "SECRET_TOKEN=abc\n" }); mkdirSync(join(odd, ".claude", "empty"), { recursive: true }); git(join(odd, ".claude", "empty"), "init", "-q");
+    r = scan(odd, ["gitleaks", "--default", "main"]);
+    check("a repository with no commit under .claude/: the code is scanned all the same, and the rest is said", r.status === 1 && /^secret-scan: note — git cannot read all of specs\/ and \.claude\/, so neither was scanned\n/.test(r.stderr) && !/fatal/.test(r.stderr), `${r.status} ${r.stderr}`);
   }
 
   section("secret-scan.cjs — trufflehog, --base, and no other scanner option");
   {
-    const leak = repo({ "a.ts": "SECRET_TOKEN=1\n" });
+    const leak = repo({ "a.ts": "SECRET_TOKEN=live-1\n" });
     let r = scan(leak, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183" });
     const s = sawWhat();
-    check("trufflehog is given: stdin --fail --no-update --results=verified,unknown --json", s && s.name === "trufflehog" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--fail", "--no-update", "--results=verified,unknown", "--json"]), s && s.argv);
+    check("trufflehog is given: stdin --fail --no-update --results=verified,unknown,unverified --json", s && s.name === "trufflehog" && JSON.stringify(s.argv) === JSON.stringify(["stdin", "--fail", "--no-update", "--results=verified,unknown,unverified", "--json"]), s && s.argv);
     check("…and its exit code on a result (183) is passed on, the files kept", r.status === 183 && left(leak).length === 2 && /trufflehog exited 183/.test(r.stderr), `${r.status} ${r.stderr}`);
     // It has no --redact: its results are said without the secret, whatever stream it wrote one to
     const three = repo({ "a.ts": "x\nSECRET_TOKEN=live-Invented0001\nSECRET_TOKEN=odd-Invented0002\nSECRET_TOKEN=Invented0003\n" });
     r = scan(three, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183", SCAN_NOISE: "1" });
     check("trufflehog's results: the detector, its verdict and the line — never the secret, on stdout or stderr", r.status === 183 && !/Invented/.test(r.stdout + r.stderr)
-      && /^trufflehog: Fake — verified: it works — 17 characters, line 3 of specs\/reports\/security-scan\.patch\.added\ntrufflehog: Fake — could not be verified — 16 characters, line 4 .*\ntrufflehog: Fake — not verified — 12 characters, line 5 /.test(r.stdout), `${r.status} ${r.stdout} ${r.stderr}`);
+      && /^trufflehog: Fake — verified: it works — 17 characters, line 3 of specs\/reports\/security-scan\.patch\.added\ntrufflehog: Fake — could not be verified — 16 characters, line 4 .*\ntrufflehog: note — not counted, look at them: .*: Fake in a\.ts\n/.test(r.stdout), `${r.status} ${r.stdout} ${r.stderr}`);
     check("…a line that is no result is counted, not shown; its log keeps the messages, masked", /1 line of its output not shown/.test(r.stdout) && /trufflehog: error: error verifying \*\*\*\n/.test(r.stderr) && /panic near \*\*\*/.test(r.stderr) && !/finished scanning|example\.invalid/.test(r.stderr), r.stderr);
     r = scan(repo({ "a.ts": "ok\n" }), ["trufflehog", "--default", "main"]);
     check("…and a clean feature says so", r.status === 0 && r.stdout === "trufflehog: no secret found\n", `${r.status} ${r.stdout}`);
+    // What it does not hold for live is no hit, and is no silence either
+    const dead = (raw, more = {}) => `${JSON.stringify({ DetectorName: "Fake", Verified: false, Raw: raw, ...more })}\n`;
+    const log = (level, msg) => `${JSON.stringify({ level, msg })}\n`;
+    const says = (files, code, o, e = "") => { const d = repo(files); const x = scan(d, ["trufflehog", "--default", "main"], { SCAN_SAYS: JSON.stringify([code, o, e]) }); return { ...x, left: left(d) }; };
+    r = says({ "a b.ts": "k=Invented0003\n", "c.ts": "k=Invented0004\nk=Invented0005\n" }, 183, ["3", "4", "5"].map((k) => dead(`Invented000${k}`)).join(""));
+    check("only results it does not hold for live ⇒ a pass, with one line that counts them and names their files", r.status === 0 && r.left.length === 0 && /^trufflehog: note — not counted, look at them: [^\n]*: Fake in a b\.ts, Fake in c\.ts \(2\)\n$/.test(r.stdout) && !/no secret found|Invented/.test(r.stdout + r.stderr), `${r.status} ${r.stdout} ${r.stderr}`);
+    r = says({ "a.ts": "k=Invented0003\n" }, 0, dead("Invented0003", { Verified: true }));
+    check("a live one is a hit whatever its exit code", r.status === 183 && r.left.length === 2, `${r.status} ${r.stdout}`);
+    // An error in its log: the scan may have stopped half-way
+    r = says({ "a.ts": "ok\n" }, 0, "", log("error", "error finding results in chunk"));
+    check("exit 0 with an error in its log ⇒ exit 2, never \"no secret found\"", r.status === 2 && !/no secret found/.test(r.stdout) && /error finding results in chunk/.test(r.stderr) && /may not be complete: not a pass/.test(r.stderr), `${r.status} ${r.stdout} ${r.stderr}`);
+    r = says({ "a.ts": "ok\n" }, 0, "", log("info-0", "error count: 0") + log("info-2", "x"));
+    check("…an information line is no error", r.status === 0 && r.stdout === "trufflehog: no secret found\n" && r.stderr === "", `${r.status} ${r.stdout} ${r.stderr}`);
+    // The log quotes a value in other forms than the result's
+    const pem = ["-----BEGIN INVENTED KEY-----", "bm90LWEta2V5LWludmVudGVk", "Zm9yLWEtdGVzdC1vbmx5", "-----END INVENTED KEY-----"];
+    r = says({ "k.pem": `${pem.join("\n")}\n`, "u.ts": "u = 'db://bob:inv%40ented%2Fpw@h.invalid/x'\n" }, 183,
+      dead(pem.join("\n"), { Verified: true }) + dead("db://bob:inv@ented/pw@h.invalid", { VerificationError: "x" }),
+      log("error", `bad line ${pem[1]} here`) + log("error", `cannot dial inv%40ented%2Fpw`) + log("error", "cannot dial inv@ented/pw!") + log("error", `at ${pem[2].slice(3, 15)}… stop`) + "panic: Zm9yLWEtdGVzdC1vbmx5\n");
+    check("its log shows no line of a multi-line key, no URL-encoded or decoded form, no piece of one", r.status === 183 && !/bm90|Zm9y|LWEtdGVz|ented/.test(r.stdout + r.stderr.replace(/INVENTED/g, "")) && /bad line \*\*\* here/.test(r.stderr) && /cannot dial \*\*\*/.test(r.stderr), r.stderr);
+    check("…each result keeps its line", /line 2 of/.test(r.stdout) && /line 7 of/.test(r.stdout), r.stdout);
     const base = git(leak, "rev-parse", "main");
     r = scan(leak, ["gitleaks", "--base", base]);
-    check("--base <sha> instead of --default <branch>", r.status === 1 && sawWhat().stdin.includes("+SECRET_TOKEN=1"));
+    check("--base <sha> instead of --default <branch>", r.status === 1 && sawWhat().stdin.includes("+SECRET_TOKEN=live-1"));
     // The script runs unprompted: an option of the scanner's own writes a file (the gate itself, with a template) or
     // turns a leak green.
     const victim = join(leak, "gate.py"); writeFileSync(victim, "the gate\n");
@@ -182,6 +213,26 @@ try {
     check("real binaries: the scan passes, one line names them, none of their bytes reach the scanner", r.status === 0 && r.stderr === "secret-scan: note — could not be read as text, so not scanned: data.bin, logo.png\n" && !sawWhat().stdin.includes(Buffer.from([0x89, 0x50])), `${r.status} ${r.stderr}`);
     r = scan(repo(Object.fromEntries([...Array(200)].map((_, k) => [`img/${k}.png`, png(k + 1)]).concat([["key.der", noise(1200, 3)]]))), ["gitleaks", "--default", "main"]);
     check("200 images: counted, still one line; what is no image keeps its name", r.status === 0 && r.stderr === "secret-scan: note — could not be read as text, so not scanned: key.der, 200 .png\n", r.stderr);
+    // git shows these as text, NULs and all: `* text diff` in .gitattributes, or a NUL after the first 8000 bytes
+    const asTextAttr = { ".gitattributes": "* text diff\n" }; const long = "line of text\n".repeat(900);
+    hit("UTF-16 under `* text diff`", { "a.txt": u16(S) }, asTextAttr); hit("…big-endian, no mark", { "a.txt": u16(S, { be: true, bom: false }) }, asTextAttr);
+    hit("…a changed file: its new line", { "a.txt": u16(`a\n${S}`) }, { ...asTextAttr, "a.txt": u16("a\n") });
+    hit("…a secret that was there already", { "a.txt": u16(`new\n${S}`) }, { ...asTextAttr, "a.txt": u16(S) }, 0);
+    hit("a part in UTF-16 after 8000 bytes of text (`echo … >>` of PowerShell)", { "a.txt": Buffer.concat([Buffer.from(long), u16(S, { bom: false })]) });
+    hit("a NUL after 8000 bytes, the secret on its line", { "a.txt": `${long}\0SECRET_TOKEN=abc\n` });
+    r = scan(repo({ "logo.png": png(3), "é.bin": noise(3000, 9) }, asTextAttr), ["gitleaks", "--default", "main"]);
+    check("an image under `* text diff`: named, no byte of it reaches the scanner", r.status === 0 && /^secret-scan: note — could not be read as text, so not scanned: [^\n]*logo\.png[^\n]*\n$/.test(r.stderr) && !sawWhat().stdin.includes(Buffer.from([0x89, 0x50])), `${r.status} ${r.stderr}`);
+    // what is in no added line
+    let d = repo({ "a.ts": "ok\n", "sub/x.ts": S }); git(join(d, "sub"), "init", "-q"); git(join(d, "sub"), "add", "-A"); git(join(d, "sub"), "commit", "-q", "-m", "i");
+    mkdirSync(join(d, ".claude")); git(d, "worktree", "add", "-q", "--detach", ".claude/wt");
+    r = scan(d, ["gitleaks", "--default", "main"]);
+    check("a git repository inside this one is named (a worktree of this one is not)", r.status === 0 && r.stderr === "secret-scan: note — a git repository of its own, so its files were not scanned: sub\n", `${r.status} ${r.stderr}`);
+    d = repo({}, { "b.ts": "b\n", "c.ts": "c\n" }); git(d, "update-index", "--assume-unchanged", "b.ts"); W(d, "b.ts", S);
+    r = scan(d, ["gitleaks", "--default", "main"]);
+    check("a changed file git was told not to look at is named", r.status === 0 && /^secret-scan: note — changed, but git was told not to look at it [^\n]*: b\.ts\n$/.test(r.stderr), `${r.status} ${r.stderr}`);
+    d = repo({}, { ".gitattributes": "*.env filter=hide\n" }); git(d, "config", "filter.hide.clean", "sed s/SECRET.*/hidden/"); W(d, "a.env", S); W(d, "same.env", "A=1\n"); W(d, "z.ts", "ok\n");
+    r = scan(d, ["gitleaks", "--default", "main"]);
+    check("a file its filter changes is named, one it leaves as it is not", r.status === 0 && r.stderr === "secret-scan: note — git stores another text than the file's (filter=hide); that one was scanned, not the file's: a.env\n", `${r.status} ${r.stderr}`);
     const conf = repo({ "conv.txt": S }); W(conf, ".gitattributes", "*.txt diff=conv\n"); git(conf, "config", "diff.conv.textconv", "echo nothing here #");
     check("a textconv of the git config does not stand in for the text", scan(conf, ["gitleaks", "--default", "main"]).status === 1);
     r = scan(repo({ ".gitattributes": ".gitleaks.toml binary\n", ".gitleaks.toml": "[allowlist]\n" }), ["gitleaks", "--default", "main"]);
@@ -238,9 +289,9 @@ try {
       r = preOld(c, old(flags));
       check(`the old ${name} recipe, word for word: the scan RUNS (a clean feature is green, stamped), and the line to write is said on stderr and in the report`,
         r.status === 0 && stamped(c) && sawWhat() && sawWhat().name === name && SAY.test(r.stderr) && SAY.test(report(c)) && left(c).length === 0, `${r.status} ${r.stderr}`);
-      const l = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
+      const l = repo({ "config.ts": "SECRET_TOKEN=live-abc\n" });
       r = preOld(l, old(flags));
-      check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && (name === "gitleaks" ? /leak SECRET_TOKEN/ : /trufflehog: Fake — not verified/).test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
+      check(`…and a leak is red, no stamp, the evidence kept (${name})`, r.status === 1 && !stamped(l) && (name === "gitleaks" ? /leak SECRET_TOKEN/ : /trufflehog: Fake — verified/).test(r.stderr) && left(l).length === 2, `${r.status} ${r.stderr}`);
     }
     const lost = repo({ "config.ts": "SECRET_TOKEN=abc\n" });
     r = preOld(lost, old(undefined, "no-such-branch"));

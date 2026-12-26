@@ -205,7 +205,7 @@ const lineCount = (file) => {
  * Runs the command; returns the exit code. `io`: { cwd, out(text or Buffer), err(text) } — injectable for tests and
  * for a port that calls this one in process. Without io.out the diff goes from git straight to this process's
  * stdout; with it, out() receives the diff as one Buffer (git's bytes, not decoded). `io.diffFlags`: more options for
- * `git diff`; `io.all`: `.claude` and `specs` too; `io.quiet`: no note about hidden edits — for a caller in process
+ * `git diff`; `io.all`: `.claude` and `specs` too, but the reports; `io.quiet`: no note about hidden edits — for a caller in process
  * (secret-scan.cjs); no command line sets them.
  */
 function main(argv, io = {}) {
@@ -233,7 +233,7 @@ function main(argv, io = {}) {
   };
   // Anything unforeseen (a full disk, a scratch file that cannot be read back) is exit 3 with its reason — "no diff
   // was computed" — never a stack trace and exit 1, and never an exception thrown at a port that calls main().
-  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done, more: io.diffFlags || [], excludes: io.all ? [] : DIGEST_EXCLUDES, quiet: !!io.quiet }); } catch (e) {
+  try { return compute(a, top, scratch, st, { out, err, piped: !!io.out, done, more: io.diffFlags || [], excludes: io.all ? ['specs/reports'] : DIGEST_EXCLUDES, quiet: !!io.quiet }); } catch (e) {
     err(`feature-diff: ${e && e.message ? e.message : e}\n`);
     return done(3);
   }

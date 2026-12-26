@@ -132,10 +132,13 @@ node <core>/pipeline/scripts/secret-scan.cjs <gitleaks|trufflehog> --default mai
 ```
 
 The line to put in `commands.security` when one of the two scanners is installed. It takes the feature's patch from
-`feature-diff.cjs` (untracked files included), keeps the **added** lines only — a feature that removes a secret does
+`feature-diff.cjs` (untracked files included, and `.claude/` and `specs/`, which are committed too), keeps the **added** lines only — a feature that removes a secret does
 not fail — and hands them to the scanner on its stdin. Clean ⇒ exit 0 and the patch is deleted. A hit ⇒ the
 scanner's own exit code, and `specs/reports/security-scan.patch` and `.patch.added` stay so the hit can be found.
-Exit 2 when nothing was scanned (no scanner on PATH, no base branch): never a pass.
+Exit 2 when nothing was scanned (no scanner on PATH, no base branch) or trufflehog logged an error: never a pass.
+What was not scanned is named in a `secret-scan: note — …` line: an image, a git repository inside yours, a file its
+`filter=` stores in another form, a changed file git was told not to look at. What trufflehog finds and does not hold
+for live is counted in one line, and is no failure.
 
 It takes no other option of the scanner: the script runs without a prompt, and those options write files or turn a leak
 green. Rules of your own go in `.gitleaks.toml` at the top of the checkout, which gitleaks reads by itself.

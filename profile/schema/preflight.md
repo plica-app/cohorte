@@ -86,7 +86,8 @@ opens the **security section**.
   scan see none of it, and a whole-history scan reports every old leak on every review.
   `pipeline/scripts/secret-scan.cjs <gitleaks|trufflehog> --default <branch>` scans the
   `feature-diff.cjs --patch` output (`<core>/pipeline/schema/feature-diff.md`): untracked files are
-  included, the base is the merge-base, and `.claude/` and `specs/` are excluded. It hands the
+  included and the base is the merge-base; `.claude/` and `specs/` are in it too, since they are
+  committed (all but `specs/reports/`). It hands the
   scanner the added lines only, so that a feature *removing* a secret does not fail. The patch is
   written under `specs/reports/`, which is gitignored and excluded from both the stamp digest and the
   feature diff, so it changes neither. It is deleted on a pass. On a hit `security-scan.patch` and
@@ -94,6 +95,10 @@ opens the **security section**.
   into `.added`: use the patch to find the file. No base, no scanner installed, no patch ⇒ exit 2:
   a scan that did not happen is never a pass. It takes no other scanner option (they write files, or turn
   a leak green): the project's own rules go in `.gitleaks.toml` at the top of the checkout.
+- **What a scan did not read is named,** in a `secret-scan: note — …` line: a file that is not text, a git repository
+  inside the checkout, a file whose `filter=` makes git store another text, a changed file marked assume-unchanged or
+  skip-worktree. trufflehog's results that it does not hold for live are no failure; one line counts them. An error in
+  its log ⇒ exit 2: the scan may be incomplete.
 - **The old recipe.** Before the scripts were Node programs, this table held a line that began
   `P=specs/reports/security-scan.patch; …feature-diff.sh …`. A profile that still has it, word for
   word, keeps its secret scan for one version: `preflight.cjs` runs `secret-scan.cjs` in its place and
@@ -115,7 +120,7 @@ Never add one silently. `<default_branch>` is filled in at init.
 | `go.mod` | `govulncheck ./...` | only vulnerabilities the code actually reaches |
 | `Cargo.lock` | `cargo audit` | needs `cargo install cargo-audit` |
 | `gitleaks` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default <default_branch>` | the feature diff only, secrets redacted from the report (`gitleaks stdin --redact --no-banner`) |
-| `trufflehog` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs trufflehog --default <default_branch>` | the feature diff only (`trufflehog stdin --fail --no-update --results=verified,unknown --json`: without `--fail` it always exits 0; its results are printed without the secret) |
+| `trufflehog` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs trufflehog --default <default_branch>` | the feature diff only (`trufflehog stdin --fail --no-update --results=verified,unknown,unverified --json`: without `--fail` it always exits 0; its results are printed without the secret) |
 
 Offer at most one secret scanner. A scanner that isn't installed is not proposed. Say how to
 install it, and let the human decide. The release agent's own check (no `.env` or credential
