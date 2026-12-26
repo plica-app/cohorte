@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -274,6 +274,29 @@ try {
     code === 0 && a.text === `PREFLIGHT PASS (1 checks green) — full log: ${R}\n` && a.errText === "" && (stampOf(main) || "").startsWith("1800000000 "), `${code} ${a.text} ${a.errText} ${stampOf(main)}`);
   const b = io(main, 0);
   check("…a red run resolves to 1, a usage error to 2", await run([R, "node fail3.js"], b) === 1 && /^PREFLIGHT FAIL — node fail3\.js\n/.test(b.errText) && await run([], io(main, 0)) === 2);
+
+  // ── what bash reads its own way never runs nearly the same ──────────────────────────────────────────────────
+  mkdirSync(join(main, "src", "a"), { recursive: true }); mkdirSync(join(main, "src", "b"));
+  writeFileSync(join(main, "src", "a", "m.txt"), "trailing \n"); g(main, "add", "-N", "src");
+  for (const [cmd, extra] of [["git diff --check -- src/{a,b}", {}], ["git diff --check -- $PATHS", { PATHS: "src/a src/b" }]]) {
+    unstamp(main);
+    r = pf(main, [R, cmd], extra);
+    check(`\`${cmd}\`: bash finds the fault in src/a — here it is refused (exit 2), with the line to write, and not stamped`, r.status === 2 && stampOf(main) === null && /write instead: git diff --check -- /.test(r.stderr), `${r.status} ${r.stderr}`);
+  }
+  unstamp(main); mkdirSync(join(main, "a")); // read as the folder the shell was started in, it would check this clean one
+  r = pf(main, [R, "cd src && git -C \"$PWD/a\" diff --check ."], { PWD: main });
+  check("`$PWD` after a `cd` is the folder entered: the check is red, as under bash", r.status === 1 && stampOf(main) === null, `${r.status} ${r.stderr}`);
+  g(main, "reset", "-q"); for (const x of ["src", "a"]) rmSync(join(main, x), { recursive: true });
+  {
+    // the report is truncated whatever it is: only in this checkout or the temp folder
+    const away = join(parse(main).root, "cohorte-no-such-folder", "r.txt");
+    r = pf(main, [away, "node ok.js"]);
+    check("a report outside the checkout ⇒ exit 2, nothing run", r.status === 2 && /outside this checkout/.test(r.stderr) && !existsSync(dirname(away)), `${r.status} ${r.stderr}`);
+    const hook = join(main, ".git", "hooks", "pre-commit"); mkdirSync(dirname(hook), { recursive: true }); writeFileSync(hook, "#!/bin/sh\n");
+    r = pf(main, [".git/hooks/pre-commit", "node ok.js"]);
+    check("…nor in the git folder: a hook is left as it was", r.status === 2 && /git folder/.test(r.stderr) && read(hook) === "#!/bin/sh\n", `${r.status} ${r.stderr}`);
+    rmSync(hook);
+  }
 
   // ── stopped from outside: the check goes with everything it started ──────────────────────────────────────────
   if (!WIN) {

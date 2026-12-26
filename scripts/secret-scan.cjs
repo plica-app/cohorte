@@ -3,7 +3,7 @@
 // secret-scan.cjs — scan what THIS FEATURE adds for secrets, with the scanner the project has (gitleaks or
 // trufflehog). One plain command for `commands.security`, the same on macOS, Linux and Windows.
 //
-//   node secret-scan.cjs <gitleaks|trufflehog> (--default <branch> | --base <sha>) [-- <more scanner arguments>]
+//   node secret-scan.cjs <gitleaks|trufflehog> (--default <branch> | --base <sha>)
 //
 // In a profile:
 //   commands:
@@ -27,6 +27,9 @@
 //   3. the scanner reads that file on its stdin and prints to this script's stdout and stderr (the preflight report):
 //        gitleaks    stdin --redact --no-banner
 //        trufflehog  stdin --fail --no-update --results=verified,unknown      (--fail: exit 183 on a result)
+//      Exactly those: the scanner's other options are refused (exit 2). This script runs unprompted, and they write
+//      files (`--report-path`) or turn a leak green (`--exit-code 0`). Rules of your own go in the scanner's config
+//      file at the top of the checkout (`.gitleaks.toml`), which gitleaks reads by itself.
 //      Never the scanner's history modes (`gitleaks git`, `trufflehog git`): feature work is uncommitted until
 //      /cohorte-ship, and a whole-history scan reports every old leak on every review.
 //   4. exit 0 ⇒ both files are removed. Anything else ⇒ they are KEPT: the scanner's line numbers point into
@@ -51,7 +54,7 @@ const fs = require('fs');
 const path = require('path');
 const { run, resolveCommand, repoTop, runMain, helpAsked } = require('./lib/index.cjs');
 
-const USAGE = 'usage: secret-scan.cjs <gitleaks|trufflehog> (--default <branch> | --base <sha>) [-- <more scanner arguments>]\n';
+const USAGE = 'usage: secret-scan.cjs <gitleaks|trufflehog> (--default <branch> | --base <sha>)\n';
 const PATCH = 'specs/reports/security-scan.patch';
 /** The arguments each supported scanner takes to read text on stdin and to fail on a finding. */
 const SCANNERS = {
@@ -84,10 +87,10 @@ function main(argv, io = {}) {
   const [scanner = '', ...rest] = argv;
   if (!scanner || helpAsked(argv)) return usage('');
   if (!Object.hasOwn(SCANNERS, scanner)) return usage(`unknown scanner ${scanner} — gitleaks and trufflehog are supported`);
-  let base = null; let extra = [];
+  let base = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--') { extra = rest.slice(i + 1); break; }
+    if (a === '--') return usage(`${scanner} takes no other option here — its rules go in its own config file at the top of the checkout`);
     if (a !== '--default' && a !== '--base') return usage(`unknown argument ${a}`);
     if (i + 1 >= rest.length) return usage(`${a} needs a value`);
     if (base) return usage('give --default <branch> or --base <sha>, once');
@@ -128,7 +131,7 @@ function main(argv, io = {}) {
 
   // 3. the scanner, reading them on stdin, writing where we write
   let r;
-  try { r = run(exe, [...SCANNERS[scanner], ...extra], { cwd: top, fullEnv: env, stdin, stdout: 1, stderr: 2 }); } finally { fs.closeSync(stdin); }
+  try { r = run(exe, SCANNERS[scanner], { cwd: top, fullEnv: env, stdin, stdout: 1, stderr: 2 }); } finally { fs.closeSync(stdin); }
   if (r.error && (r.status === 127 || r.status === 126)) {
     err(`secret-scan: ${scanner} could not be started (${r.error.code || r.error.message}) — nothing was scanned\n`);
     return 2;

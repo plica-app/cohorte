@@ -113,7 +113,7 @@ try {
     check("specs/ and .claude/ are not feature code: left out, as in every feature diff", scan(excluded, ["gitleaks", "--default", "main"]).status === 0);
   }
 
-  section("secret-scan.cjs — trufflehog, --base, more arguments");
+  section("secret-scan.cjs — trufflehog, --base, and no other scanner option");
   {
     const leak = repo({ "a.ts": "SECRET_TOKEN=1\n" });
     let r = scan(leak, ["trufflehog", "--default", "main"], { SCAN_HIT_CODE: "183" });
@@ -123,8 +123,14 @@ try {
     const base = git(leak, "rev-parse", "main");
     r = scan(leak, ["gitleaks", "--base", base]);
     check("--base <sha> instead of --default <branch>", r.status === 1 && sawWhat().stdin.includes("+SECRET_TOKEN=1"));
-    r = scan(leak, ["gitleaks", "--default", "main", "--", "--config", "my rules.toml", "-v"]);
-    check("arguments after `--` are handed to the scanner after its own, each one whole", JSON.stringify(sawWhat().argv) === JSON.stringify(["stdin", "--redact", "--no-banner", "--config", "my rules.toml", "-v"]), sawWhat().argv);
+    // The script runs unprompted: an option of the scanner's own writes a file (the gate itself, with a template) or
+    // turns a leak green.
+    const victim = join(leak, "gate.py"); writeFileSync(victim, "the gate\n");
+    for (const extra of [["--", "--exit-code", "0"], ["--", "--report-path", victim], ["--", "--report-format", "template", "--report-template", "t", "--report-path", victim], ["--", "--config", "/etc/passwd"], ["--"], ["--exit-code", "0"], ["--report-path=x"], ["-v"]]) {
+      r = scan(leak, ["gitleaks", "--default", "main", ...extra]);
+      check(`\`${extra.join(" ").replace(victim, "gate.py")}\` ⇒ exit 2, the scanner not run`, r.status === 2 && sawWhat() === null && /takes no other option|unknown argument/.test(r.stderr) && readFileSync(victim, "utf8") === "the gate\n", `${r.status} ${r.stderr}`);
+    }
+    rmSync(victim);
   }
 
   section("secret-scan.cjs — bytes, not text");

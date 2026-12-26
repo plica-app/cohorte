@@ -62,7 +62,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   parseCommandLine, runSteps, WIN,
-  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, helpAsked, runMain,
+  git, mainCheckout, treeDigest, writeText, sameFile, deviceInPath, refusalLines, legacySecretScan, outsideCheckout, helpAsked, runMain,
 } = require('./lib/index.cjs');
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
@@ -125,6 +125,8 @@ async function main(argv, io = {}) {
   const device = deviceInPath(report);
   if (device) { err(`preflight: cannot write the report ${report} — ${device}; nothing was verified\n`); return 2; }
   const reportPath = path.resolve(cwd, report);
+  const outside = outsideCheckout(reportPath, cwd); // it is truncated, whatever it is
+  if (outside) { err(`preflight: the report ${report} ${outside}; nothing was verified\n`); return 2; }
   let fd;
   try {
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
@@ -155,9 +157,9 @@ async function main(argv, io = {}) {
         parsed.push([{ pipeline: [{ argv: [process.execPath, path.join(__dirname, 'secret-scan.cjs'), ...old.args], env: {}, mergeStderr: false }] }]);
         continue;
       }
-      const p = parseCommandLine(cmd, env); // a line break outside quotes is refused there, like `;`
+      const p = parseCommandLine(cmd, env, { cwd }); // a line break outside quotes is refused there, like `;`
       if (!p.ok) {
-        const why = `${refusalLines('preflight', cmd, p.reason, { list: true })}preflight: nothing was run, nothing was verified — fix the command in the profile\n`;
+        const why = `${refusalLines('preflight', cmd, p.reason, { list: true, env, cwd })}preflight: nothing was run, nothing was verified — fix the command in the profile\n`;
         try { fs.writeSync(fd, why); } catch { /* the reason is on stderr anyway */ }
         err(why);
         return 2;
