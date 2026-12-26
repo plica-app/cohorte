@@ -132,7 +132,9 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
    written and sync says so;
 7. writes the allow rules that name a folder of **this machine** (the shipped scripts, the installed commands, under
    `~` or your home) to **`.claude/settings.local.json`**, never to the committed file. Rules an earlier version
-   committed there are taken out: commit that change. A run of the autopilot gets these rules on its command line, so a
+   committed there, from any machine, are moved to it: commit that change. Only the rules sync itself writes are moved;
+   one you wrote stays. A `settings.local.json` that is not valid JSON, or a `permissions.allow` that is not a list, is
+   left as it is, and sync says so. A run of the autopilot gets these rules on its command line, so a
    teammate who has not synced yet, or a feature's worktree, is not stopped by their absence.
 
 Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json`,
