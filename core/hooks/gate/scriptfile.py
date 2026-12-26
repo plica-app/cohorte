@@ -54,7 +54,9 @@ def lang_of_interp(name):
         return "js"
     if re.match(r"^perl[0-9.]*$", n) or n in ("ruby", "php"):
         return "pl"
-    return None
+    if re.match(r"^lua(jit|u)?[0-9.-]*$", n):
+        return "lua"
+    return {"rscript": "r", "osascript": "as", "pwsh": "ps"}.get(n)
 
 
 class ScriptFiles(object):

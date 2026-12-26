@@ -13,6 +13,7 @@ from .shell import (
     cmd_name, DYN, INTERP_RE, is_appended, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
     static_word, strip_prefixes, Word,
 )
+from .options import OptSpec, read_options
 from .git import analyze_push_args, parse_git
 
 # Commands that only read (safe.py allows them outright, within its limits) — and whose
@@ -260,7 +261,10 @@ WRAPPERS = {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "oc", "l
 # table does not know — keeps its later words judged as commands.
 DOCKER_NAMES = set("""logs ps images pull push stop start restart kill rm rmi inspect top stats port
 tag pause unpause wait rename attach history login logout version info search events diff export
-image volume network system context""".split())
+image volume network system context build buildx update commit""".split())
+# …and the verbs of a group of verbs that do the same (`docker service logs psql`)
+DOCKER_GROUPS = {"service": {"logs", "ls", "ps", "inspect", "rm", "scale", "rollback"},
+                 "stack": {"ps", "ls", "services", "rm", "config"}}
 COMPOSE_NAMES = set("""up down logs ps stop start restart kill rm pull push build config top images
 port pause unpause ls events version wait watch""".split())
 KUBE_NAMES = set("""logs get describe delete apply rollout port-forward top scale label annotate
@@ -277,6 +281,26 @@ WRAPPER_VALUED = {
 }
 WRAPPER_FLAGS = {"-D", "--debug", "--tls", "--tlsverify", "--dry-run", "--compatibility",
                  "--all-resources", "--insecure-skip-tls-verify"}
+
+
+# The options of the verbs that do run a command, up to the container it runs in
+DOCKER_RUN_SPEC = OptSpec("""a|attach= add-host= annotation= blkio-weight= cap-add= cap-drop= cgroup-parent=
+cgroupns= cidfile= cpu-period= cpu-quota= c|cpu-shares= cpus= cpuset-cpus= cpuset-mems= d|detach detach-keys=
+device= device-cgroup-rule= device-read-bps= device-write-bps= disable-content-trust dns= dns-option= dns-search=
+domainname= entrypoint= e|env= env-file= expose= gpus= group-add= health-cmd= health-interval= health-retries=
+health-start-period= health-timeout= h|hostname= init i|interactive ip= ip6= ipc= isolation= l|label=
+label-file= link= log-driver= log-opt= mac-address= m|memory= memory-reservation= memory-swap= mount= name=
+network= net= network-alias= no-healthcheck oom-kill-disable oom-score-adj= pid= pids-limit= platform=
+privileged p|publish= P|publish-all pull= q|quiet read-only restart= rm runtime= security-opt= shm-size=
+sig-proxy stop-signal= stop-timeout= storage-opt= sysctl= tmpfs= t|tty ulimit= u|user= userns= uts= v|volume=
+volume-driver= volumes-from= w|workdir=""", abbrev=False)
+DOCKER_EXEC_SPEC = OptSpec("d|detach detach-keys= e|env= env-file= i|interactive privileged t|tty u|user= w|workdir=",
+                           abbrev=False)
+COMPOSE_EXEC_SPEC = OptSpec("d|detach e|env= index= T|no-TTY no-tty privileged u|user= w|workdir= i|interactive t|tty",
+                            abbrev=False)
+COMPOSE_RUN_SPEC = OptSpec("""build cap-add= cap-drop= d|detach entrypoint= e|env= env-from-file= i|interactive
+l|label= name= T|no-TTY no-tty no-deps p|publish= pull= q|quiet quiet-pull quiet-build remove-orphans rm
+P|service-ports use-aliases u|user= v|volume= w|workdir=""", abbrev=False)
 
 
 def wrapper_verb(args, valued):
@@ -301,30 +325,69 @@ def wrapper_verb(args, valued):
     return None, []
 
 
-def wrapper_names_only(name, args):
-    """Whether a container tool's line runs no command of its own words: its verb only takes
-    names (`docker logs <container>`, `docker compose up -d <service>`, `kubectl get pods`)."""
-    if name in ("docker", "podman", "nerdctl"):
-        verb, rest = wrapper_verb(args, WRAPPER_VALUED["docker"])
-        if verb == "compose":
-            verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
-            return verb in COMPOSE_NAMES
-        if verb == "container":
-            verb, rest = wrapper_verb(rest, set())
-        return verb in DOCKER_NAMES
-    if name == "docker-compose":
-        return wrapper_verb(args, WRAPPER_VALUED["compose"])[0] in COMPOSE_NAMES
-    if name in ("kubectl", "oc"):
-        return wrapper_verb(args, WRAPPER_VALUED["kubectl"])[0] in KUBE_NAMES
-    return False
+def operands(args, spec):
+    """(the words from the first operand on, the options in front of it) of a command whose
+    options stop there; (None, None) when one of them is not in the table."""
+    k = 0
+    while k < len(args):
+        w = args[k]
+        h = w.head if w.dynamic else w.value
+        if (w.dynamic and w.split and not h) or w.glob:
+            return None, None
+        if h == "--":
+            return args[k + 1:], read_options(args[:k], spec)
+        if not h.startswith("-") or h == "-":
+            break
+        o = read_options([w, static_word("value")], spec)
+        if o.unknown or o.dynamic:
+            return None, None
+        k += 1 if o.positionals else 2
+    return args[k:], read_options(args[:k], spec)
+
+
+def wrapper_words(name, args):
+    """The words of a container tool's line that may be a command it runs: none for a verb that
+    only takes names; for `docker exec` and `docker run`, not the values of the options, nor the
+    container's name (an image's may be the program: `docker run alpine/git push`). Every word
+    when the line is not one the tables read."""
+    if name not in WRAPPERS:
+        return []
+    tool = "docker" if name in ("docker", "podman", "nerdctl") else "compose" if name == "docker-compose" \
+        else "kubectl" if name in ("kubectl", "oc") else None
+    if tool is None:
+        return args
+    verb, rest = wrapper_verb(args, WRAPPER_VALUED[tool])
+    if tool == "docker" and verb == "compose":
+        tool = "compose"
+        verb, rest = wrapper_verb(rest, WRAPPER_VALUED["compose"])
+    elif tool == "docker" and verb == "container":
+        verb, rest = wrapper_verb(rest, set())
+    elif tool == "docker" and verb in DOCKER_GROUPS:
+        return [] if wrapper_verb(rest, set())[0] in DOCKER_GROUPS[verb] else args
+    if verb in {"docker": DOCKER_NAMES, "compose": COMPOSE_NAMES, "kubectl": KUBE_NAMES}[tool]:
+        return []
+    if tool == "kubectl":
+        ends = [k for k, w in enumerate(rest) if not w.dynamic and w.value == "--"]
+        return rest[ends[0] + 1:] if verb == "exec" and ends else args
+    spec = {("docker", "exec"): DOCKER_EXEC_SPEC, ("docker", "run"): DOCKER_RUN_SPEC,
+            ("docker", "create"): DOCKER_RUN_SPEC, ("compose", "exec"): COMPOSE_EXEC_SPEC,
+            ("compose", "run"): COMPOSE_RUN_SPEC}.get((tool, verb))
+    if spec is None:
+        return args
+    words, o = operands(rest, spec)
+    if words is None:
+        return args
+    entry = o.value("--entrypoint")
+    if entry is not None:
+        return [entry] + words[1:]
+    return words if tool == "docker" and verb != "exec" else words[1:]
 
 
 def wrapper_cores(name, args):
     """Container wrappers (`docker compose exec api node ace …`, `kubectl exec pod -- psql`)
     run a command given as later words: try a pattern at every later static word — unless the
     verb only takes names (`docker logs psql`)."""
-    if name not in WRAPPERS or wrapper_names_only(name, args):
-        return []
+    args = wrapper_words(name, args)
     out = []
     for k, w in enumerate(args):
         if w.dynamic or w.value.startswith("-"):
