@@ -30,6 +30,7 @@ from .protect import SelfProtection, WRITERS
 from .indirect import Indirection, static_output
 from .defaultbranch import created_branch, DefaultBranch, SEQUENCER_FLAGS
 from .feeds import Feeds
+from .startup import StartupFiles
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
 
@@ -240,7 +241,8 @@ class Feeder(object):
         self.text = seg.text
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, SelfProtection,
+               RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -662,6 +664,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, SelfPro
             self.analyze_text(inv.gh_alias[1:] if inv.gh_alias.startswith("!") else "gh " + inv.gh_alias,
                               state.copy(), depth + 1)
         self.ship_gate(inv, state, seg_unknown)
+        self.shell_startup(inv, state, depth)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)

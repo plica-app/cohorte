@@ -517,6 +517,11 @@ The gate follows indirection when the inner text is static:
   already written: `xargs rm` and `xargs rm -f` are both **unsure** against a `rm -rf` deny rule; after a literal
   `--` they cannot be (`xargs rm -f --` is not a possible `rm -rf`), and the reason says so
 - `alias x='…'`
+- a shell's start-up files, read like a script it runs: `BASH_ENV` (in front of any command, or
+  exported), `ENV` for an interactive `sh`, `ZDOTDIR`, `--rcfile`, `--init-file`. `ENV=production
+  npm start` names no file
+- descriptors: `bash /dev/fd/3 3< x.sh`, `exec 3<<< '…'; sh <&3`, `exec < x.sh; bash`, and the
+  input `sh -c 'sh' < x.sh` hands to the shell inside
 - a value that flows through `read`, `mapfile`/`readarray` or `printf -v`: the text when the gate
   knows it (a here-string, a heredoc, `echo`/`printf` in front of the pipe or in `<(…)`, a file the
   same call wrote), split by `IFS` as the shell splits it —
@@ -897,8 +902,7 @@ agent that runs it directly.
   `settings.local.json`), `tar -x`/`unzip`/`patch` into `.claude/`, and a script that does the
   write itself.
 - **Known families the gate does not read yet** (silent today): a list read from a file on disk
-  (`while read f; do rm "$f"; done < list.txt`); a shell's start-up files (`BASH_ENV=x.sh bash -c true`, `ENV=x.sh sh -i`,
-  `bash --rcfile x.sh`, `bash /dev/fd/3 3< x.sh`); preloaded code (`node -r ./x.js`, `--require`,
+  (`while read f; do rm "$f"; done < list.txt`); preloaded code (`node -r ./x.js`, `--require`,
   `--import`, `NODE_OPTIONS`); other languages and tools that run commands (lua, Rscript, `pwsh
   -c`, `osascript -e 'do shell script …'`, `make --eval`, `php -r pcntl_exec`, `at now`, `curl
   -K`); `git worktree add`, `git init` or `git submodule add` into `.claude/hooks`. And by design:

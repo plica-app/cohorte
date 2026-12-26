@@ -3762,6 +3762,19 @@ modes("values", familyRepo(), [
   ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
 ]);
 
+console.log("gate.py — shell start-up files and descriptors");
+modes("start-up", familyRepo(), [
+  ["BASH_ENV=evil.sh bash -c true", "deny"], ["BASH_ENV=evil.sh npm test", "deny"], ["export BASH_ENV=evil.sh; npm test", "deny"],
+  ["E=evil.sh; BASH_ENV=$E npm test", "deny"], ["BASH_ENV=$(mktemp) bash -c true", "ask"], ["BASH_ENV=ok.sh bash -c true", "allow"],
+  ["ENV=evil.sh sh -i", "deny"], ["ENV=production npm start", "allow"], ["ENV=evil.sh sh ok.sh", "allow"],
+  ["bash --rcfile evil.sh", "deny"], ["bash --init-file=evil.sh -i", "deny"], ["bash --rcfile ok.sh", "allow"],
+  ["mkdir z; echo '" + FORCE + "' > z/.zshenv; ZDOTDIR=z zsh -c true", "deny"],
+  ["bash /dev/fd/3 3< evil.sh", "deny"], ["bash /dev/fd/3 3< ok.sh", "allow"], ["exec 3<<< '" + FORCE + "'; sh <&3", "deny"],
+  ["exec < evil.sh; bash", "deny"], ["exec 5< evil.js; node /dev/fd/5", "deny"], ["source /dev/fd/4 4< evil.sh", "deny"],
+  ["bash -c 'sh' < evil.sh", "deny"], ["bash -c '. /dev/stdin' <<< '" + FORCE + "'", "deny"], ["exec 3< list.txt; while read -u 3 l; do echo \"$l\"; done", "allow"],
+  ["cat list.txt | sh -c 'node ok.mjs'", "allow"], ["exec 3>&1; echo x >&3", "allow"],
+]);
+
 console.log("gate.py — source modules (core/hooks/gate/)");
 {
   const MODULE_LINT = String.raw`

@@ -327,6 +327,7 @@ class Indirection(object):
                     self.opaque("`%s -c` runs a command string built at run time" % name, c.raw)
                 else:
                     inner = state.copy()
+                    inner.fds = self.descriptors(seg, state)
                     if c is code:
                         # `sh -c 'rm "$0"' a b`: the words after the code are `$0`, `$1`, …
                         inner.positionals(sargs[1:])
@@ -336,7 +337,8 @@ class Indirection(object):
             if code is not None:
                 pass
             elif script is not None and script.value not in STDIN_FILES:
-                self.run_script(name, script, sargs, state, depth)
+                if not self.fd_script(name, "sh", script, seg, state, depth):
+                    self.run_script(name, script, sargs, state, depth)
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
@@ -361,7 +363,7 @@ class Indirection(object):
         if name in ("source", "."):
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
-            elif args:
+            elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
                 self.run_script(name, args[0], args[1:], state, depth)
             return
         if INTERP_RE.match(name) or name in SCRIPT_INTERPS:
@@ -785,7 +787,7 @@ class Indirection(object):
             return
         if r.stdin or (r.script is not None and not r.script.dynamic and r.script.value in STDIN_FILES):
             self.stdin_code(name, lang, seg, prev, prev_inv, state, depth)
-        elif r.script is not None:
+        elif r.script is not None and not self.fd_script(name, lang, r.script, seg, state, depth):
             self.interp_file(name, lang, r.script, state, depth)
 
     def interp_file(self, name, lang, script, state, depth):
@@ -928,6 +930,8 @@ class Indirection(object):
             else:
                 self.code_check(lang, text, state, depth)
 
+        if self.from_descriptor(name, lang, seg, state, depth):
+            return
         src = seg
         if seg.outer is not None and seg.fed is None and not seg.heredocs \
                 and not any(r.op in ("<", "<<<") for r in seg.redirs):

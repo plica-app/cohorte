@@ -2,8 +2,8 @@
 # GENERATED from core/hooks/gate/*.py by scripts/build-gate.mjs — edit the modules, then run
 # `node scripts/build-gate.mjs`. validate-core fails when this file and the modules disagree.
 # Build order: runtime, shell, options, git, config, ownership, patterns, approve, context,
-# findings, rules, protect, indirect, feeds, defaultbranch, scriptfile, shipgate, analyze,
-# safe, preflight, evaluate, main.
+# findings, rules, protect, indirect, feeds, startup, defaultbranch, scriptfile, shipgate,
+# analyze, safe, preflight, evaluate, main.
 """Cohorte PreToolUse gate for Claude Code (3.0 — Claude Code only).
 
 Installed per project as `.claude/hooks/cohorte-gate.py` and registered in the project's
@@ -1427,8 +1427,9 @@ def assigned_word(w):
     name, eq, val = w.value.partition("=")
     if not eq or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
         return None
-    t = Word(val, w.raw)
+    t = Word(val, w.raw[len(name) + 1:] if w.raw.startswith(name + "=") else w.raw)
     t.dynamic = w.dynamic
+    t.substs = w.substs
     t.split = w.split
     t.glob = w.glob
     return t
@@ -5766,6 +5767,7 @@ class Indirection(object):
                     self.opaque("`%s -c` runs a command string built at run time" % name, c.raw)
                 else:
                     inner = state.copy()
+                    inner.fds = self.descriptors(seg, state)
                     if c is code:
                         # `sh -c 'rm "$0"' a b`: the words after the code are `$0`, `$1`, …
                         inner.positionals(sargs[1:])
@@ -5775,7 +5777,8 @@ class Indirection(object):
             if code is not None:
                 pass
             elif script is not None and script.value not in STDIN_FILES:
-                self.run_script(name, script, sargs, state, depth)
+                if not self.fd_script(name, "sh", script, seg, state, depth):
+                    self.run_script(name, script, sargs, state, depth)
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
@@ -5800,7 +5803,7 @@ class Indirection(object):
         if name in ("source", "."):
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
-            elif args:
+            elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
                 self.run_script(name, args[0], args[1:], state, depth)
             return
         if INTERP_RE.match(name) or name in SCRIPT_INTERPS:
@@ -6224,7 +6227,7 @@ class Indirection(object):
             return
         if r.stdin or (r.script is not None and not r.script.dynamic and r.script.value in STDIN_FILES):
             self.stdin_code(name, lang, seg, prev, prev_inv, state, depth)
-        elif r.script is not None:
+        elif r.script is not None and not self.fd_script(name, lang, r.script, seg, state, depth):
             self.interp_file(name, lang, r.script, state, depth)
 
     def interp_file(self, name, lang, script, state, depth):
@@ -6367,6 +6370,8 @@ class Indirection(object):
             else:
                 self.code_check(lang, text, state, depth)
 
+        if self.from_descriptor(name, lang, seg, state, depth):
+            return
         src = seg
         if seg.outer is not None and seg.fed is None and not seg.heredocs \
                 and not any(r.op in ("<", "<<<") for r in seg.redirs):
@@ -6842,6 +6847,85 @@ class Feeds(object):
                 continue
             return True
         return False
+
+
+# ══ core/hooks/gate/startup.py ═══════════════════════════════════════════════
+class StartupFiles(object):
+    def shell_startup(self, inv, state, depth):
+        """The start-up files of the shell `inv` runs, and those a variable set for any other
+        command gives the shells it starts (`BASH_ENV=x npm test`, `export BASH_ENV=x`)."""
+        pre, name = inv.pre, inv.name
+        given = pre.values if pre is not None else {}
+
+        def values(var):
+            if var in given:
+                return [given[var]]
+            if name not in SHELLS or (pre is not None and pre.env_clear):
+                return []
+            vals = state.vars.get(var, ())
+            return [None] if vals is None else [static_word(v) for v, _ in sorted(vals)]
+
+        def judge(how, w, tail=None):
+            if w is None or w.dynamic:
+                known = None if w is None else self.known_words(w, state)
+                if not known or any(k.glob for k in known):
+                    self.opaque("%s names a file the shell runs first, computed at run time" % how,
+                                w.raw if w is not None else how)
+                    return
+            else:
+                known = [w]
+            for k in known:
+                if k.value and k.value != "/dev/null":
+                    self.judge_script(static_word(k.value.rstrip("/") + "/" + tail) if tail else k,
+                                      state, depth, "sh", how)
+
+        if name in ("export", "declare", "typeset"):
+            for a in inv.args:
+                if a.value.startswith("BASH_ENV=") and not a.dynamic:
+                    judge("`BASH_ENV`", static_word(a.value[len("BASH_ENV="):]))
+            return
+        if name not in SHELLS:
+            for w in values("BASH_ENV"):
+                judge("`BASH_ENV`", w)
+            return
+        opts, k = [], 0
+        while k < len(inv.args) and not inv.args[k].dynamic and inv.args[k].value[:1] in ("-", "+") \
+                and inv.args[k].value not in ("-", "--"):
+            v = inv.args[k].value
+            opt, eq, val = v.partition("=")
+            if opt in ("--rcfile", "--init-file"):
+                f = static_word(val) if eq else (inv.args[k + 1] if k + 1 < len(inv.args) else static_word(""))
+                if f.dynamic and f.substs:
+                    self.opaque("`%s %s` runs a file built at run time" % (name, opt), f.raw)
+                elif f.dynamic or not self.fd_script(name, "sh", f, inv.seg, state, depth):
+                    judge("`%s %s`" % (name, opt), f)
+                k += 1 if eq else 2
+                continue
+            opts.append(v)
+            k += 2 if not v.startswith("--") and v[-1:] in "oO" else 1
+        letters = "".join(v[1:] for v in opts if not v.startswith("--") and v[0] == "-")
+        login = "l" in letters or "--login" in opts
+        interactive = "i" in letters or (k >= len(inv.args) and "c" not in letters and "s" not in letters
+                                         and inv.seg.fed is None and not inv.seg.redirs)
+        if name in ("bash", "rbash"):
+            for w in values("BASH_ENV"):
+                judge("`BASH_ENV`", w)
+        if interactive and name not in ("zsh", "rzsh", "fish", "csh", "tcsh"):
+            for w in values("ENV"):
+                judge("`ENV`", w)
+        dots = []
+        if name in ("zsh", "rzsh") and "f" not in letters:
+            dots = [".zshenv"] + ([".zshrc"] if interactive else []) + ([".zprofile", ".zlogin"] if login else [])
+            for w in values("ZDOTDIR"):
+                for d in dots:
+                    judge("`ZDOTDIR`", w, d)
+        elif name in ("bash", "sh"):
+            dots = ([".bashrc"] if interactive and not login else []) + \
+                ([".bash_profile", ".bash_login", ".profile"] if login else [])
+        home = given.get("HOME")
+        if home is not None and not home.dynamic:   # (`HOME=/tmp/h bash -l`)
+            for d in dots:
+                judge("`HOME`", home, d)
 
 
 # ══ core/hooks/gate/defaultbranch.py ═════════════════════════════════════════
@@ -8440,7 +8524,8 @@ class Feeder(object):
         self.text = seg.text
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, SelfProtection,
+               RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
@@ -8862,6 +8947,7 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, SelfPro
             self.analyze_text(inv.gh_alias[1:] if inv.gh_alias.startswith("!") else "gh " + inv.gh_alias,
                               state.copy(), depth + 1)
         self.ship_gate(inv, state, seg_unknown)
+        self.shell_startup(inv, state, depth)
         self.indirection(inv, seg, prev, prev_inv, state, depth)
         if not seg.noscan:
             self.follow_words(inv, seg, state, depth, pre.uncertain)
