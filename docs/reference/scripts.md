@@ -16,6 +16,9 @@ They share the helpers of `pipeline/scripts/lib/`. An exit code means the same e
 check, a condition that fails), `2` nothing was done (a wrong call, or a command of the profile that was refused);
 the codes above 2 are each script's own.
 
+`nohup` does not keep a script alive when the terminal closes (exit 129): Node resets the signal `nohup` ignores, and the
+script cannot tell; start it in `tmux`, or with `setsid` on Linux.
+
 ### The `.sh` names {#sh-wrappers}
 
 Up to 1.11.0 seven of them were shell scripts (`preflight.sh`, `feature-diff.sh`, `ship-check.sh`,
@@ -53,6 +56,10 @@ Linux that is information; without bash it is a warning. For a profile that work
 | `echo`, `true`, `false`, `:` | the same on every OS |
 | `a \| b`, `2>&1` | a pipe, always with pipefail: a red `a` stays red |
 | `set -o pipefail; …` in front | accepted, and not needed here |
+
+On Windows, what a check that passed leaves running is **not** stopped (a tree is found there through its first process,
+which has ended): end your checks with nothing in the background. A check that times out or is interrupted is stopped with all it
+started, as on macOS and Linux.
 
 What needs a shell:
 
@@ -92,7 +99,7 @@ node <core>/pipeline/scripts/preflight.cjs <report-file> "<cmd>" ["<cmd>"...]
 ```
 
 Runs each command ([how](#commands)), all output appended to `<report-file>` (the bulk never enters
-any agent's context). The report must be inside the checkout, its main checkout or the temp folder, and not in `.git`. Every command is read first: one that is refused ⇒ exit 2, nothing run, no stamp. First failure ⇒ prints the last 40 lines of the report raw to stderr, exit
+any agent's context). The report must be inside the checkout, its main checkout or the temp folder, and not in `.git`. Every command is read first: one that is refused ⇒ exit 2, nothing run, no stamp. First failure ⇒ prints its exit status, the signal when it was killed, and the last 40 lines of the report raw to stderr, exit
 1 — the caller (**`/cohorte-review` §0, the workflow preflight phases**) must stop there
 and spawn no agents. All green ⇒ writes `<state>/preflight.ok` (`<epoch> <HEAD sha> <tree digest>`), the stamp
 the gate (`.claude/hooks/cohorte-gate.py`) checks before letting review dispatches through. It is a

@@ -23,6 +23,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   runs, with the line to write instead. `cohorte doctor` lists them (row *Profile commands*).
 - **`secret-scan.cjs`** replaces the documented shell line for gitleaks and trufflehog in `commands.security`. The old line,
   word for word, still works in this version and says what to write.
+- **A red preflight says the exit status of the check,** and the signal when it was killed.
+- **`nohup` no longer keeps a script alive when the terminal closes:** Node resets the signal it ignores. Use `tmux`, or
+  `setsid` on Linux.
 - **An empty command of the profile is nothing to run:** skipped, and said, by the preflight and by verify.
 - **`verify-run --env` takes only what `verify.e2e_env` declares.** A variable in front of a cohorte script
   (`MAKEFLAGS=… node …/verify-run.cjs`) follows the same rule: the gate asks you, and refuses it in a background run.

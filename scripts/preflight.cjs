@@ -16,7 +16,8 @@
 //   on macOS and Linux, as preflight.sh did; on Windows, or without bash, the pipe is made here and a line that needs
 //   a shell is refused (exit 2, the line to write). All output is appended to <report-file> — a `| tail` in a check cannot hide its failure;
 //   the bulk never enters the calling agent's context.
-// - First failure: prints the last 40 lines of the report raw to stderr and exits 1.
+// - First failure: prints its exit status (and the signal that killed it) and the last 40 lines of the report raw to
+//   stderr, and exits 1.
 //   The caller must stop there — no agents.
 // - All green: writes `<project>/.claude/preflight.ok` ("<epoch> <HEAD sha> <tree digest>")
 //   — the stamp `hooks/gate.py` checks (gate-config.json `preflight` block) before letting
@@ -60,6 +61,7 @@
 //   - On Windows a report named like a device (`nul`, `con.txt`) is refused: exit 2, nothing run.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   readCommand, runSteps, WIN,
@@ -68,6 +70,12 @@ const {
 
 const USAGE = 'usage: preflight.cjs <report-file> "<cmd>" ["<cmd>"...]\n';
 const TAIL_LINES = 40;
+
+/** `exit 3` · `exit 137, killed by SIGKILL`: 128 + n is how a shell, and runSteps, report a signal. */
+function exitText(status) {
+  const sig = WIN ? undefined : Object.keys(os.constants.signals).find((s) => os.constants.signals[s] === status - 128);
+  return `exit ${status}${sig ? `, killed by ${sig}` : ''}`;
+}
 
 /**
  * The last `n` lines of a file, as bytes (what `tail -n` printed: nothing is decoded, nothing re-encoded).
@@ -185,7 +193,7 @@ async function main(argv, io = {}) {
         if (r.aborted) return interrupted.code || 130; // no stamp: the checks did not all run
         if (r.status !== 0) {
           err(`PREFLIGHT FAIL — ${cmds[k]}\n`);
-          err(`--- last ${TAIL_LINES} lines of ${report} ---\n`);
+          err(`--- ${exitText(r.status)} · last ${TAIL_LINES} lines of ${report} ---\n`);
           const tail = tailBytes(reportPath, TAIL_LINES);
           if (tail.length) err(tail);
           return 1;

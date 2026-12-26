@@ -84,8 +84,14 @@ try {
   r = pf(main, [R, "node fail3.js"]);
   check("a red check exits 1 and writes no stamp", r.status === 1 && stampOf(main) === null && r.stdout === "", `${r.status} ${r.stdout}`);
   check("…stderr is the failing command, the tail header and the report's last lines, raw",
-    r.stderr === `PREFLIGHT FAIL — node fail3.js\n--- last 40 lines of ${R} ---\n${read(report)}`, JSON.stringify(r.stderr));
+    r.stderr === `PREFLIGHT FAIL — node fail3.js\n--- exit 3 · last 40 lines of ${R} ---\n${read(report)}`, JSON.stringify(r.stderr));
   check("…the report holds `$ <cmd>` then both streams of the check", /^\n\$ node fail3\.js\n/.test(read(report)) && /about to fail\n/.test(read(report)) && /boom\n/.test(read(report)), JSON.stringify(read(report)));
+  if (!WIN) for (const [how, cmd] of [["alone", "node killed.js"], ["before a pipe", "node killed.js | cat"]]) {
+    writeFileSync(join(main, "killed.js"), "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000);\n");
+    r = pf(main, [R, cmd]);
+    check(`a check that was killed (${how}): its exit status and the signal are said`, r.status === 1 && r.stderr.includes(`\n--- exit 137, killed by SIGKILL · last 40 lines of ${R} ---\n`), r.stderr);
+    rmSync(join(main, "killed.js"));
+  }
   r = pf(main, [R, "node fail3.js 2>&1 | tail -5"]);
   check("a red check piped into `| tail` is still red (pipefail)", r.status === 1 && stampOf(main) === null && /^PREFLIGHT FAIL — node fail3\.js 2>&1 \| tail -5\n/.test(r.stderr), `${r.status} ${r.stderr}`);
   check("…and the report was started again, not appended to", read(report).split("$ ").length === 2, read(report));
