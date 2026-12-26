@@ -180,7 +180,9 @@ See [`profile/schema/verify.md`](https://github.com/plica-app/cohorte/blob/main/
 
 - Confirms the last verdict was **SHIP**; recomputes the freshness digest — **if the source
   changed since the review verdict, it refuses** and sends you back to `/cohorte-review`.
-- Verifies the DoD checkboxes; open items require your explicit "ship anyway".
+- Verifies the DoD checkboxes; open items require your explicit "ship anyway". An item tagged `· pr-checks` (only the
+  PR's own CI proves it) or `· post-merge` (only the deployed app does) asks nothing: it is listed in the PR under
+  **Still to prove**, with what to look at.
 - Asks you to confirm. Then: spec `status: shipped` (before dispatch, so it ships in the same
   commit), and the `cohorte-release` agent writes conventional commits, pushes (never force), opens the
   PR (`gh` when available, otherwise compare URL + drafted body from the template). It never

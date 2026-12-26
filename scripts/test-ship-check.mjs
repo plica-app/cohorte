@@ -204,6 +204,13 @@ console.log("ship-check.sh — what only the human can waive");
   const bk = fixture({ profile: { ...PROFILE, commands: { ...(PROFILE.commands || {}), migrate_down: "npm run db:down" } } });
   spec(bk.d, { reviewed_base: bk.base, reviewed_digest: bk.digest }, "- [x] orders are listed\n- [ ] Migrations apply and roll back on the dev DB · runtime: rollback\n");
   check("…with a commands.migrate_down it stays an open item (exit 3)", ship(bk.d, ID).status === 3);
+  // a criterion nothing can prove before the PR: no question, named, and never a cover for another open item
+  const lt = fixture(); spec(lt.d, { reviewed_base: lt.base, reviewed_digest: lt.digest }, "- [x] orders are listed\n- [ ] the DNS answers on the new domain · post-merge\n- [ ] the Windows job is green · pr-checks\n");
+  const lr = ship(lt.d, ID, "--json");
+  check("· post-merge / · pr-checks items ⇒ exit 0, later-dod: skip naming them", lr.status === 0 && statusOf(lr, "later-dod") === "skip" && statusOf(lr, "dod") === "pass" && /DNS answers/.test(JSON.stringify(lr.json)), lr.out);
+  spec(lt.d, { reviewed_base: lt.base, reviewed_digest: lt.digest }, "- [ ] orders are listed\n- [ ] the DNS answers · post-merge\n");
+  const lo = ship(lt.d, ID, "--json");
+  check("…another open item is still asked about, alone", lo.status === 3 && /1 open DoD item\(s\): orders are listed/.test(JSON.stringify(lo.json)), lo.out);
   const both = fixture(); J(both.d, `specs/reports/${ID}.verdict.json`, { ...SHIP_VERDICT, verdict: "REVISE" });
   spec(both.d, { reviewed_base: both.base, reviewed_digest: both.digest }, "- [ ] x\n");
   check("a failure and a question ⇒ exit 1 (the failure wins)", ship(both.d, ID, "--confirmed", "dod").status === 1);

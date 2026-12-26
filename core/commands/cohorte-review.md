@@ -297,7 +297,8 @@ surviving severity** — exactly one row applies:
     review), tests · lint · typecheck (a green `/cohorte-build`), mobile-first as far as the code
     shows it. **Leave `- [ ]` (and say which) any item no stage verified** — review never *runs* the
     feature: a criterion tagged `· runtime` stays open for `/cohorte-verify` (which ticks it on a
-    passing check) or for the human who exercised it by hand. Ticking is the lead's job (the reviewer is read-only).
+    passing check) or for the human who exercised it by hand; one tagged `· pr-checks` or `· post-merge` stays open
+    too, and is never a finding: nothing can prove it before the PR. Ticking is the lead's job (the reviewer is read-only).
   - **Stamp the freshness gate** so `/cohorte-ship` can refuse code edited after this verdict:
     two plain commands, one per Bash call (no `$(…)`, no variable) —
     `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --base-only` prints the base sha, then

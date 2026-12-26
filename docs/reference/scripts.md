@@ -57,7 +57,7 @@ from the feature's checkout, it reads every condition from files and names each 
 | `preflight` | `.claude/preflight.ok` holds this tree's content digest (skipped when `gate-config.json` turns the preflight off) |
 | `rollback` | `verify-run.sh rollback-check` (a `migrations: true` spec has a filled `## Rollback`) |
 | `verify` | runtime gate configured ⇒ `verify.json` not `FAIL`; a `PASS` on `reviewed_digest`, or the human's yes (`--confirmed verify`) for absent / `SKIPPED` / stale |
-| `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`) |
+| `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`); items tagged `· pr-checks` / `· post-merge` are named by `later-dod` (skip) and never asked about |
 
 Exit **0** all hold · **1** a condition fails (nothing waives it) · **3** only the human's questions
 are left (`confirm`) · **2** usage / not a git checkout. `--json` prints

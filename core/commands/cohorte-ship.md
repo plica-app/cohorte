@@ -74,7 +74,10 @@ not github ⇒ ask the human what happened to the PR):
     settle it).
   - **DoD** — every `- [ ]` under §`Acceptance criteria / DoD` ticked, else `confirm`: list the open
     ones and ask the human to confirm shipping anyway (they may be deferred on purpose). Verify, don't
-    tick — `/cohorte-review` owns the ticking, `/cohorte-verify` the `· runtime` items.
+    tick — `/cohorte-review` owns the ticking, `/cohorte-verify` the `· runtime` items. Items tagged `· pr-checks` or
+    `· post-merge` cannot be proven before the PR exists: the check names them (`later-dod: skip`), the PR's **Still to
+    prove** section lists them, and nobody is asked. An open item with no tag that plainly is one of those (it needs the
+    PR's CI, or the deployed app) is asked about once, saying so — never retagged here.
   - **Branch** — HEAD is `<prefix>$ARGUMENTS` (below), never the default branch.
 - Show `git status` + `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --numstat`
   (what ships, new files included); confirm the branch is `<prefix>$ARGUMENTS`, where `<prefix>`

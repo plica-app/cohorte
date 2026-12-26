@@ -81,7 +81,7 @@ design_files: [] # omit unless the fix is itself visual
 - [ ] The §4 regression test exists, and failed before the fix
 - [ ] Each touched surface's tests (TDD) green
 - [ ] `PIPELINE.md` commands.lint · typecheck · test green
-- [ ] The repro in §1 no longer reproduces · runtime
+- [ ] The repro in §1 no longer reproduces · runtime <!-- only provable by the PR's CI ⇒ · pr-checks; only once deployed ⇒ · post-merge -->
 - [ ] Nothing outside §6's surfaces changed
 
 ## Rollback
