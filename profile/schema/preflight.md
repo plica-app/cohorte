@@ -110,7 +110,7 @@ Never add one silently. `<default_branch>` is filled in at init.
 | `go.mod` | `govulncheck ./...` | only vulnerabilities the code actually reaches |
 | `Cargo.lock` | `cargo audit` | needs `cargo install cargo-audit` |
 | `gitleaks` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default <default_branch>` | the feature diff only, secrets redacted from the report (`gitleaks stdin --redact --no-banner`) |
-| `trufflehog` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs trufflehog --default <default_branch>` | the feature diff only (`trufflehog stdin --fail --no-update --results=verified,unknown`: without `--fail` it always exits 0) |
+| `trufflehog` on PATH | `node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs trufflehog --default <default_branch>` | the feature diff only (`trufflehog stdin --fail --no-update --results=verified,unknown --json`: without `--fail` it always exits 0; its results are printed without the secret) |
 
 Offer at most one secret scanner. A scanner that isn't installed is not proposed. Say how to
 install it, and let the human decide. The release agent's own check (no `.env` or credential
