@@ -9,7 +9,8 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/docs.yml'
-  # Build (never deploy) on pull requests, so a broken link or page fails before the merge.
+  # Build (never deploy) on pull requests. ci.yml's required "Package contents" job builds the site too, whatever
+  # the PR touches: this check is not required, and two releases went out over its red.
   pull_request:
     paths:
       - 'docs/**'

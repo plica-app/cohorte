@@ -107,7 +107,6 @@
 //   - The --out refusal looks at `.claude` under HOME, USERPROFILE and the OS's home folder, not HOME alone.
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const net = require('net');
 const http = require('http');

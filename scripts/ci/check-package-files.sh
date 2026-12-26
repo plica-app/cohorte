@@ -10,10 +10,9 @@
 #
 # scripts/ is checked against what MAY ship, not against a list of what may not: the scripts the
 # commands run (*.cjs, with the lib/ they share, and their deprecated *.sh wrappers), the two isolation
-# templates and metrics/. A deny-list let every new
-# maintainer script into the package until someone remembered to add it — build-engine.mjs and
-# build-schemas.mjs shipped that way, and neither can work from an installed package (audit
-# PKG-BUILD-TOOLING-SHIPPED). engine/dist must be built first (`npm run build:engine`).
+# templates and metrics/. A deny-list let every new maintainer script into the package until someone
+# remembered to add it — build-engine.mjs and build-schemas.mjs shipped that way, and neither can work
+# from an installed package (audit PKG-BUILD-TOOLING-SHIPPED). engine/dist must be built first (`npm run build:engine`).
 #
 # Exit: 0 the tarball is as expected · 1 it is not (each reason on its own line) · 2 usage.
 
@@ -32,7 +31,8 @@ esac
 
 fails=0
 bad() { echo "::error::$1"; fails=$((fails + 1)); }
-need() { printf '%s\n' "$files" | grep -qxF "$1" || bad "the npm tarball lacks $1"; }
+# (no pipe into `grep -q`: it leaves at the first hit, and a printf still writing then fails the pipe under pipefail)
+need() { grep -qxF "$1" <<<"$files" || bad "the npm tarball lacks $1"; }
 deny() { # deny <extended regex> <why>
   local hit; hit=$(printf '%s\n' "$files" | grep -E "$1" | head -5 | tr '\n' ' ')
   [ -z "$hit" ] || bad "$2: $hit"

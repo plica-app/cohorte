@@ -123,7 +123,7 @@ const detailOf = (r, name) => (r.json && (r.json.checks.find((c) => c.name === n
 // ── green ────────────────────────────────────────────────────────────────────
 console.log("ship-check.cjs — every condition holds");
 {
-  const { d, base, digest } = fixture();
+  const { d, digest } = fixture();
   // Known answers: what the first, shell versions of feature-diff and preflight printed for exactly this fixture
   // (file contents only; autocrlf is off).
   check("the review digest of the fixture is the known one (15c120471c86b9c1)", digest === "15c120471c86b9c1", digest);

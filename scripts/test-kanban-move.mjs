@@ -6,7 +6,7 @@
 //   node scripts/test-kanban-move.mjs
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync, lstatSync, realpathSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync, lstatSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
