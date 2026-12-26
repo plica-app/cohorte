@@ -488,7 +488,15 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     permissions: { allow: ["Bash(git status:*)"] },
     hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "node ~/my-hook.js" }] }] },
   }));
-  git("add", "-A"); git("commit", "-q", "-m", "init");
+  // what an earlier sync committed: this machine's paths and a teammate's, next to rules the project wrote itself
+  const own = ["Bash(~/bin/deploy.sh:*)", "Read(~/work/cohorte/**)", "Read(//opt/data/**)"];
+  const old = ["Bash(~/.claude-perso/cohorte/pipeline/scripts/preflight.sh:*)", "Bash(bash /Users/jane/.claude/cohorte/pipeline/scripts/ship-check.sh:*)",
+    "Bash(node \"C:/Users/Jane Doe/.claude/cohorte/lib/project.js\" sync:*)", "Read(//Users/jane/.claude/cohorte/**)", "Read(~/.claude-perso/commands/cohorte-*)", "Read(~/.claude/projects/**/tool-results/**)"];
+  const before = JSON.parse(read(join(d, ".claude/settings.json")));
+  before.permissions.allow.push(...own, ...old);
+  write(join(d, ".claude/settings.json"), JSON.stringify(before));
+  write(join(d, ".claude/settings.local.json"), JSON.stringify({ model: "opus", permissions: { allow: ["Bash(make:*)"] } }));
+  git("add", "-A", "--", ".", ":!.claude/settings.local.json"); git("commit", "-q", "-m", "init");
   const r = cli(sb, "sync", d);
   check("exits 0", r.status === 0, r.out);
   check("the surface agent stays", existsSync(join(d, ".claude/agents/backend.md")));
@@ -496,7 +504,15 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const cmds = s.hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => h.command));
   check("the repo's own hook is kept, the gate registered once per matcher",
     cmds.includes("node ~/my-hook.js") && cmds.filter((c) => c.includes("cohorte-gate.py")).length === 2, JSON.stringify(cmds));
-  const allow = s.permissions.allow;
+  const localOf = () => JSON.parse(read(join(d, ".claude/settings.local.json")));
+  const committed = s.permissions.allow;
+  const allow = [...committed, ...localOf().permissions.allow];
+  const isPath = (r) => /~\/|\/Users\/|[A-Z]:\//.test(r) || r.includes(sb.home.split("\\").join("/"));
+  check("the committed settings.json holds no path of a machine — what an earlier sync wrote there left, the project's own rules stay",
+    JSON.stringify(committed.filter((r) => isPath(r) || own.includes(r))) === JSON.stringify(own), JSON.stringify(committed));
+  check("…this machine's rules are in settings.local.json, whose own keys are kept", localOf().model === "opus" && localOf().permissions.allow[0] === "Bash(make:*)"
+    && localOf().permissions.allow.slice(1).length > 10 && localOf().permissions.allow.slice(1).every(isPath), JSON.stringify(localOf()));
+  check("…which git ignores", git("check-ignore", "-q", ".claude/settings.local.json").status === 0 && readFileSync(join(d, ".gitignore"), "utf8").includes(".claude/settings.local.json"));
   check("the repo's allow rules are kept, the pipeline scripts allowed, no duplicates",
     allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
@@ -516,7 +532,7 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   check("sync gitignores the journal and the product-update queue at their new places (COH-45)",
     ["specs/journal/", "specs/_product-updates.md"].every((l) => readFileSync(join(d, ".gitignore"), "utf8").includes(l)));
   const again = cli(sb, "sync", d);
-  const allow2 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+  const allow2 = [...JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow, ...localOf().permissions.allow];
   check("a second sync adds them once (idempotent)", again.status === 0 && JSON.stringify(allow2) === JSON.stringify(allow)
     && READ_ONLY.every((r) => allow2.filter((x) => x === r).length === 1), JSON.stringify(allow2));
 
@@ -527,7 +543,7 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     rmSync(join(sb.g, "projects"), { recursive: true, force: true });
     symlinkSync(realProjects, join(sb.g, "projects"));
     cli(sb, "sync", d);
-    const allow3 = JSON.parse(read(join(d, ".claude/settings.json"))).permissions.allow;
+    const allow3 = localOf().permissions.allow;
     const realRule = `Read(/${realpathSync(realProjects)}/**/tool-results/**)`;
     check("sync allows Reads of the spill files at the real path of a symlinked <config>/projects (COH-43)", allow3.includes(realRule), JSON.stringify(allow3.filter((x) => x.includes("tool-results"))));
     rmSync(join(sb.g, "projects"), { force: true });
@@ -552,6 +568,12 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const left = (s2.hooks?.PreToolUse || []).flatMap((g) => g.hooks.map((h) => h.command));
   check("removes the gate, its registration and the pointer — the repo's own hook stays",
     !existsSync(join(d, ".claude/hooks/cohorte-gate.py")) && !existsSync(join(d, ".claude/pipeline.json")) && JSON.stringify(left) === JSON.stringify(["node ~/my-hook.js"]), JSON.stringify(left));
+  check("…and this machine's rules leave settings.local.json, the rest of it stays", JSON.stringify(localOf()) === JSON.stringify({ model: "opus", permissions: { allow: ["Bash(make:*)"] } }), JSON.stringify(localOf()));
+  // a tracked local file is as shared as the other: nothing of this machine goes there
+  git("add", "-f", ".claude/settings.local.json"); git("commit", "-q", "-m", "tracked");
+  const t = cli(sb, "sync", d);
+  check("a settings.local.json git tracks is left alone, and sync says what to do", t.status === 0 && localOf().permissions.allow.length === 1 && /git rm --cached \.claude\/settings\.local\.json/.test(t.out), t.out);
+  cli(sb, "uninstall", "--project", d);
   check("keeps the project's own files", existsSync(join(d, ".claude/agents/backend.md")) && /backend|\.claude\/agents/.test(u.out), u.out);
 }
 

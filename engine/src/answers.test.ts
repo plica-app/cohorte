@@ -8,6 +8,9 @@ import { spawn } from 'child_process';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Runs, remoteAnswerable, type Run } from './runs';
 import { RunStore } from './history';
+import { Flow } from './flow';
+import { Jobs } from './jobs';
+import { registry } from './legacy';
 import { Leases } from './lease';
 import { alive, isSelf, self, startOf } from './proc';
 
@@ -167,6 +170,24 @@ describe.skipIf(process.platform === 'win32')('process identity and the lease', 
     await sleep(200);
     fs.writeFileSync(file, JSON.stringify({ pid: child.pid, start: startOf(child.pid as number), by: 'cli', at: '', token: 'a' }));
     expect(L.acquire('p1', 'f1', 'ui')?.pid).toBe(child.pid);
+
+  it('a run gets the rules that name this machine\'s core on its command line: no committed file holds them', async () => {
+    const dump = path.join(dir, 'args-dump.js'); const out = path.join(dir, 'args.json');
+    fs.writeFileSync(dump, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
+    fs.chmodSync(dump, 0o755);
+    const globalDir = path.join(dir, 'cfg');
+    fs.mkdirSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts'), { recursive: true });
+    for (const n of ['ship-check.sh', 'ship-check.cjs']) fs.writeFileSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts', n), '');
+    const r = new Runs({ bin: dump });
+    new Flow({ globalDir, runs: r, jobs: new Jobs(), dataDir: path.join(dir, 'data-args'), by: 'cli' });
+    const run = r.start({ projectId: 'p9', cwd: dir, command: '/cohorte-build f1' });
+    expect(await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith(']'))).toBe(true);
+    const args = JSON.parse(fs.readFileSync(out, 'utf8')) as string[];
+    const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow as string[];
+    expect(allow.some((x) => x.includes(`${globalDir}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
+    expect(allow).not.toContain('Bash(git status:*)'); // a portable rule is the project's, in its committed settings
+    r.stop(run);
+  });
     L.release('p1', 'f1'); // not ours: kept
     expect(fs.existsSync(file)).toBe(true);
     // the same pid recorded with another start (a reboot reused it): stale, replaced

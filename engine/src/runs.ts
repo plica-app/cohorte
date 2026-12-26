@@ -174,6 +174,9 @@ export class Runs {
   /** 1.5.4: this process is a detached drive — no person answers a permission here. The gate (COHORTE_DETACHED) then
    *  denies what it would leave to the prompt, with a reason the agent can follow, and logs it under this folder. */
   detached: { denyDir: string } | null = null;
+  /** Settings every run gets on its command line (JSON), over the project's files: the permission rules that name this
+   *  machine's cohorte core. They are in no committed file, and a worktree may not see the project's local one. */
+  settings: (() => string | null) | null = null;
   constructor({ bin, store, quietMs, stallMs }: { bin?: string; store?: RunStore; quietMs?: number; stallMs?: number } = {}) {
     this.bin = bin || process.env.COHORTE_CLAUDE_BIN || 'claude';
     this.quietMs = quietMs ?? QUIET_AFTER_RESULT_MS;
@@ -216,6 +219,8 @@ export class Runs {
     // slot registry): Claude Code auto-accepts edits in an added directory under acceptEdits, so the gate keeps them to
     // the parts COHORTE_ADD_DIRS names. Never the machine-wide core, which every later run executes.
     for (const a of run.addDirs || []) args.push('--add-dir', a.dir);
+    const settings = this.settings?.();
+    if (settings) args.push('--settings', settings);
     if (run.strictMcp) args.push('--strict-mcp-config');
     if (run.systemNote) args.push('--append-system-prompt', run.systemNote);
     if (run.mcpConfig) args.push('--mcp-config', run.mcpConfig);

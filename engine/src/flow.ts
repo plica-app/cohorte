@@ -21,7 +21,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { registry, doctor, type Project } from './legacy';
+import { registry, doctor, machineAllow, type Project } from './legacy';
 import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, type AddDir, type AnsweredBy, type Pending, type Run, type Runs } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
@@ -131,6 +131,7 @@ export class Flow {
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
+    this.runs.settings = () => { const allow = machineAllow(path.join(this.globalDir, 'cohorte')); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
     this.features = new FeatureStore(path.join(o.dataDir, 'features'));
     this.settings = new SettingsStore(path.join(o.dataDir, 'settings'));
     this.prefs = new Preferences(path.join(o.dataDir, 'prefs'));
