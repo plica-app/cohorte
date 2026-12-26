@@ -45,7 +45,7 @@ import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
-import { rollbackCheckFile, substantiveReservations } from './reservations';
+import { declaresMigrations, rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
 import { checkCommands, hasTests, runsApp, verifyCovers, featureDiff, preflightHolds, preflightScript, restamp, restampVerify, stampOf, stillReviewed, type FeatureDiff, specDigest } from './carry';
@@ -2332,7 +2332,7 @@ export class Flow {
     const profile = this.profileOf(p.root); const migrate = profile.commands?.migrate;
     return verifyPlan(profile, f.id, touchedFiles(wt, this.defaultBranch(p)), brief,
       { gate: typeof migrate === 'string' && migrate.trim() ? ops.gateVerdict(p.root, migrate, wt).verdict : 'allow', own: ownDb(p.root, wt, profile),
-        declared: /^---\r?\n(?:(?!---).*\r?\n)*?migrations:[ \t]*true[ \t]*(?:#.*)?\r?$/m.test(read(path.join('specs', `${f.id}.md`))), remote: remoteDb(wt, profile, process.env) });
+        declared: declaresMigrations(read(path.join('specs', `${f.id}.md`))), remote: remoteDb(wt, profile, process.env) });
   }
 
   /**
