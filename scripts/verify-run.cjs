@@ -39,7 +39,7 @@
 // was handed BEFORE running any of them. Exit 0 (allow) means the gate approved it: no rule denies or asks, and it
 // is a command of the project's .claude/profile.json or covered by a permissions.allow rule. Exit 2 (deny) ⇒ that
 // check is SKIPPED, never run. Exit 1 (ask), 3 (defer: no gate rule matched, so only Claude Code's permission
-// would have decided) or anything else (python3 missing included) ⇒ exit 4 with the list, nothing started, unless
+// would have decided) or anything else (no Python for it included) ⇒ exit 4 with the list, nothing started, unless
 // --confirmed. Claude Code approves this script itself through the allowlisted <core>/pipeline/scripts/, so a
 // deferred command run from here would have had NO prompt at all: defer counts as ask.
 //
@@ -136,6 +136,7 @@ const {
   WIN, run, spawnTree, killTree, killTreeSync, resolveCommand, runSteps, readCommand, pidAlive, sleep, timerMs,
   readText, readLines, writeText, isFile, cohorteInstallOf, badFileName, deviceInPath, refusalText, refusalLines,
   git, repoTop, mainCheckout, outsideCheckout, oldGates, procStart, readProfile, pick, usable, runMain,
+  runGate,
 } = require('./lib/index.cjs');
 
 const SELF = __filename;
@@ -562,11 +563,13 @@ async function runCmd(args, io) {
   let gate = path.join(top, '.claude', 'hooks', 'cohorte-gate.py');
   if (!isFile(gate)) gate = path.join(mainCheckout(top), '.claude', 'hooks', 'cohorte-gate.py');
   // allow|ask|deny — an allow is exit 0 and the word: a gate that crashed on its refusal ended with 0 (before 1.13.0).
-  // 3 (defer) is an ask, python3 missing too.
+  // 3 (defer) is an ask, a gate that could not run too: the reason is said once.
+  let silent = '';
   const gateVerdict = (cmd) => {
     if (!isFile(gate)) return 'allow';
-    const r = run('python3', [gate, '--check', '--cwd', top, '--', cmd], { cwd: top, fullEnv: io.env, stderr: 'ignore', timeout: 60000 });
-    return r.status === 0 ? (/^gate: allow\s*$/.test(r.stdout) ? 'allow' : 'deny') : r.status === 2 ? 'deny' : 'ask';
+    const r = runGate(gate, ['--check', '--cwd', top, '--', cmd], { cwd: top, env: io.env });
+    if (!r.ok) { silent = `${r.why} — ${r.fix}`; return 'ask'; }
+    return r.status === 0 ? (/^gate: allow\s*$/.test(r.stdout.toString('utf8')) ? 'allow' : 'deny') : r.status === 2 ? 'deny' : 'ask';
   };
   const denied = new Set(); let asks = '';
   const consider = (name, cmd) => {
@@ -580,6 +583,7 @@ async function runCmd(args, io) {
   consider('dev', dev);
   if (ready && !isUrl(ready)) consider('ready', ready);
   for (const [name, cmd] of checks) consider(name, cmd);
+  if (silent) err(`verify-run: the project gate could not answer: ${silent}\n`);
   // A gate older than the Node scripts says nothing about the commands of this call: nobody was asked, whatever the flag says.
   if (asks && oldGates(top, io.env).length) {
     err(`verify-run: this checkout's gate is older than the installed cohorte, and does not allow:${asks}\n`);

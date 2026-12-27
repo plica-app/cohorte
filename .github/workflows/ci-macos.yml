@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's superseded run is cancelled; a run on main never is.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     # The floor (3.9) is what stock macOS ships as /usr/bin/python3 — no runner image offers it through

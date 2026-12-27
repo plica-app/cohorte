@@ -42,7 +42,7 @@ as a profile matter (a shorter `commands.e2e`, e.g. a smoke subset) — it is no
 ### The gate
 
 The hook only sees `verify-run.cjs …`, so the script asks
-`.claude/hooks/cohorte-gate.py --check` about each command before it runs any of them:
+the project's gate (`cohorte-gate.py`, in `--check` mode) about each command before it runs any of them:
 
 - `deny` ⇒ that check is recorded `SKIPPED` and never run.
 - `ask`, or `defer` (no gate rule matched, and the command is neither the profile's own nor

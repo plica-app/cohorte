@@ -120,7 +120,7 @@ VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0
 VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
@@ -146,9 +146,9 @@ INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][r
                              r"\bFileUtils\.\w+|\bfile_put_contents\s*\(|\bfopen\s*\([^)]*,\s*['\"][waxc]|"
                              r"\bopen\s*\(?[^;,]*,\s*['\"]\+?>")
 HANDED_TEXT_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                            r"cohorte-gate\.py|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
+                            r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
-                      "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
+                      "cohorte-gate.py", "cohorte-gate.cjs", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
 
 

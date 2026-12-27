@@ -65,7 +65,7 @@ network call (see [The version check](#the-version-check)).
                  the deprecated <name>.sh wrappers · new-feature.sh.template · remove-feature.sh.template
   templates/     decisions, design-brief, patch, pr-body, review-feedback, spec
                  + steps/setup/ and steps/review-pr/ (the routers' step files)
-  hooks/gate.py  the gate's source — copied into each project by `cohorte sync`
+  hooks/         gate.py, the gate, and gate.cjs, which starts it — copied into each project by `cohorte sync`
   lib/project.js the self-contained `sync` (runs without the binary on PATH) + lib/yaml.js, its parser,
                  and lib/package.json (`{"type":"commonjs"}`)
   manifest.json  every file above, with the hash it was written with
@@ -104,23 +104,26 @@ Each one guards against a bug that once shipped:
 `node ~/.claude/cohorte/lib/project.js sync .`, which the commands call so it works without the
 binary on `PATH`. Deterministic and idempotent (a second run prints `already in sync`):
 
-1. copies the gate to **`.claude/hooks/cohorte-gate.py`** (executable);
+1. copies the gate to **`.claude/hooks/cohorte-gate.py`**, and what starts it to **`.claude/hooks/cohorte-gate.cjs`**;
 2. registers it in **`.claude/settings.json`** as two `PreToolUse` groups — matchers
-   `Bash|Task|Agent` and `Write|Edit|MultiEdit|NotebookEdit` — exactly once, every other hook kept:
+   `Bash|PowerShell|Monitor|Task|Agent` and `Write|Edit|MultiEdit|NotebookEdit` — exactly once (an earlier
+   version's registration is replaced), every other hook kept:
 
    ```json
    {
-     "matcher": "Bash|Task|Agent",
+     "matcher": "Bash|PowerShell|Monitor|Task|Agent",
      "hooks": [{
        "type": "command",
-       "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py\"",
+       "command": "node",
+       "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"],
        "onFailure": "block"
      }]
    }
    ```
 
-   `onFailure: block` makes it fail-closed (honoured from Claude Code 2.1.295): if `python3` or the
-   hook file is missing, the call is refused rather than let through;
+   One form for macOS, Linux and Windows ([how it starts](gate.md#how-it-starts-on-every-os)). `onFailure: block`
+   makes it fail-closed (honoured from Claude Code 2.1.295): if the hook cannot start, the call is refused rather
+   than let through; without a Python the launcher refuses it itself;
 3. writes the **`.claude/pipeline.json`** pointer (below);
 4. adds the local-only artifacts to **`.gitignore`**: `.claude/preflight.ok`, `.claude/ship.ok`,
    `.claude/pipeline-metrics.jsonl`, `.claude/journal/`, `specs/journal/`, `.claude/product-updates.md`,
@@ -139,7 +142,7 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
    teammate who has not synced yet, or a feature's worktree, is not stopped by their absence. On Windows the same rules are
    written there for the `PowerShell` tool too ([Windows](/guide/windows)).
 
-Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json`,
+Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/hooks/cohorte-gate.cjs`, `.claude/pipeline.json`,
 `.claude/profile.json` and `.gitignore` — a teammate who clones is protected before installing anything.
 
 `sync` never writes `PIPELINE.md`, the surface agents or `gate-config.json`, and of the permission rules only the
@@ -213,7 +216,7 @@ cohorte uninstall --project [path]     # the gate wiring of one repo
 - **`--purge`** additionally deletes your `~/.claude/cohorte.config.yaml`.
 - **`--project`** removes Cohorte's hook registrations from `.claude/settings.json` (foreign hooks
   kept) and this machine's rules from `.claude/settings.local.json` (those for another cohorte folder stay, and it says
-  how many), and deletes `.claude/hooks/cohorte-gate.py`,
+  how many), and deletes `.claude/hooks/cohorte-gate.py`, `.claude/hooks/cohorte-gate.cjs`,
   `.claude/pipeline.json` and `.claude/profile.json`. It leaves `PIPELINE.md`,
   `.claude/gate-config.json`, the surface agents, `specs/` (including `specs/_template.md`), the
   isolation scripts and the `.gitignore` lines — those are yours to delete.
@@ -240,7 +243,7 @@ What a healthy report shows, and what to do when a line is not `ok`:
 | Profile commands | none needs a shell, or the ones that work here through bash but not on Windows, with the line to write for every OS | a command calls a pipeline script by its old `.sh` name, or one that does not exist; or there is no bash here (Windows), a command uses `;`, `\|\|`, `>`… and the next review or verify would stop on it ⇒ write the line the row gives in `PIPELINE.md`, then `cohorte sync` ([what a command may use](scripts.md#commands)) |
 | Surfaces ↔ agents | every surface has its `.claude/agents/<agent>.md`, no orphans | missing, or an agent still calls the `.sh` scripts ⇒ `/cohorte-update` re-renders |
 | Gate config | `gate-config.json` mirrors the profile | missing or drifted ⇒ regenerate it from the profile's `gate` block (doctor prints the command) |
-| Gate hook | `registered once (Bash\|Task\|Agent + Write\|Edit\|MultiEdit\|NotebookEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/settings.json`; missing ⇒ `cohorte sync` |
+| Gate hook | `registered once (Bash\|PowerShell\|Monitor\|Task\|Agent + Write\|Edit\|MultiEdit\|NotebookEdit), committed` | not committed ⇒ `git add .claude/hooks/cohorte-gate.py .claude/hooks/cohorte-gate.cjs .claude/settings.json`; missing, or in the form of an older cohorte ⇒ `cohorte sync` and commit; no Python ⇒ install one, as the line says for this OS |
 | Folder trust | `trusted` (or `trusted through <parent>`) | not trusted ⇒ open `claude` once in the repo (or a parent folder) and accept the trust dialog — until then `claude -p` (CI, a script, another agent) ignores the project's `permissions.allow` |
 | Local artifacts | all gitignored | a tracked `preflight.ok` ⇒ `git rm --cached .claude/preflight.ok` |
 | Workflows | scripts + `cohorte-profile-reader` installed | `cohorte update` |
@@ -249,7 +252,7 @@ Then, in Claude Code, `/cohorte-check` runs the same checks plus the live half (
 runtime in this session, retrieval connectivity, the kanban link). Finally, prove the gate fires:
 
 ```sh
-python3 .claude/hooks/cohorte-gate.py --check "<a pattern from your gate.deny list>"
+node .claude/hooks/cohorte-gate.cjs --check "<a pattern from your gate.deny list>"
 # → gate: deny — …   (exit 2)
 ```
 

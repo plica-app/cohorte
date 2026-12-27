@@ -8,9 +8,9 @@
   it, so a broken hook fails open there).
 - **Node ≥ 20 + npm** — for the `cohorte` CLI. Every install route needs it, the shell scripts
   included.
-- **Python ≥ 3.9 as `python3`** — the gate hook every project commits runs on it. The hook is
-  registered fail-closed: without a working `python3`, Claude Code refuses every shell call in a
-  Cohorte project.
+- **Python ≥ 3.9** — the gate hook every project commits runs on it. Any of `python3`, `python` or, on Windows,
+  `py -3` will do, outside the project folder. The hook is fail-closed: without a Python, every shell command in a
+  Cohorte project is refused, with what to install.
 - Optional: [`uv`](https://docs.astral.sh/uv/) to install **Serena** (the default code-retrieval
   provider): `uv tool install -p 3.13 serena-agent`, and make sure `~/.local/bin` is on PATH
   (`uv tool update-shell`). Without it agents fall back to Grep/Read. Install it before
@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/plica-app/cohorte/main/install.ps1 | iex
 ~/.claude/workflows/cohorte-*.js       review · audit
 ~/.claude/cohorte/                     the generic core: pipeline/ (SCHEMA.md + schema/, templates,
                                        implementer.template.md, scripts/, VERSION, CHANGELOG.md),
-                                       templates/, hooks/gate.py, lib/{project,yaml}.js, manifest.json
+                                       templates/, hooks/gate.{py,cjs}, lib/{project,yaml}.js, manifest.json
 ~/.claude/cohorte.config.yaml          YOUR config (kanban boards, shared vault) — seeded once,
                                        never overwritten, not in the manifest
 ```
@@ -100,7 +100,7 @@ One-time per project, interactive, in five steps:
    `.claude/settings.json` permissions (an `allow` list of read-only commands so agents don't stall
    on prompts), wires the retrieval provider (committed `.mcp.json`), renders the isolation
    scripts, then runs **`cohorte sync`** — which copies the gate to
-   `.claude/hooks/cohorte-gate.py`, registers it in `.claude/settings.json`, writes the
+   `.claude/hooks/` (`cohorte-gate.py` and `cohorte-gate.cjs`, which starts it), registers it in `.claude/settings.json`, writes the
    `.claude/pipeline.json` pointer and `.claude/profile.json` (the parsed machine block agents read),
    adds the local-only artifacts to `.gitignore` and seeds `specs/_template.md` — and (optionally) a CI workflow.
 5. **Report** — core version, the `sync` output, files written, surface → agent mapping.
