@@ -1,6 +1,6 @@
 """The decision for one PreToolUse payload.
 
-`evaluate` routes Bash and PowerShell to `Analyzer`, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
+`evaluate` routes Bash, Monitor and PowerShell to `Analyzer`, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
 NotebookEdit to surface ownership and self-protection, and turns "ask" into "deny" in
 permission modes where nobody can answer.
 """
@@ -11,19 +11,21 @@ import re
 import time
 
 from .runtime import expand_home
-from .ownership import Ownership
-from .context import Ctx, config_dirs
-from .analyze import Analyzer, State
-from .preflight import Dispatch
-from .safe import SafeCommands
-from .approve import ps_allows, rule_matches
-from .findings import short
 from .shell import parse_command, ParseError
+from .ownership import Ownership
+from .approve import ps_allows, ps_granted, ps_spellings, rule_matches
+from .context import config_dirs, Ctx
+from .findings import short
+from .analyze import Analyzer, State
+from .safe import SafeCommands
+from .preflight import Dispatch
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-SHELL_TOOLS = {"Bash", "PowerShell"}
+# Tools whose `command` a POSIX shell runs: Monitor runs it as Bash does, in the background
+POSIX_SHELL_TOOLS = {"Bash", "Monitor"}
+SHELL_TOOLS = POSIX_SHELL_TOOLS | {"PowerShell"}
 GATED_TOOLS = SHELL_TOOLS | DISPATCH_TOOLS | EDIT_TOOLS
 UNATTENDED_MODES = {"bypassPermissions", "dontAsk"}
 
@@ -169,7 +171,7 @@ def detached_deny(ctx, cmd, read=None):
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
     Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics. `read`: the
-    reading of a PowerShell call; the run's grants are written for Bash and hold for the same commands there."""
+    reading of a PowerShell call: only the grants written for that tool hold for it."""
     if not is_detached():
         return None
     said = cmd
@@ -184,17 +186,24 @@ def detached_deny(ctx, cmd, read=None):
         grants = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
-        m = re.match(r"^(?:Bash|PowerShell)\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        m = re.match(r"^PowerShell\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
+    granted = set()             # the plain commands that match a grant as PowerShell spells them
     if read is not None:
         if contents and ps_allows(read, contents):
             return PS_GRANTED
         cmd = read.plain or ""
+        for texts, plain, n in ps_spellings(read) if contents and cmd else ():
+            if plain and ps_granted(read, texts, n, contents):
+                granted.update(" ".join(t.split()) for t in texts)
+
+    def mine(text):
+        return any(rule_matches(c, text) for c in contents) if read is None else " ".join(text.split()) in granted
     # each command of the call is granted or one the gate allows by itself (`git commit -m x
     # 2>&1 | tail -3`, `git add -A && git status`)
     try:
-        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+        if contents and SafeCommands(ctx).covered(cmd, mine):
             if read is not None and all(p for _, p in ctx.approvals().simple_commands(cmd) or [("", False)]):
                 return PS_GRANTED
             return None
@@ -206,7 +215,7 @@ def detached_deny(ctx, cmd, read=None):
         hit = []
 
         def ok(text):
-            if any(rule_matches(c, text) for c in contents):
+            if mine(text):
                 return True
             if is_install(text):
                 hit.append(text)
@@ -300,6 +309,8 @@ def evaluate(payload):
     decision = None
     if tool in SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
+    if tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
+        return None                   # a WebSocket it listens to: no command runs
     if tool in SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):

@@ -17,7 +17,7 @@ PS_WILD = set("*?[")
 # `C:\Progra~1`: the short name a disk gives a long one, for the names the gate depends on
 PS_SHORT_NAME_RE = re.compile(r"^([^~.]{1,6})~[0-9]+(\.[^.~]{0,3})?$")
 PS_SHORT_NAMES = {("claude", ""): ".claude", ("settin", ".jso"): "settings.json", ("gate-c", ".jso"): "gate-config.json",
-                  ("cohort", ".py"): "cohorte-gate.py", ("cohort", ""): "cohorte-ui", ("prefli", ".ok"): "preflight.ok",
+                  ("cohort", ".py"): "cohorte-gate.py", ("cohort", ".cjs"): "cohorte-gate.cjs", ("cohort", ""): "cohorte-ui", ("prefli", ".ok"): "preflight.ok",
                   ("profil", ".jso"): "profile.json", ("pipeli", ".jso"): "pipeline.json", ("git", ""): ".git"}
 
 

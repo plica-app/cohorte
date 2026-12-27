@@ -10,10 +10,12 @@ import re
 
 from .runtime import as_disk
 from .shell import DYN, KNOWN_VARS, parse_command, ParseError, rebound_vars
+from .pslazy import load_powershell
 from .pstables import PS_ALIASES, PS_PARAMS
-from .powershell import ps_binding, PS_MAX_CALLS, ps_parameter, read_batch, read_powershell
+from .powershell import ps_binding, ps_parameter, read_batch, read_powershell
 
 PS_PIECE_RE = re.compile(r"[;\n\r&|{}()]")
+PS_MAX_INSIDE = 12
 PS_PIECES = 40              # commands of an unreadable text judged one by one…
 PS_PIECE_MAX = 2000         # …each up to this many characters
 PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression", re.I)
@@ -22,9 +24,10 @@ PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression"
 class PowerShellCalls(object):
     def analyze_powershell(self, text, state, depth, inherits=False):
         """Judges `text`; its PsReading, or None when there is none."""
-        if depth > PS_MAX_CALLS:
+        if depth > PS_MAX_INSIDE:
             self.opaque("commands are nested too deep", text)
             return None
+        load_powershell()
         plain = as_disk(text)
         if plain != text:
             self.analyze_powershell(plain, state.copy(), depth, inherits)
@@ -64,8 +67,9 @@ class PowerShellCalls(object):
 
     def analyze_batch(self, text, state, depth):
         """A `.cmd` or `.bat` file a PowerShell call runs."""
-        if depth > PS_MAX_CALLS:
+        if depth > PS_MAX_INSIDE:
             return self.opaque("commands are nested too deep", text)
+        load_powershell()
         try:
             read = read_batch(text)
             segs = parse_command(read.text, state.env)
@@ -79,7 +83,7 @@ class PowerShellCalls(object):
     def powershell_pieces(self, text, state, depth, inherits):
         """A text with no reading (a construct the gate does not know, a limit passed): its last
         commands that name something guarded, each read alone. Only what is denied counts."""
-        pieces = [p.strip() for p in PS_PIECE_RE.split(text[-PS_PIECES * PS_PIECE_MAX:])]
+        pieces = [p.strip() for p in PS_PIECE_RE.split(text[-PS_PIECES * PS_PIECE_MAX:].replace('`"', '"'))]
         pieces = [p for p in pieces if p and PS_WORDS_RE.search(p[-PS_PIECE_MAX:])]
         n = len(self.findings)
         for p in pieces[-PS_PIECES:]:

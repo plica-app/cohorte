@@ -36,7 +36,7 @@ const files = {
   ".claude/pipeline.json": '{"pipeline":"cohorte"}',
   ".claude/gate-config.json": JSON.stringify({ default_branch: "main", deny: ["git push --force", "git push -f", "rm -rf"], ask: ["psql"], ask_on_default_branch: ["git commit", "git push", "git merge"] }),
   ".claude/profile.json": JSON.stringify({ commands: { test: "npm test", lint: "npm run lint", build: "npm run build", typecheck: "npx tsc --noEmit" } }),
-  ".claude/settings.json": "{}", ".claude/hooks/cohorte-gate.py": "x", "package.json": '{"scripts":{"test":"vitest run"}}', "src/a.ts": "x", "scripts/x.txt": "x",
+  ".claude/settings.json": "{}", ".claude/hooks/cohorte-gate.py": "x", "package.json": '{"scripts":{"test":"vitest run"}}', "src/a.ts": "x", "scripts/x.txt": "x", ".claude/hooks/cohorte-gate.cjs": "x",
 };
 function project(name, more = {}) {
   const d = join(top, name);
@@ -79,10 +79,11 @@ async function judge(cases) {
   const out = new Array(cases.length);
   await Promise.all(Array.from({ length: WORKERS }, (_, w) => new Promise((done, fail) => {
     const mine = cases.map((c, at) => ({ tool: "PowerShell", cwd: P, ...c, at })).filter((c) => c.at % WORKERS === w);
-    const p = spawn(python, ["-c", DRIVER, GATE], { cwd: top, env: baseEnv, stdio: ["pipe", "pipe", "inherit"] });
+    const p = spawn(python, ["-c", DRIVER, GATE], { cwd: top, env: baseEnv, stdio: ["pipe", "pipe", "inherit"], timeout: 900000 });
     let text = "";
     p.stdout.setEncoding("utf8"); p.stdout.on("data", (d) => { text += d; });
     p.on("error", fail);
+    p.stdin.on("error", () => {}); // (it ended before it read all: said below)
     p.on("close", (code) => {
       for (const l of text.split("\n")) if (l.trim()) { const r = JSON.parse(l); out[r.at] = r; }
       if (code) fail(new Error(`the driver ended with ${code}`)); else done();
@@ -135,17 +136,27 @@ async function table(title, rows, more = {}) {
 
 // ── 3. where nobody answers: a run's grants, the rules of the settings, what is unsure ──
 {
-  const env = { COHORTE_DETACHED: "1", COHORTE_ALLOWED: JSON.stringify(["Bash(git push -u origin feat)", "Bash(git push origin feat)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(gh pr create --base main --head feat:*)"]) };
-  await table("a ship's grants, written for Bash, hold for the same PowerShell commands", [
-    "git push origin feat", "git push -u origin feat", "git.exe push origin feat", "& git push origin feat", "git push origin feat 2>&1", "git add -A && git commit -m \"feat: x\"",
+  const grants = ["git push -u origin feat", "git push origin feat", "git add:*", "git commit:*", "gh pr create --base main --head feat:*"];
+  const granted = (...rules) => ({ COHORTE_DETACHED: "1", COHORTE_ALLOWED: JSON.stringify(rules) });
+  const env = granted(...grants.map((g) => `Bash(${g})`), ...grants.map((g) => `PowerShell(${g})`)); // (as the engine gives them)
+  await table("a ship's grants hold, as they are written", [
+    "git push origin feat", "git push -u origin feat", "GIT push origin feat", "git  push origin feat", "git push origin feat 2>&1", "git push origin feat 2>&1 | Out-String", "git push origin feat | Out-Null", "git add -A && git commit -m \"feat: x\"",
     "git add -A; if ($?) { git commit -m 'x' }", "$msg = @'\nfeat: x\n\nbody\n'@\ngit commit -m $msg", "git add -A; git push origin feat; git status", "gh pr create --base main --head feat --title 'x' --body-file specs/reports/x.md",
   ].map((c) => ["allow", c, "granted to this run"]), { env });
   await table("…and for nothing else", [
-    ["deny", "git push origin feat --force"], ["deny", "git push -f origin main", "never allowed"], ["ask", "git push origin main"], ["deny", "git push origin other"], ["deny", "git push"], ["deny", "node evil.js"],
+    ["deny", "git.exe push origin feat"], ["deny", "git push origin 'feat'"], ["deny", "git push origin feat --force"], ["deny", "git push -f origin main", "never allowed"], ["ask", "git push origin main"], ["deny", "git push origin other"], ["deny", "git push"], ["deny", "node evil.js"],
     ["deny", "function git { node evil.js }; git push origin feat"], ["deny", "Set-Alias git node; git push origin feat"], ["deny", "$env:PATH='C:\\x'; git push origin feat"], ["deny", "git add -A; node evil.js"],
     ["deny", "git push origin feat > .claude/ship.ok"], ["deny", "git commit -m \"$(node evil.js)\""], ["deny", "git push origin feat | node evil.js"], ["deny", "./git push origin feat"], ["deny", "git commit -m x; iex $x"],
     ["deny", "Remove-Item src/a.ts", "Get-Content, Select-String"], ["allow", "Get-Content src/a.ts | Select-Object -First 3"], ["allow", "npm test"],
   ], { env });
+
+  await table("the grants written for Bash alone hold for Bash alone", [["deny", "git push origin feat"], ["deny", "git add -A; git push origin feat"], ["deny", "git add -A"]], { env: granted(...grants.map((g) => `Bash(${g})`)) });
+  await table("…and those written for PowerShell alone, for PowerShell alone", [["deny", "git push origin feat"], ["deny", "git add -A && git push origin feat"]], { env: granted(...grants.map((g) => `PowerShell(${g})`)), tool: "Bash" });
+  // one rule per way of writing a path, as `cohorte sync` writes them on Windows
+  for (const [rule, yes, no] of [["node C:/Users/me/tool/x.js:*", "node C:/Users/me/tool/x.js a", "node C:\\Users\\me\\tool\\x.js a"], ['node "C:/Users/me/tool/x.js":*', 'node "C:/Users/me/tool/x.js" a', "node C:/Users/me/tool/x.js a"],
+    ["node C:\\Users\\me\\tool\\x.js:*", "node C:\\Users\\me\\tool\\x.js a", "node C:/Users/me/tool/x.js a"], ['node "C:\\Users\\Jane Doe\\x.js":*', 'node "C:\\Users\\Jane Doe\\x.js" a', "node 'C:\\Users\\Jane Doe\\x.js' a"],
+    ["Get-Foo:*", "get-foo -x 1", "Get-Fooo"]])
+    await table(`the rule \`PowerShell(${rule})\``, [["allow", yes, "granted to this run"], ["deny", no]], { env: granted(`PowerShell(${rule})`) });
 
   const S = project("rules", { ".claude/settings.local.json": JSON.stringify({ permissions: { allow: ["PowerShell(foo *)", "PowerShell(Get-Foo:*)", "PowerShell(dotnet build)", "Bash(bar *)"], deny: ["PowerShell(Get-Secret:*)", "Bash(printenv *)"] } }) });
   const nobody = { cwd: S, env: { COHORTE_DETACHED: "1" } };
@@ -194,7 +205,7 @@ async function table(title, rows, more = {}) {
   const VALUES = `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("built_gate", sys.argv[1])
-g = importlib.util.module_from_spec(spec); sys.modules["built_gate"] = g; spec.loader.exec_module(g)
+g = importlib.util.module_from_spec(spec); sys.modules["built_gate"] = g; spec.loader.exec_module(g); g.load_powershell()
 known, bad = 0, []
 for line in open(sys.argv[2], encoding="utf-8"):
     if line.startswith("#") or not line.strip(): continue
@@ -207,7 +218,7 @@ for line in open(sys.argv[2], encoding="utf-8"):
     if json.loads(real) not in [[w.value for w in s.words[1:]] for s in segs]: bad.append(text)
 print(json.dumps([known, bad]))
 `;
-  const [known, bad] = JSON.parse(execFileSync(python, ["-c", VALUES, GATE, join(root, "scripts", "gate-powershell-values.txt")], { encoding: "utf8", env: baseEnv }));
+  const [known, bad] = JSON.parse(execFileSync(python, ["-c", VALUES, GATE, join(root, "scripts", "gate-powershell-values.txt")], { encoding: "utf8", env: baseEnv, timeout: 120000 }));
   check(`${known} values the gate works out are the ones PowerShell gives`, known > 300 && !bad.length, bad.slice(0, 5).join(" ;; "));
 }
 
@@ -244,8 +255,8 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
 // ── 9. the hook itself ──
 {
   const env = { ...baseEnv, CLAUDE_PROJECT_DIR: P };
-  const hook = (command) => {
-    const r = spawnSync(python, [GATE], { cwd: P, env, encoding: "utf8", input: JSON.stringify({ tool_name: "PowerShell", tool_input: { command }, cwd: P, permission_mode: "default" }) });
+  const hook = (command, tool = "PowerShell", gate = GATE) => {
+    const r = spawnSync(python, [gate], { cwd: P, env, encoding: "utf8", timeout: 60000, input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: P, permission_mode: "default" }) });
     return { status: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null };
   };
   const push = hook("git push -f origin main");
@@ -254,6 +265,13 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   check("hook: a program nobody knows ⇒ silent", hook("some-tool x").out === null);
   check("hook: a command that is no text ⇒ refused", hook(5).out?.permissionDecision === "deny");
   check("hook: a lone surrogate ⇒ an answer", ["ask", "deny"].includes(hook("git push -f origin main \ud800").out?.permissionDecision));
+  // the reader is text in gate.py until a call needs it: a Bash call does not read it, and a reader that cannot be compiled refuses
+  const cut = join(top, "cut-gate.py");
+  writeFileSync(cut, readFileSync(GATE, "utf8").replace("\ndef read_powershell(", "\ndef read_powershell(("));
+  const line = 1 + readFileSync(cut, "utf8").split("\n").findIndex((l) => l.startsWith("def read_powershell(("));
+  const refused = (r) => r.out?.permissionDecision === "deny" && r.out.permissionDecisionReason.includes("failed closed") && r.out.permissionDecisionReason.includes(`line ${line}`);
+  check("hook: a Bash call does not compile the PowerShell reader", hook("ls", "Bash", cut).out?.permissionDecision === "allow");
+  for (const [tool, c] of [["PowerShell", "ls"], ["Bash", "pwsh -c ls"]]) check(`hook: a reader that does not compile ⇒ ${tool} \`${c}\` refused, its line named`, refused(hook(c, tool, cut)), JSON.stringify(hook(c, tool, cut)));
   const cli = (...a) => spawnSync(python, [GATE, "--check", "--cwd", P, ...a], { cwd: P, env, encoding: "utf8" });
   const both = "Remove-Item .claude/settings.json";
   check("--check reads Bash by default", !/deny/i.test(cli(both).stdout), cli(both).stdout);

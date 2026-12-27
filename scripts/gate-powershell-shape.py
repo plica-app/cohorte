@@ -10,6 +10,7 @@ gate = importlib.util.module_from_spec(spec)
 sys.modules["built_gate"] = gate
 sys.dont_write_bytecode = True
 spec.loader.exec_module(gate)
+gate.load_powershell()
 sys.setrecursionlimit(5000)
 
 

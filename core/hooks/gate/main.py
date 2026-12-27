@@ -13,6 +13,7 @@ import shlex
 import sys
 
 from .context import Ctx
+from .pslazy import load_powershell
 from .powershell import read_powershell
 from .evaluate import default_cwd, DISPATCH_TOOLS, evaluate, SHELL_TOOLS, UNATTENDED_MODES
 
@@ -90,7 +91,7 @@ def check_cli(argv):
         i += 1
     words = rest[i:]
     if not words or shell is None:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
+        sys.stderr.write("usage: cohorte-gate.cjs %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)
@@ -129,8 +130,11 @@ def approval(payload):
     if not ctx.active:
         return None
     cmd = payload["tool_input"]["command"]
-    verdict = ctx.approvals().judge(cmd) if payload["tool_name"] == "Bash" else \
-        ctx.approvals().judge_powershell(read_powershell(cmd))
+    if payload["tool_name"] == "PowerShell":
+        load_powershell()
+        verdict = ctx.approvals().judge_powershell(read_powershell(cmd))
+    else:
+        verdict = ctx.approvals().judge(cmd)
     if verdict == "allow":
         return None
     if verdict is not None:

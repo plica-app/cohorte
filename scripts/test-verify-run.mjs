@@ -45,7 +45,7 @@ const userDir = tmp("verify-user-");
 process.env.CLAUDE_CONFIG_DIR = userDir; // for every run below, not only the gate's: --out is compared with the install
 const iso = { env: { ...process.env } };
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8" });
-const hasPython = spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], { stdio: "ignore" }).status === 0;
+const hasPython = !createRequire(import.meta.url)("./lib/python.cjs").findPython().missing;
 
 const SERVER = `
 const http = require("http"), fs = require("fs");
@@ -642,7 +642,7 @@ require("http").createServer((q, r) => r.end("ok")).listen(${port}, "127.0.0.1")
 }
 
 // ── 10. the project gate is consulted before anything runs ────────────────────
-if (!hasPython) console.log("gate — skipped: no python3 on this machine (the gate itself cannot run)");
+if (!hasPython) console.log("gate — skipped: no Python on this machine (the gate itself cannot run)");
 else {
   console.log("gate");
   const d = repo();

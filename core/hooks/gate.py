@@ -3,19 +3,20 @@
 # `node scripts/build-gate.mjs`. validate-core fails when this file and the modules disagree.
 # Build order: runtime, shell, options, git, config, ownership, patterns, approve, context,
 # findings, rules, protect, indirect, feeds, startup, preload, defaultbranch, scriptfile,
-# shipgate, psparse, pstables, psvalues, pseval, pscmdlets, powershell, pscalls, executors,
-# hostapi, landings, analyze, safe, preflight, evaluate, main.
+# shipgate, pslazy, psparse, pstables, psvalues, pseval, pscmdlets, powershell, pscalls,
+# executors, hostapi, landings, analyze, safe, preflight, evaluate, main.
 """Cohorte PreToolUse gate for Claude Code (3.0 — Claude Code only).
 
-Installed per project as `.claude/hooks/cohorte-gate.py` and registered in the project's
-`.claude/settings.json` as a PreToolUse hook:
+Installed per project as `.claude/hooks/cohorte-gate.py`, beside `cohorte-gate.cjs`
+(core/hooks/gate.cjs), which finds a Python and runs this file. The project's
+`.claude/settings.json` registers it as a PreToolUse hook, without a shell:
 
-    python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"     matcher: Bash|Task|Agent
-                                                                    and: Write|Edit|MultiEdit
+    node ${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs
+        matchers: Bash|PowerShell|Monitor|Task|Agent and Write|Edit|MultiEdit|NotebookEdit
 
 It reads the PreToolUse payload on stdin and either stays silent (allow, exit 0) or prints
 one `hookSpecificOutput.permissionDecision` of "ask" or "deny" (exit 0). Stdlib only,
-Python >= 3.8.
+Python >= 3.9.
 
 What it does, in order of authority:
 
@@ -46,8 +47,8 @@ What it does, in order of authority:
    `<core>/lib/project.js unsync` are denied — they remove the hook, the pointer or the core.
 3. Self-protection: a Bash command that writes, moves, truncates or deletes the files
    the gate depends on is denied (`.claude/gate-config.json`, `.claude/preflight.ok`,
-   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`,
-   `.claude/ship.ok`, `~/.claude/settings*.json`). The same applies to
+   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`
+   and `cohorte-gate.cjs`, `.claude/ship.ok`, `~/.claude/settings*.json`). The same applies to
    deleting `.claude/pipeline.json` or a directory that contains any of them, and to
    `git checkout`/`git restore` of them (`git reset --hard`, and `.`/directory/glob/`:/`
    pathspecs, count only when git reports one of them differs from what is restored). A
@@ -160,8 +161,8 @@ gets "ask" until the config is fixed.
 
 Explicit mode, for scripts and humans (a Bash command unless `--shell` says otherwise):
 
-    cohorte-gate.py --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
-    cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
+    node cohorte-gate.cjs --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
+    node cohorte-gate.cjs --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 
 It prints `gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …` and exits
 0 / 1 / 2 / 3. `--check` answers allow only for a command the gate approves: no rule denies or
@@ -3650,6 +3651,7 @@ PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
 PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
 PS_RULE_RE = re.compile(r"^\s*PowerShell\s*(?:\((.*)\))?\s*$", re.S)
+PS_QUIET_END_RE = re.compile(r"(?: (?:2>&1|2> ?\$null))+\Z", re.I)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
@@ -3718,8 +3720,9 @@ def e2e_env(prof):
 
 
 def ps_spellings(read):
-    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it)]:
-    as in the text, with the cmdlet's own name for an alias, and as the plain command it is."""
+    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it,
+    how many of the ways Claude Code itself compares a rule with)]: as in the text, with the
+    cmdlet's own name for an alias, and as the plain command it is."""
     out = []
     for line in read.lines:
         for cmd in line:
@@ -3730,8 +3733,9 @@ def ps_spellings(read):
                 texts, plain = [src, " ".join([cmd.name] + src.split(" ")[1:])], ">" not in src
             else:
                 parts = Approvals.simple_commands(cmd.text) or [("", False)]
+                src = PS_QUIET_END_RE.sub("", src)
                 texts, plain = [src] + [t for t, _ in parts], all(p for _, p in parts)
-            out.append((texts, plain))
+            out.append((texts, plain, 2 if cmd.name else 1))
     return out
 
 
@@ -3741,11 +3745,15 @@ def ps_rule_matches(content, texts):
 
 
 def ps_allows(read, contents):
-    """Whether each command of a PowerShell call matches one of the rule `contents`."""
+    """Whether each command of a PowerShell call matches one of the rule `contents`, as Claude Code
+    compares them: the text as it is written, its quotes and slashes included."""
     parts = ps_spellings(read) if read.plain is not None else []
+    return bool(parts) and all(plain and ps_granted(read, texts, n, contents) for texts, plain, n in parts)
+
+
+def ps_granted(read, texts, n, contents):
     # (`Set-Alias git node; git push …`: what is written is not what runs)
-    return bool(parts) and all(plain and any(ps_rule_matches(c, texts[1:] if read.renamed else texts) for c in contents)
-                               for texts, plain in parts)
+    return any(ps_rule_matches(c, texts[:n]) and (not read.renamed or ps_rule_matches(c, texts[1:])) for c in contents)
 
 
 def rule_matches(content, text):
@@ -3882,7 +3890,7 @@ class Approvals(object):
         only a `PowerShell(…)` one approves: the same words may be another command there."""
         parts = ps_spellings(read)
         for kind in ("deny", "ask"):
-            for texts, _ in parts:
+            for texts, _, _ in parts:
                 for rule, content in self.ps_rules[kind] + self.rules[kind]:
                     if content is not None and content.strip() not in ("", "*") and ps_rule_matches(content, texts):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
@@ -4163,6 +4171,7 @@ class Ctx(object):
                         (".claude", "ship.ok"),
                         (".claude", "settings.json"), (".claude", "settings.local.json"),
                         (".claude", "hooks", "cohorte-gate.py"),
+                        (".claude", "hooks", "cohorte-gate.cjs"),   # (what starts it)
                         # profile.json drives ownership enforcement: as protected as the config.
                         (".claude", "profile.json")):
                 add(write, os.path.join(r, *rel))
@@ -4805,7 +4814,7 @@ VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0
 VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
@@ -4831,9 +4840,9 @@ INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][r
                              r"\bFileUtils\.\w+|\bfile_put_contents\s*\(|\bfopen\s*\([^)]*,\s*['\"][waxc]|"
                              r"\bopen\s*\(?[^;,]*,\s*['\"]\+?>")
 HANDED_TEXT_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                            r"cohorte-gate\.py|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
+                            r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
-                      "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
+                      "cohorte-gate.py", "cohorte-gate.cjs", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
 
 
@@ -6170,7 +6179,7 @@ class SelfProtection(object):
 # ══ core/hooks/gate/indirect.py ══════════════════════════════════════════════
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                               r"cohorte-gate\.py|\.claude/profile\.json", re.I)
+                               r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json", re.I)
 # Code that removes, moves or rewrites what it names
 CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove(dirs)?\s*\(|\brmdir|\brename|\btruncate|"
                         r"Remove-Item|\bopen\s*\([^\n]{0,300}?['\"][rb+]*[wax][rwabx+]*['\"]|write_text|write_bytes|"
@@ -6197,7 +6206,7 @@ SPAWN_RE = {
 XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
 tee sed gsed perl chmod chown chgrp dd git gzip bzip2 xz sh bash zsh""".split())
 PROTECTED_FEED_RE = re.compile(r"(^|[\s/'\"=])\.claude(/|[\s'\"]|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|profile\.json", re.I)
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|profile\.json", re.I)
 # Modules that start no process and load no code
 SAFE_MODULES = set("""json sys re math datetime pathlib collections itertools functools csv hashlib base64
 time random string textwrap sqlite3 yaml tomllib statistics decimal fractions typing dataclasses enum
@@ -6242,7 +6251,7 @@ ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[
 CODE_STRING_RE = re.compile(r"\'\'\'(.*?)\'\'\'|\"\"\"(.*?)\"\"\"|`([^`]*)`|"
                             r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
 PROTECTED_BASES = (r"(?:settings(?:\.local)?\.json|profile\.json|pipeline\.json|gate-config\.json|"
-                   r"cohorte-gate\.py|preflight\.ok|ship\.ok)")
+                   r"cohorte-gate\.(?:py|cjs)|preflight\.ok|ship\.ok)")
 # a string that is a path: to the `.claude` folder (or a pattern, or a part filled in at run
 # time, right inside it), to a protected name, to a protected name inside `.claude`
 DOT_CLAUDE_DIR_RE = re.compile(r"(?:^|[/\\])\.claude(?:[/\\]?$|[/\\][^/\\]*[*?\[{$%#])", re.I)
@@ -9318,13 +9327,32 @@ class ShipGate(object):
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))
 
 
+# ══ core/hooks/gate/pslazy.py ════════════════════════════════════════════════
+PS_SOURCE, PS_LINE = None, 0
+
+
+def load_powershell():
+    """To call before anything of these modules is used. An exception here is a call that cannot be
+    judged: refused (main.py `hook`)."""
+    global PS_SOURCE
+    if PS_SOURCE is not None:
+        # (the empty lines: a traceback names the line of this file)
+        exec(compile("\n" * PS_LINE + PS_SOURCE, load_powershell.__code__.co_filename, "exec"), globals())
+        PS_SOURCE = None
+
+
+# The PowerShell reader, as text: `load_powershell` compiles it when a call needs it.
+PS_LINE = 9345
+PS_SOURCE = r'''
+
+
 # ══ core/hooks/gate/psparse.py ═══════════════════════════════════════════════
 PS_MAX_NODES = 40000          # nodes read for one text; beyond, the gate does not judge
 PS_MAX_DEPTH = 60             # brackets, blocks and signs open at the same time
 PS_DASHES = "-\u2013\u2014\u2015"
 PS_SQ = "'\u2018\u2019\u201a\u201b"
 PS_DQ = '"\u201c\u201d\u201e'
-PS_TWICE_RE = re.compile("[%s]{2}" % PS_DQ)
+PS_TWICE_RE = re.compile("[`%s][%s]" % (PS_DQ, PS_DQ))
 PS_CURLY = PS_SQ[1:] + PS_DQ[1:]
 PS_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 PS_NUMBER_RE = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|(?:[0-9]+(?:\.(?!\.)[0-9]*)?|\.[0-9]+)(?:[eE][%s+]?[0-9]+)?)"
@@ -10126,11 +10154,15 @@ class PsReader(object):
             return v
         if c == "@" and not (self.peek(1) and (self.peek(1) in "({" or self.peek(1) in PS_SQ + PS_DQ)):
             at = self.i
-            m = PS_SIMPLE_NAME_RE.match(self.s, self.i + 1)
-            if not m:
-                self.fail("unexpected `@`")
             self.i += 1
             name = self.scan_name()
+            if not name and self.peek() == ":":
+                self.fail("a variable whose name starts with `:`")
+            if not name and self.peek() and self.peek() in "$^":
+                name, self.i = self.peek(), self.i + 1
+            if not name or self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
+                self.i = at                 # (`@scope/package`: a word)
+                return self.generic()
             if self.peek() and not ps_ends_word(self.peek()):
                 self.fail("unexpected `%s` after a splatted variable" % self.peek())
             return self.node("var", at, v=name, x=True)
@@ -10257,8 +10289,9 @@ class PsReader(object):
         if self.peek(1) == "(":
             self.i += 2
             e = self.block(")")
-            if in_string != "here" and PS_TWICE_RE.search(self.s, at, self.i):
-                self.fail("a doubled quote inside a `$(…)` of a text")      # (one quote there: PowerShell reads it twice)
+            # (one quote there: PowerShell reads it twice)
+            if any(in_string != "here" or m.group()[0] == "`" for m in PS_TWICE_RE.finditer(self.s, at, self.i)):
+                self.fail("a doubled or escaped quote inside a `$(…)` of a text")
             e = self.node("sub", at, v=e)
         else:
             e = self.variable(in_string)
@@ -10979,7 +11012,7 @@ PS_WILD = set("*?[")
 # `C:\Progra~1`: the short name a disk gives a long one, for the names the gate depends on
 PS_SHORT_NAME_RE = re.compile(r"^([^~.]{1,6})~[0-9]+(\.[^.~]{0,3})?$")
 PS_SHORT_NAMES = {("claude", ""): ".claude", ("settin", ".jso"): "settings.json", ("gate-c", ".jso"): "gate-config.json",
-                  ("cohort", ".py"): "cohorte-gate.py", ("cohort", ""): "cohorte-ui", ("prefli", ".ok"): "preflight.ok",
+                  ("cohort", ".py"): "cohorte-gate.py", ("cohort", ".cjs"): "cohorte-gate.cjs", ("cohort", ""): "cohorte-ui", ("prefli", ".ok"): "preflight.ok",
                   ("profil", ".jso"): "profile.json", ("pipeli", ".jso"): "pipeline.json", ("git", ""): ".git"}
 
 
@@ -11802,6 +11835,12 @@ class PsEval(object):
                 v = self.code_value(args[0], n)
                 self.run_code(v.block, [], n)
                 return ps_unknown("object" if low == "addscript" else "text")
+        if a.kind == "files" and low in ("delete", "moveto") or a.kind == "files" and low == "copyto" and args:
+            if low != "copyto":
+                self.file_words(a, False, lambda w: "rm -r " + w, n, "`.%s()`" % name)
+            if low != "delete" and args:
+                self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
+            return PsVal()
         if low == "save" and args:
             self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
             return PsVal()
@@ -14730,10 +14769,12 @@ def read_powershell(text, inherits=False, old=False):
         raise ParseError("nested too deep")
     r.odd = odd
     return r.close()
+'''
 
 
 # ══ core/hooks/gate/pscalls.py ═══════════════════════════════════════════════
 PS_PIECE_RE = re.compile(r"[;\n\r&|{}()]")
+PS_MAX_INSIDE = 12
 PS_PIECES = 40              # commands of an unreadable text judged one by one…
 PS_PIECE_MAX = 2000         # …each up to this many characters
 PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression", re.I)
@@ -14742,9 +14783,10 @@ PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression"
 class PowerShellCalls(object):
     def analyze_powershell(self, text, state, depth, inherits=False):
         """Judges `text`; its PsReading, or None when there is none."""
-        if depth > PS_MAX_CALLS:
+        if depth > PS_MAX_INSIDE:
             self.opaque("commands are nested too deep", text)
             return None
+        load_powershell()
         plain = as_disk(text)
         if plain != text:
             self.analyze_powershell(plain, state.copy(), depth, inherits)
@@ -14784,8 +14826,9 @@ class PowerShellCalls(object):
 
     def analyze_batch(self, text, state, depth):
         """A `.cmd` or `.bat` file a PowerShell call runs."""
-        if depth > PS_MAX_CALLS:
+        if depth > PS_MAX_INSIDE:
             return self.opaque("commands are nested too deep", text)
+        load_powershell()
         try:
             read = read_batch(text)
             segs = parse_command(read.text, state.env)
@@ -14799,7 +14842,7 @@ class PowerShellCalls(object):
     def powershell_pieces(self, text, state, depth, inherits):
         """A text with no reading (a construct the gate does not know, a limit passed): its last
         commands that name something guarded, each read alone. Only what is denied counts."""
-        pieces = [p.strip() for p in PS_PIECE_RE.split(text[-PS_PIECES * PS_PIECE_MAX:])]
+        pieces = [p.strip() for p in PS_PIECE_RE.split(text[-PS_PIECES * PS_PIECE_MAX:].replace('`"', '"'))]
         pieces = [p for p in pieces if p and PS_WORDS_RE.search(p[-PS_PIECE_MAX:])]
         n = len(self.findings)
         for p in pieces[-PS_PIECES:]:
@@ -18478,7 +18521,9 @@ class Dispatch(object):
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-SHELL_TOOLS = {"Bash", "PowerShell"}
+# Tools whose `command` a POSIX shell runs: Monitor runs it as Bash does, in the background
+POSIX_SHELL_TOOLS = {"Bash", "Monitor"}
+SHELL_TOOLS = POSIX_SHELL_TOOLS | {"PowerShell"}
 GATED_TOOLS = SHELL_TOOLS | DISPATCH_TOOLS | EDIT_TOOLS
 UNATTENDED_MODES = {"bypassPermissions", "dontAsk"}
 
@@ -18624,7 +18669,7 @@ def detached_deny(ctx, cmd, read=None):
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
     Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics. `read`: the
-    reading of a PowerShell call; the run's grants are written for Bash and hold for the same commands there."""
+    reading of a PowerShell call: only the grants written for that tool hold for it."""
     if not is_detached():
         return None
     said = cmd
@@ -18639,17 +18684,24 @@ def detached_deny(ctx, cmd, read=None):
         grants = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
-        m = re.match(r"^(?:Bash|PowerShell)\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        m = re.match(r"^PowerShell\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
+    granted = set()             # the plain commands that match a grant as PowerShell spells them
     if read is not None:
         if contents and ps_allows(read, contents):
             return PS_GRANTED
         cmd = read.plain or ""
+        for texts, plain, n in ps_spellings(read) if contents and cmd else ():
+            if plain and ps_granted(read, texts, n, contents):
+                granted.update(" ".join(t.split()) for t in texts)
+
+    def mine(text):
+        return any(rule_matches(c, text) for c in contents) if read is None else " ".join(text.split()) in granted
     # each command of the call is granted or one the gate allows by itself (`git commit -m x
     # 2>&1 | tail -3`, `git add -A && git status`)
     try:
-        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+        if contents and SafeCommands(ctx).covered(cmd, mine):
             if read is not None and all(p for _, p in ctx.approvals().simple_commands(cmd) or [("", False)]):
                 return PS_GRANTED
             return None
@@ -18661,7 +18713,7 @@ def detached_deny(ctx, cmd, read=None):
         hit = []
 
         def ok(text):
-            if any(rule_matches(c, text) for c in contents):
+            if mine(text):
                 return True
             if is_install(text):
                 hit.append(text)
@@ -18755,6 +18807,8 @@ def evaluate(payload):
     decision = None
     if tool in SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
+    if tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
+        return None                   # a WebSocket it listens to: no command runs
     if tool in SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):
@@ -18932,7 +18986,7 @@ def check_cli(argv):
         i += 1
     words = rest[i:]
     if not words or shell is None:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
+        sys.stderr.write("usage: cohorte-gate.cjs %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)
@@ -18971,8 +19025,11 @@ def approval(payload):
     if not ctx.active:
         return None
     cmd = payload["tool_input"]["command"]
-    verdict = ctx.approvals().judge(cmd) if payload["tool_name"] == "Bash" else \
-        ctx.approvals().judge_powershell(read_powershell(cmd))
+    if payload["tool_name"] == "PowerShell":
+        load_powershell()
+        verdict = ctx.approvals().judge_powershell(read_powershell(cmd))
+    else:
+        verdict = ctx.approvals().judge(cmd)
     if verdict == "allow":
         return None
     if verdict is not None:

@@ -1,14 +1,15 @@
 """Cohorte PreToolUse gate for Claude Code (3.0 — Claude Code only).
 
-Installed per project as `.claude/hooks/cohorte-gate.py` and registered in the project's
-`.claude/settings.json` as a PreToolUse hook:
+Installed per project as `.claude/hooks/cohorte-gate.py`, beside `cohorte-gate.cjs`
+(core/hooks/gate.cjs), which finds a Python and runs this file. The project's
+`.claude/settings.json` registers it as a PreToolUse hook, without a shell:
 
-    python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"     matcher: Bash|Task|Agent
-                                                                    and: Write|Edit|MultiEdit
+    node ${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs
+        matchers: Bash|PowerShell|Monitor|Task|Agent and Write|Edit|MultiEdit|NotebookEdit
 
 It reads the PreToolUse payload on stdin and either stays silent (allow, exit 0) or prints
 one `hookSpecificOutput.permissionDecision` of "ask" or "deny" (exit 0). Stdlib only,
-Python >= 3.8.
+Python >= 3.9.
 
 What it does, in order of authority:
 
@@ -39,8 +40,8 @@ What it does, in order of authority:
    `<core>/lib/project.js unsync` are denied — they remove the hook, the pointer or the core.
 3. Self-protection: a Bash command that writes, moves, truncates or deletes the files
    the gate depends on is denied (`.claude/gate-config.json`, `.claude/preflight.ok`,
-   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`,
-   `.claude/ship.ok`, `~/.claude/settings*.json`). The same applies to
+   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`
+   and `cohorte-gate.cjs`, `.claude/ship.ok`, `~/.claude/settings*.json`). The same applies to
    deleting `.claude/pipeline.json` or a directory that contains any of them, and to
    `git checkout`/`git restore` of them (`git reset --hard`, and `.`/directory/glob/`:/`
    pathspecs, count only when git reports one of them differs from what is restored). A
@@ -153,8 +154,8 @@ gets "ask" until the config is fixed.
 
 Explicit mode, for scripts and humans (a Bash command unless `--shell` says otherwise):
 
-    cohorte-gate.py --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
-    cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
+    node cohorte-gate.cjs --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
+    node cohorte-gate.cjs --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 
 It prints `gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …` and exits
 0 / 1 / 2 / 3. `--check` answers allow only for a command the gate approves: no rule denies or
@@ -204,7 +205,9 @@ Branch protection on the remote is the real boundary.
 #     record what the module uses, and may only name a module built before it;
 #   - everything after that block is copied verbatim, and all modules share one namespace:
 #     a top-level name must be defined in exactly one module;
-#   - code that runs at import time (constants, `_START`) runs in build order.
+#   - code that runs at import time (constants, `_START`) runs in build order;
+#   - psparse to powershell are put in gate.py as text, compiled when a call needs them (pslazy.py). What uses one of
+#     their names calls `load_powershell` first; the builder refuses a module that never does.
 # The analyzer spans nine modules: findings, rules, protect, indirect, defaultbranch,
 # scriptfile, shipgate and pscalls each hold one mixin class (methods only, no state of their own — scriptfile keeps two
 # per-evaluation caches), and analyze — built last of them — composes

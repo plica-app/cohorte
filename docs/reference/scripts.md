@@ -305,6 +305,11 @@ Node 20–24 and Python 3.9–3.13.
   assertion is a postcondition on disk, and several pin regressions that once shipped: install deleting a user's
   own `~/.claude/commands/review.md`, an unparseable `settings.json` being replaced, any hook
   ending in `gate.py` being treated as ours, no uninstall.
+- `scripts/test-gate-launcher.mjs` — `hooks/gate.cjs`, which starts the gate: the Python it picks and those it must not
+  (a stub, an old one, one inside the project), and a refusal for every way the gate can fail to answer.
+- `scripts/ci/claude-gate-contract.mjs` — the gate under the real `claude -p`, against a Messages API played on
+  127.0.0.1 (no key, no model call), in a synced project: what the gate refuses did not run, a missing Python or a
+  missing launcher blocks the call. `ci-claude-gate.yml` runs it on Ubuntu and on Windows with and without Git Bash.
 - `scripts/test-gate.mjs` — **behavioural** tests for `hooks/gate.py`, driving its real
   stdin→stdout contract with PreToolUse payloads: the deny/ask tiers, chained-command splitting
   (`&&`, `;`, `|`, `||`, newlines), branch-conditional gating resolved at the *payload's* cwd,
@@ -356,7 +361,9 @@ node scripts/build-gate.mjs --check   # exit 1 if core/hooks/gate.py is stale (w
 ```
 
 The gate ships as **one** stdlib-only file, `core/hooks/gate.py`: `lib/install.js` copies it to
-`<core>/hooks/gate.py` and `cohorte sync` into each project as `.claude/hooks/cohorte-gate.py`.
+`<core>/hooks/gate.py` and `cohorte sync` into each project as `.claude/hooks/cohorte-gate.py`. Beside it,
+`core/hooks/gate.cjs` (`cohorte-gate.cjs` in a project), written by hand, finds the Python and runs the gate; the
+scripts, `cohorte doctor` and the engine ask the gate through it too (`scripts/lib/python.cjs`).
 Its source is split into modules under `core/hooks/gate/` — `runtime` (time budget, git runner),
 `shell` (lexer, prefix stripping), `options` (one option parser: a table per command), `git` (global
 options, push semantics, the option tables of the subcommands the floor reads), `config`
@@ -367,13 +374,20 @@ hidden-text judgement), `rules` (the push floor, config rules, branch awareness)
 (self-protection, Bash-side ownership), `indirect` (`sh -c`, `eval`, inline code, xargs, …) —
 `defaultbranch` (the default branch moves only through a PR), `scriptfile` (a script the agent may have written is
 read before it runs), `shipgate` (a feature branch leaves only once ship-check passed) —
-mixins that `analyze` composes into `Analyzer` with the command walk and chain state — `safe` (the commands allowed
+mixins that `analyze` composes into `Analyzer` with the command walk and chain state — `pslazy`, `psparse`, `pstables`,
+`psvalues`, `pseval`, `pscmdlets`, `powershell` and `pscalls` (PowerShell: the tree, the values, the plain commands they
+amount to, [the rules put to them](gate.md#powershell)) — `safe` (the commands allowed
 outright, once nothing was found), `preflight` (the stamp/digest phase gate), `evaluate` (one payload's decision), `main` (output
 envelope, hook and `--check` entry points); `__init__.py` holds the gate's docstring. The builder concatenates them in that fixed order: each module's
 `import <stdlib>` lines are hoisted to the top (deduplicated, sorted), its `from .<module> import …`
 lines are stripped (they may only name a module built earlier), and the rest is copied
 verbatim. It fails on an unlisted or missing module, an unsupported import form, or a top-level
 name defined in two modules. The output is deterministic (no timestamps, LF).
+
+The PowerShell reader (`LAZY` in the builder: `psparse` to `powershell`) stands in `gate.py` as its source text, in one
+raw string: `load_powershell` (`pslazy`) compiles it when a PowerShell call, or `pwsh` inside a Bash call, has to be read.
+A Bash call would otherwise pay 40 ms for it. A traceback still names the line of `gate.py`, and a reader that does not
+compile refuses the call.
 
 **Edit the modules, then rebuild, and commit both** — `core/hooks/gate.py` stays committed
 because the installers and the npm package read it directly (nothing is built at install time).

@@ -524,6 +524,12 @@ class PsEval(object):
                 v = self.code_value(args[0], n)
                 self.run_code(v.block, [], n)
                 return ps_unknown("object" if low == "addscript" else "text")
+        if a.kind == "files" and low in ("delete", "moveto") or a.kind == "files" and low == "copyto" and args:
+            if low != "copyto":
+                self.file_words(a, False, lambda w: "rm -r " + w, n, "`.%s()`" % name)
+            if low != "delete" and args:
+                self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
+            return PsVal()
         if low == "save" and args:
             self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
             return PsVal()

@@ -26,6 +26,7 @@ PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
 PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
 PS_RULE_RE = re.compile(r"^\s*PowerShell\s*(?:\((.*)\))?\s*$", re.S)
+PS_QUIET_END_RE = re.compile(r"(?: (?:2>&1|2> ?\$null))+\Z", re.I)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
@@ -94,8 +95,9 @@ def e2e_env(prof):
 
 
 def ps_spellings(read):
-    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it)]:
-    as in the text, with the cmdlet's own name for an alias, and as the plain command it is."""
+    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it,
+    how many of the ways Claude Code itself compares a rule with)]: as in the text, with the
+    cmdlet's own name for an alias, and as the plain command it is."""
     out = []
     for line in read.lines:
         for cmd in line:
@@ -106,8 +108,9 @@ def ps_spellings(read):
                 texts, plain = [src, " ".join([cmd.name] + src.split(" ")[1:])], ">" not in src
             else:
                 parts = Approvals.simple_commands(cmd.text) or [("", False)]
+                src = PS_QUIET_END_RE.sub("", src)
                 texts, plain = [src] + [t for t, _ in parts], all(p for _, p in parts)
-            out.append((texts, plain))
+            out.append((texts, plain, 2 if cmd.name else 1))
     return out
 
 
@@ -117,11 +120,15 @@ def ps_rule_matches(content, texts):
 
 
 def ps_allows(read, contents):
-    """Whether each command of a PowerShell call matches one of the rule `contents`."""
+    """Whether each command of a PowerShell call matches one of the rule `contents`, as Claude Code
+    compares them: the text as it is written, its quotes and slashes included."""
     parts = ps_spellings(read) if read.plain is not None else []
+    return bool(parts) and all(plain and ps_granted(read, texts, n, contents) for texts, plain, n in parts)
+
+
+def ps_granted(read, texts, n, contents):
     # (`Set-Alias git node; git push …`: what is written is not what runs)
-    return bool(parts) and all(plain and any(ps_rule_matches(c, texts[1:] if read.renamed else texts) for c in contents)
-                               for texts, plain in parts)
+    return any(ps_rule_matches(c, texts[:n]) and (not read.renamed or ps_rule_matches(c, texts[1:])) for c in contents)
 
 
 def rule_matches(content, text):
@@ -258,7 +265,7 @@ class Approvals(object):
         only a `PowerShell(…)` one approves: the same words may be another command there."""
         parts = ps_spellings(read)
         for kind in ("deny", "ask"):
-            for texts, _ in parts:
+            for texts, _, _ in parts:
                 for rule, content in self.ps_rules[kind] + self.rules[kind]:
                     if content is not None and content.strip() not in ("", "*") and ps_rule_matches(content, texts):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "

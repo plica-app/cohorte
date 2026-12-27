@@ -32,7 +32,7 @@ PS_MAX_DEPTH = 60             # brackets, blocks and signs open at the same time
 PS_DASHES = "-\u2013\u2014\u2015"
 PS_SQ = "'\u2018\u2019\u201a\u201b"
 PS_DQ = '"\u201c\u201d\u201e'
-PS_TWICE_RE = re.compile("[%s]{2}" % PS_DQ)
+PS_TWICE_RE = re.compile("[`%s][%s]" % (PS_DQ, PS_DQ))
 PS_CURLY = PS_SQ[1:] + PS_DQ[1:]
 PS_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 PS_NUMBER_RE = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|(?:[0-9]+(?:\.(?!\.)[0-9]*)?|\.[0-9]+)(?:[eE][%s+]?[0-9]+)?)"
@@ -834,11 +834,15 @@ class PsReader(object):
             return v
         if c == "@" and not (self.peek(1) and (self.peek(1) in "({" or self.peek(1) in PS_SQ + PS_DQ)):
             at = self.i
-            m = PS_SIMPLE_NAME_RE.match(self.s, self.i + 1)
-            if not m:
-                self.fail("unexpected `@`")
             self.i += 1
             name = self.scan_name()
+            if not name and self.peek() == ":":
+                self.fail("a variable whose name starts with `:`")
+            if not name and self.peek() and self.peek() in "$^":
+                name, self.i = self.peek(), self.i + 1
+            if not name or self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
+                self.i = at                 # (`@scope/package`: a word)
+                return self.generic()
             if self.peek() and not ps_ends_word(self.peek()):
                 self.fail("unexpected `%s` after a splatted variable" % self.peek())
             return self.node("var", at, v=name, x=True)
@@ -965,8 +969,9 @@ class PsReader(object):
         if self.peek(1) == "(":
             self.i += 2
             e = self.block(")")
-            if in_string != "here" and PS_TWICE_RE.search(self.s, at, self.i):
-                self.fail("a doubled quote inside a `$(…)` of a text")      # (one quote there: PowerShell reads it twice)
+            # (one quote there: PowerShell reads it twice)
+            if any(in_string != "here" or m.group()[0] == "`" for m in PS_TWICE_RE.finditer(self.s, at, self.i)):
+                self.fail("a doubled or escaped quote inside a `$(…)` of a text")
             e = self.node("sub", at, v=e)
         else:
             e = self.variable(in_string)

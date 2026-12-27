@@ -9,32 +9,47 @@ branch: no force push, no deletion, required reviews and checks, admins included
 
 ## `cohorte-gate.py` — the blocking PreToolUse hook
 
-The installer copies `core/hooks/gate.py` into each project as `.claude/hooks/cohorte-gate.py`
-and registers it in the project's `.claude/settings.json` (`gate.py` is a single stdlib-only file
-built from the modules in `core/hooks/gate/` by `scripts/build-gate.mjs` — see
-[scripts.md](scripts.md)):
+`cohorte sync` copies `core/hooks/gate.py` into each project as `.claude/hooks/cohorte-gate.py`, and
+`core/hooks/gate.cjs`, which starts it, as `.claude/hooks/cohorte-gate.cjs`. It registers the second in the
+project's `.claude/settings.json` (`gate.py` is a single stdlib-only file built from the modules in
+`core/hooks/gate/` by `scripts/build-gate.mjs` — see [scripts.md](scripts.md)):
 
 ```json
 { "hooks": { "PreToolUse": [
-  { "matcher": "Bash|Task|Agent", "hooks": [
-    { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py\"", "onFailure": "block" } ] },
+  { "matcher": "Bash|PowerShell|Monitor|Task|Agent", "hooks": [
+    { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], "onFailure": "block" } ] },
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-    { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py\"", "onFailure": "block" } ] }
+    { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], "onFailure": "block" } ] }
 ] } }
 ```
 
 It reads the PreToolUse payload on stdin and answers with Claude Code's
 `hookSpecificOutput.permissionDecision` (`ask` or `deny`, exit 0), an explicit `allow` for a
-safe Bash command (see [Allowed without asking](#allowed-without-asking)), or stays silent and lets
+safe shell command (see [Allowed without asking](#allowed-without-asking)), or stays silent and lets
 Claude Code's own permissions decide. It
-handles `Bash`, the subagent tool under either name (`Task` or `Agent`), and
+handles `Bash`, `Monitor` (its `command` is judged like Bash's; a WebSocket it listens to runs none),
+`PowerShell` ([read by its own rules of syntax, judged by the same rules](#powershell)), the subagent tool under either name (`Task` or `Agent`), and
 `Write`/`Edit`/`MultiEdit`/`NotebookEdit`. It uses only the standard library and needs Python ≥ 3.9.
 
-With `gate.hook_form: exec` in the profile (for Windows teams without Git Bash), `cohorte sync`
-writes the same registration without a shell — `"command": "python3", "args":
-["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.py"]` — and Claude Code substitutes the
-placeholder itself. Verified on Claude Code 2.1.325; every teammate needs a recent client, since an
-old one that ignores `args` would run a bare `python3`. `cohorte doctor` recognizes both forms.
+### How it starts, on every OS
+
+The registration is committed and shared by a team, so there is one, for macOS, Linux and Windows. It has an
+`args` list, so Claude Code (2.1.139 or later) starts `node` itself, with no shell: neither `sh`, nor Git Bash, nor
+PowerShell reads the line. `cohorte-gate.cjs` then looks for a Python 3.9 or later on `PATH` — `python3`, then
+`py -3` on Windows, then `python`, then pyenv-win's own folder — and runs the gate with the same input, arguments
+and environment. It adds about 20 ms to a call, the time Node takes to start.
+
+- The Windows `python3.exe` that only opens the Microsoft Store is skipped. So is an older Python, and any Python
+  **inside the project folder** (an activated `.venv`): an agent can write there, and would rewrite the gate with it.
+- The gate runs with the standard library only: a `json.py` in the project, `PYTHONPATH` or a site-packages does not
+  reach it.
+- Which Python was found is not remembered anywhere: a file that says so could be written by an agent.
+- No Python, a gate that crashes, that does not answer within 60 s, or an answer cut short: the call is **denied**,
+  with what to install or run. Only in a folder that is no Cohorte project does the call go through then.
+
+A project synced by an older cohorte has `python3 "$CLAUDE_PROJECT_DIR/…/cohorte-gate.py"` there, or the same with
+`args` (`gate.hook_form: exec`, a profile key that no longer has an effect). It works as before where `python3` is
+on `PATH`; `cohorte doctor` reports it, and `cohorte sync` replaces it with the one above.
 
 ### When it acts
 
@@ -280,7 +295,8 @@ The agent must not be able to switch the gate off. In a Cohorte project, a Bash 
 writes, moves, truncates or deletes one of these files is **denied**:
 
 - `.claude/gate-config.json`, `.claude/preflight.ok`, `.claude/ship.ok`, `.claude/settings.json`,
-  `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`, `.claude/profile.json` (it drives ownership)
+  `.claude/settings.local.json`, `.claude/hooks/cohorte-gate.py`, `.claude/hooks/cohorte-gate.cjs`,
+  `.claude/profile.json` (it drives ownership)
 - the `settings.json` and `settings.local.json` of every Claude config folder: `$CLAUDE_CONFIG_DIR`, `~/.claude`, and any
   `~/.claude*` that holds a cohorte install
 
@@ -812,7 +828,9 @@ made by the call, `file::$DATA`, trailing dots and blanks, short names.
 A project pattern may name a cmdlet: `Remove-Item -Recurse` in `gate.deny` matches `ri x -r` as well, and `rm -rf`
 matches `Remove-Item -Recurse -Force`. In the settings, `PowerShell(…)` rules approve a PowerShell call; `Bash(…)` ones never do,
 as the same words may be another command there, but a `deny` or an `ask` of either holds. The grants of a run
-(`COHORTE_ALLOWED`) are written for Bash and hold for the same program in PowerShell, unless the call gave its name another meaning.
+(`COHORTE_ALLOWED`) are read the same way: only the `PowerShell(…)` ones hold for a PowerShell call. A rule is compared
+with the text as Claude Code does — its quotes and slashes included, whatever the letter case, an alias as its cmdlet — and never
+approves a name the call gave another meaning.
 
 **Unsure**, among what the gate does not follow: a command name or a text computed at run time (`& $x`, `iex $x`), a
 downloaded script, `Add-Type`, `New-Object -ComObject`, a remote session (`Invoke-Command -ComputerName`), `Import-Module` of
@@ -920,23 +938,23 @@ dispatches.
 
 In an active project, these cases are **denied** with a reason (JSON, exit 0):
 
-- a Bash/Task/Agent payload that can't be evaluated (non-object `tool_input`, non-string
+- a Bash/Monitor/PowerShell/Task/Agent payload that can't be evaluated (non-object `tool_input`, non-string
   `command`, missing `tool_name`, an internal error)
 - unparseable stdin that still looks like a tool call
 
 Stdin that is not a tool call at all is ignored. Every git call draws on one time budget
 (6 s), and an exhausted budget answers **ask**, never allow. The installer registers the hook
-with `"onFailure": "block"`, so a crash or timeout also blocks. What the hook can't cover: if
-`python3` itself is missing, Claude Code reports a hook error instead of a verdict. That is
-`/cohorte-check`'s job to catch.
+with `"onFailure": "block"`, so a hook that cannot start blocks too (from Claude Code 2.1.295; an older client lets
+the call through when `node` or `cohorte-gate.cjs` is missing). Without a Python, the launcher answers in the gate's
+place: a denial that says how to install one. `cohorte doctor` reports each of these.
 
 ### `--check` mode
 
 For scripts and humans:
 
 ```
-cohorte-gate.py --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
-cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
+node .claude/hooks/cohorte-gate.cjs --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
+node .claude/hooks/cohorte-gate.cjs --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 ```
 
 It prints one line (`gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …`)
