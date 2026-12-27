@@ -31,6 +31,7 @@ PS_MAX_OUT = 4000           # commands it may amount to
 PS_MAX_WORDS = 3000         # words of one command
 PS_MAX_FOLDERS = 400        # folders and wildcards of one path
 PS_MAX_CALLS = 12           # functions, blocks and texts inside one another
+PS_MAX_LEAVES = 60          # `return`, `break`… of one call
 PS_MAX_CHOICES = 12         # readings of one statement
 PS_NO_ENTRY = ()
 # Cmdlets that give back what they are given, put another way
@@ -169,11 +170,13 @@ class PsTranslator(PsCmdlets, PsEval):
         self.odd_joins = False
         self.worked = self.said = self.calls = 0
         self.anchor = None          # the node of the outer text, when an inner text is read
-        self.quiet = 0
         self.maybe = 0              # branches and loops open around the statement
-        self.moved = False          # the call changed folder
+        self.moved = 0              # how many times the call changed folder
         self.skipped = 0            # `&&`, `||` and `try` open around it: what follows them may not run
         self.tried = []             # for each `try` open: {variable: the values it was given there}
+        self.typed = set()          # the variables declared with a type, which later values take
+        self.left = []              # (what it leaves, the variables there) of each `return`, `break`… met
+        self.inside = {"call": 0, "loop": 0, "try": 0}
         self.wrote = set()          # the files (words) the call gave a content
         self.shared = {}            # (table, name) -> definition: made for every scope (`global:`)
         self.others = []            # other readings of the program being read
@@ -246,16 +249,54 @@ class PsTranslator(PsCmdlets, PsEval):
                 self.call_block(f[0], f[1], None, f[1])
         return self.r
 
-    def block(self, b):
+    def block(self, b, tried=False):
         """The statements of a block, one after the other: what they output."""
         if b.a is not None:
             self.parameters(b.a, [], {}, False)
         out = []
         for _, inner in b.b:
-            out.append(self.block(inner))
+            v = self.block(inner)
+            out.append(PsVal(v.items, True, v.kind, inner=v.inner) if len(b.b) > 1 and v.items else v)
+        n, before, first = len(self.left), None, 0
         for st in b.v:
-            out.append(self.stmt(st, True))
+            if before is None and len(self.left) > n:       # (a `return` or a `break`: the rest may not run)
+                before = self.flowed(out)
+                self.raw("if :; then ")
+                self.maybe += 1
+                first = len(self.sink)
+            mark, moved = len(self.sink), self.moved
+            v = self.stmt(st, True)
+            if tried and self.moved != moved and st is not b.v[0]:       # (what comes before may have failed)
+                self.sink.insert(mark, "if :; then ")
+                self.raw("fi; ")
+            if not (st.k == "assign" or st.k == "expr" and st.a.k == "un" and st.a.v[-2:] in ("++", "--")):
+                out.append(v)               # (`$x = 1` and `$x++` give a value between parentheses only)
+        full = self.flowed(out)
+        if before is None:
+            return full
+        self.maybe -= 1
+        self.raw("fi; " if len(self.sink) > first else ":; fi; ")
+        if before.known and full.known:
+            return self.either([before, full])
+        return PsVal(full.items, True, full.kind, inner=full.inner)
+
+    @staticmethod
+    def flowed(out):
         return ps_list([v for v in out if v is not None and (v.items or v.many or v.block or v.table is not None)] or [PsVal()])
+
+    def within(self, what, fn):
+        """`fn()`, a body that `return`, `break` or `throw` may leave before its end."""
+        n = len(self.left)
+        self.inside[what] += 1
+        try:
+            out = fn()
+        finally:
+            self.inside[what] -= 1
+        ends = [e for e in self.left[n:] if e[0] == what or e[0] == "label" and what == "loop"]
+        if ends:
+            self.merge([self.snapshot()] + [e[1] for e in ends])
+            self.left[n:] = [e for e in self.left[n:] if e not in ends or e[0] == "label" and self.inside["loop"]]
+        return out
 
     def stmt(self, n, whole=False):
         """One statement; its output. `whole`: it stands alone, so its alternatives are read."""
@@ -309,6 +350,14 @@ class PsTranslator(PsCmdlets, PsEval):
         out.inner = [b for v in vals for b in v.inner + ([v.block] if v.block else [])]
         out.alts = vals
         return out
+
+    def fewer(self, val):
+        """What a filter or a sort lets out of `val`."""
+        if val.kind != "text" or not val.items or val.table is not None or val.block:
+            return val
+        if len(val.items) == 1 and not val.many and not val.alts:
+            return self.either([val, PsVal()])
+        return PsVal(val.items, True, inner=val.inner)
 
     def snapshot(self):
         return [dict(s) for s in self.scopes], dict(self.environ)
@@ -418,6 +467,9 @@ class PsTranslator(PsCmdlets, PsEval):
         return out
 
     def loop(self, node, turn):
+        return self.within("loop", lambda: self.turns(node, turn))
+
+    def turns(self, node, turn):
         """A loop's body, `turn()`: read twice when a turn may see what the one before assigned,
         and what it assigns is then one of the values seen, or another."""
         names = self.assigned(node) - {"\0"}
@@ -498,7 +550,7 @@ class PsTranslator(PsCmdlets, PsEval):
         else:
             for x in vals:
                 give(x)
-                outs.append(turn())
+                outs.append(self.within("loop", turn))
                 if self.said - cost > PS_MAX_OUT // 4:
                     raise ParseError("a loop over too many values")
         self.maybe -= 1
@@ -509,6 +561,9 @@ class PsTranslator(PsCmdlets, PsEval):
         return PsVal(out.items, out.many or v.many, out.kind, inner=out.inner, listed=True)
 
     def do_switch(self, n):
+        return self.within("loop", lambda: self.clauses(n))
+
+    def clauses(self, n):
         v = self.stmt(n.a, True)
         bodies = []
 
@@ -545,7 +600,7 @@ class PsTranslator(PsCmdlets, PsEval):
         start = self.snapshot()
         self.tried.append({})
         self.skipped += 1
-        out = [self.block(n.b)]
+        out = [self.within("try", lambda: self.block(n.b, True))]
         self.skipped -= 1
         after = self.snapshot()
         # it may stop anywhere: a variable holds any of the values it had in it
@@ -566,9 +621,8 @@ class PsTranslator(PsCmdlets, PsEval):
             self.raw("fi; ")
             ends.append(self.snapshot())
         self.merge(ends)
-        if n.a is not None:
-            self.block(n.a)
-        return self.either(out)
+        out = self.either(out)
+        return out if n.a is None else self.flowed([out, self.block(n.a)])
 
     def do_trap(self, n):
         self.block(n.b)
@@ -608,7 +662,13 @@ class PsTranslator(PsCmdlets, PsEval):
         self.defines(self.aliases, name.lower(), t, node, shared)
 
     def do_leave(self, n):
-        return self.stmt(n.a) if n.a is not None else PsVal()
+        out = self.stmt(n.a) if n.a is not None and n.v not in ("break", "continue") else PsVal()
+        what = {"return": "call", "throw": "try", "exit": None}.get(n.v, "loop")
+        if what and self.inside[what]:              # (else it ends the whole call)
+            if len(self.left) > PS_MAX_LEAVES:
+                raise ParseError("too many ways out of a body")
+            self.left.append(("label" if what == "loop" and n.a is not None else what, self.snapshot()))
+        return out if n.v == "return" else PsVal()
 
     def do_assign(self, n):
         val = self.stmt(n.b)
@@ -626,7 +686,7 @@ class PsTranslator(PsCmdlets, PsEval):
                 new = ps_text(str({"-=": x - y, "*=": x * y}[n.v]), True, True) if None not in (x, y) and n.v in (
                     "-=", "*=") else ps_unknown(computed=old.known and val.known)
             self.give(n.a, new, n)
-        return PsVal() if self.quiet == 0 else val
+        return val
 
     def give(self, target, val, node):
         """An assignment to `target`."""
@@ -640,6 +700,8 @@ class PsTranslator(PsCmdlets, PsEval):
             elif self.type_name(target.v) not in PS_PURE_TYPES and val.kind == "text":
                 self.note("a variable with a condition on its values (`[%s]`)" % target.v[:40], node)
             self.give(target.a, val, node)
+            if target.a.k == "var":
+                self.typed.add(target.a.v.lower())
         elif k == "array":
             for j, t in enumerate(target.v):
                 last = j == len(target.v) - 1
@@ -659,6 +721,9 @@ class PsTranslator(PsCmdlets, PsEval):
         name = target.v.lower()
         if name == "string":
             return PsVal([PsText(ps_joined(val))])
+        if name == "int":
+            k = self.number(val.text)
+            return ps_text(str(k), True, True) if k is not None else ps_unknown(computed=val.known)
         if name in ("scriptblock", "char"):
             return self.code_value(val, target) if name == "scriptblock" else ps_unknown(computed=val.known)
         return val
@@ -687,10 +752,13 @@ class PsTranslator(PsCmdlets, PsEval):
                                     "globalization.cultureinfo", "io.directory"):
                 self.note("a setting of `[%s]` is changed" % v.kind[5:], node)
             return
-        if v.table is not None and base.k == "var":
+        if v.table is not None:
             table = dict(v.table)
             table["\0" if key is None else key.lower()] = val
-            self.assign(base.v, PsVal(v.items, v.many, "table", table, None, v.inner), node)
+            new = PsVal(v.items, v.many, "table", table, None, v.inner)
+            self.changed(v, new)
+            if base.k == "var":
+                self.assign(base.v, new, node)
             return
         if v.kind == "files":
             t = v
@@ -702,12 +770,32 @@ class PsTranslator(PsCmdlets, PsEval):
                 root.v.lower() in ("executioncontext", "myinvocation"):
             self.note("a property of an object the gate cannot follow is changed", node)
             return
-        if base.k == "var" and target.k == "idx" and v.kind == "text":
-            self.assign(base.v, ps_unknown(many=True, computed=True), node)
+        if target.k == "idx" and v.kind == "text":
+            new = ps_unknown(many=True, computed=True)
+            self.changed(v, new)
+            if base.k == "var":
+                self.assign(base.v, new, node)
         elif base.k == "var" and val.computed:
             self.assign(base.v, ps_unknown(v.kind, many=v.many, computed=True), node)
         elif base.k == "var" and val.items and v.table is None and v.kind == "text":
             self.assign(base.v, ps_unknown(v.kind, many=v.many, computed=True), node)
+
+    def changed(self, old, new):
+        """An array or a hashtable is changed: under every name it has."""
+        def seen(v, depth=0):
+            if v is old:
+                return new
+            if v.alts and any(seen(w, depth + 1) is not w for w in v.alts):
+                return ps_unknown("object", many=True, computed=True)
+            if v.table and depth < 5:
+                table = {k: seen(w, depth + 1) for k, w in v.table.items()}
+                if any(table[k] is not w for k, w in v.table.items()):
+                    return PsVal(v.items, v.many, v.kind, table, v.block, v.inner, v.listed)
+            return v
+        self.work()
+        for scope in self.scopes:
+            for name, v in list(scope.items()):
+                scope[name] = seen(v)
 
     # -- pipelines ---------------------------------------------------------------------------
     def do_bg(self, n):
@@ -1267,23 +1355,18 @@ class PsTranslator(PsCmdlets, PsEval):
                     self.functions, self.aliases = tables
                     for (alias, name), what in self.shared.items():
                         tables[alias][name] = what
-        return self.nested(run, node)
+        return self.nested(lambda: self.within("call", run), node)
 
     def current(self, val):
         self.scopes[-1]["_"] = self.scopes[-1]["psitem"] = val
 
     @staticmethod
+    def uses_variables(body):
+        return bool({x for x in ps_names(body) if not x.startswith("env:")} - {"_", "psitem", "args", "null", "true", "false"})
+
+    @staticmethod
     def uses_item(body):
-        todo = [body]
-        while todo:
-            x = todo.pop()
-            if isinstance(x, (list, tuple)):
-                todo += x
-            elif x is not None and not isinstance(x, (str, bool)):
-                if x.k == "var" and x.v.lower() in ("_", "psitem"):
-                    return True
-                todo += [x.v, x.a, x.b]
-        return False
+        return bool(ps_names(body) & {"_", "psitem"})
 
     def call_values(self, args, params):
         """The words of a call of a function: (positional values, {name: value}, whether some are not known)."""
@@ -1546,10 +1629,24 @@ class PsTranslator(PsCmdlets, PsEval):
         if name in ("write-error", "write-warning", "write-verbose", "write-debug", "write-progress", "write-information",
                     "out-default", "out-host", "start-sleep", "clear-host", "set-strictmode"):
             return entry, PsVal(), False
-        if up is not None and name in ("sort-object", "get-unique", "select-object", "where-object"):
-            return entry, up, False
+        if up is not None and name in ("sort-object", "get-unique"):
+            return entry, self.fewer(up), False
         return entry, ps_unknown("text" if name.startswith("convert") or name in ("out-string", "get-date", "get-random")
                                  else "object", many=True), False
+
+
+def ps_names(body):
+    """The variables a piece of code reads or writes."""
+    todo, out = [body], set()
+    while todo:
+        x = todo.pop()
+        if isinstance(x, (list, tuple)):
+            todo += x
+        elif x is not None and not isinstance(x, (str, bool)):
+            if x.k == "var":
+                out.add(x.v.lower())
+            todo += [x.v, x.a, x.b]
+    return out
 
 
 PS_TITLES = {"get-childitem": "Get-ChildItem", "mkdir": "mkdir", "foreach-object": "ForEach-Object", "set-itemproperty":

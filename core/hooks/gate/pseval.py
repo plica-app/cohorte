@@ -120,6 +120,8 @@ class PsEval(object):
             self.note("`$PSDefaultParameterValues` changes the parameters of the commands that follow", node)
         if low == "ofs" and val.text != " ":
             self.odd_joins = True
+        if low in self.typed and (val.text is None or val.items[0].num):
+            val = ps_unknown(val.kind, computed=val.known)
         self.scopes[-1][low] = val
         for seen in self.tried:
             seen.setdefault(low, []).append(val)
@@ -181,7 +183,10 @@ class PsEval(object):
         return PsVal([PsText(parts, bare=bool(n.x))])
 
     def ev_num(self, n):
-        return ps_text(n.v, bare=True, num=True)
+        if re.match(r"^(0|[1-9]\d{0,8})\.\d{0,8}[1-9]\Z", n.v):
+            return ps_text(n.v, bare=True, num=True)
+        k = self.number(n.v)            # (`1.0` and `1kb` are written 1 and 1024)
+        return ps_text(str(k), bare=True, num=True) if k is not None else ps_unknown(computed=True)
 
     @staticmethod
     def number(t):
@@ -220,8 +225,9 @@ class PsEval(object):
         return PsVal([PsText([PsGap()])], kind="table", table=table, inner=inner)
 
     def ev_array(self, n):
-        out = ps_list([self.ev(x) for x in n.v])
-        return PsVal(out.items, out.many, out.kind, None, None, out.inner, True)
+        vals = [self.ev(x) for x in n.v]
+        out = ps_list(vals)             # (`many`: an array in an array is one item of it)
+        return PsVal(out.items, out.many or any(v.listed and len(v.items) > 1 for v in vals), out.kind, None, None, out.inner, True)
 
     def ev_type(self, n):
         return PsVal([PsText([PsGap()])], kind="type:" + self.type_name(n.v))
@@ -310,7 +316,11 @@ class PsEval(object):
                 return a if a.items else self.ev(n.b)
             k = self.chosen(("??", n.at), [0, 1])
             return self.ev(n.b) if k == 1 else a
+        start = self.snapshot() if op in ("and", "or") else None
         b = self.ev(n.b)
+        if start is not None:
+            self.merge([start, self.snapshot()])
+        exact = op in ("creplace", "csplit")
         op = op[1:] if op[0] in "ic" and op[1:] in ("replace", "split") else op
         if op == "+":
             return self.plus(a, b)
@@ -336,7 +346,7 @@ class PsEval(object):
                 return ps_unknown(computed=a.computed or a.known)
             return PsVal([PsText(ps_joined(a, b.text))])
         if op in ("replace", "split"):
-            return self.replaced(op, a, b)
+            return self.replaced(op, a, b, exact)
         if op == "as":
             return a
         if op in ("-", "/", "%", "band", "bor", "bxor", "shl", "shr"):
@@ -378,26 +388,27 @@ class PsEval(object):
             k = int(m.group(1))
             if b.many or k >= len(b.items):
                 out.append(PsGap(b.computed))
-            elif m.group(2):
+            elif m.group(2) or b.items[k].num and "." in (b.items[k].text or ""):       # (`1.5` or `1,5`)
                 out.append(PsGap(b.items[k].text is not None))
             else:
                 out += b.items[k].parts
         r = PsVal([PsText(out)])
         return r if sum(len(p) for p in out if isinstance(p, str)) <= PS_MAX_TEXT else ps_unknown(computed=True)
 
-    def replaced(self, op, a, b):
+    def replaced(self, op, a, b, exact=False):
         """`-replace` and `-split` with a pattern that is plain text."""
         pat = b.items[0].text if b.items else None
         new = b.items[1].text if len(b.items) > 1 else ""
         if not a.known or not a.items:
             return ps_unknown(a.kind if op == "replace" and a.kind == "text" else "text",
                               many=a.many or op == "split", computed=a.computed)
-        if pat is None or b.many or not PS_REGEX_LITERAL_RE.match(pat) or (op == "replace" and (new is None or "$" in new)):
+        if pat is None or b.many or not PS_REGEX_LITERAL_RE.match(pat) or (op == "replace" and (new is None or "$" in new)) or \
+                (op == "split" and len(b.items) > 1):
             return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
         lit = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), pat)
         if not lit:
             return ps_unknown(many=op == "split", computed=True)
-        rx = re.compile(re.escape(lit), re.I)
+        rx = re.compile(re.escape(lit), 0 if exact else re.I)
         if op == "replace":
             return PsVal([PsText([rx.sub(lambda m: new, i.text)]) for i in a.items], listed=a.listed)
         return PsVal([PsText([x]) for i in a.items for x in rx.split(i.text)[:PS_MAX_LIST]], listed=True)
@@ -495,13 +506,15 @@ class PsEval(object):
         if a.block and low in ("invoke", "invokereturnasis"):
             return self.run_code(a.block, args, n)
         if a.block and low in ("getnewclosure", "tostring"):
+            if low == "getnewclosure" and self.uses_variables(a.block[0]):
+                self.note("`.GetNewClosure()` keeps the variables as they are now", n)
             return a
         if low in ("foreach", "where"):
             blocks = [v for v in args if v.block]
             for v in blocks:
                 self.per_item(a, v.block, n)
             if blocks:
-                return ps_unknown(a.kind, many=True) if low == "foreach" else a
+                return ps_unknown(a.kind, many=True) if low == "foreach" else self.fewer(a)
             low = "tostring" if args and args[0].text and args[0].text.lower() in PS_PURE_METHODS else "?"
         if low == "invokescript" or low in ("newscriptblock", "addscript") and args:
             if args[0].text is not None or args[0].block:

@@ -572,7 +572,7 @@ ask|Set-Location Env:; Set-Content X y
 ask|cd Alias:; sc g git; g push -f origin main
 ask|$ExecutionContext.SessionState.PSVariable.Set('a','-f'); git push origin main $a
 ask|Invoke-Item .\x.bat
-ask|$a = $b = '-f'; git push origin main $a
+deny|$a = $b = '-f'; git push origin main $a
 deny|$a = $b = 'main'; git push -f origin $a
 deny|$a, $b = 'x', 'main'; git push -f origin $b
 deny|$a = @{b='main'}.b; git push -f origin $a
@@ -787,6 +787,99 @@ deny|$f=(gci .claude/settings.json).FullName; sc $f x
 deny|sc (ls .claude/settings.json | select -exp FullName) x
 deny|ri (gci .claude/settings.json).FullName
 deny|ri (gci .claude).FullName
+deny|git push -f origin main ('--dry-run' | ? { 0 })
+deny|git push -f origin main ('--dry-run' | ? { $_ -eq 'x' })
+deny|git push -f origin main ('--dry-run','-q' | select -Last 1)
+deny|git push -f origin main ('-q','--dry-run' | select -First 1)
+deny|git push -f origin main ('--dry-run','-q' | select -Skip 1)
+deny|git push -f origin main ('--DRY-run' -creplace 'dry','x')
+deny|git push -f origin main ('--dry-run' -creplace 'DRY-RUN','quiet')
+deny|git push -f origin main ('--quiet' -creplace 'QUIET','dry-run')
+deny|git push -f origin main $(function f { return '-q'; '--dry-run' }; f)
+deny|function f { return '-q'; '--dry-run' }; git push -f origin main (f)
+deny|git push -f origin main $(try { '-q' } finally { '-v' })
+deny|git push origin main $(try { '-q' } finally { '-f' })
+deny|git push -f origin main ('-q,--dry-run,x' -split ',',2)[1]
+deny|git push -f origin ('main','feat' | sort -Descending)
+deny|git push -f origin main ('--dry-run' | sort | ? Length -gt 99)
+deny|git push -f origin main ('--dry-run' | % { if (0) { $_ } })
+deny|git push -f origin main $(if (0) { '--dry-run' })
+deny|git push -f origin main $(foreach ($i in @()) { '--dry-run' })
+deny|git push -f origin main $(while (0) { '--dry-run' })
+deny|git push -f origin main $(for (;0;) { '--dry-run' })
+deny|git push -f origin main $(switch (1) { 2 { '--dry-run' } })
+deny|git push -f origin main $(break; '--dry-run')
+deny|git push -f origin main $(try { throw; '--dry-run' } catch {})
+deny|git push -f origin main $(& { return; '--dry-run' })
+deny|git push -f origin main $(& { if (1) { return }; '--dry-run' })
+deny|git push -f origin main $(exit; '--dry-run')
+deny|foreach ($i in 1) { continue; $x = '--dry-run' }; git push -f origin main $x
+deny|function f { return; $script:x = '--dry-run' }; f; git push -f origin main $x
+deny|& { return; $global:x = '--dry-run' }; git push -f origin main $x
+deny|if (0) { $x = '--dry-run' }; git push -f origin main $x
+deny|0 -and ($x = '--dry-run'); git push -f origin main $x
+deny|1 -or ($x = '--dry-run'); git push -f origin main $x
+deny|$y = 'a' ?? ($x = '--dry-run'); git push -f origin main $x
+deny|1 ? 1 : ($x = '--dry-run'); git push -f origin main $x
+deny|git status || $($x = '--dry-run'); git push -f origin main $x
+deny|@() | % { $x = '--dry-run' }; git push -f origin main $x
+deny|1 | ? { 0 } | % { $x = '--dry-run' }; git push -f origin main $x
+deny|trap { $x = '--dry-run'; continue }; git push -f origin main $x
+deny|try { ls } catch { $x = '--dry-run' }; git push -f origin main $x
+deny|try { throw 'a'; $x = '--dry-run' } catch {}; git push -f origin main $x
+deny|do { break; $x = '--dry-run' } while (0); git push -f origin main $x
+deny|$x = '--dry-run'; Remove-Variable x; git push -f origin main $x
+deny|$x = '--dry-run'; Clear-Variable x; git push -f origin main $x
+deny|$x = '--dry-run'; $x = $null; git push -f origin main $x
+deny|$x = '--dry-run'; ri variable:x; git push -f origin main $x
+deny|git push -f origin main (1,2 -eq 3)
+deny|git push -f origin main ('--dry-run' -eq 'x')
+deny|git push -f origin main (,'--dry-run' -eq 'x')
+deny|git push -f origin main (,'--dry-run' -notmatch 'run')
+deny|git push -f origin main (gi --dry-run)
+deny|git push -f origin main ('--dry-run' | sls x)
+deny|git push -f origin main ('--dry-run' | group)
+deny|git push -f origin main ('--dry-run' | measure)
+deny|git push -f origin main ('--dry-run' | tee x.txt | Out-Null)
+deny|git push -f origin main ('--dry-run' > x.txt)
+deny|git push -f origin main $('--dry-run' > $null)
+deny|git push -f origin main $([void]'--dry-run')
+deny|git push -f origin main $($null = '--dry-run')
+deny|git push -f origin main $($x = '--dry-run')
+deny|git push -f origin main ('--dry-run' | write-host)
+deny|git push -f origin main (write-host '--dry-run')
+deny|git push -f origin main (write-error '--dry-run')
+deny|git push -f origin main (write-verbose '--dry-run')
+deny|git push -f origin main ('--dry-run' | ForEach-Object Length)
+deny|git push -f origin main (echo --dry-run | Out-Null)
+deny|git push -f origin main ('a','--dry-run' | select -Index 0)
+deny|git push -f origin main ('--dry-run' | select -SkipLast 1)
+deny|git push -f origin main ('--dry-run'.Where({ 0 }))
+deny|git push -f origin main (@('--dry-run').ForEach({ 'x' }))
+deny|git push -f origin main ('--dry-run' -as [int])
+deny|git push -f origin main ('--dry-run' -is [string])
+deny|git push -f origin main (!'--dry-run')
+deny|git push -f origin main ('--dry-run' -and 1)
+deny|git push origin main ($x="-f")
+deny|git push origin main ($x+="-f")
+deny|git push -f origin ($b = "main")
+deny|"x" > ($f = ".claude/settings.json")
+deny|sc ($f = ".claude/settings.json") x
+ask|foreach($i in 1){break; cd src}; sc .claude/settings.json x
+ask|function f{return; cd src}; f; sc .claude/settings.json x
+ask|& {return; cd src}; sc .claude/settings.json x
+ask|try{throw; cd src}catch{}; sc .claude/settings.json x
+ask|try{gi nofile -ea Stop; cd src}catch{}; sc .claude/settings.json x
+ask|try{cd nofile -ea Stop}catch{}; sc .claude/settings.json x
+ask|cd nofile; sc .claude/settings.json x
+ask|if(0){cd src}; sc .claude/settings.json x
+ask|1|?{0}|%{cd src}; sc .claude/settings.json x
+deny|$h=@{x="feat"}; $g=$h; $g.x="main"; git push -f origin $h.x
+deny|$h=@{r=@{x="feat"}}; $h.r.x="main"; git push -f origin $h.r.x
+deny|$h="feat","x"; $g=$h; $g[0]="main"; git push -f origin $h[0]
+deny|cd src; [IO.File]::WriteAllText("../.claude/settings.json","x")
+ask|cd src; [IO.File]::WriteAllText(".claude/settings.json","x")
+ask|cd src; ls; $x=1; [IO.File]::WriteAllText(".claude/settings.json","x")
 
 ## cannot be told
 deny|cmd /c 'start "" /b git push -f origin main'

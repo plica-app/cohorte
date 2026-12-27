@@ -499,8 +499,9 @@ class PsReader(object):
         return self.st_break(at, "continue")
 
     def jump_label(self):
+        at = self.i
         self.argument()
-        return None
+        return self.node("label", at)
 
     # -- pipelines -----------------------------------------------------------------------
     def chain(self):

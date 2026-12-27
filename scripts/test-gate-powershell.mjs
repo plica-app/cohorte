@@ -189,7 +189,29 @@ async function table(title, rows, more = {}) {
   await table("…from a Bash call too", [["deny", "pwsh y.ps1"], ["deny", "pwsh -File y.ps1"], ["none", "pwsh ok.ps1"]], { cwd: F, tool: "Bash" });
 }
 
-// ── 6. `pwsh -c` in a Bash call ──
+// ── 6. what the gate takes a text to give ──
+{
+  const VALUES = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("built_gate", sys.argv[1])
+g = importlib.util.module_from_spec(spec); sys.modules["built_gate"] = g; spec.loader.exec_module(g)
+known, bad = 0, []
+for line in open(sys.argv[2], encoding="utf-8"):
+    if line.startswith("#") or not line.strip(): continue
+    text, real = line.rstrip("\\n").replace("⏎", "\\n").rsplit(" ⇒ ", 1)
+    try: r = g.read_powershell("prog $(%s)" % text)
+    except g.ParseError: continue
+    segs = [s for s in g.parse_command(r.text) if s.words and s.words[0].value == "prog"]
+    if r.notes or not segs or any(w.dynamic or w.glob for s in segs for w in s.words): continue
+    known += 1
+    if json.loads(real) not in [[w.value for w in s.words[1:]] for s in segs]: bad.append(text)
+print(json.dumps([known, bad]))
+`;
+  const [known, bad] = JSON.parse(execFileSync(python, ["-c", VALUES, GATE, join(root, "scripts", "gate-powershell-values.txt")], { encoding: "utf8", env: baseEnv }));
+  check(`${known} values the gate works out are the ones PowerShell gives`, known > 230 && !bad.length, bad.slice(0, 5).join(" ;; "));
+}
+
+// ── 7. `pwsh -c` in a Bash call ──
 await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the same way", [
   ["deny", "pwsh -c 'git push -f origin main'"], ["deny", "pwsh -nop -c \"git push -f origin $B\""], ["deny", "pwsh -enc ZwBpAHQAIABwAHUAcwBoACAALQBmACAAbwByAGkAZwBpAG4AIABtAGEAaQBuAA=="],
   ["deny", "pwsh -c 'Set-Content .claude/settings.json x'", "self-protection"], ["deny", "powershell.exe -c \"iex 'git push -f origin main'\""], ["deny", "echo 'git push -f origin main' | pwsh -c -"],
@@ -197,7 +219,7 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   ["allow/none", "pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'"], ["allow/none", "pwsh --version"],
 ], { tool: "Bash" });
 
-// ── 7. texts made to exhaust the reader ── (a hook that times out lets the call through on Claude Code < 2.1.295)
+// ── 8. texts made to exhaust the reader ── (a hook that times out lets the call through on Claude Code < 2.1.295)
 {
   const KIND = ["`", "`a", "`n", "'", '"', "''", '""', "$(", "@(", "@{", "{", "(", "[", "[a", "${", "<#", "#\n", "@'\n", "-", "--", "–", "7", "0x", " ", "\t", "\n", "\\", "\\a", "/", "\\\\?\\", "..\\", "*", "?", "[a]", "$a", "$a.", "$a[0]", "%a%", "$", "@", ",", ",1", ";", "|", "|a", "&", "&&a", "||", ">", "a>b ", "2>&1 ", "a ", "a.b ", ":a ", "=", "+1", "!", "~", "^", "~1", "::", '"$a" ', "\u00a0", "“", "é", "$a=$a+$a;", "$a+='x';", "if(1){$a=1}else{$a=2};", "1..200|%{", "foreach($a in 1,2,3){", "function f{f};f;", "iex 'ls';", "cmd /c a&", "try{$a=1}catch{};", "'a','b'|%{", "a:\\b\\"];
   const PUSH = "git push -f origin main", SIZE = 100000, rows = [];
@@ -219,7 +241,7 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   console.log(`    the slowest: ${slow[0].toFixed(2)} s (${JSON.stringify(slow[1])})`);
 }
 
-// ── 8. the hook itself ──
+// ── 9. the hook itself ──
 {
   const env = { ...baseEnv, CLAUDE_PROJECT_DIR: P };
   const hook = (command) => {

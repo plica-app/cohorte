@@ -356,7 +356,8 @@ class PsCmdlets(object):
             return entry, self.property(val, t.lower()) if t else ps_unknown("object", many=True), False
         if "property" in b and not (b["property"].text or "").strip() == "*":
             return entry, ps_unknown("object", many=True), False
-        return entry, val, False
+        return entry, self.fewer(val) if any(k in b for k in (
+            "first", "last", "skip", "skiplast", "skipindex", "index", "unique")) else val, False
 
     def c_where_object(self, args, node, up, piped):
         """The filter is run on what comes in; the files it may let through stay all of them, but
@@ -384,7 +385,7 @@ class PsCmdlets(object):
                 elif prop == "extension" and op == "eq":
                     name = "*" + test.b.v
             val = PsVal([PsText([PsGap(files=i.files.narrowed(name))]) if i.files else i for i in val.items], val.many, "files")
-        return entry, val, False
+        return entry, self.fewer(val), False
 
     def c_foreach_object(self, b, node, up, piped):
         val = up if up is not None else b.val("inputobject") or ps_unknown("object")
@@ -611,7 +612,7 @@ class PsCmdlets(object):
     def c_set_location(self, b, node, up, piped, verb="cd"):
         val = b.val("literalpath", "path")
         val = val if val is not None else up
-        self.moved = True
+        self.moved += 1
         if val is None:
             self.say(verb + (" ~" if "stackname" not in b else ' "$ps_x"'), node)
             return [], PsVal(), True
@@ -634,12 +635,12 @@ class PsCmdlets(object):
         return self.c_set_location(b, node, up, piped, "pushd")
 
     def c_pop_location(self, b, node, up, piped):
-        self.moved = True
+        self.moved += 1
         self.say("popd", node)
         return [], PsVal(), True
 
     def c_get_location(self, b, node, up, piped):
-        return (self.entry("pwd", node) if not self.quiet else []), PsVal([PsText([PsGap(env="PWD")])], kind="files"), False
+        return self.entry("pwd", node), PsVal([PsText([PsGap(env="PWD")])], kind="files"), False
 
     def c_new_psdrive(self, b, node, up, piped):
         name, root, how = b.val("name"), b.val("root"), b.val("psprovider")
