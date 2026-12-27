@@ -19,7 +19,7 @@
 // Exit 0: all of it holds · 1: it does not · 2: not run (no `claude`).
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -188,6 +188,14 @@ try {
   check("there is a shell tool to test", shellsOf(r.tools).length > 0, r.tools.join(", ") + r.err);
   for (const t of shellsOf(r.tools)) check(`${t}: refused, with how to fix it`, r.results[`${t}_nopython`]?.error && /no Python 3\.9 or later was found.*install Python/s.test(r.results[`${t}_nopython`].text), show(`${t}_nopython`));
   check("the command did not run", !ran("nopython"));
+
+  if (WIN) { // Windows' own search for a bare `node` starts in the current folder: an agent's file must not be what starts the gate
+    console.log("(a node.exe planted in the project)");
+    copyFileSync(join(process.env.SystemRoot, "System32", "whoami.exe"), join(proj, "node.exe"));
+    r = await claude((tools) => shellsOf(tools).map((t) => call(`${t}_planted`, t, "node mark.js denied")));
+    for (const t of shellsOf(r.tools)) check(`${t}: the gate answers all the same`, r.results[`${t}_planted`]?.error && /Cohorte gate: /.test(r.results[`${t}_planted`].text), show(`${t}_planted`));
+    rmSync(join(proj, "node.exe"), { force: true });
+  }
 
   console.log("3. the launcher is missing");
   rmSync(launcher);
