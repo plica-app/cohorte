@@ -312,7 +312,7 @@ them. `/cohorte-update` renders them again.
 
 ## Repo-side helpers (not installed)
 
-`npm test` runs the suites below (`node scripts/test-all.mjs --list` names them all, in order; `--only a,b` runs a few); CI runs them on Linux, macOS and Windows across
+`npm test` runs the suites below (`node scripts/test-all.mjs --list` names them all, in order; `--only a,b` runs a few, `--except a,b` all but those); CI runs them on Linux, macOS and Windows across
 Node 20–24 and Python 3.9–3.13.
 
 - `scripts/validate-core.mjs` — the structural validator for the core itself: command/agent
