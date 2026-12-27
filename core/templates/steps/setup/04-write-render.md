@@ -75,12 +75,34 @@
    `npx -y @plica/cohorte doctor`) and relay its `Design system` row with its fix. The sign-in is the
    developer's: tell them to run `claude mcp login <entry>` in this folder, once — never run it yourself,
    never ask for a token. Until the row is green, say plainly that no stage can open a design file.
-7. **Render the isolation scripts** (if `isolation.enabled`) from the installer's
-   `pipeline/scripts/*.template` to this repo's `scripts/new-feature.sh` and `scripts/remove-feature.sh`,
-   substituting the `__TOKENS__` (project
-   slug, DB pattern, port bases, compose file, branch prefix, install/dev/migrate commands, per-surface
-   env stanzas). `chmod +x` them. If isolation is disabled, skip and note features build in the main checkout.
-   The rendered `new-feature.sh` also creates the local dev env file from each committed
+7. **Render the isolation scripts** (if `isolation.enabled`) from `<core>/pipeline/scripts/new-feature.cjs.template` and
+   `<core>/pipeline/scripts/remove-feature.cjs.template` to this repo's `scripts/new-feature.cjs` and
+   `scripts/remove-feature.cjs`. If isolation is disabled, skip and note features build in the main checkout. They are Node
+   files, run as `node scripts/new-feature.cjs <id>` on macOS, Linux and Windows (no `chmod`), and short on purpose: the
+   work is done by the installed core, so change nothing but the tokens and the stanzas.
+   - **Tokens** (every occurrence, the comments too): `__PROJECT_SLUG__` (kebab-case or snake_case, no space),
+     `__BRANCH_PREFIX__` (`vcs.feature_branch_prefix`), `__DEFAULT_BRANCH__` (`vcs.default_branch`), `__DB_NAME_PATTERN__`,
+     `__API_PORT_BASE__` and `__WEB_PORT_BASE__` (bare numbers, from `isolation.port_base`; a project without one of the
+     two ⇒ delete its key in `ports` and its comment line), `__INSTALL_CMD__` / `__MIGRATE_CMD__` / `__DEV_CMD__`
+     (`commands.install` / `.migrate` / `.dev` as the profile writes them; none ⇒ an empty string). They sit inside
+     double-quoted JS strings: write a `"` of the value as `\"` and a `\` as `\\`.
+   - **Stanzas**: the marker comment is replaced by JS statements, in the function it stands in — or deleted when there is
+     nothing to do. `w` is that function's argument: `w.id`, `w.slot`, `w.branch`, `w.db`, `w.root` (the main checkout),
+     `w.dir` (the worktree), `w.ports.api`, `w.ports.web`.
+
+     | Marker | In | What it becomes |
+     | --- | --- | --- |
+     | `// __ENV_STANZAS__` | `env(w)` | per surface with an env file nobody commits: `w.copy('apps/api/.env');` (the main checkout's, when it has one), then one `w.setEnv('apps/api/.env', 'PORT', w.ports.api);` per key that differs per worktree (port, database name or URL, the API's URL for the web app: `` `http://localhost:${w.ports.api}` ``) |
+     | `// __DB_STANZA__` | `createDb(w)` | with `isolation.db_per_worktree`: create `w.db` in the shared stack, e.g. ``await w.run(`docker compose -f docker-compose.yml exec -T db createdb -U app ${w.db}`, { optional: true });`` (`optional`: it may exist already) |
+     | `// __DB_DROP_STANZA__` | `dropDb(w)` | the same with the drop, e.g. ``await w.run(`docker compose -f docker-compose.yml exec -T db dropdb -U app --if-exists ${w.db}`);`` — called with `--drop-db` only, no test of the flag to write |
+
+     `await w.run(cmd, { cwd, env, optional })` runs one command in the main checkout (`cwd: w.dir` for the worktree)
+     and ends the script when it fails, unless `optional`. `cmd` is a string in the profile's subset (words, quotes,
+     `KEY=value` prefixes, `$NAME`, `&&`, `|`: no `||`, `;`, redirection or `$(…)`, which Windows refuses), or a list of
+     words when an argument has quotes of its own: `['psql', '-c', `CREATE DATABASE "${w.db}"`]`. Never `child_process`
+     with a shell, never a `.sh`.
+   - **Check**: `node --check` both files, and no `__TOKEN__` left in them.
+   The script also creates the local dev env file from each committed
    `.dev.vars.example` / `.env.example` (safe local values only, never committed) and copies it into
    the new worktree (COH-43) — nothing to render for it.
 8. **Wire the project: run `<sync>`** from the repo root (one Bash call) and show its output — always
@@ -94,7 +116,7 @@
    parse — fix `PIPELINE.md` and re-run). If it exits non-zero (e.g. `.claude/settings.json` is not valid JSON),
    stop and show the error — never hand-write those files instead. If `<state>/preflight.ok` is
    already tracked: `git rm --cached <state>/preflight.ok`.
-9. **Tell the human what to commit:** `PIPELINE.md`, `<agents>/`, `.mcp.json` (the design and retrieval
+9. **Tell the human what to commit:** `PIPELINE.md`, `<agents>/`, `scripts/new-feature.cjs` and `scripts/remove-feature.cjs` (when rendered), `.mcp.json` (the design and retrieval
    servers — a feature's worktree only has them once they are on the default branch), `<state>/gate-config.json`,
    `<state>/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/hooks/cohorte-gate.cjs`, `<state>/pipeline.json`,
    `<state>/profile.json` (regenerated by every `<sync>` — commit it with each `PIPELINE.md` change), `.gitignore`,

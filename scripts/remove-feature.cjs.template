@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+'use strict';
+// remove-feature.cjs — tear down a feature's isolated worktree. Rendered from a template by /cohorte-setup
+// (double-underscore tokens from PIPELINE.md — spelled out here so /cohorte-check's unrendered-token check never trips
+// on this comment). The work itself is cohorte's, in scripts/lib/isolation.cjs of the core installed on this machine.
+//
+// Usage:  node scripts/remove-feature.cjs <feature_id> [--drop-db]      (macOS, Linux and Windows; no shell needed)
+//
+// Removes the ../__PROJECT_SLUG__-<id> worktree, frees its slot, and (with --drop-db) drops its database. The db is
+// kept by default. The shared stack and the main checkout are never touched.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const project = {
+  from: __dirname,
+  slug: "__PROJECT_SLUG__",
+  branchPrefix: "__BRANCH_PREFIX__",
+
+  // --- drop the isolated database w.db: called with --drop-db only ---
+  // `w`: { id, branch, db, root (this checkout), dir (the worktree, gone by now) } and
+  //   await w.run(cmd, { cwd, env, optional })   a command, without a shell, in w.root unless cwd says otherwise
+  async dropDb(w) {
+    // __DB_DROP_STANZA__
+  },
+};
+
+const cores = [process.env.CLAUDE_CONFIG_DIR, path.join(os.homedir(), '.claude')].filter(Boolean).map((d) => path.join(d, 'cohorte'));
+const lib = cores.map((c) => path.join(c, 'pipeline', 'scripts', 'lib', 'isolation.cjs')).find((f) => fs.existsSync(f));
+if (lib) require(lib).start('remove-feature', project);
+else {
+  console.error(`error: this script needs cohorte's core, and there is none on this machine, or one too old for it (looked in ${[...new Set(cores)].join(', ')}) — run: npm i -g @plica/cohorte@latest && cohorte install   (installed in another Claude folder? set CLAUDE_CONFIG_DIR to it)`);
+  process.exitCode = 3;
+}

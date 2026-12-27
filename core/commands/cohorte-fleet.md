@@ -40,14 +40,15 @@ multi-*feature* flight plan).
 3. **Propose the merge order** from those edges (dependencies first, then ascending overlap),
    show the matrix + order in a compact table, and get the human's go-ahead — the order is a
    plan they will live with for days.
-4. **Provision worktrees** — for each feature without one: `scripts/new-feature.sh <id>` (the
-   rendered isolation script: worktree + branch + DB + port slot). The frozen spec is uncommitted
+4. **Provision worktrees** — for each feature without one: `node scripts/new-feature.cjs <id>` (the
+   rendered isolation script: worktree + branch + DB + port slot; a project that only has the `.sh` of an earlier
+   setup: `bash scripts/new-feature.sh <id>` on macOS and Linux, `/cohorte-update` first on Windows). The frozen spec is uncommitted
    here and the worktree branches off `origin/<default_branch>`, so the script **carries** every
    uncommitted file named `<id>.*` into it (`specs/<id>.md`, `specs/design/<id>.md`, the contract
    file once authored) — check its `→ carried specs/<id>.md` line: no such line ⇒ the worktree
    has no spec and `/cohorte-build` there will refuse; stop for that feature. A script rendered
-   before this step existed does not carry anything — re-render it (`/cohorte-setup`
-   re-renders the isolation scripts) or copy the spec in by hand. Relay each script's output line; a script failure stops the plan
+   before this step existed does not carry anything — re-render it (`/cohorte-update`
+   renders the isolation scripts again) or copy the spec in by hand. Relay each script's output line; a script failure stops the plan
    for that feature, never silently.
 5. **Write `specs/reports/fleet.json`** (overwrite): `{"ts":"<ISO>","order":[...ids in merge
    order...],"features":{"<id>":{"worktree":"<path>","branch":"<branch>","dependsOn":[...]}}}`.
@@ -87,7 +88,7 @@ Run after every merge (the human says which feature shipped, or you detect it: s
 
 1. Drop the shipped feature from `fleet.json` (rewrite, keep order of the rest) — and if its
    worktree still exists, remind the teardown `/cohorte-ship` proposes:
-   `scripts/remove-feature.sh <id>` (`--drop-db` at the human's call). Never run it unasked.
+   `node scripts/remove-feature.cjs <id>` (`--drop-db` at the human's call). Never run it unasked.
 2. For each surviving worktree, in merge order — `git -C <worktree> fetch origin
    <default_branch>` **always**, then decide whether the rebase is THIS session's to run:
    - **Tree dirty** (`git -C <worktree> status --porcelain` non-empty — the NORMAL mid-flight

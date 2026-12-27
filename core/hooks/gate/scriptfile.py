@@ -5,7 +5,8 @@
 reviewed code, its content is judged with the same rules as the command line — a shell script is
 analyzed like a command (one level deeper), other languages like inline `-c`/`-e` code (the
 string literals of code that starts processes are analyzed as commands; such code that also
-names git, gh, cohorte or a gated command gets "ask").
+names git, gh, cohorte or a gated command gets "ask"). A worktree script, which hands its
+commands to cohorte's lib/isolation.cjs, is such code too, and always gets "ask" until reviewed.
 
 "Not yet reviewed" is read from git, so it holds whatever wrote the file (Write/Edit, a
 redirection, `cp`, `git apply`, a commit on the feature branch):
@@ -38,6 +39,10 @@ SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/nix/", "/Library/", "/
                    "/Applications/", "/snap/")
 BINARY_MAGIC = {b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
                 b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+# A project's worktree scripts, as /cohorte-setup renders them. They start nothing themselves: they
+# hand their commands to a library of the installed core, `require(lib).start('new-feature', …)`.
+WORKTREE_SCRIPTS = {"new-feature.cjs", "remove-feature.cjs"}
+HANDS_OVER_RE = re.compile(r"\bstart\b|\b(?:require|import)\s*\(\s*[^'\"\s]")
 SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 
@@ -179,6 +184,8 @@ class ScriptFiles(object):
         if lang == "sh":
             self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
                               else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+        elif self.worktree_script(lang, text, word.value):
+            self.script_code_check(lang, text, state, depth, True)
         else:
             self.code_check(lang, text, state, depth)
         for i in range(n, len(self.findings)):
@@ -215,8 +222,11 @@ class ScriptFiles(object):
                     return                      # an interpreter the gate does not read
             else:
                 lang = "sh"                     # no #!: the shell runs it
+        worktree = lang == "js" and os.path.basename(p) in WORKTREE_SCRIPTS
+        if worktree:
+            self.core_elsewhere(state, how)
         why = self.script_status(p)
-        if why is None or why == "dependency" or (why == "ignored by git" and lang != "sh"):
+        if why is None or why == "dependency" or (why == "ignored by git" and lang != "sh" and not worktree):
             return
         label = word.value
         if size > SCRIPT_MAX_BYTES:
@@ -234,16 +244,37 @@ class ScriptFiles(object):
                 text = text.split("\n", 1)[1] if "\n" in text else ""
             self.analyze_text(text, state.copy(), depth + 1)
         else:
-            self.script_code_check(lang, text, state, depth)
+            self.script_code_check(lang, text, state, depth, self.worktree_script(lang, text, p))
         for i in range(n, len(self.findings)):
             lv, msg = self.findings[i]
             self.findings[i] = (lv, "%s runs `%s` (%s), whose content is checked like a command: %s"
                                 % (how, label, why, msg))
 
-    def script_code_check(self, lang, code, state, depth):
+    @staticmethod
+    def worktree_script(lang, code, file):
+        """Does this file hand commands to cohorte's isolation library?"""
+        return lang == "js" and ("isolation.cjs" in code or bool(
+            os.path.basename(file) in WORKTREE_SCRIPTS and HANDS_OVER_RE.search(code)))
+
+    def core_elsewhere(self, state, how):
+        """`CLAUDE_CONFIG_DIR=/tmp/x node scripts/new-feature.cjs`, reviewed or not: the library is
+        looked for there, and it is this machine's own install or any code at all."""
+        given = dict(state.exported, **state.front)
+        for name, sub in (("CLAUDE_CONFIG_DIR", ""), ("HOME", ".claude"), ("USERPROFILE", ".claude")):
+            if name in given and (given[name] is None or not all(
+                    self.ctx.in_core(os.path.join(expand_home(v), sub, "cohorte", "pipeline")) for v in given[name])):
+                self.opaque("%s loads cohorte's library from the folder `%s` names" % (how, name), name)
+                return
+
+    def script_code_check(self, lang, code, state, depth, worktree=False):
         """A Python/JS/Perl/Ruby file: the checks of inline code, minus the blanket "ask" for code
         that starts processes — a file that does is asked about only when it names git, gh,
-        cohorte or a command a gate rule names."""
+        cohorte or a command a gate rule names. `worktree`: a script that hands its commands to
+        cohorte's library is one, and is asked about whatever it names — refused in a background run."""
+        if worktree:
+            (self.deny if os.environ.get("COHORTE_DETACHED") == "1" else self.ask)(
+                "this worktree script is not on the default branch yet: confirm, or merge it")
+            code = re.sub(r"(?m)^\s*//.*$", "", code)        # (an apostrophe in a comment opens no string)
         if self.unwire_text(code):
             return
         if self.names_protected(code, state):
@@ -252,12 +283,14 @@ class ScriptFiles(object):
         elif self.ctx.mentions_core(code):
             self.ask("the code references the machine-wide cohorte install, which agents never "
                      "write — confirm it only reads it")
-        spawns = bool(SPAWN_RE[lang].search(code))
+        spawns = worktree or bool(SPAWN_RE[lang].search(code))
         if not spawns:
             return                      # (a file's strings are data: tests, messages, fixtures)
         if self.raw_deny(code):
             return
         self.literal_commands(code, state, depth, True)
+        if worktree:
+            return
         names = {"git", "gh", "glab", "cohorte"}
         for pats in (self.ctx.deny_pats, self.ctx.ask_pats, self.ctx.branch_pats):
             for p in pats:

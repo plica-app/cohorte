@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+'use strict';
+// new-feature.cjs — spin up an ISOLATED git worktree for one feature so features can be built fully in parallel.
+// Rendered from a template by /cohorte-setup: this file holds the project's values (the double-underscore tokens below,
+// from PIPELINE.md) and its stanzas; the work itself is cohorte's, in scripts/lib/isolation.cjs of the core installed
+// on this machine, so `cohorte update` brings its fixes without rendering this file again.
+// (This comment deliberately avoids spelling the token pattern: /cohorte-check flags any leftover
+// double-underscore-caps token in the RENDERED script as unrendered.)
+//
+// Usage:  node scripts/new-feature.cjs <feature_id>      (macOS, Linux and Windows; no shell needed)
+//
+// Creates a sibling worktree ../__PROJECT_SLUG__-<id> on branch __BRANCH_PREFIX__<id> (off __DEFAULT_BRANCH__) with its
+// own isolation slot:
+//   • its own database   __DB_NAME_PATTERN__   (if DB isolation is enabled)
+//   • its own API port   __API_PORT_BASE__ + slot
+//   • its own web port   __WEB_PORT_BASE__ + slot
+// The infra servers stay a SINGLE shared stack — only the logical db + ports differ per worktree. Slot 0 = main
+// checkout. New worktrees get slot >= 1.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const project = {
+  from: __dirname,
+  slug: "__PROJECT_SLUG__",
+  branchPrefix: "__BRANCH_PREFIX__",
+  defaultBranch: "__DEFAULT_BRANCH__",
+  ports: { api: __API_PORT_BASE__, web: __WEB_PORT_BASE__ },
+  install: "__INSTALL_CMD__",
+  migrate: "__MIGRATE_CMD__",
+  dev: "__DEV_CMD__",
+
+  // Both stanzas get `w`: { id, slot, branch, db, root (this checkout), dir (the worktree), ports: { api, web } } and
+  //   w.setEnv(file, KEY, value)   one definitive KEY=value line in a dotenv file of the worktree
+  //   w.copy(file)                 this checkout's file, into the worktree → false when there is none
+  //   await w.run(cmd, { cwd, env, optional })   a command, without a shell, in w.root unless cwd says otherwise
+
+  // --- per-worktree env (init customizes these stanzas per surface) ---
+  async env(w) {
+    // __ENV_STANZAS__
+  },
+
+  // --- create the isolated database w.db (if DB isolation enabled) ---
+  async createDb(w) {
+    // __DB_STANZA__
+  },
+};
+
+const cores = [process.env.CLAUDE_CONFIG_DIR, path.join(os.homedir(), '.claude')].filter(Boolean).map((d) => path.join(d, 'cohorte'));
+const lib = cores.map((c) => path.join(c, 'pipeline', 'scripts', 'lib', 'isolation.cjs')).find((f) => fs.existsSync(f));
+if (lib) require(lib).start('new-feature', project);
+else {
+  console.error(`error: this script needs cohorte's core, and there is none on this machine, or one too old for it (looked in ${[...new Set(cores)].join(', ')}) — run: npm i -g @plica/cohorte@latest && cohorte install   (installed in another Claude folder? set CLAUDE_CONFIG_DIR to it)`);
+  process.exitCode = 3;
+}
