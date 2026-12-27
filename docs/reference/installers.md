@@ -62,7 +62,7 @@ network call (see [The version check](#the-version-check)).
     schema/      the rulebook, one file per topic (SCHEMA.md is its index)
     scripts/     preflight.cjs · feature-diff.cjs · ship-check.cjs · verify-run.cjs · kanban-move.cjs ·
                  phase-clock.cjs · journal-count.cjs · secret-scan.cjs · lib/ (what they share) ·
-                 the deprecated <name>.sh wrappers · new-feature.sh.template · remove-feature.sh.template
+                 the deprecated <name>.sh wrappers · new-feature.cjs.template · remove-feature.cjs.template
   templates/     decisions, design-brief, patch, pr-body, review-feedback, spec
                  + steps/setup/ and steps/review-pr/ (the routers' step files)
   hooks/         gate.py, the gate, and gate.cjs, which starts it — copied into each project by `cohorte sync`

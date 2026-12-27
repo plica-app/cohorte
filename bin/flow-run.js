@@ -41,6 +41,7 @@ const path = require('path');
 const crypto = require('crypto');
 const trackerMirror = require('./tracker-mirror.js');
 const self = require('../lib/self.js');
+const { renameOver, readShared } = require('../scripts/lib/files.cjs');
 
 const SHIPPED = ['pr', 'merging', 'closing', 'done'];
 const { runAutonomy } = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'autonomy.js'));
@@ -66,8 +67,8 @@ function autonomyLine(x) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
-function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 2)); fs.renameSync(tmp, f); }
+function readJson(f) { try { return JSON.parse(readShared(f)); } catch { return null; } }
+function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 2)); renameOver(tmp, f); }
 
 /** Where a project's runs are recorded. */
 const dirOf = (eng, p) => path.join(eng.dataDir, 'orchestrations', p.id);
@@ -253,6 +254,12 @@ function untakeable(t) {
 const untaken = (r) => !r.phase && ['you', 'failed'].includes(r.state);
 
 /** COH-42: one line of a reason or an error — a command's output is in its log, never pasted on a ticket line. */
+/** What the gate said when a take in the background was left to a person, from its log: `: <the reason>`, or nothing. */
+function gateWhy(log) {
+  let text = ''; try { text = fs.readFileSync(log, 'utf8'); } catch { /* no log: the take itself says it again */ }
+  const said = [...text.matchAll(/gate asks before `[^`\n]*` \((.*)\) is a person's decision/g)].pop();
+  return said ? `: ${said[1].replace(/^gate: ask — /, '').replace(/^.*content is checked like a command: /, '')}` : '';
+}
 function oneLine(s) {
   const t = String(s || '').split('\n').map((l) => l.trim()).filter(Boolean);
   if (!t.length) return '';
@@ -492,7 +499,7 @@ async function runVerb(h) {
         try {
           const c = await detach({ args: ['take', r.id], id: r.id, p, eng, out: quiet, drives, history });
           if (c === 1 || c === 5) {
-            t.error = r.error = c === 5 ? `take needs you at a terminal (the project's gate asks) — cohorte take ${r.id}` : `take failed — see ${path.join(drives, `${r.id}.log`)}`;
+            t.error = r.error = c === 5 ? `take needs you at a terminal: cohorte take ${r.id} — the project's gate asks${gateWhy(path.join(drives, `${r.id}.log`))}` : `take failed — see ${path.join(drives, `${r.id}.log`)}`;
             refused.set(r.id, r.error); event(r.id, r.error);
           }
         } catch (e) { t.error = r.error = e.message; refused.set(r.id, r.error); event(r.id, `take refused: ${e.message}`); }

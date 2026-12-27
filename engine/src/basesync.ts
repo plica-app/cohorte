@@ -18,8 +18,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawnSync } from 'child_process';
 import { fenceTracker } from './mdfence';
+import { rename, spawnSync } from './system';
 
 export type SyncStatus = 'current' | 'merged' | 'conflict' | 'error';
 export interface SyncResult {
@@ -294,13 +294,13 @@ function asideOf(wt: string, run: () => GitResult, res: SyncResult): GitResult {
     for (const f of files) {
       const to = path.join(dir, f);
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.renameSync(path.join(wt, f), to);
+      rename(path.join(wt, f), to);
       moved.push(f);
     }
   } catch { /* what moved goes back below */ }
   const again = moved.length === files.length ? run() : first;
   for (const f of moved) {
-    try { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); fs.renameSync(path.join(dir, f), path.join(wt, f)); } catch { /* left in .git/cohorte-aside */ }
+    try { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); rename(path.join(dir, f), path.join(wt, f)); } catch { /* left in .git/cohorte-aside */ }
   }
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* empty or not */ }
   if (moved.length) res.kept = moved;
@@ -570,7 +570,7 @@ export function renumberMigrations(wt: string, base: string, dir: string, patter
     const to = pre + String(moved.get(digits)).padStart(digits.length, '0') + rest;
     const tracked = git(wt, ['ls-files', '--error-unmatch', '--', `${rel}/${name}`]).code === 0;
     if (tracked) { if (git(wt, ['mv', '--', `${rel}/${name}`, `${rel}/${to}`]).code !== 0) continue; }
-    else fs.renameSync(path.join(abs, name), path.join(abs, to));
+    else rename(path.join(abs, name), path.join(abs, to));
     out.push({ from: `${rel}/${name}`, to: `${rel}/${to}` });
   }
   if (out.length) fixReferences(wt, mb, out);

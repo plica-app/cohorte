@@ -32,6 +32,9 @@ cohorte install
   has none until then.
 - **Your deny and ask rules.** A `Bash(…)` rule does not cover the `PowerShell` tool, so `sync` writes the same rules for
   it in that file. A rule you take out of `settings.json` later is yours to take out there too.
+- **The worktree scripts** (`isolation.enabled`) are Node files, run as `node scripts/new-feature.cjs <id>` on every OS. A
+  project set up earlier has `scripts/new-feature.sh` and `remove-feature.sh`, which need bash: `/cohorte-update` renders
+  them again as `.cjs`. Commit both.
 - **The profile's commands** need no shell: `preflight.cjs` and `verify-run.cjs` read them the same way on every OS, and
   refuse on Windows what only a shell can run ([Shipped scripts](/reference/scripts)). `cohorte doctor` prints the line
   to write instead. The surfaces' own commands (`test_quiet_cmd`, `lint_quiet_cmd`…) are also typed by their agent: one program

@@ -8,7 +8,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { spawnSync } from './system';
 
 /** The worktree's tree, as `git write-tree` would record it with every change staged — or null outside git. */
 export function snapshotTree(wt: string): string | null {

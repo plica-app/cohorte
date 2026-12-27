@@ -231,7 +231,7 @@ isolation:
   registry: .worktrees/slots.tsv
 ```
 
-Drives the rendered `scripts/new-feature.sh` / `remove-feature.sh` — see
+Drives the rendered `scripts/new-feature.cjs` / `remove-feature.cjs` — see
 [Parallel features](/guide/parallel-features).
 
 ### Gate

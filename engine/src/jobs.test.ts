@@ -60,7 +60,21 @@ setInterval(() => {}, 1000);`);
   return { job, pids: files.map((f) => Number(fs.readFileSync(f, 'utf8'))) };
 };
 
-it.skipIf(process.platform === 'win32')('stop(): what the job leaves behind when it ends first is killed after the grace period, and ended() waits for it', async () => {
+// Windows has no signal to ask with: a stop there ends the job and all it started at once, and leaves nothing behind.
+const WIN = process.platform === 'win32';
+it.runIf(WIN)('stop() on Windows: the job and what it started, detached or not, end at once', async () => {
+  const jobs = new Jobs(); const { job, pids } = await leaves(jobs, 'tree');
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    jobs.stop(job);
+    await ended(job);
+    expect(job.status).toBe('stopped');
+    expect(await until(() => !pids.some(isUp), 5000)).toBe(true);
+    expect(isUp(bystander.pid as number)).toBe(true);
+  } finally { bystander.kill('SIGKILL'); }
+}, 60000);
+
+it.skipIf(WIN)('stop(): what the job leaves behind when it ends first is killed after the grace period, and ended() waits for it (a grace period: POSIX)', async () => {
   const jobs = new Jobs(); const { job, pids } = await leaves(jobs, 'orphans');
   const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   try {
@@ -73,7 +87,7 @@ it.skipIf(process.platform === 'win32')('stop(): what the job leaves behind when
   } finally { bystander.kill('SIGKILL'); for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
 }, 60000);
 
-it.skipIf(process.platform === 'win32')('stopAll(true) after a stop(): what the first one left is killed at once', async () => {
+it.skipIf(WIN)('stopAll(true) after a stop(): what the first one left is killed at once (a stop leaves nothing on Windows)', async () => {
   const jobs = new Jobs(); const { job, pids } = await leaves(jobs, 'twice');
   try {
     jobs.stop(job);
@@ -83,7 +97,7 @@ it.skipIf(process.platform === 'win32')('stopAll(true) after a stop(): what the 
   } finally { for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } }
 }, 60000);
 
-it.skipIf(process.platform === 'win32')('a pid is killed only while it is the process that was noted', () => {
+it('a pid is killed only while it is the process that was noted', () => {
   const me = listed().find((p) => p.pid === process.pid);
   expect(me?.start).toBeGreaterThan(0);
   const p = (pid: number, parent: number, group: number, start: number | null = 100) => ({ pid, parent, group, start });

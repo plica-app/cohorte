@@ -14,9 +14,7 @@
 //
 //   node scripts/test-workflows.mjs
 
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -772,80 +770,6 @@ for (const [name, pre] of [
   check("dead verifier ⇒ the CRITICAL is kept, verdict REVISE",
     deadVerify.result.verdict === "REVISE" && deadVerify.result.blocking === 1,
     JSON.stringify([deadVerify.result.verdict, deadVerify.result.blocking]));
-}
-
-// ── new-feature.sh / remove-feature.sh — the worktree templates, rendered and run in a throwaway repo ──
-// (feature-diff.cjs, which used to share this repo, has its own suite: test-feature-diff.mjs)
-console.log("new-feature.sh / remove-feature.sh");
-{
-  const git = spawnSync("git", ["--version"], { encoding: "utf8" });
-  const sh = spawnSync("sh", ["-c", "exit 0"], { encoding: "utf8" });
-  if (process.platform === "win32" || git.status !== 0 || sh.status !== 0) {
-    console.log("  - skipped (the two templates are bash scripts, rendered into the project)");
-  } else {
-    // The repo sits one level down so new-feature.sh's sibling worktree (../demo-<id>) lands
-    // inside the mkdtemp dir too — a leftover from a failed run can never collide.
-    const outer = mkdtempSync(join(tmpdir(), "cohorte-nf-"));
-    const dir = join(outer, "repo");
-    mkdirSync(dir);
-    // A clean environment: no inherited GIT_* (a hook or CI can export GIT_INDEX_FILE /
-    // GIT_DIR, which would point every call below at someone else's repo), no user config.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-    Object.assign(env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
-    const g = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a],
-      { cwd: dir, env, encoding: "utf8" });
-    const put = (rel, body) => { mkdirSync(join(dir, rel, ".."), { recursive: true }); writeFileSync(join(dir, rel), body); };
-    try {
-      g("init", "-q", "-b", "main");
-      put("apps/api/a.ts", "a\n"); put("README", "x\n"); put("specs/.keep", "");
-      g("add", "-A"); g("commit", "-qm", "init");
-      // the local default lags origin/<default>, as in a checkout nobody pulled
-      put("mainonly.txt", "m\n"); g("add", "mainonly.txt"); g("commit", "-qm", "main2");
-      g("update-ref", "refs/remotes/origin/main", "main");
-      g("switch", "-qc", "feat/y"); g("branch", "-f", "main", "main~1");
-      put("apps/api/y.ts", "y\n");
-
-      // D3 — /cohorte-fleet provisions worktrees off origin/<default>, where the frozen (but
-      // uncommitted) spec does not exist: the rendered new-feature.sh must carry it in.
-      const tpl = readFileSync(join(root, "scripts", "new-feature.sh.template"), "utf8")
-        .replace(/__PROJECT_SLUG__/g, "demo").replace(/__BRANCH_PREFIX__/g, "feat/")
-        .replace(/__DEFAULT_BRANCH__/g, "main").replace(/__API_PORT_BASE__/g, "3000")
-        .replace(/__WEB_PORT_BASE__/g, "5000").replace(/__(INSTALL|MIGRATE|DEV)_CMD__/g, "true");
-      g("switch", "-q", "main");
-      put("scripts/new-feature.sh", tpl);
-      put("specs/fleet-a.md", "---\nstatus: frozen\n---\n"); put("specs/design/fleet-a.md", "brief\n");
-      put("packages/shared/src/fleet-a.ts", "export {}\n"); put("apps/api/unrelated.ts", "x\n");
-      // COH-43: a committed .dev.vars.example next to the api ⇒ a local, untracked .dev.vars with safe values
-      put("apps/api/.dev.vars.example", "DEV_LOGIN=0\nSESSION_SECRET=change-me\nMAIL_TRANSPORT=smtp\nAPI_NAME=demo\n");
-      g("add", "apps/api/.dev.vars.example"); g("commit", "-qm", "dev vars example");
-      const nf = spawnSync("bash", [join(dir, "scripts", "new-feature.sh"), "fleet-a"], { cwd: dir, env, encoding: "utf8" });
-      const devVars = (() => { try { return readFileSync(join(dir, "apps/api/.dev.vars"), "utf8"); } catch { return ""; } })();
-      check("new-feature.sh creates the local .dev.vars from the example: DEV_LOGIN=1, a fresh SESSION_SECRET, MAIL_TRANSPORT=log (COH-43)",
-        /^DEV_LOGIN=1$/m.test(devVars) && /^MAIL_TRANSPORT=log$/m.test(devVars) && /^SESSION_SECRET=[0-9a-f]{64}$/m.test(devVars) && /^API_NAME=demo$/m.test(devVars), devVars + nf.stderr);
-      check("…never committed: git ignores it", g("check-ignore", "-q", "apps/api/.dev.vars").status === 0);
-      check("…and the worktree gets a copy", (() => { try { return readFileSync(join(dir, "..", "demo-fleet-a", "apps/api/.dev.vars"), "utf8") === devVars; } catch { return false; } })());
-      const wt = join(dir, "..", `demo-fleet-a`);
-      const has = rel => { try { readFileSync(join(wt, rel)); return true; } catch { return false; } };
-      check("new-feature.sh carries the uncommitted spec, design brief and contract into the worktree",
-        nf.status === 0 && has("specs/fleet-a.md") && has("specs/design/fleet-a.md") && has("packages/shared/src/fleet-a.ts"),
-        JSON.stringify([nf.status, nf.stdout.slice(-400), nf.stderr.slice(-300)]));
-      check("…and nothing that is not named after the feature", !has("apps/api/unrelated.ts"));
-      spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: dir, env });
-      // The id becomes a branch, a directory, a DB name: anything but kebab-case is refused up front.
-      for (const bad of ["Fleet_B", "../escape", "a b", "-x"]) {
-        const r = spawnSync("bash", [join(dir, "scripts", "new-feature.sh"), bad], { cwd: dir, env, encoding: "utf8" });
-        check(`new-feature.sh refuses the id ${JSON.stringify(bad)}`, r.status === 2 && /kebab-case/.test(r.stderr), `${r.status} ${r.stderr}`);
-      }
-      const rmTpl = readFileSync(join(root, "scripts", "remove-feature.sh.template"), "utf8")
-        .replace(/__[A-Z_]+__/g, "x");
-      put("scripts/remove-feature.sh", rmTpl);
-      const rf = spawnSync("bash", [join(dir, "scripts", "remove-feature.sh"), "fleet-a", "--force"], { cwd: dir, env, encoding: "utf8" });
-      check("remove-feature.sh refuses an unknown flag instead of ignoring it",
-        rf.status === 1 && /unknown option "--force"/.test(rf.stderr), `${rf.status} ${rf.stderr}`);
-    } finally {
-      rmSync(outer, { recursive: true, force: true });
-    }
-  }
 }
 
 console.log("");

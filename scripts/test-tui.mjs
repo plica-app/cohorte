@@ -6,16 +6,17 @@
 //   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
+import { onTerminal as terminalFor } from "./ci/terminal.mjs";
 
-if (process.platform === "win32") { console.log("tui: skipped on Windows (shebang stand-ins)"); process.exit(0); }
+const { standIn } = createRequire(import.meta.url)("./ci/stand-in.cjs");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = join(root, "bin", "cli.js");
-const PTY = join(root, "scripts", "ci", "pty-run.py");
 let failures = 0;
 const check = (name, cond, detail = "") => {
   if (cond) console.log(`  ✓ ${name}`);
@@ -26,10 +27,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { home, globalDir, proj, gh } = standIns("cohorte-tui-");
 // Ink draws only its last frame under CI, and the screen does not open there
 // the developer's own terminal never gets a notification of the test: only the stand-in herdr below, when asked for
-const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
+const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
   .filter(([k]) => k !== "CI" && k !== "CONTINUOUS_INTEGRATION" && !k.startsWith("CI_") && !k.startsWith("HERDR_") && k !== "TERM_PROGRAM"));
 const told = join(home, "herdr-told");
-const herdr = join(home, "herdr"); writeFileSync(herdr, `#!/bin/sh\nprintf '%s|' "$@" >> "${told}"; echo >> "${told}"\n`); chmodSync(herdr, 0o755);
+const herdr = standIn(join(home, "herdr-bin"), "herdr", `require("fs").appendFileSync(${JSON.stringify(told)}, process.argv.slice(2).map((a) => a + "|").join("") + "\\n");`);
 const toldLines = (n) => { try { const l = readFileSync(told, "utf8").split("\n").filter(Boolean); return l.length >= n && l; } catch { return null; } };
 const inHerdr = { COHORTE_NOTIFY: "", HERDR_ENV: "1", HERDR_BIN_PATH: herdr };
 const cli = (args, extra = {}) => {
@@ -38,15 +39,18 @@ const cli = (args, extra = {}) => {
   try { json = JSON.parse(r.stdout); } catch { /* not --json */ }
   return { code: r.status, out: r.stdout, err: r.stderr, json };
 };
-const onTerminal = (cwd, args = [], extra = {}) => {
-  const c = spawn("python3", [PTY, process.execPath, cliPath, ...args], { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+const onTerminal = (cwd, args = [], extra = {}, screen = true) => {
+  const [cmd, argv] = terminalFor([process.execPath, cliPath, ...args], { screen });
+  const c = spawn(cmd, argv, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
   const t = { raw: "", code: null, at: 0 };
   c.stdout.on("data", (d) => { t.raw += d; });
   c.on("close", (code) => { t.code = code; });
   // eslint-disable-next-line no-control-regex
   t.text = () => t.raw.slice(t.at).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   t.press = async (keys) => { t.at = t.raw.length; c.stdin.write(keys); await sleep(150); };
-  t.sees = async (re, ms = 20000) => { const end = Date.now() + ms; while (Date.now() < end) { if (re.test(t.text())) return true; await sleep(60); } return false; };
+  // Windows sends what changed: a key that leads to the screen already there draws nothing, and then that screen counts
+  const still = (from) => process.platform === "win32" && Date.now() - from > 2000 && t.raw.length === t.at ? t.raw.split("\r\n").slice(-31).join("\n") : "";
+  t.sees = async (re, ms = 20000) => { const from = Date.now(); while (Date.now() < from + ms) { if (re.test(t.text()) || re.test(still(from))) return true; await sleep(60); } return false; };
   t.ends = async (ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end && t.code === null) await sleep(50); return t.code; };
   t.kill = () => c.kill();
   return t;
@@ -64,10 +68,10 @@ try {
     const p = cli([]);
     check("`cohorte` in a pipe prints the usage, as before", p.code === 0 && /Usage:/.test(p.out) && !p.out.includes("\x1b[?1049h"), p.out.slice(0, 200));
     check("`cohorte tui` in a pipe is refused", cli(["tui"]).code === 1);
-    const ag = onTerminal(proj, [], { COHORTE_RUN_ID: "x" });
+    const ag = onTerminal(proj, [], { COHORTE_RUN_ID: "x" }, false);
     check("an agent of a run never gets it, even with a terminal", (await ag.ends()) === 0 && /Usage:/.test(ag.raw) && !ag.raw.includes("\x1b[?1049h"), ag.raw.slice(0, 200));
     const nowhere = join(home, "nowhere"); mkdirSync(nowhere);
-    const no = onTerminal(nowhere);
+    const no = onTerminal(nowhere, [], {}, false);
     check("outside any project, with none known: the usage", (await no.ends()) === 0 && /Usage:/.test(no.raw), no.raw.slice(0, 200));
   }
 
@@ -83,7 +87,7 @@ try {
 
     await t.press("v"); check("CP0 is confirmed", await t.sees(/Validate "Export appointments as CSV"\?/));
     await t.press("n"); await sleep(300); check("…n does nothing", ticket()?.status === "validate");
-    await t.press("v"); await t.press("y");
+    await t.press("v"); await t.sees(/Validate "/); await t.press("y");
     check("validated", !!(await until("backlog", () => ticket()?.status === "backlog")));
 
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Export/); await t.press("y");
@@ -135,12 +139,12 @@ try {
 
     console.log("closing the screen stops nothing");
     await t.press("q");
-    check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), t.code);
+    check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), JSON.stringify([t.code, t.raw.slice(t.at).match(/\x1b\[\?\d+[hl]/g)])); // eslint-disable-line no-control-regex
     check("the feature is where it was", feature()?.phase === "cp3");
     t = onTerminal(proj);
     await t.sees(/Ship · ready/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
     await t.press("q"); await t.ends();
-    check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && f.pr?.number === 7; })));
+    check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && !f.driver && f.pr?.number === 7; }))); // (its driver gone: one still there fixes the red checks below by itself)
 
     console.log("a PR whose checks go red");
     const ran = feature().stages.length; const branch = feature().branch; const job = (name, conclusion, n) => ({ __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion, startedAt: "2026-12-23T17:41:00Z", completedAt: "2026-12-23T17:44:26Z", detailsUrl: `https://github.com/octo/app/actions/runs/900/job/${n}` });
@@ -240,7 +244,7 @@ try {
   {
     cli(["ticket", "create", "--title", "Second one", "--need", "Another need", "--criteria", "it works", "--status", "validate"]);
     t = onTerminal(proj);
-    await t.sees(/Second one/); await t.press("v"); await t.press("y");
+    await t.sees(/Second one/); await t.press("v"); await t.sees(/Validate "/); await t.press("y");
     await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
     await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
@@ -251,7 +255,8 @@ try {
     check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");
     await t.press("\n"); check("…and the screen comes back", await t.sees(/To do[\s\S]*Second one/), t.text());
     await t.press("?"); check("…with its keyboard", await t.sees(/this help/), t.text()); await t.press("?");
-    await t.press("\x03"); check("Ctrl-C quits cleanly", (await t.ends()) === 0 && t.raw.endsWith("\x1b[?25h"), JSON.stringify(t.raw.slice(-60)));
+    await t.press("\x03"); const shown = () => t.raw.match(/\x1b\[\?25[hl]/g)?.at(-1) === "\x1b[?25h" && (process.platform === "win32" || t.raw.endsWith("\x1b[?25h")); // eslint-disable-line no-control-regex
+    check("Ctrl-C quits cleanly", (await t.ends()) === 0 && shown(), JSON.stringify(t.raw.slice(-60)));
   }
 } catch (e) {
   failures++;

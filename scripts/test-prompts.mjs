@@ -31,16 +31,13 @@ const check = (name, cond, detail = "") => {
 };
 
 // ── what stays, and why ───────────────────────────────────────────────────────────────────────────────────────
-// [file, text of the command, why]. An entry that matches nothing any more fails: take it out
-// (the isolation ones go with that port).
-const ISOLATION = "the isolation scripts are bash today: their port to Node changes these lines";
+// [file, text of the command, why]. An entry that matches nothing any more fails: take it out.
+const ISOLATION = "a project set up earlier has only the .sh: which needs bash: the line is for macOS and Linux";
 const NEVER = "named as what never to write";
 const PROFILE = "a command of the profile: scripts/lib/proc.cjs reads and runs it, no shell does";
 const BOTH = "PowerShell's own form is given beside it";
 const ALLOWED = [
-  ["core/commands/cohorte-check.md", "scripts/remove-feature.sh", ISOLATION],
   ["core/commands/cohorte-fleet.md", "scripts/new-feature.sh", ISOLATION],
-  ["core/commands/cohorte-fleet.md", "scripts/remove-feature.sh", ISOLATION],
   ["core/commands/cohorte-ship.md", "scripts/remove-feature.sh", ISOLATION],
   ["core/commands/cohorte-fix.md", "python3 - <<EOF", NEVER],
   ["core/commands/cohorte-fix.md", "cat >", NEVER],
@@ -53,7 +50,6 @@ const ALLOWED = [
   ["core/templates/steps/setup/01-detect-stack.md", "command -v", BOTH],
   ["core/templates/steps/setup/02-interview-gaps.md", "$( )", NEVER],
   ["core/templates/steps/setup/04-write-render.md", "command -v serena", "the launcher's POSIX form, for macOS and Linux; Windows has the bare one, said beside it"],
-  ["core/templates/steps/setup/04-write-render.md", "chmod +x", ISOLATION],
   ["core/templates/steps/setup/04-write-render.md", "npx -y @plica/cohorte@<core_version> install &&", "a step of the generated GitHub workflow, run by a Linux runner"],
   ["profile/SCHEMA.md", "tail -40", "the title of a rule: the script adds it, which runs the pipe itself"],
   ["profile/schema/preflight.md", "bash -o pipefail -c", "the reference the scripts' reader is compared with"],
@@ -139,7 +135,7 @@ for (const { file, cmd } of found) {
   check(`${file}: \`${cmd.slice(0, 140)}\``, false, hits.join(" · "));
 }
 check(`${found.length} command lines in ${new Set(found.map((x) => x.file)).size} files, ${found.length - clean.length} of them allowed with a reason`, found.length > 100);
-ALLOWED.forEach(([f, t, why], i) => { if (!used.has(i) && why !== ISOLATION) check(`ALLOWED: ${f} · ${t}`, false, "matches nothing any more — take it out"); });
+ALLOWED.forEach(([f, t], i) => { if (!used.has(i)) check(`ALLOWED: ${f} · ${t}`, false, "matches nothing any more — take it out"); });
 // The same asked in words: a sentence that sends the agent to one shell's tool.
 for (const file of FILES.filter((f) => f.startsWith("core/"))) {
   const text = readFileSync(join(root, file), "utf8");

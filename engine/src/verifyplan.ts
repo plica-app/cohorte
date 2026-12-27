@@ -16,8 +16,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { spawnSync } from 'child_process';
 import { namesDesignFiles } from './agents';
+import { spawnSync } from './system';
 
 type Json = Record<string, any>;
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() && !v.trim().startsWith('<') ? v.trim() : null);

@@ -9,10 +9,10 @@
 //
 // COHORTE_HAMEAU=0 turns both off.
 
-import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import type { RunMeta } from '../shared/api';
+import { endProgram, spawn } from './system';
 
 const TEAM = 'cohorte';
 const off = (): boolean => process.env.COHORTE_HAMEAU === '0';
@@ -63,9 +63,9 @@ export function declareMission(session: string | null | undefined, m: Mission): 
   if (m.status) args.push('--status', clip(m.status, 120));
   if (m.link && /^https?:\/\//.test(m.link)) args.push('--link', m.link.slice(0, 300));
   try {
-    const child = spawn(bin, args, { stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: true, shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin) });
+    const child = spawn(bin, args, { stdio: 'ignore', detached: process.platform !== 'win32' });
     child.on('error', () => { /* Hameau is optional */ });
-    const t = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 5000);
+    const t = setTimeout(() => { endProgram(child); }, 5000);
     t.unref();
     child.on('exit', () => clearTimeout(t));
     child.unref();

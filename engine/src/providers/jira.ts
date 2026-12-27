@@ -11,13 +11,14 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawn } from 'child_process';
 import type { Ticket } from '../../shared/api';
 import { remoteTicketsOf, ticketKeyOf, trackerFailureOf, type RemoteTicket } from '../../shared/blocks';
 import { ticketProblems, type TicketDraft } from '../../shared/ticket-format';
 import { FlowError } from '../agents';
 import type { Tracker } from '../tracker';
 import type { ProviderCapabilities, TicketProvider } from '../providers';
+import { startClaude } from '../claude';
+import { endProgram } from '../system';
 
 export const JIRA_AGENT = 'cohorte-tracker-jira';
 /** MCP server names the Atlassian server is usually registered under (`claude mcp add atlassian …`, claude.ai's connector). */
@@ -41,9 +42,9 @@ export const claudeRunner: TrackerRunner = (task, system, { cwd, allowed, only, 
     ...(only.length ? ['--settings', JSON.stringify({ allowedMcpServers: only.map((serverName) => ({ serverName })) })] : [])];
   let out = ''; let err = ''; let timedOut = false;
   let child;
-  try { child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COHORTE_TRACKER: 'jira' } }); }
+  try { child = startClaude(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COHORTE_TRACKER: 'jira' } }); }
   catch (e) { reject(new FlowError(`could not start ${bin}: ${String((e as Error)?.message || e)}`)); return; }
-  const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch { /* gone */ } }, timeoutMs);
+  const timer = setTimeout(() => { timedOut = true; endProgram(child); }, timeoutMs);
   child.stdout.on('data', (d: Buffer) => { out += d; });
   child.stderr.on('data', (d: Buffer) => { err += d; });
   child.on('error', (e: Error) => { clearTimeout(timer); reject(new FlowError(`could not start ${bin}: ${e.message}`)); });

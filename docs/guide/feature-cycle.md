@@ -188,7 +188,7 @@ See [`profile/schema/verify.md`](https://github.com/plica-app/cohorte/blob/main/
   PR (`gh` when available, otherwise compare URL + drafted body from the template). It never
   edits source and refuses staged secrets.
 - Watches CI (`gh pr checks --watch`); red ⇒ back to `/cohorte-fix`. After the merge, proposes the
-  worktree teardown (`scripts/remove-feature.sh <id>`). Kanban → **Shipped**, with the PR number
+  worktree teardown (`node scripts/remove-feature.cjs <id>`). Kanban → **Shipped**, with the PR number
   written on the card.
 
 ## 7. `/cohorte-journal` and `/cohorte-learn` — the pipeline learns

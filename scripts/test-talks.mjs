@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
 import { loadSchema, validate } from "./ci/json-schema-lite.mjs";
 
-if (process.platform === "win32") { console.log("talks: skipped on Windows (shebang stand-ins)"); process.exit(0); }
 const cliPath = join(fileURLToPath(new URL("..", import.meta.url)), "bin", "cli.js");
 let failures = 0;
 const check = (name, ok, detail = "") => { if (ok) console.log(`  ✓ ${name}`); else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); } };

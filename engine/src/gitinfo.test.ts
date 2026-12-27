@@ -6,15 +6,17 @@ import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pullFor, pullRead } from './gitinfo';
 
-describe.skipIf(process.platform === 'win32')('audit T01-gh-checks-mapping — the checks of a PR, as gh reports them', () => {
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
+describe('audit T01-gh-checks-mapping — the checks of a PR, as gh reports them', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-gh-'));
   const PATH = process.env.PATH;
   const argsFile = path.join(base, 'args');
   beforeAll(() => {
     const bin = path.join(base, 'bin');
-    fs.mkdirSync(bin);
     // prints $GH_OUT (the whole answer of `gh pr list`) and exits $GH_EXIT; its arguments are kept for the test
-    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\n[ -n "$GH_ERR" ] && echo "$GH_ERR" >&2\nprintf '%s' "$GH_OUT"\nexit "\${GH_EXIT:-0}"\n`, { mode: 0o755 });
+    standIn(bin, 'gh', `require('fs').writeFileSync(${JSON.stringify(argsFile)}, process.argv.slice(2).join('\\n') + '\\n');
+const e = process.env; if (e.GH_ERR) console.error(e.GH_ERR); process.stdout.write(e.GH_OUT || ''); process.exitCode = Number(e.GH_EXIT || 0);`);
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
   });
   afterAll(() => {

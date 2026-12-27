@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
+import { onTerminal, stoppable } from "./ci/terminal.mjs";
 import { loadSchema, schemaName, validate } from "./ci/json-schema-lite.mjs";
 
 const require = createRequire(import.meta.url);
@@ -26,8 +27,6 @@ const dist = join(root, "engine/dist/src");
 const { createEngine, watchState } = require(join(dist, "engine.js"));
 const { OpError } = require(join(dist, "ops.js"));
 const { TrackerError } = require(join(dist, "tracker.js"));
-
-if (process.platform === "win32") { console.log("cli flow: skipped on Windows (shebang stand-ins)"); process.exit(0); }
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -66,11 +65,11 @@ const cli = (args, input = "", extra = {}) => {
 };
 /** The JSON result at the end of a terminal's output (stdout and stderr are one stream there). */
 const lastJson = (t) => { const i = t.lastIndexOf('{\n  "'); try { return JSON.parse(i >= 0 ? t.slice(i) : t); } catch { return null; } };
-// A person at a terminal: the verb runs on a pseudo-terminal (scripts/ci/pty-run.py), `input` typed into it.
-const PTY = join(root, "scripts", "ci", "pty-run.py");
-const termArgs = (args, e = env) => ["python3", [PTY, process.execPath, cliPath, ...args], { env: e }];
+// A person at a terminal: the verb runs on a pseudo-terminal (scripts/ci/terminal.mjs), `input` typed into it.
+const termArgs = (args, e = env) => [...onTerminal([process.execPath, cliPath, ...args]), { env: e }];
 const term = (args, input = "", e = env) => {
-  const r = spawnSync("python3", [PTY, process.execPath, cliPath, ...args, ...(args.includes("--project") ? [] : ["--project", proj])], { env: e, input, encoding: "utf8", timeout: 90000 });
+  const [cmd, cargs, copts] = termArgs([...args, ...(args.includes("--project") ? [] : ["--project", proj])], e);
+  const r = spawnSync(cmd, cargs, { ...copts, input, encoding: "utf8", timeout: 90000 });
   const out = (r.stdout || "").replace(/\r/g, "");
   const json = lastJson(out);
   if (args.includes("--json") && json) conforms(args, json);
@@ -441,7 +440,7 @@ try {
     mkdirSync(leaseDir, { recursive: true });
     writeFileSync(join(leaseDir, "plain-spec.lock"), JSON.stringify({ pid: process.pid, start: 1000, by: "cli", at: "2020-01-01T00:00:00Z", token: "x" }));
     check("a lease whose pid now names another process is stale: the host may act", (await post(`${P}/features/plain-spec/checkpoint`, { action: "reframe", text: "x" })).status !== 409);
-    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
     const startOf = require(join(dist, "proc.js")).startOf;
     await sleep(300);
     writeFileSync(join(leaseDir, "plain-spec.lock"), JSON.stringify({ pid: sleeper.pid, start: startOf(sleeper.pid), by: "cli", at: new Date().toISOString(), token: "y" }));
@@ -630,37 +629,44 @@ try {
     const taking = async (title, tid, how) => {
       writeFileSync(hang, how);
       term(["ticket", "create", "--title", title, "--type", "tech"], "yes\n");
-      const driver = spawn(process.execPath, [cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
+      const { child: driver, press } = stoppable([process.execPath, cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
       const ended = new Promise((r) => driver.on("exit", (code, signal) => r(signal || code)));
       const agent = await until(`the lead of ${tid} is at work`, async () => { const f = host.flow.features.get(id, tid); const r = f?.leadRunId ? host.runs.get(f.leadRunId) : null; return r?.childPid && !gone(r.childPid) ? r.childPid : null; });
-      return { driver, ended, agent };
+      return { driver, press, ended, agent };
     };
     const a = await taking("Closed terminal", "closed-terminal", "outlive");
-    a.driver.kill("SIGHUP");
+    a.press("SIGHUP");
     const how = await Promise.race([a.ended, sleep(15000).then(() => "still running")]);
     check("SIGHUP (the terminal closed): the drive parks and exits by itself, as on Ctrl-C — not killed by the signal", typeof how === "number", String(how));
     check("…its agent is stopped with it — not left working in the worktree", await until("the lead's claude is gone", async () => gone(a.agent), 6000) === true);
+    await until("the drive left the record", async () => !host.flow.features.get(id, "closed-terminal")?.driver, 10000);
     const fa = host.flow.features.get(id, "closed-terminal");
     check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
     try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
 
     // the terminal app signals the drive, then the kernel does as the terminal goes: the second one is no "quit at once"
+    if (process.platform === "win32") console.log("  - SIGHUP twice, an agent deaf to SIGTERM: skipped on Windows (a console closes once, and an agent is ended without being asked)");
+    else {
     const h = await taking("Closed twice", "closed-twice", "deaf");
-    h.driver.kill("SIGHUP"); await sleep(300); h.driver.kill("SIGHUP"); await sleep(300);
+    h.press("SIGHUP"); await sleep(300); h.press("SIGHUP"); await sleep(300);
     check("SIGHUP twice: the second changes nothing, the drive still waits for its agent to stop", h.driver.exitCode === null);
     const hw = await Promise.race([h.ended, sleep(20000).then(() => "still running")]);
     const fh = host.flow.features.get(id, "closed-twice");
     check("…then parks: no driver left on the record, not lost", typeof hw === "number" && fh && !fh.driver && !host.flow.lostDriver(fh), JSON.stringify([hw, fh?.phase, fh?.driver]));
     check("…and leaves no agent behind", await until("the lead's claude is gone", async () => gone(h.agent), 6000) === true);
     try { process.kill(h.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+    }
 
     // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
     const b = await taking("Quit at once", "quit-at-once", "deaf");
-    b.driver.kill("SIGINT");
-    await sleep(700);
-    check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
-    b.driver.kill("SIGINT");
-    check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    b.press("SIGINT");
+    if (process.platform === "win32") { const c = await Promise.race([b.ended, sleep(20000).then(() => "still running")]); check("Ctrl-C: the agent is ended, the drive parks and exits 130", c === 130, String(c)); }
+    else {
+      await sleep(700);
+      check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
+      b.press("SIGINT");
+      check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    }
     check("…and leaves no agent behind", await until("the deaf lead's claude is gone", async () => gone(b.agent), 3000) === true);
     try { process.kill(b.agent, "SIGKILL"); } catch { /* killed, as it should */ }
     rmSync(hang);
@@ -769,14 +775,14 @@ try {
 
   console.log("take: the project's own worktree script, and its gate (audit T08-worktree-failure-and-gate-ask)");
   {
-    // as a real cohorte project: scripts/new-feature.sh makes the worktree, .claude/hooks/cohorte-gate.py is asked first
-    const script = join(proj, "scripts", "new-feature.sh");
+    // as a real cohorte project: scripts/new-feature.cjs makes the worktree, .claude/hooks/cohorte-gate.py is asked first
+    const script = join(proj, "scripts", "new-feature.cjs");
     const gate = join(proj, ".claude", "hooks", "cohorte-gate.py");
     const leaseOf = (t) => join(globalDir, "cohorte-ui", "leases", id, `${t}.lock`);
     mkdirSync(join(proj, "scripts"), { recursive: true });
     const B = "broken-script";
     term(["ticket", "create", "--title", "Broken script", "--type", "tech"], "yes\n");
-    writeFileSync(script, 'echo "installing dependencies"\necho "boom: the database container did not start" >&2\nexit 3\n');
+    writeFileSync(script, 'console.log("installing dependencies");\nconsole.error("boom: the database container did not start");\nprocess.exitCode = 3;\n');
     const bad = cli(["take", B, "--json"]);
     const fb = bad.json?.feature;
     check("the worktree script fails: take exits 1, the feature failed — never left provisioning", bad.code === 1 && fb?.phase === "failed" && bad.json.rest?.waiting === "failed", `${bad.code} ${JSON.stringify(bad.json?.rest)} ${bad.err.slice(-300)}`);
@@ -785,7 +791,7 @@ try {
     check("…no worktree, no lead, no driver, no lease", fb && !fb.worktree && !fb.leadRunId && !fb.driver && !existsSync(leaseOf(B)) && !existsSync(join(home, `app-${B}`)), JSON.stringify(fb && { w: fb.worktree, d: fb.driver }));
     check("…and the host shows it failed", (await call(`${P}/features/${B}`)).json.phase === "failed");
     // the script is repaired: the same take starts again, on the script's worktree
-    writeFileSync(script, 'git worktree add -q --no-track -b "feature/$1" "../app-$1" HEAD\n');
+    writeFileSync(script, 'const id = process.argv[2];\nrequire("child_process").execFileSync("git", ["worktree", "add", "-q", "--no-track", "-b", `feature/${id}`, `../app-${id}`, "HEAD"], { stdio: "inherit" });\n');
     const again = cli(["take", B, "--json"]);
     check("the script repaired: take starts again → the script's worktree, the lead, CP1", again.code === 2 && again.json?.feature?.phase === "cp1" && again.json.feature.worktree === join(home, `app-${B}`) && again.json.feature.branch === `feature/${B}` && again.json.feature.error === null, `${again.code} ${JSON.stringify(again.json?.rest)} ${again.err.slice(-300)}`);
 
@@ -793,9 +799,9 @@ try {
     const G = "gate-asks";
     term(["ticket", "create", "--title", "Gate asks", "--type", "tech"], "yes\n");
     mkdirSync(join(proj, ".claude", "hooks"), { recursive: true });
-    writeFileSync(gate, 'import sys\nprint("the isolation script starts containers")\nsys.exit(1 if "new-feature.sh" in sys.argv[-1] else 3)\n');
+    writeFileSync(gate, 'import sys\nprint("the isolation script starts containers")\nsys.exit(1 if sys.argv[-1].startswith("node scripts/new-feature.cjs ") else 3)\n');
     const asked = cli(["take", G, "--json"]);
-    check("the gate asks: take from a pipe is refused (exit 5), with what the gate said", asked.code === 5 && /gate asks before `scripts\/new-feature\.sh gate-asks` \(the isolation script starts containers\)/.test(asked.err), `${asked.code} ${asked.err.slice(-300)}`);
+    check("the gate asks: take from a pipe is refused (exit 5), with what the gate said", asked.code === 5 && /gate asks before `node scripts\/new-feature\.cjs gate-asks` \(the isolation script starts containers\)/.test(asked.err), `${asked.code} ${asked.err.slice(-300)}`);
     check("…nothing was created: no feature, no worktree, no lease, the ticket still in the backlog", !cli(["ticket", "show", G, "--json"]).json?.feature && !existsSync(join(home, `app-${G}`)) && !existsSync(leaseOf(G)) && cli(["ticket", "show", G, "--json"]).json?.ticket?.status === "backlog");
     const no = term(["take", G, "--json"], "no\n");
     check("…a person who says no: refused the same, nothing created", no.code === 5 && !existsSync(join(home, `app-${G}`)) && !cli(["ticket", "show", G, "--json"]).json?.feature, `${no.code} ${no.out.slice(-300)}`);
@@ -806,6 +812,14 @@ try {
     const deny = term(["take", "gate-denies", "--json"], "yes\n");
     check("the gate denies: refused whoever asks, nothing to confirm, nothing created", deny.code !== 0 && /the project's gate refuses this command: worktrees are frozen this week/.test(deny.out) && !/gate asks before/.test(deny.out) && !cli(["ticket", "show", "gate-denies", "--json"]).json?.feature, `${deny.code} ${deny.out.slice(-300)}`);
     rmSync(gate); rmSync(script);
+
+    // a project set up when the isolation scripts were bash: its script still makes the worktree (macOS and Linux)
+    const L = "legacy-script"; const legacy = join(proj, "scripts", "new-feature.sh");
+    term(["ticket", "create", "--title", "Legacy script", "--type", "tech"], "yes\n");
+    writeFileSync(legacy, '[[ "$1" == *-script ]] && git worktree add -q --no-track -b "feature/$1" "../app-$1" HEAD\n');
+    const old = cli(["take", L, "--json"]);
+    check("only the .sh of an earlier setup: take runs it with bash → its worktree, the lead, CP1", old.code === 2 && old.json?.feature?.phase === "cp1" && old.json.feature.worktree === join(home, `app-${L}`), `${old.code} ${JSON.stringify(old.json?.rest)} ${old.err.slice(-300)}`);
+    rmSync(legacy);
   }
 
   console.log("after the PR: its checks go red — the fix round pushed to the same PR, its CP2, its cap");

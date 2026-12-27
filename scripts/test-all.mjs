@@ -45,6 +45,7 @@ const SUITE = [
   ["lib", ["scripts/test-lib.mjs"]],
   ["workflows", ["scripts/test-workflows.mjs"]],
   ["prompts", ["scripts/test-prompts.mjs"]],
+  ["isolation", ["scripts/test-isolation.mjs"]],
   ["kanban-move", ["scripts/test-kanban-move.mjs"]],
   ["journal-count", ["scripts/test-journal-count.mjs"]],
   ["metrics", ["scripts/test-metrics.mjs"]],

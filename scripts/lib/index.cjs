@@ -5,6 +5,7 @@
 // git.cjs git · entry.cjs the last line of an entry point · commands.cjs the profile's
 // commands against the subset (docs/reference/scripts.md#commands) · oldgate.cjs a project gate older than these scripts ·
 // python.cjs the gate, and the Python it runs on.
+// Not here: isolation.cjs, which the isolation scripts rendered in a project require by itself.
 module.exports = {
   ...require('./proc.cjs'),
   ...require('./files.cjs'),

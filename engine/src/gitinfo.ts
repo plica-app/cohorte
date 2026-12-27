@@ -3,10 +3,10 @@
 // Read-only and bounded: every call is async, has a timeout and never goes through a shell. A file to diff must be
 // one that `git` itself lists for the worktree — the client never names a path git did not report.
 
-import { spawn, spawnSync } from 'child_process';
 import type { GitInfo, PullInfo } from '../shared/api';
 import { surveyChecks } from './prchecks';
 import { checkTimes } from './prred';
+import { endProgram, spawn, spawnSync } from './system';
 
 interface Out { code: number | null; out: string; err: string }
 /** `tail`: past `max`, the END of the output is what is kept (a log's failure is at its end) — never more than `max` in memory. */
@@ -16,7 +16,7 @@ function run(file: string, args: string[], cwd: string, timeout = 8000, max = 40
     let child: ReturnType<typeof spawn>;
     const finish = (code: number | null): void => { if (!done) { done = true; clearTimeout(timer); resolve({ code, out, err }); } };
     try { child = spawn(file, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }); } catch { return resolve({ code: -1, out, err: 'spawn failed' }); }
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } finish(-1); }, timeout);
+    const timer = setTimeout(() => { endProgram(child, 'SIGKILL'); finish(-1); }, timeout);
     child.stdout?.on('data', (d: Buffer) => { if (tail) { out += d; if (out.length > max * 2) out = out.slice(-max); } else if (out.length < max) out += d; });
     child.stderr?.on('data', (d: Buffer) => { if (err.length < 20_000) err += d; });
     child.on('error', () => finish(-1));

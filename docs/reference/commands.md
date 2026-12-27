@@ -237,7 +237,7 @@ once.
 The flight controller for parallel features you drive by hand — coordination only (each feature's
 build/review/fix runs in its own worktree's session; `cohorte run` is the one that executes). `plan <id> <id> …`: frozen-spec check, *feature × surface* overlap matrix from
 §5/§6 (contract dependencies ⇒ merge order, same-tree writes ⇒ serialize or drop), worktree
-provisioning via `new-feature.sh`, flight plan to `specs/reports/fleet.json`, one launch line
+provisioning via `new-feature.cjs`, flight plan to `specs/reports/fleet.json`, one launch line
 per feature. `status`: one row per feature — spec status, review round/outcome, blocking,
 ahead/behind main, the single next action. `sync`: post-merge rebase of every surviving
 worktree (conflicts reported verbatim, left to their owner), with the reminder that a rebase

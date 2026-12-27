@@ -12,12 +12,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, hostname, tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { delimiter, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
 const L = require("./lib/index.cjs");
+const { cmdShim, standIn } = require("./ci/stand-in.cjs");
 const WIN = process.platform === "win32";
 const NODE = process.execPath;
 
@@ -119,6 +120,63 @@ try {
       check("…a node_modules/.bin shim is known to read them twice: escaped twice, not refused", lineOf(files[3], 'a"&b') === '/d /s /c "C:\\r\\node_modules\\.bin\\pw.cmd ^^^"a\\^^^"^^^&b^^^""', lineOf(files[3], 'a"&b'));
     }
     check("posix: the command is spawned as given", L.spawnPlan("npm", ["x"], { platform: "linux" }).file === "npm");
+    // The shims npm and pnpm write (npm's cmd-shim with and without a `#!` line, pnpm's @zkochan/cmd-shim): the program is
+    // started, not the shim — a line break, a quote beside a `%`, 20 000 characters arrive as they are.
+    {
+      const HEAD = ["@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0"];
+      const text = {
+        "C:\\n\\claude.cmd": [...HEAD, '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*'],
+        "C:\\n\\old.cmd": cmdShim("node_modules\\old\\cli.js").split("\r\n"),
+        "C:\\n\\flags.cmd": cmdShim("node_modules\\old\\cli.js").replace('"%_prog%"  ', '"%_prog%" --no-warnings --stack-size=2000 ').split("\r\n"),
+        "C:\\p\\claude.cmd": ["@SETLOCAL", "@IF NOT DEFINED NODE_PATH (", '  @SET "NODE_PATH=C:\\p\\5\\node_modules"', ") ELSE (", '  @SET "NODE_PATH=C:\\p\\5\\node_modules;%NODE_PATH%"', ")",
+          '@IF EXIST "%~dp0\\node.exe" (', '  "%~dp0\\node.exe"  "%~dp0\\5\\node_modules\\x\\cli.js" %*', ") ELSE (", "  @SET PATHEXT=%PATHEXT:;.JS;=;%", '  node  "%~dp0\\5\\node_modules\\x\\cli.js" %*', ")"],
+        "C:\\p\\exe.cmd": ["@SETLOCAL", '@"%~dp0\\5\\x.exe"   %*'],
+        "C:\\n\\gone.cmd": [...HEAD, '"%dp0%\\node_modules\\gone\\gone.exe"   %*'],
+        "C:\\n\\own.cmd": [...HEAD, "SET TOKEN=1", '"%dp0%\\node_modules\\old\\x.exe"   %*'],
+        "C:\\n\\two.cmd": [...HEAD, '"%dp0%\\node_modules\\old\\x.exe"   %*', '"%dp0%\\node_modules\\old\\y.exe"   %*'],
+        "C:\\n\\sh.cmd": cmdShim("node_modules\\old\\cli.sh").replace("_prog=node\"", "_prog=sh\"").replace("node.exe", "sh.exe").split("\r\n"),
+        "C:\\n\\percent.cmd": [...HEAD, '"%APPDATA%\\x.exe"   %*'],
+      };
+      const there = [...Object.keys(text), "C:\\n\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe", "C:\\n\\node_modules\\old\\cli.js", "C:\\n\\node_modules\\old\\cli.sh", "C:\\n\\node_modules\\old\\x.exe", "C:\\n\\node_modules\\old\\y.exe", "C:\\p\\5\\node_modules\\x\\cli.js", "C:\\p\\5\\x.exe", "C:\\nodejs\\node.exe"];
+      const at = (dir, extra = []) => ({ platform: "win32", env: { Path: `${dir};C:\\nodejs`, PATHEXT: ".COM;.EXE;.BAT;.CMD", SystemRoot: "C:\\W" }, cwd: "C:\\repo", exists: (p) => [...there, ...extra].some((f) => f.toLowerCase() === p.toLowerCase()), read: (f) => text[f].join("\r\n") });
+      const odd = ["--settings", '{"a":"50%"}', "one\ntwo", "Bash(rm -rf *)", "x".repeat(20000)];
+      const exe = L.spawnPlan("claude", odd, at("C:\\n"));
+      check("win32: npm's shim of an .exe (claude): that .exe, every argument as it is", exe.file === "C:\\n\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" && JSON.stringify(exe.args) === JSON.stringify(odd) && !exe.options.windowsVerbatimArguments && exe.options.windowsHide === true, exe);
+      const js = L.spawnPlan("old", odd, at("C:\\n"));
+      check("…npm's shim of a script: node with it", js.file === "C:\\nodejs\\node.exe" && js.args[0] === "C:\\n\\node_modules\\old\\cli.js" && js.args.length === 6, [js.file, js.args?.[0]]);
+      check("…the node.exe beside the shim first, as the shim does", L.spawnPlan("old", [], at("C:\\n", ["C:\\n\\node.exe"])).file === "C:\\n\\node.exe");
+      check("…with the options its `#!` line gave node", L.spawnPlan("flags", ["a"], at("C:\\n")).args.join(" ") === "--no-warnings --stack-size=2000 C:\\n\\node_modules\\old\\cli.js a", L.spawnPlan("flags", ["a"], at("C:\\n")));
+      const pn = L.spawnPlan("claude", ["a"], at("C:\\p"));
+      check("…pnpm's: the script, with the NODE_PATH it sets", pn.args.join(" ") === "C:\\p\\5\\node_modules\\x\\cli.js a" && pn.options.env.NODE_PATH === "C:\\p\\5\\node_modules", pn);
+      check("…pnpm's of an .exe", L.spawnPlan("exe", ["a"], at("C:\\p")).file === "C:\\p\\5\\x.exe");
+      const cmdExe = (n) => L.spawnPlan(n, ["a"], at("C:\\n")).options?.windowsVerbatimArguments === true;
+      check("…a shim whose program is gone, a line we do not know, two programs, another interpreter, a variable in the path: cmd.exe runs the file", ["gone", "own", "two", "sh", "percent"].every(cmdExe), ["gone", "own", "two", "sh", "percent"].filter((n) => !cmdExe(n)));
+      const far = L.spawnPlan("claude", ["x".repeat(40000)], at("C:\\n")); const near = L.spawnPlan("gone", ["x".repeat(9000)], at("C:\\n"));
+      check("win32: a line longer than Windows takes is refused, with both numbers", /claude\.exe is 4\d{4} characters long, Windows takes 32766/.test(far.error?.message) && /gone\.cmd is 9\d{3} characters long, Windows takes 8191/.test(near.error?.message), [far.error, near.error]);
+      check("win32: a script given by its path runs with node", L.spawnPlan("C:\\n\\node_modules\\old\\cli.js", ["a"], at("C:\\n")).args.join(" ") === "C:\\n\\node_modules\\old\\cli.js a");
+      const none = L.spawnPlan("gh", ["a"], at("C:\\n", ["C:\\repo\\gh.exe"]));
+      check("win32: a name found nowhere is not left to the current folder (a planted gh.exe)", none.missing === true && none.file === "C:\\W\\System32\\gh", none);
+    }
+    {
+      const p = L.startProgramSync("cohorte-no-such-command-xyz", ["a"], { encoding: "utf8" });
+      check("startProgramSync of a missing program: spawnSync's answer, under its own name", p.status === null && p.error?.code === "ENOENT" && /cohorte-no-such-command-xyz/.test(p.error.message), p.error);
+      const bin = join(d, "stand in"); const echo = "process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), pid: process.pid }))";
+      const tool = standIn(bin, "a-tool", echo);
+      const odd = ["", "a b", 'say "hi"', "50%PATH%", "one\ntwo", "a&b|c>d^e!f", "C:\\dir\\", "l'été ✓", '{"permissions":{"deny":["Bash(rm *)"]}}', "y".repeat(12000)];
+      const got = (r) => { try { return JSON.parse(r.stdout); } catch { return { argv: null, pid: null, r }; } };
+      const byPath = L.startProgramSync(tool, odd, { encoding: "utf8" });
+      check("a program npm installed: every argument arrives as it was given", JSON.stringify(got(byPath).argv) === JSON.stringify(odd), byPath.error || byPath.stderr || byPath.stdout?.slice(0, 300));
+      const byName = L.startProgramSync("a-tool", ["x"], { encoding: "utf8", env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` } });
+      check("…found by its name on the PATH it is given", JSON.stringify(got(byName).argv) === '["x"]', byName.error || byName.stderr);
+      check("…and the pid is the program's own, not a cmd.exe around it", got(byPath).pid === byPath.pid && byPath.pid > 0, [got(byPath).pid, byPath.pid]);
+    }
+    {
+      const rows = [{ pid: 10, ppid: 4, ms: 1000 }, { pid: 11, ppid: 10, ms: 2000 }, { pid: 12, ppid: 99, ms: 3000 }, { pid: 20, ppid: 11, ms: 1500 }, { pid: 21, ppid: 21, ms: 1 }];
+      const f = Object.fromEntries(L.winFamily(rows).map((p) => [p.pid, [p.ppid, p.orphanOf]]));
+      check("win32: a parent that is gone, or started after its child (its number was given again), is no parent", JSON.stringify(f) === JSON.stringify({ 10: [0, 4], 11: [10, null], 12: [0, 99], 20: [0, 11], 21: [0, 21] }), f);
+      const me = L.processes().find((p) => p.pid === process.pid);
+      check("processes(): this one is listed, with its parent and its start", me?.ppid === process.ppid && Math.abs(me.start - L.procStart(process.pid)) <= 2, me);
+    }
     const line = (...a) => L.winCommandLine("C:\\t\\x.cmd", a);
     check("cmd line: quotes inside an argument are backslash-escaped, then every cmd metacharacter gets a caret", line('say "hi"') === '"C:\\t\\x.cmd ^"say^ \\^"hi\\^"^""', line('say "hi"'));
     check("cmd line: %VAR% cannot expand", line("%PATH%") === '"C:\\t\\x.cmd ^"^%PATH^%^""', line("%PATH%"));

@@ -40,7 +40,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { startProgramSync: spawnSync } = require('../scripts/lib/proc.cjs');
+const { readShared } = require('../scripts/lib/files.cjs');
 const schemas = require('../lib/schemas.js');
 
 const EXIT = { ok: 0, error: 1, waiting: 2, parked: 3, elsewhere: 4, person: 5 };
@@ -155,10 +156,13 @@ function repoOf(dir) {
   const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8' });
   if (r.status !== 0 || !r.stdout.trim()) return dir;
   const common = r.stdout.trim();
-  return path.basename(common) === '.git' ? path.dirname(common) : dir;
+  return path.basename(common) === '.git' ? path.resolve(path.dirname(common)) : dir; // (git prints forward slashes on Windows)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+/** What the person types so that the next commands use another Claude profile (Windows: PowerShell, its default shell). */
+const useProfile = (dir) => (process.platform === 'win32' ? `$env:CLAUDE_CONFIG_DIR = '${dir.replace(/'/g, "''")}'` : `export CLAUDE_CONFIG_DIR=${dir}`);
+
 // The terminal: one line reader for the whole command (answers are read in order, from a TTY or a pipe)
 
 function lineReader() {
@@ -166,7 +170,10 @@ function lineReader() {
   const start = () => {
     if (rl) return;
     rl = require('readline').createInterface({ input: process.stdin, terminal: false });
-    rl.on('line', (l) => { if (waiter) { const w = waiter; waiter = null; w(l); } else queue.push(l); });
+    rl.on('line', (l) => {
+      if (process.platform === 'win32' && l.startsWith('\x1a')) { rl.close(); return; } // ^Z then Enter ends an input at a Windows console; Node hands it over as text
+      if (waiter) { const w = waiter; waiter = null; w(l); } else queue.push(l);
+    });
     rl.on('close', () => { closed = true; if (waiter) { const w = waiter; waiter = null; w(null); } });
   };
   return {
@@ -607,8 +614,9 @@ async function run(argv, globalDir) {
   const { flow } = eng;
   // the env can be scrubbed (`env -u`): the ancestry cannot — a cohorte run's `claude` among our ancestors is a run
   if (!readOnly && !driven) {
-    const up = history.ancestors();
-    const run = [...eng.runs.runs.values()].find((r) => r.status === 'running' && r.childPid && up.some((a) => a.pid === r.childPid && (a.start == null || r.childStart == null || Math.abs(a.start - r.childStart) <= 5)));
+    const live = [...eng.runs.runs.values()].filter((r) => r.status === 'running' && r.childPid);
+    const up = live.length ? history.ancestors() : [];
+    const run = live.find((r) => up.some((a) => a.pid === r.childPid && (a.start == null || r.childStart == null || Math.abs(a.start - r.childStart) <= 5)));
     if (run) throw new PersonError(`cohorte ${verb} is not available inside a cohorte run (run ${run.id}, ${run.command}) — moving the flow is the developer's`);
   }
   const reader = lineReader();
@@ -701,14 +709,15 @@ async function run(argv, globalDir) {
         return { code: EXIT.ok, waiting: 'elsewhere', handedOver: true, reason: `cohorte was updated to ${y.version}: a fresh drive goes on with it` };
       };
     }
-    let stopping = false;
+    let stopping = null; // once asked: the parking, then the exit code
     const onInt = () => {
       // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
       // process are their own process groups (no signal reaches them when we exit) and are killed first
       if (stopping) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); }
-      stopping = true;
+      stopping = Promise.resolve();
       try { out.line('\n(stopping — Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ }
-      flow.park(p.id, id, 'stopped from the terminal — continue to resume', { cause: 'interrupted' }).then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
+      stopping = flow.park(p.id, id, 'stopped from the terminal — continue to resume', { cause: 'interrupted' }).then(() => finish(130)).catch(() => 130);
+      stopping.then((c) => process.exit(c));
     };
     // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
     // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
@@ -722,6 +731,7 @@ async function run(argv, globalDir) {
     try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup); }
     if (rest.handedOver) { await mirror.stop(); return finish(EXIT.ok); } // the drive's record and log are its successor's
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
+    if (stopping) return stopping; // the drive saw its agent end before the parking was over: the stop still says how this ends
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
     if (adjust) rest = adjust(rest, f);
@@ -737,7 +747,7 @@ async function run(argv, globalDir) {
     const tr = flow.tracker(flow.project(p.id));
     const elsewhere = tr.list().length ? [] : otherProfiles(globalDir, p.id);
     const wrongProfile = elsewhere.length
-      ? `this project's tickets are in another Claude profile (${elsewhere.join(', ')}), not in ${globalDir} — run:\n  export CLAUDE_CONFIG_DIR=${elsewhere[0]}` : '';
+      ? `this project's tickets are in another Claude profile (${elsewhere.join(', ')}), not in ${globalDir} — run:\n  ${useProfile(elsewhere[0])}` : '';
     if (wrongProfile && (json || (sub && sub !== 'list'))) err(`cohorte: ${wrongProfile}`);
     if (sub === 'list' || !sub) {
       const ts = tr.list().filter((t) => typeof o.status !== 'string' || t.status === o.status);
@@ -1008,7 +1018,7 @@ async function detach({ args, id, p, eng, out, drives, history, again = false })
   return EXIT.ok;
 }
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
+function readJson(f) { try { return JSON.parse(readShared(f)); } catch { return null; } }
 
 /** The questions a run of the feature parked, in whichever process drives it (read from the run files). */
 function parked(eng, p, id) {
@@ -1209,5 +1219,5 @@ async function main(argv, globalDir) {
   }
 }
 
-// restOf, parked, whatOf: for the in-process run tests; loadEngine, repoOf, detach, otherProfiles, providerKind: for the TUI (tui.js)
-module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker, loadEngine, repoOf, detach, otherProfiles, providerKind };
+// restOf, parked, whatOf: for the in-process run tests; loadEngine, repoOf, detach, otherProfiles, providerKind, useProfile: for the TUI (tui.js)
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker, loadEngine, repoOf, detach, otherProfiles, providerKind, useProfile };

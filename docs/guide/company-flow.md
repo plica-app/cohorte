@@ -286,6 +286,10 @@ flight rests the feature at CP2 with the reason "stopped from the terminal — c
 feature stays in framing: reply to the lead again), and a ship you approved stays approved — the next
 `cohorte autopilot <id>` takes it up. A second Ctrl-C quits at once.
 
+On Windows there is no signal to ask an agent to finish with: Ctrl-C, or closing the window, ends it and all it
+started at once, then the feature rests as above. A process killed from the Task Manager says nothing before it goes: its
+feature is *lost*, and `cohorte autopilot <id>` resumes it.
+
 ## A whole epic: `cohorte run`
 
 `cohorte run <epic>` (or `cohorte run <id> <id>…`) drives every ticket of an epic — the tickets whose `parent` is

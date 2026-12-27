@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { alive, isSelf, self } from './proc';
+import { readState } from './system';
 
 export interface LeaseHolder { pid: number; start: number | null; by: 'ui' | 'cli'; at: string; token: string }
 const SAFE = /^[A-Za-z0-9._-]+$/;
@@ -21,7 +22,7 @@ export class Leases {
     return SAFE.test(projectId) && SAFE.test(id) ? path.join(this.dir, projectId, `${id}.lock`) : null;
   }
   private read(f: string): LeaseHolder | null {
-    try { const v = JSON.parse(fs.readFileSync(f, 'utf8')); return v && typeof v.pid === 'number' ? v : null; } catch { return null; }
+    try { const v = JSON.parse(readState(f)); return v && typeof v.pid === 'number' ? v : null; } catch { return null; }
   }
 
   /** An unreadable lock younger than YOUNG_MS: someone is taking it right now. */

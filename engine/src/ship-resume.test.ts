@@ -9,6 +9,8 @@ import { Jobs } from './jobs';
 import { registry } from './legacy';
 import type { StageRecord } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const iso = (dt: number) => new Date(Date.now() + dt).toISOString();
 const stage = (s: string, o: Partial<StageRecord>): StageRecord => ({ stage: s, runId: `${s}-${Math.random()}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(-60000), endedAt: iso(-30000), ...o });
 
@@ -32,7 +34,7 @@ function shipping(flow: Flow, projectId: string, id: string, approved: boolean) 
   flow.features.phase(f, 'shipping');
 }
 
-describe.skipIf(process.platform === 'win32')('COH-41 — ship survives the terminal that approved it', () => {
+describe('COH-41 — ship survives the terminal that approved it', () => {
   it('a restart resumes an approved ship: pending ship, no CP2, no new CP3', () => {
     const { base, project, make } = setup();
     const first = make();
@@ -84,13 +86,14 @@ describe.skipIf(process.platform === 'win32')('COH-41 — ship survives the term
   });
 });
 
-describe.skipIf(process.platform === 'win32')('COH-44 — a ship with no PR is not a PR', () => {
+describe('COH-44 — a ship with no PR is not a PR', () => {
   it('the ship run said done but gh finds no PR for the branch: stage failed, CP3 with the cause, tracker untouched', async () => {
     const { base, project, make } = setup();
     const bin = path.join(base, 'bin');
     fs.mkdirSync(bin);
     // a gh that knows no PR (`pr list` → [], `pr view` → not found)
-    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$1 $2" in\n  "--version "*) echo "gh version 2"; exit 0;;\n  "pr list") echo "[]"; exit 0;;\n  *) echo "no pull requests found" >&2; exit 1;;\nesac\n', { mode: 0o755 });
+    standIn(bin, 'gh', `const a = process.argv.slice(2).join(' ');
+if (a.startsWith('--version')) console.log('gh version 2'); else if (a.startsWith('pr list')) console.log('[]'); else { console.error('no pull requests found'); process.exitCode = 1; }`);
     const PATH = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     const flow = make();

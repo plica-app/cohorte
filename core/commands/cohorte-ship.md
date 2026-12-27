@@ -171,12 +171,12 @@ under the `shipped` heading — never re-read the whole board into context.
 - Once the PR is **merged** (the human says so, or §0's `gh pr view` shows `MERGED`): set the spec's
   `status: merged` (and `pr: <num>`) and commit that one line on the default branch when the human next commits there
   (or leave it to `/cohorte-check`'s reconcile — it does the same check). If `isolation.enabled`, propose the teardown —
-  `scripts/remove-feature.sh $ARGUMENTS` (add `--drop-db` to also drop the feature db; kept by
+  `node scripts/remove-feature.cjs $ARGUMENTS` (only a `.sh` there, from an earlier setup ⇒ `bash scripts/remove-feature.sh $ARGUMENTS`; add `--drop-db` to also drop the feature db; kept by
   default). It removes the worktree, deletes the merged branch, frees the slot. Never run it before
-  the merge is confirmed, and only with the human's go-ahead (the gate will ask anyway). When it is not run now
+  the merge is confirmed, and only with the human's go-ahead. When it is not run now
   (declined, or nobody here to answer), your final line says the exact command to run later, from the main
-  checkout: `scripts/remove-feature.sh $ARGUMENTS` — e.g. `done — worktree kept; remove it later with:
-  scripts/remove-feature.sh $ARGUMENTS`.
+  checkout: `node scripts/remove-feature.cjs $ARGUMENTS` — e.g. `done — worktree kept; remove it later with:
+  node scripts/remove-feature.cjs $ARGUMENTS`.
 - **Write the journal** once the merge is confirmed, BEFORE clearing the report buffer (it is the journal's
   source): run `/cohorte-journal $ARGUMENTS merged` (`<core>/pipeline/schema/learning.md`). It stops by
   itself when the feature is already journaled — the autopilot journals before it starts this command.
