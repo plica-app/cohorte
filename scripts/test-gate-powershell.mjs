@@ -51,7 +51,7 @@ mkdirSync(join(user, "cohorte", "pipeline", "scripts"), { recursive: true });
 writeFileSync(join(user, "cohorte", "pipeline", "scripts", "feature-diff.cjs"), "");
 const P = project("proj");
 
-const baseEnv = { ...process.env, CLAUDE_CONFIG_DIR: user, PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+const baseEnv = { ...process.env, CLAUDE_CONFIG_DIR: user, PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", ...(WIN ? {} : { TMPDIR: tmpdir() }) };
 for (const k of Object.keys(baseEnv)) if (k.startsWith("COHORTE_")) delete baseEnv[k];
 
 // ── the gate, in-process ── (its git budget is per process: set back before each case)
@@ -208,7 +208,7 @@ for line in open(sys.argv[2], encoding="utf-8"):
 print(json.dumps([known, bad]))
 `;
   const [known, bad] = JSON.parse(execFileSync(python, ["-c", VALUES, GATE, join(root, "scripts", "gate-powershell-values.txt")], { encoding: "utf8", env: baseEnv }));
-  check(`${known} values the gate works out are the ones PowerShell gives`, known > 230 && !bad.length, bad.slice(0, 5).join(" ;; "));
+  check(`${known} values the gate works out are the ones PowerShell gives`, known > 300 && !bad.length, bad.slice(0, 5).join(" ;; "));
 }
 
 // ── 7. `pwsh -c` in a Bash call ──

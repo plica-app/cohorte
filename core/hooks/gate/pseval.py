@@ -183,7 +183,7 @@ class PsEval(object):
         return PsVal([PsText(parts, bare=bool(n.x))])
 
     def ev_num(self, n):
-        if re.match(r"^(0|[1-9]\d{0,8})\.\d{0,8}[1-9]\Z", n.v):
+        if n.x == "arg" or re.match(r"^(0|[1-9]\d{0,8})\.\d{0,8}[1-9]\Z", n.v):
             return ps_text(n.v, bare=True, num=True)
         k = self.number(n.v)            # (`1.0` and `1kb` are written 1 and 1024)
         return ps_text(str(k), bare=True, num=True) if k is not None else ps_unknown(computed=True)
@@ -296,10 +296,10 @@ class PsEval(object):
         if n.v in ("+", "-") and self.number(v.text) is not None:
             x = self.number(v.text)
             return ps_text(str(-x if n.v == "-" else x), True, True)
-        if n.v[-2:] in ("++", "--") and n.a.k == "var":
+        if n.v[-2:] in ("++", "--") and n.a.k in ("var", "mem", "idx"):
             x = self.number(v.text)
             new = ps_text(str(x + (1 if "+" in n.v else -1)), True, True) if x is not None else ps_unknown()
-            self.assign(n.a.v, new, n)
+            self.give(n.a, new, n)
             return v if n.v.startswith("post") else new
         return ps_unknown()
 
@@ -424,8 +424,11 @@ class PsEval(object):
             src = a.items
             if len(src) == 1 and not a.listed:
                 src = [PsText([c]) for c in src[0].text]
-            out = [src[k] for k in ks if -len(src) <= k < len(src)]
-            return PsVal(out, listed=len(ks) > 1)
+            out = PsVal([src[k] for k in ks if -len(src) <= k < len(src)], listed=len(ks) > 1)
+            if len(a.items) == 1 and ks in ([0], [-1]) and len(a.items[0].text) > 1:
+                # (the letter of a text or the item of an array of one: which of them depends on how it got here)
+                return self.either([out, PsVal(a.items), PsVal([PsText([a.items[0].text[ks[0]]])])])
+            return out
         if a.kind == "files" and any(i.files for i in a.items):
             return PsVal([PsText([PsGap(files=i.files.narrowed())]) if i.files else i for i in a.items], a.many, "files")
         return ps_unknown(a.kind if a.kind in ("files", "text") else "object", many=len(ks) > 1 or b.many,
@@ -540,6 +543,17 @@ class PsEval(object):
     def pure_method(self, a, low, args):
         t, x = a.text, [v.text for v in args]
         lit = t is not None and None not in x and a.kind in ("text", "files")
+        if a.table is not None and low in ("add", "set_item", "remove", "clear", "setvalue", "tryadd"):
+            table = {} if low == "clear" else dict(a.table)
+            if low == "remove" and x and x[0] is not None:
+                table.pop(x[0].lower(), None)
+            elif low != "clear":
+                table["\0" if not x or x[0] is None or len(x) < 2 else x[0].lower()] = args[1] if len(args) > 1 else ps_unknown(computed=True)
+            self.changed(a, PsVal(a.items, a.many, "table", table, None, a.inner))
+            return PsVal()
+        if low == "setvalue" or low == "clear" and a.listed:
+            self.changed(a, ps_unknown(many=True, computed=True))
+            return PsVal()
         if a.kind.startswith("list"):
             return ps_unknown("object", many=True, computed=True) if low not in ("add", "clear") else PsVal()
         if low == "tostring" and not args:
@@ -574,6 +588,9 @@ class PsEval(object):
     def static_call(self, typ, low, args, n):
         x = [v.text for v in args]
         lit = None not in x
+        if typ == "array" or typ.endswith(".array") or typ == "buffer":
+            for v in args:              # (`[array]::Reverse($a)`)
+                self.changed(v, ps_unknown(v.kind, many=True, computed=True))
         if low == "new":
             return self.new_object(typ, args, n)
         if typ in ("scriptblock", "management.automation.scriptblock") and low == "create" and args:

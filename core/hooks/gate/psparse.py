@@ -221,8 +221,8 @@ class PsReader(object):
         self.fail("unterminated `[`")
 
     def parameters(self):
-        """`[type]$name = default, …)` after its `(`."""
-        out = []
+        """`[type]$name = default, …)` after its `(`: (name, default, the types and attributes written)."""
+        out, attrs = [], ""
         self.deeper()
         while True:
             self.blanks(True)
@@ -236,6 +236,7 @@ class PsReader(object):
                 if re.search(r"[({$]", self.s[self.i:j]) and not re.match(
                         r"\[\s*[\w.]+\s*\((?:[^{}$()]|\$(?:true|false|null)\b)*\)\s*\Z", self.s[self.i:j], re.I):
                     self.fail("a parameter's attribute that holds code")
+                attrs += self.s[self.i:j + 1].lower().replace("`", "")
                 self.i = j + 1
                 continue
             if c != "$":
@@ -250,7 +251,8 @@ class PsReader(object):
                 self.blanks(True)
                 default = self.expression(no_comma=True)
                 self.blanks(True)
-            out.append((var.v, default))
+            out.append((var.v, default, attrs))
+            attrs = ""
             if self.peek() == ",":
                 self.i += 1
             elif self.peek() != ")":
@@ -810,7 +812,7 @@ class PsReader(object):
                 self.fail("a number cut short")
             if m and (m.end() >= self.n or ps_ends_word(self.s[m.end()])):
                 at, self.i = self.i, m.end()
-                return self.node("num", at, v=m.group())
+                return self.node("num", at, v=m.group(), x="arg")
         return self.generic()
 
     def primary_arg(self):

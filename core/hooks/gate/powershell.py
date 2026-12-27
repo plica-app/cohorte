@@ -31,6 +31,11 @@ PS_MAX_OUT = 4000           # commands it may amount to
 PS_MAX_WORDS = 3000         # words of one command
 PS_MAX_FOLDERS = 400        # folders and wildcards of one path
 PS_MAX_CALLS = 12           # functions, blocks and texts inside one another
+PS_SWITCH_RE = re.compile(r"\[\s*(?:system\.management\.automation\.)?switch(?:parameter)?\s*\]")
+PS_ALIAS_RE = re.compile(r"\[\s*alias\s*\(([^)]*)\)")
+PS_POSITION_RE = re.compile(r"\bposition\s*=\s*(\d{1,4})\b")
+PS_TYPE_RE = re.compile(r"\[\s*(?:system\.)?(\w+)\s*\]")
+PS_NUMBERS = {"int", "int16", "int32", "int64", "long", "uint32", "uint64", "byte", "double", "single", "float", "decimal", "char"}
 PS_MAX_LEAVES = 60          # `return`, `break`… of one call
 PS_MAX_CHOICES = 12         # readings of one statement
 PS_NO_ENTRY = ()
@@ -724,6 +729,8 @@ class PsTranslator(PsCmdlets, PsEval):
         if name == "int":
             k = self.number(val.text)
             return ps_text(str(k), True, True) if k is not None else ps_unknown(computed=val.known)
+        if name == "array" or name.endswith("[]"):
+            return PsVal(val.items, val.many, val.kind, inner=val.inner, listed=True)
         if name in ("scriptblock", "char"):
             return self.code_value(val, target) if name == "scriptblock" else ps_unknown(computed=val.known)
         return val
@@ -782,6 +789,9 @@ class PsTranslator(PsCmdlets, PsEval):
 
     def changed(self, old, new):
         """An array or a hashtable is changed: under every name it has."""
+        if old is new:
+            return
+
         def seen(v, depth=0):
             if v is old:
                 return new
@@ -1339,8 +1349,9 @@ class PsTranslator(PsCmdlets, PsEval):
                 self.functions, self.aliases = dict(tables[0]), dict(tables[1])
             try:
                 if params is not None:
-                    vals = self.parameters(params, vals, named, unknown)
-                self.scopes[-1]["args"] = ps_unknown(many=True) if unknown else ps_list(vals) if vals else PsVal()
+                    vals = self.parameters(params, vals, named, unknown, up)
+                self.scopes[-1]["args"] = ps_unknown(many=True) if unknown else PsVal(ps_list(vals).items, listed=True) if vals and all(
+                    v.kind == "text" and not v.alts for v in vals) else ps_list(vals) if vals else PsVal()
                 self.scopes[-1]["input"] = up if up is not None else ps_unknown(many=True)
                 keep_a, body.a = body.a, None
                 try:
@@ -1371,15 +1382,18 @@ class PsTranslator(PsCmdlets, PsEval):
     def call_values(self, args, params):
         """The words of a call of a function: (positional values, {name: value}, whether some are not known)."""
         names = [p[0].lower() for p in params or ()]
+        flags = {p[0].lower() for p in params or () if PS_SWITCH_RE.search(p[2])}
+        other = {x: p[0].lower() for p in params or () for m in PS_ALIAS_RE.finditer(p[2]) for x in re.findall(r"[\w-]+", m.group(1))}
         vals, named, unknown, k = [], {}, False, 0
         while k < len(args):
             a = args[k]
             k += 1
             if a.k == "param" and a.v != "-":
-                hits = [x for x in names if x == a.v.lower()] or [x for x in names if x.startswith(a.v.lower())]
+                hits = [x for x in names if x == a.v.lower()] or [y for x, y in other.items() if x == a.v.lower()] or \
+                    sorted({other.get(x, x) for x in names + list(other) if x.startswith(a.v.lower())})
                 if a.a is not None:
                     v = self.ev(a.a)
-                elif k < len(args) and args[k].k != "param" and hits:
+                elif k < len(args) and args[k].k != "param" and hits and hits[0] not in flags:
                     v = self.ev(args[k])
                     k += 1
                 else:
@@ -1401,30 +1415,59 @@ class PsTranslator(PsCmdlets, PsEval):
                     vals += [PsVal([i], kind=v.kind) for i in v.items]
                     unknown = unknown or v.many
                 continue
-            vals.append(self.ev(a))
+            v = self.ev(a)
+            if a.k == "num" and str(self.number(a.v)) != a.v:
+                v = ps_unknown(computed=True)       # (`007` for a `[string]`, 7 for an `[int]`)
+            vals.append(v)
         return vals, named, unknown
 
-    def parameters(self, params, vals, named, unknown):
-        """Binds `params` in the current scope; the values left over."""
+    def parameters(self, params, vals, named, unknown, up=None):
+        """Binds `params` in the current scope; the values left over. `up`: what is piped in."""
         vals = list(vals)
         last = None
-        for name, default in params:
+        places = [PS_POSITION_RE.search(p[2]) for p in params]
+        order = [p for _, p in sorted(((int(m.group(1)), p) for m, p in zip(places, params) if m), key=lambda x: x[0])] + [
+            p for m, p in zip(places, params) if not m]
+        for name, default, attrs in order:
             low = name.lower()
             if low in named:
                 v = named[low]
-            elif vals:
+            elif up is not None and "pipeline" in attrs:
+                v = up if "bypropertyname" not in attrs and len(up.items) == 1 and not up.many else ps_unknown(
+                    "files" if up.kind == "files" else "object", many=True, computed=True)
+                if up.known and len(up.items) <= PS_MAX_CHOICES:
+                    v = self.either([PsVal([i], kind=up.kind) for i in up.items] + ([v] if "bypropertyname" in attrs else []))
+            elif PS_SWITCH_RE.search(attrs):
+                v = ps_unknown() if unknown else ps_text("False")
+            elif vals and "valuefromremaining" in attrs:
+                v, vals = ps_list(vals), []
+            elif vals and (not any(places) or PS_POSITION_RE.search(attrs)):
                 v = vals.pop(0)
                 last = low
             elif unknown:
                 v = ps_unknown()
             else:
                 v = self.ev(default) if default is not None else PsVal()
-            self.scopes[-1][low] = v
+            self.scopes[-1][low] = self.typed_as(v, attrs)
         if vals and last is not None:
             # (more words than parameters: the last one takes them all, when it is declared so)
             v = self.scopes[-1][last]
             self.scopes[-1][last] = self.either([v, ps_list([v] + vals)])
         return vals
+
+    def typed_as(self, v, attrs):
+        """A value given to a parameter declared `[int]`, `[string]`…"""
+        kinds = set(PS_TYPE_RE.findall(attrs))
+        if v.kind != "text" or v.alts or not v.items or v.text is None and not v.known:
+            return v
+        if "array" in kinds or "[]" in attrs:
+            return PsVal(v.items, v.many, listed=True)
+        if kinds & PS_NUMBERS:
+            k = self.number(v.text)
+            return ps_text(str(k), True, True) if k is not None and kinds & {"int", "int32", "long", "int64"} else ps_unknown(computed=True)
+        if "string" in kinds:
+            return PsVal([PsText(ps_joined(v))])
+        return ps_unknown() if kinds & {"bool", "boolean"} else v
 
     def per_item(self, val, block, node):
         """`$x | ForEach-Object { … }`, `.ForEach({ … })`."""

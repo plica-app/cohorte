@@ -356,6 +356,8 @@ class PsCmdlets(object):
             return entry, self.property(val, t.lower()) if t else ps_unknown("object", many=True), False
         if "property" in b and not (b["property"].text or "").strip() == "*":
             return entry, ps_unknown("object", many=True), False
+        if val.table is not None:           # (`select *` makes another object)
+            val = PsVal(val.items, val.many, val.kind, dict(val.table), val.block, val.inner, val.listed)
         return entry, self.fewer(val) if any(k in b for k in (
             "first", "last", "skip", "skiplast", "skipindex", "index", "unique")) else val, False
 

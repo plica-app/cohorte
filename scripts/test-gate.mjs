@@ -4100,7 +4100,7 @@ modes("executor", familyRepo(), [
   [`make --eval='x:;${FORCE}' x`, "deny"], [`make -f - x <<'E'\nx:\n\t${FORCE}\nE`, "deny"], [`make --eval='x:;$(C)' C='${FORCE}' x`, "deny"],
   ["make --eval='x:;echo ok' x", "allow"], ["make CC=gcc test", "allow"],
   [`echo '${FORCE}' | at now`, "deny"], ["at -f evil.sh now", "deny"], ["echo 'echo hi' | at now", "allow"], ["at -l", "allow"],
-  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "ask"], ["pwsh -EncodedCommand abc", "ask"],
+  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "deny"], ["pwsh -EncodedCommand abc", "ask"],
   ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
 ]);
 

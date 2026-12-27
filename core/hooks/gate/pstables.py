@@ -251,7 +251,7 @@ isassignablefrom getproperties getproperty getmembers getmethods stop start_ res
 flush refresh createelement appendchild setattribute removeattribute innertext first last where_ exists find findall
 findindex foreach_ removeat removeall toolower item keys values setvalue getlength union unionwith intersectwith
 exceptwith isinrole copyto_ clone tobytearray makerelativeuri getleftpart getcomponents enumeratearray enumerateobject
-getint32 getrawtext parse readtoend readline""".split()) - {"start_", "where_", "foreach_", "copyto_"}
+getint32 getrawtext parse readtoend readline set_item tryadd""".split()) - {"start_", "where_", "foreach_", "copyto_"}
 PS_VERB_RE = re.compile(r"^[a-z]+-[a-z][a-z0-9]*$", re.I)
 PS_TOOLS = set("""git gh glab node nodejs npm npx pnpm pnpx yarn bun bunx deno cohorte bash sh zsh docker docker-compose
 podman kubectl python python3 py pip pip3 uv tsc eslint prettier vitest jest playwright cargo go dotnet make cmake
