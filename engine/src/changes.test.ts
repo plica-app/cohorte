@@ -122,10 +122,10 @@ describe('one file\'s diff', () => {
   });
 
   it('runs no command the repository configures, and writes nothing in it', async () => {
-    if (process.platform === 'win32') return;
     const d = repo({ 'a.txt': 'a\n', '.gitattributes': '*.txt diff=evil\n' });
     const mark = path.join(d, '..', `${path.basename(d)}-ran`); made.push(mark);
-    const cmd = path.join(d, '.git', 'evil.sh'); fs.writeFileSync(cmd, `#!/bin/sh\ntouch "${mark}"\ncat "$1"\n`); fs.chmodSync(cmd, 0o755);
+    const sh = (p: string): string => p.replace(/\\/g, '/'); // git runs it with its own sh, on Windows too
+    const cmd = sh(path.join(d, '.git', 'evil.sh')); fs.writeFileSync(cmd, `#!/bin/sh\ntouch "${sh(mark)}"\ncat "$1"\n`); fs.chmodSync(cmd, 0o755);
     git(d, 'config', 'diff.evil.textconv', cmd); git(d, 'config', 'diff.evil.command', cmd); git(d, 'config', 'diff.external', cmd); git(d, 'config', 'core.fsmonitor', cmd); git(d, 'config', 'color.ui', 'always');
     put(d, 'a.txt', 'b\n'); fs.rmSync(mark, { force: true });
     const index = fs.statSync(path.join(d, '.git', 'index')).mtimeMs;
