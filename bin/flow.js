@@ -160,6 +160,9 @@ function repoOf(dir) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+/** What the person types so that the next commands use another Claude profile (Windows: PowerShell, its default shell). */
+const useProfile = (dir) => (process.platform === 'win32' ? `$env:CLAUDE_CONFIG_DIR = '${dir.replace(/'/g, "''")}'` : `export CLAUDE_CONFIG_DIR=${dir}`);
+
 // The terminal: one line reader for the whole command (answers are read in order, from a TTY or a pipe)
 
 function lineReader() {
@@ -742,7 +745,7 @@ async function run(argv, globalDir) {
     const tr = flow.tracker(flow.project(p.id));
     const elsewhere = tr.list().length ? [] : otherProfiles(globalDir, p.id);
     const wrongProfile = elsewhere.length
-      ? `this project's tickets are in another Claude profile (${elsewhere.join(', ')}), not in ${globalDir} — run:\n  export CLAUDE_CONFIG_DIR=${elsewhere[0]}` : '';
+      ? `this project's tickets are in another Claude profile (${elsewhere.join(', ')}), not in ${globalDir} — run:\n  ${useProfile(elsewhere[0])}` : '';
     if (wrongProfile && (json || (sub && sub !== 'list'))) err(`cohorte: ${wrongProfile}`);
     if (sub === 'list' || !sub) {
       const ts = tr.list().filter((t) => typeof o.status !== 'string' || t.status === o.status);
@@ -1214,5 +1217,5 @@ async function main(argv, globalDir) {
   }
 }
 
-// restOf, parked, whatOf: for the in-process run tests; loadEngine, repoOf, detach, otherProfiles, providerKind: for the TUI (tui.js)
-module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker, loadEngine, repoOf, detach, otherProfiles, providerKind };
+// restOf, parked, whatOf: for the in-process run tests; loadEngine, repoOf, detach, otherProfiles, providerKind, useProfile: for the TUI (tui.js)
+module.exports = { main, VERBS, usage, EXIT, restOf, parked, whatOf, cp2Actions, asker, loadEngine, repoOf, detach, otherProfiles, providerKind, useProfile };

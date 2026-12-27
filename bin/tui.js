@@ -294,7 +294,7 @@ function createHost({ globalDir, version, scope }) {
       let notice = null;
       if (!rows.length && ps.length === 1) {
         const other = flowCli.otherProfiles(globalDir, ps[0].id);
-        if (other.length) notice = `This project's tickets are in another Claude profile (${other.join(', ')}). Quit, then run: export CLAUDE_CONFIG_DIR=${other[0]}`;
+        if (other.length) notice = `This project's tickets are in another Claude profile (${other.join(', ')}). Quit, then run: ${flowCli.useProfile(other[0])}`;
       }
       return { rows, projects: ps.map((p) => ({ id: p.id, name: nameOf(p), root: p.root })), errors: errs, notice,
         scope: all ? 'all projects' : scope.name || (ps[0] ? nameOf(ps[0]) : '') };

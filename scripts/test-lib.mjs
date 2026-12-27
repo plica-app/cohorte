@@ -10,13 +10,14 @@
 import { createRequire } from "node:module";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync, existsSync, chmodSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const { parse, parseProfileBlock, profileJsonText } = require(join(root, "lib/yaml.js"));
 const { state, scanSpecs } = require(join(root, "lib/doctor.js"));
+const { standIn } = require("./ci/stand-in.cjs");
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -419,16 +420,12 @@ console.log("doctor.js — the /cohorte-check port");
   }
 }
 
-if (process.platform !== "win32") {
+{
   // Audit PKG-DOCTOR-CI-SCRIPT: the fix shown for a Claude Code newer than the checked one named a script the npm
   // package does not ship.
-  const { chmodSync, existsSync } = require("node:fs");
   const { checkClaude } = require(join(root, "lib/doctor.js"));
-  const bin = scratch();
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\necho '99.0.0 (Claude Code)'\n");
-  chmodSync(join(bin, "claude"), 0o755);
   const saved = process.env.COHORTE_CLAUDE_BIN;
-  process.env.COHORTE_CLAUDE_BIN = join(bin, "claude");
+  process.env.COHORTE_CLAUDE_BIN = standIn(scratch(), "claude", "console.log('99.0.0 (Claude Code)');");
   try {
     const installed = checkClaude(scratch());          // an npm install: no scripts/ci next to lib/
     check("a newer Claude Code, from the npm package ⇒ warn whose fix names no script the package lacks",
@@ -439,47 +436,49 @@ if (process.platform !== "win32") {
   } finally { if (saved === undefined) delete process.env.COHORTE_CLAUDE_BIN; else process.env.COHORTE_CLAUDE_BIN = saved; }
 }
 
-if (process.platform !== "win32") {
+{
   // Audit trust-worktree-store-rewrite: trusting a worktree rewrites Claude Code's user store (~/.claude.json).
   const { chmodSync, statSync, lstatSync, symlinkSync, readdirSync } = require("node:fs");
   const { trustWorktree } = require(join(root, "lib/doctor.js"));
   const main = scratch(); const wt = scratch(); const wt2 = scratch();
   const store = join(isolatedHome, ".claude.json");
   writeFileSync(store, JSON.stringify({ oauthAccount: { id: "kept" }, projects: { [main]: { hasTrustDialogAccepted: true, allowedTools: ["x"] } } }));
+  const WIN = process.platform === "win32"; const mode = (f) => (WIN ? 0o600 : statSync(f).mode & 0o777); // no POSIX modes there
   chmodSync(store, 0o600);
   const umask = process.umask(0o022);
   try {
     eq("a worktree of a trusted checkout is trusted", trustWorktree(wt, main, join(isolatedHome, ".claude")), true);
     let after = JSON.parse(readFileSync(store, "utf8"));
     check("…every other key of the store kept", after.oauthAccount.id === "kept" && after.projects[main].allowedTools[0] === "x"
-      && Object.values(after.projects).filter(n => n.hasTrustDialogAccepted).length === 2, JSON.stringify(after));
-    eq("…the store keeps its permissions (0600), whatever the umask", (statSync(store).mode & 0o777).toString(8), "600");
+      && Object.values(after.projects).filter(n => n.hasTrustDialogAccepted).length === (WIN ? 3 : 2), JSON.stringify(after));
+    if (WIN) check("…under both spellings of its path (Claude Code reads one or the other)", after.projects[wt]?.hasTrustDialogAccepted && after.projects[wt.replace(/\\/g, "/")]?.hasTrustDialogAccepted, JSON.stringify(after));
+    eq("…the store keeps its permissions (0600), whatever the umask", mode(store).toString(8), "600");
     eq("…and no temporary file is left next to it", readdirSync(isolatedHome).filter(f => f.endsWith(".tmp")), []);
     // a dotfiles manager: ~/.claude.json is a link to the real file
+    if (WIN) console.log("  - a store that is a symlink: skipped on Windows (creating one needs a right a person's account does not have)");
+    else {
     const real = join(scratch(), "claude.json");
     writeFileSync(real, readFileSync(store)); chmodSync(real, 0o600);
     rmSync(store); symlinkSync(real, store);
     eq("a store that is a symlink: the worktree is trusted", trustWorktree(wt2, main, join(isolatedHome, ".claude")), true);
     check("…through the link, which stays a link", lstatSync(store).isSymbolicLink()
       && Object.keys(JSON.parse(readFileSync(real, "utf8")).projects).length === 3 && (statSync(real).mode & 0o777) === 0o600);
+    }
     rmSync(store);
   } finally { process.umask(umask); }
 }
 
 // ── versions.js ──────────────────────────────────────────────────────────────
 console.log("versions.js — the npm lookup");
-if (process.platform === "win32") console.log("  · skipped on Windows (the stand-in npm is a shell script)");
-else {
+{
   // Audit NPM-VIEW-WRONG-PACKAGE: where the direct fetch fails but npm works (a proxy), the fallback asked npm for
   // `cohorte` — the package's name up to 4.3.0 — and doctor reported 4.3.0 as the latest, for ever.
-  const { chmodSync } = require("node:fs");
   const bin = scratch();
   const log = join(bin, "npm.args");
-  writeFileSync(join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n[ "$2" = "@plica/cohorte" ] && echo 9.9.9 || echo 4.3.0\n`);
-  chmodSync(join(bin, "npm"), 0o755);
+  standIn(bin, "npm", `const a = process.argv.slice(2); require("fs").appendFileSync(${JSON.stringify(log)}, a.join(" ") + "\\n"); console.log(a[1] === "@plica/cohorte" ? "9.9.9" : "4.3.0");`);
   const saved = { path: process.env.PATH, fetch: globalThis.fetch, off: process.env.COHORTE_NO_VERSION_CHECK };
   const asked = [];
-  process.env.PATH = `${bin}:${saved.path}`;
+  process.env.PATH = `${bin}${delimiter}${saved.path}`;
   delete process.env.COHORTE_NO_VERSION_CHECK;
   globalThis.fetch = async (url) => { asked.push(String(url)); throw new Error("blocked by the proxy"); };
   try {
@@ -564,9 +563,14 @@ console.log("design — the server the stages read designs through");
   function mkSynced(tools) { const p = mkProject({ tools }); sync(p); return p; }
 
   // 4. the sign-in, asked to Claude Code itself (`claude mcp get`) when the doctor is online
-  if (process.platform !== "win32") {
+  {
     const bin = scratch();
-    const fake = (status) => { const f = join(bin, `claude-${status.length}`); writeFileSync(f, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "2.1.357 (Claude Code)"; exit 0; }\n[ "$1 $2 $3" = "mcp get figma" ] || exit 3\nprintf 'figma:\\n  Scope: Project config\\n  Status: ${status}\\n'\n`); chmodSync(f, 0o755); return f; };
+    const fake = (status) => standIn(bin, `claude-${status.length}`, `const a = process.argv.slice(2);
+if (a[0] === "--version") { console.log("2.1.357 (Claude Code)"); process.exit(0); }
+if (a.slice(0, 3).join(" ") !== "mcp get figma") process.exit(3);
+console.log(${JSON.stringify(`figma:
+  Scope: Project config
+  Status: ${status}`)});`);
     const saved = process.env.COHORTE_CLAUDE_BIN;
     try {
       process.env.COHORTE_CLAUDE_BIN = fake("! Needs authentication");
@@ -574,14 +578,14 @@ console.log("design — the server the stages read designs through");
       check("the server is not signed in ⇒ bad, with the login command", c.status === "bad" && /not signed in/.test(c.detail) && /claude mcp login figma/.test(c.fix), `${c.status} — ${c.detail}`);
       process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
       c = await design(d, false);
-      check("…naming the Claude profile it asked: a sign-in belongs to one", /signed in for the Claude profile ~\/\.claude(?![\w-])/.test(c.detail) || !!process.env.CLAUDE_CONFIG_DIR, c.detail);
+      check("…naming the Claude profile it asked: a sign-in belongs to one", /signed in for the Claude profile ~[\\/]\.claude(?![\w-])/.test(c.detail) || !!process.env.CLAUDE_CONFIG_DIR, c.detail);
       const cfg = process.env.CLAUDE_CONFIG_DIR;
       try {
         process.env.CLAUDE_CONFIG_DIR = join(isolatedHome, ".claude-other");
-        check("…CLAUDE_CONFIG_DIR's when it is set", /signed in for the Claude profile ~\/\.claude-other/.test((await design(d, false)).detail));
+        check("…CLAUDE_CONFIG_DIR's when it is set", /signed in for the Claude profile ~[\\/]\.claude-other/.test((await design(d, false)).detail));
         process.env.COHORTE_CLAUDE_BIN = fake("! Needs authentication");
         c = await design(d, false);
-        check("…and the sign-in command says which one it is for", /not signed in for the Claude profile ~\/\.claude-other/.test(c.detail) && /CLAUDE_CONFIG_DIR=~\/\.claude-other/.test(c.fix), `${c.detail} — ${c.fix}`);
+        check("…and the sign-in command says which one it is for", /not signed in for the Claude profile ~[\\/]\.claude-other/.test(c.detail) && /CLAUDE_CONFIG_DIR=~[\\/]\.claude-other/.test(c.fix), `${c.detail} — ${c.fix}`);
       } finally { if (cfg === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = cfg; }
       process.env.COHORTE_CLAUDE_BIN = fake("✔ Connected");
       c = await design(d, false);
