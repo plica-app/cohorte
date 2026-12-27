@@ -49,11 +49,12 @@ deny '^core/hooks/gate/' "the npm tarball ships the gate's source modules — on
 need lib/project.js; need lib/doctor.js; need bin/cli.js
 # scripts/: only what an installed package runs
 for s in feature-diff journal-count kanban-move phase-clock preflight secret-scan ship-check verify-run; do need "scripts/$s.cjs"; done
-need scripts/lib/index.cjs; need scripts/metrics/collect.mjs; need scripts/new-feature.sh.template
-other=$(printf '%s\n' "$files" | grep '^scripts/' | grep -vE '^scripts/[a-z-]+\.(cjs|sh|sh\.template)$|^scripts/lib/[a-z-]+\.cjs$|^scripts/metrics/' | tr '\n' ' ')
+need scripts/lib/index.cjs; need scripts/lib/isolation.cjs; need scripts/metrics/collect.mjs
+need scripts/new-feature.cjs.template; need scripts/remove-feature.cjs.template
+other=$(printf '%s\n' "$files" | grep '^scripts/' | grep -vE '^scripts/[a-z-]+\.(cjs|sh|cjs\.template)$|^scripts/lib/[a-z-]+\.cjs$|^scripts/metrics/' | tr '\n' ' ')
 [ -z "$other" ] || bad "the npm tarball ships maintainer scripts (tests, builders, CI) — package.json \`files\` lists what ships from scripts/: $other"
 deny '^scripts/test-' "the npm tarball ships a test"
-deny '^scripts/(new|remove)-feature\.sh$' "the npm tarball ships this repository's own rendered isolation scripts — only the templates ship"
+deny '^scripts/(new|remove)-feature\.(cjs|sh)$' "the npm tarball ships this repository's own rendered isolation scripts — only the templates ship"
 
 if [ "$fails" -gt 0 ]; then echo "package contents: $fails problem(s)"; exit 1; fi
 echo "package contents: OK ($(printf '%s\n' "$files" | wc -l | tr -d ' ') files)"

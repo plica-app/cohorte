@@ -48,6 +48,12 @@ files automatically. It works because every generated artifact is a **determinis
    `cohorte doctor` and relay its `Design system` row — when it asks for a sign-in, give the developer the
    command (`claude mcp login <entry>`) and say it is theirs to run, once per machine; never run it for them.
    A project set up with Figma on cohorte 1.8.0 or older has all three to do: without them a build runs without the frames.
+4c. **Isolation scripts** (only if `isolation.enabled`). `scripts/new-feature.sh` / `remove-feature.sh` without their
+   `.cjs` are from before the scripts were Node files: they need bash, so they do not run on Windows. Render
+   `scripts/new-feature.cjs` and `scripts/remove-feature.cjs` as `/cohorte-setup` Phase 4 step 7 says, **taking the values
+   and the stanzas from the project's own `.sh`** (someone may have changed them since setup), each stanza rewritten in JS by
+   that step's table. Show the two files, then `git rm` the `.sh` once the human agrees. A `.cjs` that is already there is
+   left alone: its logic lives in the core and is updated with it.
 5. **Global config seed.** If `<config>` is absent, seed it from the template
    (`profile/cohorte.config.template.yaml`) so the kanban + shared-vault config has a home. Never
    clobber an existing filled file; report what was seeded.

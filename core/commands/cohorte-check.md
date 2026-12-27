@@ -26,7 +26,7 @@ fix only with the human's go-ahead (or hand them the command).
    `node <core>/pipeline/scripts/<name>.cjs`: no executable bit to look for):
    `feature-diff.cjs`, `journal-count.cjs`, `kanban-move.cjs`, `phase-clock.cjs`, `preflight.cjs`,
    `secret-scan.cjs`, `ship-check.cjs`, `verify-run.cjs` and the `lib/` folder they share; the
-   `new-feature.sh.template` and `remove-feature.sh.template` sources must be readable — ❌ any
+   `new-feature.cjs.template` and `remove-feature.cjs.template` sources must be readable — ❌ any
    missing one. The `<name>.sh` files beside them are deprecated wrappers: a rendered agent
    (`<agents>/*.md`) that still calls one is ⚠️ ⇒ `/cohorte-update` renders it again
    (`cohorte doctor` says it in the row *Surfaces ↔ agents*).
@@ -83,10 +83,11 @@ fix only with the human's go-ahead (or hand them the command).
    `.mcp.json` and `claude mcp get`, not from your own toolset. Recall: spec `design_files` are full links
    that carry their own file + frame; `design_project` is only a legacy fallback for old bare-filename
    specs (default `none`).
-6. **Isolation** (if `isolation.enabled`). `scripts/new-feature.sh` + `scripts/remove-feature.sh`
-   rendered (no `__TOKEN__` placeholders left). `.worktrees/slots.tsv` coherent with
+6. **Isolation** (if `isolation.enabled`). `scripts/new-feature.cjs` + `scripts/remove-feature.cjs`
+   rendered (no `__TOKEN__` placeholders left). Only the `.sh` of an earlier setup ⇒ ⚠️ on macOS and Linux, ❌ on
+   Windows, where they cannot run; fix: `/cohorte-update` renders them again (`<core>/pipeline/schema/reconcile.md` step 4c). `.worktrees/slots.tsv` coherent with
    `git worktree list` — flag **stale slots** (registered but no worktree) and **zombie worktrees**
-   (worktree but no slot / spec already `shipped`) ⇒ suggest `scripts/remove-feature.sh <id>`.
+   (worktree but no slot / spec already `shipped`) ⇒ suggest `node scripts/remove-feature.cjs <id>`.
    When ≥2 slots are live, print the parallel-feature table (feature · worktree · ports · db ·
    branch behind main by N commits) — a worktree far behind main means its next review will diff
    against stale code ⇒ suggest rebasing it.

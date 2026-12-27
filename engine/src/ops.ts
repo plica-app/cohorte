@@ -42,9 +42,19 @@ export function gateVerdict(root: string, command: string, cwd?: string): Verdic
   return { verdict: r.status === 0 || r.status === 3 ? 'allow' : r.status === 2 ? 'deny' : 'ask', reason };
 }
 
-export function isolationScripts(root: string): { create: boolean; remove: boolean } {
+/**
+ * How the project's own isolation script is started here · null when it has none. `command` is what the gate is asked
+ * about. A project set up before the scripts were Node files has a bash one: run where there is a bash, never on Windows.
+ */
+export function isolationScript(root: string, feature: string, platform: string = process.platform): { file: string; args: string[]; command: string } | null {
   const has = (n: string) => fs.existsSync(path.join(root, 'scripts', n));
-  return { create: has('new-feature.sh'), remove: has('remove-feature.sh') };
+  const node = 'scripts/new-feature.cjs'; const shell = 'scripts/new-feature.sh';
+  if (has('new-feature.cjs')) return { file: process.execPath, args: [node, feature], command: `node ${node} ${feature}` };
+  if (!has('new-feature.sh')) return null;
+  if (platform === 'win32' || spawnSync('bash', ['-c', ':']).status !== 0) {
+    throw new OpError(`${shell} is a bash script, and ${platform === 'win32' ? 'cohorte uses no bash on Windows' : 'there is no bash here'} — run /cohorte-update in Claude Code, in this project: it renders it again as ${node}; commit that file, then try again`, 409);
+  }
+  return { file: 'bash', args: [shell, feature], command: `bash ${shell} ${feature}` };
 }
 
 export function confirm(verdict: Verdict, confirmed: boolean, command: string): void {
@@ -54,15 +64,14 @@ export function confirm(verdict: Verdict, confirmed: boolean, command: string): 
   }
 }
 
-export function createWorktree(jobs: Jobs, project: Project, feature: unknown, { confirmed = false } = {}): Job {
+export function createWorktree(jobs: Jobs, project: Project, feature: unknown, { confirmed = false, platform = process.platform as string } = {}): Job {
   if (typeof feature !== 'string' || !FEATURE_ID.test(feature)) throw new OpError('the feature id must be kebab-case (a-z, 0-9, -; at most 63 chars)');
   const root = project.root;
-  const scripts = isolationScripts(root);
+  const script = isolationScript(root, feature, platform);
   const label = `worktree · ${feature}`;
-  if (scripts.create) {
-    const command = `scripts/new-feature.sh ${feature}`;
-    confirm(gateVerdict(root, command, root), confirmed, command);
-    return jobs.start({ projectId: project.id, kind: 'worktree-create', tag: feature, label, cwd: root, file: 'bash', args: ['scripts/new-feature.sh', feature] });
+  if (script) {
+    confirm(gateVerdict(root, script.command, root), confirmed, script.command);
+    return jobs.start({ projectId: project.id, kind: 'worktree-create', tag: feature, label, cwd: root, file: script.file, args: script.args, display: script.command });
   }
   // No isolation script: a plain sibling worktree on a new branch, off the remote default branch when there is one.
   const profile = readProfile(root);

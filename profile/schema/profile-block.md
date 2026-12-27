@@ -118,4 +118,5 @@ generic pipeline uses it, so a stateless agent can read/regenerate the profile c
 - **Hook** (`gate.py`) reads `gate.deny`/`gate.ask`/`gate.ask_on_default_branch`/`gate.default_branch`
   from a generated `<state>/gate-config.json`. The last two make git + docker free on feature branches
   but confirm-gated on the default branch (branch resolved at run time via `git rev-parse`).
-- **Scripts** (`new-feature.sh`) read the `isolation` block (rendered in at init).
+- **Scripts** (`scripts/new-feature.cjs`, `remove-feature.cjs`) hold the `isolation` values, rendered in at init; what they do is in
+  the installed core (`scripts/lib/isolation.cjs`).

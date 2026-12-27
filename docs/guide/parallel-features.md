@@ -29,7 +29,7 @@ big. `/cohorte-build` §1.5 proposes and renders the split automatically when a 
 With `isolation.enabled`, every feature gets its own checkout, ports, and database:
 
 ```sh
-scripts/new-feature.sh <feature_id>
+node scripts/new-feature.cjs <feature_id>
 ```
 
 creates a sibling git worktree `../<project-slug>-<id>` on branch
@@ -44,12 +44,14 @@ is the main checkout), and derives from the slot:
 Teardown after the merge:
 
 ```sh
-scripts/remove-feature.sh <feature_id>          # worktree + branch + slot
-scripts/remove-feature.sh <feature_id> --drop-db   # also drop the feature DB
+node scripts/remove-feature.cjs <feature_id>             # worktree + branch + slot
+node scripts/remove-feature.cjs <feature_id> --drop-db   # also drop the feature DB
 ```
 
 Both scripts are rendered from templates by `/cohorte-setup` with your project's slug, DB
-pattern, port bases, and compose file substituted in. `/cohorte-ship` proposes the teardown once you
+pattern, port bases, and compose file substituted in. They are Node files, the same on macOS, Linux and Windows, and
+what they do is in the installed core: `cohorte update` brings its fixes. A project set up when they were bash scripts
+(`.sh`) keeps working on macOS and Linux; `/cohorte-update` renders the Node ones, which Windows needs. `/cohorte-ship` proposes the teardown once you
 confirm the merge — never before.
 
 ### Open features follow the default branch (1.5.4)
@@ -136,7 +138,7 @@ rebases the survivors. `/cohorte-fleet` owns that coordination:
 
 - **`plan <id> <id> …`** — verifies every spec is frozen, builds the *feature × surface* overlap
   matrix from the specs' §5/§6 (contract dependencies ⇒ merge order; same-tree writes ⇒
-  serialize or drop one), provisions a worktree per feature via `new-feature.sh`, writes the
+  serialize or drop one), provisions a worktree per feature via `new-feature.cjs`, writes the
   flight plan to `specs/reports/fleet.json`, and prints one launch line per feature — the
   worktree to open a session in and the first command to run there.
 - **`status`** — one row per feature: spec status, review round/outcome, blocking count,

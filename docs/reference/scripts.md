@@ -278,17 +278,29 @@ on one board are serialized — retry). Callers report which line they got; none
 their own. `--check` does the resolution and nothing else, which is what `/cohorte-check` and
 `/cohorte-update` use to tell "not configured" from "configured and broken".
 
-## `new-feature.sh` / `remove-feature.sh` — worktree isolation (templates)
+## `new-feature.cjs` / `remove-feature.cjs` — worktree isolation (templates)
 
-Shipped as `.template` files; `/cohorte-setup` renders them to `scripts/` in your repo,
-substituting the `__TOKENS__` (project slug, DB pattern, port bases, compose file, branch
-prefix, install/dev/migrate commands, per-surface env stanzas).
+Shipped as `.template` files; `/cohorte-setup` renders them to `scripts/` in your repo, where you commit them. A rendered
+file holds what is yours — the `__TOKENS__` (project slug, DB pattern, port bases, branch prefix, install/dev/migrate
+commands) and the stanzas (per-surface env, database create and drop, in JavaScript). The rest is
+`scripts/lib/isolation.cjs` of the core installed on the machine (`$CLAUDE_CONFIG_DIR/cohorte`, else `~/.claude/cohorte`), so
+a fix arrives with `cohorte update`. Without a core that has it, the script says so and exits 3.
 
-- `new-feature.sh <id>` — creates the sibling worktree `../<slug>-<id>` on branch
-  `<prefix><id>`, assigns the next free slot in `.worktrees/slots.tsv`, creates the per-feature
-  DB (when `db_per_worktree`), writes the env with `port_base + slot`, runs install + migrate.
-- `remove-feature.sh <id> [--drop-db]` — removes the worktree, deletes the merged branch, frees
+- `node scripts/new-feature.cjs <id>` — creates the sibling worktree `../<slug>-<id>` on branch
+  `<prefix><id>`, assigns the next free slot in `.worktrees/slots.tsv`, carries the uncommitted `<id>.*` files, creates the
+  local env files from their committed examples, writes the env with `port_base + slot`, creates the per-feature
+  DB (when `db_per_worktree`) and runs the install command. It prints the migrate and dev commands to run there.
+- `node scripts/remove-feature.cjs <id> [--drop-db]` — removes the worktree, deletes the merged branch, frees
   the slot; keeps the DB unless `--drop-db`.
+
+Exit codes: 0 done · 1 usage, or it cannot be done · 2 an id that is not kebab-case, or a command this machine cannot run
+(refused before anything is created) · else the code of the git or project command that failed. The commands run as the
+profile's others do ([Profile commands](#commands)): no shell in the subset, bash for the rest on macOS and Linux, refused on
+Windows.
+
+A project set up when these were bash scripts has `scripts/new-feature.sh` / `remove-feature.sh`. They still run on macOS and Linux, from
+the terminal and from the flow; `cohorte doctor` warns about them, and on Windows `cohorte take` refuses them.
+`/cohorte-update` renders them again.
 
 ## Repo-side helpers (not installed)
 
@@ -321,6 +333,7 @@ Node 20–24 and Python 3.9–3.13.
   logic, and one failure mode needs exactly this — `agent()` returns `null` when a subagent dies,
   so a crashed reviewer yields zero findings, indistinguishable from a clean surface.
   `review.js` scored that as `SHIP` until this test existed.
+- `scripts/test-isolation.mjs` — the two isolation templates, rendered and run in throwaway repositories, on every OS.
 - One suite per shipped script, on every OS: `test-preflight`, `test-feature-diff`, `test-secret-scan`,
   `test-ship-check`, `test-verify-run`, `test-kanban-move`, `test-phase-clock`, `test-journal-count`; then
   `test-portable` (what they share: commands without a shell, process trees, locks, paths), `test-profile-commands`

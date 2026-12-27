@@ -34,7 +34,7 @@ builds itself. Say which mode you ran in your last line.
   else (`draft`, missing) ⇒ stop and tell the human to run `/cohorte-spec` first. Only then read the body, selectively: front-matter, §5 contract, the surface
   task sections, and `## Remediation` (fall back to a full read if the spec doesn't follow the
   template's headings).
-- **Feature branch — when nothing else made it.** With `isolation.enabled`, `new-feature.sh` already
+- **Feature branch — when nothing else made it.** With `isolation.enabled`, `new-feature.cjs` already
   created `<prefix>$ARGUMENTS` with its worktree: confirm you are in it. With isolation **off**,
   nothing does, yet `/cohorte-ship` refuses any other branch: `git rev-parse --abbrev-ref HEAD`, and
   on `<default_branch>` run `git switch <prefix>$ARGUMENTS` — and, only if git answers that the branch

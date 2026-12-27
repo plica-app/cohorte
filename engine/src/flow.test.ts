@@ -815,7 +815,7 @@ describe('audit DETAIL-LISTS-MISREAD — the DoD and the assumptions a host read
 describe('audit take-leaves-orphan-provisioning-record — a take the gate or an existing folder refuses records nothing', () => {
   /** A project whose isolation script exists and whose gate answers `ask` (exit 1) for it. */
   const gated = (s: ReturnType<typeof setup>): void => {
-    write(path.join(s.proj, 'scripts', 'new-feature.sh'), 'exit 0\n');
+    write(path.join(s.proj, 'scripts', 'new-feature.cjs'), 'process.exitCode = 0;\n');
     write(path.join(s.proj, '.claude', 'hooks', 'cohorte-gate.py'), 'import sys\nprint("the isolation script is asked about")\nsys.exit(1)\n');
   };
 
@@ -986,12 +986,12 @@ describe.skipIf(process.platform === 'win32')('audit ship-gh-failure-read-as-no-
   });
 });
 
-describe.skipIf(process.platform === 'win32')('audit park-does-not-stop-jobs — Ctrl-C while the worktree is being created stops it', () => {
+describe('audit park-does-not-stop-jobs — Ctrl-C while the worktree is being created stops it', () => {
   it('park stops the isolation script, the take reads failed, and no lead starts when the script ends', async () => {
     const s = setup();
     try {
       const mark = path.join(s.base, 'script-ran-to-its-end');
-      write(path.join(s.proj, 'scripts', 'new-feature.sh'), `sleep 6\ntouch "${mark}"\n`); // npm ci, docker compose: minutes in a real project
+      write(path.join(s.proj, 'scripts', 'new-feature.cjs'), `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(mark)}, ''), 6000);\n`); // npm ci, docker compose: minutes in a real project
       s.flow.jobs.onChange = (j) => s.flow.onJob(j); // as the engine wires it
       let lead = false;
       (s.flow as unknown as { startLead: unknown }).startLead = () => { lead = true; };

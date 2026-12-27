@@ -66,7 +66,7 @@ only a ticket that declares a migration applies one: set `verify.db: local` if t
 When the spec says `migrations: true` and `commands.migrate_down` is set, the script then
 runs down followed by `migrate` again, as one `rollback` check. `verify.db: shared` (a team DB,
 staging) refuses every migration unless `isolation.db_per_worktree` is true **and** the run is in a
-feature worktree that `new-feature.sh` registered (a row in `isolation.registry` for the branch's
+feature worktree that `new-feature.cjs` registered (a row in `isolation.registry` for the branch's
 last path segment), which has its own `<name>_<id>` DB. A bare `git worktree add` shares the main
 checkout's database and is refused. The refusal is decided in the script,
 and the run is then `SKIPPED`. No command ever targets a production database: the pipeline holds no
