@@ -382,7 +382,8 @@ try {
     const ended = new Promise((r) => fg.on("exit", r));
     await wait(() => eng.flow.features.get(pid, i1.id)?.driver?.pid);
     press("SIGINT");
-    const code = await ended;
+    const code = await Promise.race([ended, nap(60000).then(() => "still running")]);
+    fg.kill("SIGKILL");
     const si = cli(["run", i1.id, i2.id, "--status", "--json"]).json?.run;
     check("Ctrl-C: the run is said stopped from its terminal, and no decision starts it", code === 130 && si?.orchestrator?.state === "interrupted" && si.orchestrator.auto === false && /it was stopped from its terminal \(Ctrl-C\)/.test(cli(["run", i1.id, i2.id, "--status"]).out), `${code} ${JSON.stringify(si?.orchestrator)}`);
     const dp = eng.flow.features.get(pid, i1.id)?.driver?.pid; if (dp) { try { process.kill(dp, "SIGKILL"); } catch { /* gone */ } await dead(dp); }
