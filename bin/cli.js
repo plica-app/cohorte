@@ -70,7 +70,7 @@ Where things go:
     cohorte.config.yaml (your kanban/vault config — seeded once, never overwritten).
   Each project (committed):
     PIPELINE.md, .claude/agents/<surface>.md, .claude/gate-config.json,
-    .claude/hooks/cohorte-gate.py + its registration in .claude/settings.json, .claude/pipeline.json.
+    .claude/hooks/cohorte-gate.{py,cjs} + their registration in .claude/settings.json, .claude/pipeline.json.
 
   install never deletes a file it did not write, backs up any file of ours you modified, and
   refuses to run if ~/.claude/settings.json is not valid JSON.
@@ -192,12 +192,6 @@ function ask(question) {
 
 function printList(lines, bullet = '·') { for (const l of lines) console.log(`  ${bullet} ${l}`); }
 
-// The committed project hook runs `python3 …` on every platform, so that is the name to probe.
-function python3Present() {
-  const r = spawnSync('python3', ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'], { stdio: 'ignore' });
-  return r.status === 0;
-}
-
 async function staleVersionNotice() {
   if (process.env.CI) return;
   try {
@@ -219,9 +213,10 @@ async function staleVersionNotice() {
       const r = await install(globalDir, { ask: interactive ? ask : null });
       printList(r.report);
       if (r.warnings.length) { console.log('\n  Heads-up:'); printList(r.warnings, '!'); }
-      if (!python3Present()) {
-        console.log('\n  ! python3 ≥ 3.9 was not found. The gate hook each project runs needs it — without it,'
-          + '\n    every Bash call in a cohorte project is refused (the hook is fail-closed).');
+      const py = require('../scripts/lib/python.cjs').findPython(); // as the project's hook looks for it
+      if (py.missing) {
+        console.log(`\n  ! ${py.why}. The gate each project runs needs it — without it,`
+          + `\n    every shell command in a cohorte project is refused (the hook is fail-closed). To fix it: ${py.fix}.`);
       }
       console.log(`
 ✓ cohorte ${VERSION} is installed for Claude Code on this machine.

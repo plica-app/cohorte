@@ -109,7 +109,7 @@ console.log("install — a fresh machine");
     existsSync(join(sb.g, "cohorte/pipeline/scripts/new-feature.sh.template"))
       && !existsSync(join(sb.g, "cohorte/pipeline/scripts/new-feature.sh")));
   check("the gate and the project wiring lib ship in the core",
-    existsSync(join(sb.g, "cohorte/hooks/gate.py")) && existsSync(join(sb.g, "cohorte/lib/project.js")));
+    existsSync(join(sb.g, "cohorte/hooks/gate.py")) && existsSync(join(sb.g, "cohorte/hooks/gate.cjs")) && existsSync(join(sb.g, "cohorte/lib/project.js")));
   check("…with the parser sync needs for .claude/profile.json, next to it",
     read(join(sb.g, "cohorte/lib/yaml.js")) === read(join(root, "lib/yaml.js")));
   check("no bytecode cache rides along", !walk(sb.g).some((f) => /__pycache__|\.pyc$/.test(f)));
@@ -272,6 +272,13 @@ console.log("uninstall — removes exactly what install wrote");
   check("--purge also removes the config", p.status === 0 && !existsSync(join(sb.g, "cohorte.config.yaml")));
 }
 
+// The one registration sync writes, on every OS.
+const SHELLS = "Bash|PowerShell|Monitor|Task|Agent";
+const REGISTERED = { type: "command", command: "node", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], onFailure: "block" };
+/** Runs a registered hook as Claude Code does: the placeholder substituted, no shell. */
+const runHook = (h, dir, payload, o = {}) => spawnSync(h.command, h.args.map((a) => a.replace("${CLAUDE_PROJECT_DIR}", dir)), {
+  input: JSON.stringify({ hook_event_name: "PreToolUse", permission_mode: "default", ...payload }), env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, encoding: "utf8", ...o });
+
 // ── H. sync — one project ─────────────────────────────────────────────────────
 console.log("sync — wires one project");
 {
@@ -282,16 +289,15 @@ console.log("sync — wires one project");
     hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "node my-lint.js" }] }] } }, null, 2));
   const r = cli(sb, "sync", d);
   check("exits 0", r.status === 0, r.out);
-  check("the gate is copied into the repo",
-    read(join(d, ".claude/hooks/cohorte-gate.py")) === read(join(root, "core/hooks/gate.py")));
+  check("the gate and its launcher are copied into the repo", ["py", "cjs"].every((x) =>
+    read(join(d, `.claude/hooks/cohorte-gate.${x}`)) === read(join(root, `core/hooks/gate.${x}`))));
+  check("…and both are in the list to commit", /Commit .*cohorte-gate\.py, \.claude\/hooks\/cohorte-gate\.cjs/.test(r.out), r.out);
   const s = JSON.parse(read(join(d, ".claude/settings.json")));
   const groups = s.hooks.PreToolUse;
-  const gateGroups = groups.filter((g) => g.hooks.some((h) => h.command.includes("cohorte-gate.py")));
-  check("registered for Bash|Task|Agent and Write|Edit|MultiEdit|NotebookEdit",
-    JSON.stringify(gateGroups.map((g) => g.matcher)) === JSON.stringify(["Bash|Task|Agent", "Write|Edit|MultiEdit|NotebookEdit"]));
-  check("project-relative, fail-closed command",
-    gateGroups.every((g) => g.hooks[0].command === 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"'
-      && g.hooks[0].onFailure === "block"));
+  const gateGroups = groups.filter((g) => g.hooks.some((h) => String(h.args).includes("cohorte-gate.cjs")));
+  check("registered for the shell tools and dispatches, and Write|Edit|MultiEdit|NotebookEdit",
+    JSON.stringify(gateGroups.map((g) => g.matcher)) === JSON.stringify([SHELLS, "Write|Edit|MultiEdit|NotebookEdit"]));
+  check("project-relative, no shell, fail-closed", gateGroups.every((g) => JSON.stringify(g.hooks) === JSON.stringify([REGISTERED])));
   check("your hook and permissions are kept",
     groups.some((g) => g.hooks.some((h) => h.command === "node my-lint.js")) && s.permissions.allow.includes("Bash(npm test:*)"));
   const ptr = JSON.parse(read(join(d, ".claude/pipeline.json")));
@@ -306,36 +312,30 @@ console.log("sync — wires one project");
   check("a second sync changes nothing", /already in sync/.test(again.out), again.out);
 
   // The copied gate actually runs: an ordinary command in a project with no gate config.
-  const py = WIN ? "py" : "python3";
-  const g = spawnSync(py, [join(d, ".claude/hooks/cohorte-gate.py")], {
-    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: d, hook_event_name: "PreToolUse" }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: d }, encoding: "utf8",
-  });
+  const g = runHook(gateGroups[0].hooks[0], d, { tool_name: "Bash", tool_input: { command: "ls" }, cwd: d });
   check("the committed gate runs and lets `ls` through", g.status === 0 && !/deny/.test(g.stdout || ""), (g.stderr || "") + (g.stdout || ""));
 
-  // What Claude Code actually runs is the STRING in settings.json, through a shell, with
-  // CLAUDE_PROJECT_DIR set and the payload on stdin — from whatever cwd the session is in.
-  // With onFailure: block, a crash on any payload shape would block every call of that kind.
-  if (!WIN) {
+  // What Claude Code runs is what settings.json holds, with CLAUDE_PROJECT_DIR set and the payload on
+  // stdin — from whatever cwd the session is in. A crash on any payload shape would block every call of that kind.
+  {
     const spaced = join(scratch("cohorte-sp-"), "with space", "proj");
     mkdirSync(spaced, { recursive: true });
     spawnSync("git", ["-C", spaced, "init", "-q", "-b", "main"]);
     cli(sb, "sync", spaced);
     write(join(spaced, ".claude/gate-config.json"), JSON.stringify({ deny: ["git push --force"] }));
     const reg = Object.fromEntries(JSON.parse(read(join(spaced, ".claude/settings.json"))).hooks.PreToolUse
-      .map((g) => [g.matcher, g.hooks[0].command]));
+      .map((g) => [g.matcher, g.hooks[0]]));
     const hook = (matcher, tool_name, tool_input) => {
-      const r = spawnSync("sh", ["-c", reg[matcher]], {
-        input: JSON.stringify({ tool_name, tool_input, cwd: tmpdir(), hook_event_name: "PreToolUse", permission_mode: "default" }),
-        env: { ...process.env, CLAUDE_PROJECT_DIR: spaced }, cwd: tmpdir(), encoding: "utf8",
-      });
+      const r = runHook(reg[matcher], spaced, { tool_name, tool_input, cwd: tmpdir() }, { cwd: tmpdir() });
       const out = (r.stdout || "").trim();
       return { status: r.status, decision: out ? JSON.parse(out).hookSpecificOutput.permissionDecision : "allow", err: r.stderr };
     };
     const cases = [
-      ["Bash|Task|Agent", "Bash", { command: "ls" }, "allow"],
-      ["Bash|Task|Agent", "Bash", { command: "git push --force" }, "deny"],
-      ["Bash|Task|Agent", "Agent", { subagent_type: "backend", prompt: "x" }, "allow"],
+      [SHELLS, "Bash", { command: "ls" }, "allow"],
+      [SHELLS, "Bash", { command: "git push --force" }, "deny"],
+      [SHELLS, "Monitor", { command: "git push --force", description: "x", timeout_ms: 1000 }, "deny"],
+      [SHELLS, "PowerShell", { command: "Get-ChildItem" }, "deny"],
+      [SHELLS, "Agent", { subagent_type: "backend", prompt: "x" }, "allow"],
       ["Write|Edit|MultiEdit|NotebookEdit", "Write", { file_path: join(spaced, "src/a.ts"), content: "x" }, "allow"],
       ["Write|Edit|MultiEdit|NotebookEdit", "MultiEdit", { file_path: join(spaced, "src/a.ts"), edits: [{ old_string: "a", new_string: "b" }] }, "allow"],
       ["Write|Edit|MultiEdit|NotebookEdit", "Edit", { file_path: join(spaced, ".claude/gate-config.json"), old_string: "a", new_string: "b" }, "ask"],
@@ -425,37 +425,27 @@ console.log("sync — writes .claude/profile.json (the installed <sync>)");
   git("status");
 }
 
-// ── H1b. sync — exec-form registration (gate.hook_form: exec, for Windows teams) ──
-console.log("sync — exec-form hook registration");
-{
+// ── H1b. sync — a project an older cohorte wired ─────────────────────────────
+console.log("sync — replaces the registration of an older cohorte");
+for (const [what, old] of [["the shell line", { type: "command", command: 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"', onFailure: "block" }],
+  ["gate.hook_form: exec", { type: "command", command: "python3", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.py"], onFailure: "block" }]]) {
   const sb = sandbox();
   cli(sb, "install");
   const { d } = gitRepo();
+  const mine = { type: "command", command: "node my-lint.js" };
   write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\ngate:\n  hook_form: exec\n```\n");
-  check("sync exits 0", cli(sb, "sync", d).status === 0);
-  const groups = () => JSON.parse(read(join(d, ".claude/settings.json"))).hooks.PreToolUse
-    .filter((g) => g.hooks.some((h) => (h.args || []).join(" ").includes("cohorte-gate.py") || String(h.command).includes("cohorte-gate.py")));
-  const h = groups()[0].hooks[0];
-  check("exec form: python3 + args with ${CLAUDE_PROJECT_DIR}, fail-closed",
-    h.command === "python3" && h.args[0] === "${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.py" && h.onFailure === "block", JSON.stringify(h));
-  cli(sb, "sync", d);
-  check("a second sync keeps exactly two groups (no duplicate)", groups().length === 2, groups().length);
-  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\n```\n");
-  cli(sb, "sync", d);
-  check("back to the default ⇒ the exec entries are replaced by shell ones, not added to",
-    groups().length === 2 && groups().every((g) => !g.hooks[0].args), JSON.stringify(groups()));
-  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\ngate:\n  hook_form: exec\n```\n");
-  cli(sb, "sync", d);
-  const doc = cli(sb, "doctor", d);
-  const gateLine = (doc.out.split("\n").find((l) => /Gate hook/.test(l)) || "");
-  check("doctor recognizes the exec-form registration (only 'not committed' left in a fresh repo)",
-    /Gate hook/.test(gateLine) && !/not registered|does not cover|2\.x/.test(gateLine), gateLine);
-  // As Claude Code runs it: substitute the placeholder, no shell.
-  const e = groups()[0].hooks[0];
-  const r = spawnSync(e.command === "python3" && WIN ? "py" : e.command, e.args.map((a) => a.replace("${CLAUDE_PROJECT_DIR}", d)), {
-    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: d, hook_event_name: "PreToolUse" }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: d }, encoding: "utf8" });
-  check("the exec-form command runs the committed gate", r.status === 0, r.stderr);
+  write(join(d, ".claude/settings.json"), JSON.stringify({ hooks: { PreToolUse: [
+    { matcher: "Bash|Task|Agent", hooks: [mine, old] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [old] }] } }));
+  const r = cli(sb, "sync", d);
+  const text = () => read(join(d, ".claude/settings.json"));
+  const groups = () => JSON.parse(text()).hooks.PreToolUse;
+  check(`${what} ⇒ replaced by the one form, your hook in the same group kept`, r.status === 0 && JSON.stringify(groups()) === JSON.stringify([
+    { matcher: "Bash|Task|Agent", hooks: [mine] }, { matcher: SHELLS, hooks: [REGISTERED] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [REGISTERED] }]), r.out + text());
+  check("…gate.hook_form in the profile is said to have no effect", /gate\.hook_form has no effect/.test(r.out), r.out);
+  const before = text();
+  check("…a second sync changes nothing", cli(sb, "sync", d).status === 0 && text() === before);
+  const gateLine = cli(sb, "doctor", d).out.split("\n").find((l) => /Gate hook/.test(l)) || "";
+  check("…doctor has only 'not committed' left to say", /not committed/.test(gateLine) && !/not registered|does not cover|older|2×/.test(gateLine), gateLine);
 }
 
 // audit CFG-DEFAULT-BRANCH-TWO-KEYS: the protected branch had two keys (vcs.default_branch, which the engine and
@@ -642,9 +632,9 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   check("exits 0", r.status === 0, r.out);
   check("the surface agent stays", existsSync(join(d, ".claude/agents/backend.md")));
   const s = JSON.parse(read(join(d, ".claude/settings.json")));
-  const cmds = s.hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => h.command));
+  const cmds = s.hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => [h.command, ...(h.args || [])].join(" ")));
   check("the repo's own hook is kept, the gate registered once per matcher",
-    cmds.includes("node ~/my-hook.js") && cmds.filter((c) => c.includes("cohorte-gate.py")).length === 2, JSON.stringify(cmds));
+    cmds.includes("node ~/my-hook.js") && cmds.filter((c) => c.includes("cohorte-gate.cjs")).length === 2, JSON.stringify(cmds));
   const localOf = () => JSON.parse(read(join(d, ".claude/settings.local.json")));
   const committed = s.permissions.allow;
   const allow = [...committed, ...localOf().permissions.allow];
@@ -711,7 +701,7 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
   const s2 = JSON.parse(read(join(d, ".claude/settings.json")));
   const left = (s2.hooks?.PreToolUse || []).flatMap((g) => g.hooks.map((h) => h.command));
   check("removes the gate, its registration and the pointer — the repo's own hook stays",
-    !existsSync(join(d, ".claude/hooks/cohorte-gate.py")) && !existsSync(join(d, ".claude/pipeline.json")) && JSON.stringify(left) === JSON.stringify(["node ~/my-hook.js"]), JSON.stringify(left));
+    !existsSync(join(d, ".claude/hooks")) && !existsSync(join(d, ".claude/pipeline.json")) && JSON.stringify(left) === JSON.stringify(["node ~/my-hook.js"]), JSON.stringify(left));
   // the ones moved there for another folder stay, and the real path of a link that is gone: nothing says that sync wrote them
   const others = [...old.filter((r) => !r.includes("~/.claude/")), ...localOf().permissions.allow.filter((r) => r.includes("elsewhere-projects"))];
   check("…and this machine's rules leave settings.local.json, the rest of it stays", JSON.stringify(localOf()) === JSON.stringify({ model: "opus", permissions: { allow: ["Bash(make:*)", ...others] } }), JSON.stringify(localOf()));
@@ -877,7 +867,7 @@ console.log("sync + doctor — a figma project whose .mcp.json holds only serena
   check("the entry is Figma's remote server, serena kept", mcp.figma?.url === "https://mcp.figma.com/mcp" && mcp.figma.type === "http" && !!mcp.serena, JSON.stringify(mcp));
   check("the installed-core copy of project.js wires it the same way (no dependency but yaml.js)", (() => {
     const lib = scratch(); write(join(lib, "lib", "project.js"), read(join(root, "lib", "project.js"))); write(join(lib, "lib", "yaml.js"), read(join(root, "lib", "yaml.js")));
-    write(join(lib, "pipeline", "VERSION"), "9.9.9\n"); write(join(lib, "hooks", "gate.py"), "# gate\n");
+    write(join(lib, "pipeline", "VERSION"), "9.9.9\n"); write(join(lib, "hooks", "gate.py"), "# gate\n"); write(join(lib, "hooks", "gate.cjs"), "// launcher\n");
     const p2 = scratch(); write(join(p2, "PIPELINE.md"), read(join(proj, "PIPELINE.md")));
     const r = spawnSync(process.execPath, [join(lib, "lib", "project.js"), "sync", p2], { encoding: "utf8", env });
     return r.status === 0 && JSON.parse(read(join(p2, ".mcp.json"))).mcpServers.figma?.type === "http" && /and \.mcp\.json/.test(r.stdout);
