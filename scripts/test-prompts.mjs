@@ -123,6 +123,7 @@ const RULES = [
   [/^\w+=/, "`KEY=value program`: PowerShell has no such prefix", (s) => s],
   [/(?:^|[\s"])~\//, "`~/` in an argument: PowerShell 5.1 hands it over as it is — `<core>`, `<config>`…", (s) => s],
   [/\\"/, "`\\\"`: PowerShell escapes no quote that way — single quotes outside, or no inner quotes", (s) => s],
+  [/'[^']*"[^']*'/, "a double quote inside single quotes: PowerShell 5.1 takes it out of a program's argument", (s) => s.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => (q[0] === "'" ? q : "Q"))],
   [/\\(?:\s|$)/, "a `\\` line continuation: one line", (s) => s],
   [/^(?:grep|sed|awk|head|tail|cut|sort|wc|xargs|find|jq|date|mkdir|rm|rmdir|cp|mv|touch|test|printf|echo|command|which|shasum|sha256sum|sh|bash|chmod|export|curl)\s/, "a program or a builtin Windows does not have (or an alias that takes other options)", (s) => s],
   [/^scripts\/[\w-]+\.sh/, "a .sh script", (s) => s],
