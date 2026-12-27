@@ -1,8 +1,9 @@
 """`Executors`: programs that run code the other modules do not read — lua, R, AppleScript (`do
-shell script`), PowerShell, `make --eval`, `at`. What they start is judged as a command when it
+shell script`), `make --eval`, `at` —, and PowerShell in a call of another shell. What they start is judged as a command when it
 is written there; code the gate has no reading for is unsure, unless it plainly only reads.
 """
 
+import base64
 import re
 
 from .shell import DYN, static_word
@@ -17,15 +18,19 @@ APPLE_RUN_RE = re.compile(r"\b(do\s+shell\s+script|do\s+script|write\s+text|run\
                           r"(?:(\"(?:[^\"\\]|\\.)*\")[ \t]*(&)?)?", re.I)
 JXA_CALL_RE = re.compile(r"\b(?:doShellScript|doScript)\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\")\s*[,)]")
 JXA_RUN_RE = re.compile(r"\b(?:doShellScript|doScript)\b|NSTask")
-# PowerShell that only reads: cmdlets that print, one after the other, plain words around them
-PS_READS_RE = re.compile(r"^(get-(?!credential)[a-z]+|test-(path|connection|netconnection)|select-(object|string)|"
-                         r"where-object|sort-object|group-object|measure-object|format-[a-z]+|convertto-[a-z]+|"
-                         r"convertfrom-[a-z]+|compare-object|resolve-path|join-path|split-path|write-(output|host)|"
-                         r"out-string|out-null|\$psversiontable(\.[a-z.]+)?)$", re.I)
+# The options of pwsh that take a value
 PS_VALUED = {"-executionpolicy", "-ex", "-ep", "-inputformat", "-outputformat", "-windowstyle", "-w", "-workingdirectory",
              "-wd", "-configurationname", "-configurationfile", "-custompipename", "-settingsfile", "-version"}
 MAKE_VAR_RE = re.compile(r"\$\(([A-Za-z_][\w.-]*)\)|\$\{([A-Za-z_][\w.-]*)\}|\$([@<^?*+%A-Za-z])")
 AT_SPEC = OptSpec("l d r c m M v V b B k f= q= t=", abbrev=False)
+
+
+def ps_decoded(w):
+    """The code of `-EncodedCommand` (base64 of UTF-16), None when it is not known."""
+    try:
+        return None if w.dynamic else base64.b64decode(w.value, validate=True).decode("utf-16-le")
+    except ValueError:
+        return None
 
 
 def make_commands(text, given):
@@ -171,8 +176,8 @@ class Executors(object):
             self.analyze_text(re.sub(r"\\(.)", r"\1", m.group(2)[1:-1]).replace(DYN, "$RUN_TIME"), there, depth + 1)
 
     def powershell(self, inv, seg, state, depth):
-        """`pwsh -Command …`: read for what is forbidden in plain words; let through only when
-        every command in it is one that prints. `-File x.ps1`: like any script."""
+        """`pwsh -Command …`, `-EncodedCommand …`: judged like a PowerShell call (pscalls.py).
+        `-File x.ps1`: like any script."""
         args, k = inv.args, 0
         while k < len(args):
             w = args[k]
@@ -180,7 +185,7 @@ class Executors(object):
             v = "-" + v.lstrip("-/") if v[:1] == "-" or (v[:1] == "/" and v[1:].isalpha() and len(v) < 5) else v
             if v[:1] != "-":
                 if inv.name == "powershell" and not v.endswith(".ps1"):
-                    self.powershell_text(args[k:], seg, state, depth)
+                    self.powershell_words(args[k:], seg, state, depth)
                 else:
                     self.interp_file(inv.name, "ps", w, state, depth)
                 return
@@ -188,7 +193,7 @@ class Executors(object):
                 rest = args[k + 1:]
                 if v == "-" or not rest or rest[0].value == "-":
                     break
-                self.powershell_text(rest, seg, state, depth)
+                self.powershell_words(rest, seg, state, depth)
                 return
             if v in ("-file", "-f"):
                 if k + 1 < len(args) and args[k + 1].value != "-":
@@ -196,7 +201,11 @@ class Executors(object):
                     return
                 break
             if len(v) > 1 and "-encodedcommand".startswith(v) or v == "-ec":
-                self.opaque("`%s` runs an encoded command" % inv.name, seg.text)
+                code = ps_decoded(args[k + 1]) if k + 1 < len(args) else None
+                if code is None:
+                    self.opaque("`%s` runs an encoded command the gate cannot decode" % inv.name, seg.text)
+                else:
+                    self.powershell_words([static_word(code)], seg, state, depth)
                 return
             if v in ("-help", "-h", "-?") or (v in ("-version", "-v") and inv.name != "powershell"):
                 return
@@ -207,20 +216,7 @@ class Executors(object):
             if text is None:
                 self.opaque("`%s` runs what its input holds" % inv.name, src.raw)
             else:
-                self.powershell_text([static_word(text)], seg, state, depth)
-
-    def powershell_text(self, words, seg, state, depth):
-        text = " ".join(w.value for w in words)
-        plain = not any(w.dynamic for w in words) and re.match(r"^[\w\s./\\:;,|='\"@*-]*$", text)
-        if plain:
-            n = len(self.findings)
-            self.analyze_text(text, state.copy(), depth + 1)
-            self.findings[n:] = [f for f in self.findings[n:] if f[0] != "unsure"]
-        heads = [p.split()[0] for p in re.split(r"[|;\n]", text) if p.strip()]
-        reads = (plain or re.match(r"^\s*\$PSVersionTable[\w.]*\s*$", text, re.I)) and \
-            not any(w.dynamic for w in words) and all(PS_READS_RE.match(h) for h in heads)
-        if not reads:
-            self.opaque("PowerShell code, which the gate does not read", text.replace(DYN, "$…") or seg.text)
+                self.powershell_words([static_word(text)], seg, state, depth)
 
     def make_text(self, inv, seg, state, depth):
         """`make --eval='…'`, `make -f -`: makefile text given by the call, whose recipes are

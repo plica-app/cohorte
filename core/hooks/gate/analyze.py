@@ -1,4 +1,4 @@
-"""`Analyzer`: the verdict for one Bash command.
+"""`Analyzer`: the verdict for one Bash command (and, read as one, for a PowerShell one: pscalls.py).
 
 It walks every simple command of the parsed text and, for each, applies the hard floor and
 the config rules (`RuleChecks`, rules.py), follows indirection (`Indirection`, indirect.py),
@@ -35,6 +35,7 @@ from .startup import StartupFiles
 from .preload import Preloads
 from .scriptfile import ScriptFiles
 from .shipgate import ShipGate
+from .pscalls import PowerShellCalls
 from .executors import Executors
 from .hostapi import HostApi
 from .landings import Landings
@@ -275,14 +276,15 @@ RECALL_MAX = 3000       # commands
 MATH_WORK = 100000      # characters (and 100 for each text) of variables read as expressions, in one call
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
-               HostApi, Landings, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, PowerShellCalls,
+               Executors, HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
         self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
         self.math_open = set()      # the variables' texts being read as expressions (math_word)…
         self.math_work = 0          # …and what that took so far, over the whole call
+        self.ps_open = 0            # PowerShell texts being judged, one inside another
         self.recalled = 0           # commands read again for a call of a function or of an alias
 
     def analyze_text(self, text, state, depth):
@@ -662,11 +664,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
-        front = state.front
+        front, found = state.front, len(self.findings)
         try:
             return self.eval_command(seg, prev, prev_inv, state, depth)
         finally:
             state.front = front
+            if seg.ps is not None:
+                self.ps_found(seg, found)
 
     def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)

@@ -96,7 +96,7 @@ KNOWN_VARS = STATIC_VARS + ("CLAUDE_PROJECT_DIR", "PWD")
 REBINDERS_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(export|declare|typeset|local|readonly|read|readarray|mapfile|eval|"
     r"source|let|getopts|unset)(?![A-Za-z0-9_./-])"
-    r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)\s*\.(?=\s)")
+    r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)[^\S\n]*\.(?=\s)")     # (a line starts anew: no square on a run of them)
 PRINTF_RE = re.compile(r"(?<![A-Za-z0-9_./-])printf\b")
 PRINTF_V_RE = re.compile(r"\s-v")
 
@@ -355,7 +355,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths", "ps")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -374,6 +374,7 @@ class Seg(object):
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
         self.outer = None       # the segment that closes the group or block around it and redirects its input
         self.maths = []         # the `((…))` commands that ran just before it: math_text
+        self.ps = None          # what it was written as, when it was read from PowerShell (PsCmd)
 
     @property
     def text(self):

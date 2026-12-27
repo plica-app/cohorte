@@ -534,8 +534,8 @@ The gate follows indirection when the inner text is static:
 - `hub`, which is `git` for every command that is not its own; `hub api` is read like `gh api`
 - other programs that run code: lua, `Rscript`/`R`, `osascript` (`do shell script "…"` is judged as
   the command it holds), `make --eval` and `make -f -` (their recipes and `$(shell …)`), `at` and
-  `batch`. PowerShell (`pwsh -c`) is **unsure**, except plain cmdlets that only print
-  (`Get-ChildItem | Select-Object Name`)
+  `batch`
+- `pwsh -c`, `powershell -Command`, `-EncodedCommand`: read like [a PowerShell call](#powershell)
 - what node loads before the program: `-r`/`--require`, `--import`, `--loader` (and bun's `--preload`),
   `NODE_OPTIONS` in front of any command or exported, npm's `--node-options`. A file is read like
   `node <file>`, a `data:` URL like `node -e`; a package named by its name (`tsx`,
@@ -787,6 +787,39 @@ a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
 (or `/cohorte-update`) copies the new gate into each project.
 
+### PowerShell
+
+On Windows without Git Bash, `PowerShell` is the only shell tool Claude Code has. A call of it is judged by the rules
+of this page, the same as a Bash one, and so is `pwsh -c` inside a Bash call.
+
+The gate parses the text as PowerShell does, 5.1 and 7 (a suite compares it with PowerShell's own parser), works out
+what is static in it — variables, `$env:X`, arrays, hashtables and splatting, text operators and methods, functions,
+aliases, scopes, branches and loops — and writes down the plain commands it amounts to. The rules then judge those:
+there is no second copy of them. `git push -f`, `& "C:\Program Files\Git\cmd\git.exe" push -f`,
+`$a = 'push','-f'; git @a` and `iex 'git push -f'` are the same command.
+
+| Written | Judged as |
+| --- | --- |
+| a program (`git`, `gh`, `npm`, `node`…) | itself, with the arguments PowerShell gives it |
+| `Set-Content`, `Out-File`, `Tee-Object`, `>`, `New-Item`, `Copy-Item`, `Move-Item`, `Remove-Item`, `Expand-Archive`, `Invoke-WebRequest -OutFile`, `[IO.File]::WriteAllText`… and their aliases | a write, a copy, a move or a deletion of the same files; the reason names the cmdlet |
+| `Set-Location`, `Push-Location`, `$env:PATH = …`, `$env:GIT_DIR = …` | `cd`, `export`: what follows is judged from there |
+| `cmd /c`, `bash -c`, `wsl`, `Start-Process`, `Invoke-Expression`, `Start-Job`, `ForEach-Object { … }`, `& { … }`, a function or an alias of the call | what it runs |
+| `Get-Content`, `Get-ChildItem`, `Select-String`, `Test-Path`, `Where-Object`, `git status`, the profile's commands, the pipeline scripts… | allowed without asking, like `cat` or `ls` |
+
+Paths are compared as Windows reads them: `\` and `/`, letter case, `~`, `\\?\`, `\\localhost\C$`, `FileSystem::`, a drive
+made by the call, `file::$DATA`, trailing dots and blanks, short names.
+
+A project pattern may name a cmdlet: `Remove-Item -Recurse` in `gate.deny` matches `ri x -r` as well, and `rm -rf`
+matches `Remove-Item -Recurse -Force`. In the settings, `PowerShell(…)` rules approve a PowerShell call; `Bash(…)` ones never do,
+as the same words may be another command there, but a `deny` or an `ask` of either holds. The grants of a run
+(`COHORTE_ALLOWED`) are written for Bash and hold for the same program in PowerShell, unless the call gave its name another meaning.
+
+**Unsure**, among what the gate does not follow: a command name or a text computed at run time (`& $x`, `iex $x`), a
+downloaded script, `Add-Type`, `New-Object -ComObject`, a remote session (`Invoke-Command -ComputerName`), `Import-Module` of
+a file, a method that starts a process, a cmdlet given parameters it does not have, `class`, `using`, `data`, and
+whatever the parser does not accept. A text that cannot be parsed is still denied when a piece of it would be. What a
+script file (`.ps1`, `.cmd`, `.bat`) holds is read under [the same conditions](#scripts-the-agent-may-have-written) as any script.
+
 ### Expansions in a command the gate allows
 
 Since 1.13.0 a call is allowed without asking (by the list above, a `permissions.allow` rule the gate applies, or a run's
@@ -902,7 +935,7 @@ with `"onFailure": "block"`, so a crash or timeout also blocks. What the hook ca
 For scripts and humans:
 
 ```
-cohorte-gate.py --check [--cwd DIR] [--unattended] [--] <command…>
+cohorte-gate.py --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
 cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 ```
 
@@ -912,7 +945,7 @@ exit 0 on a reason it could not print, so cohorte's scripts also read the word `
 approves the command: no rule denies or asks, and it is a command of `.claude/profile.json` or
 covered by a `permissions.allow` rule (see [Commands handed to pipeline scripts](#commands-handed-to-pipeline-scripts)),
 or the gate is inert there. Defer means no gate rule matched, so only Claude Code's own
-permission would decide; a script about to run the command without a prompt treats it as ask. `--unattended` escalates ask to deny. Options are
+permission would decide; a script about to run the command without a prompt treats it as ask. `--unattended` escalates ask to deny. The command is a Bash one, unless `--shell powershell` says otherwise. Options are
 only read before the command (or before `--`): a `--cwd=` or `--unattended` inside the command
 is part of the command. Pass the command as one quoted string; several arguments are re-quoted.
 

@@ -3,7 +3,8 @@
 # `node scripts/build-gate.mjs`. validate-core fails when this file and the modules disagree.
 # Build order: runtime, shell, options, git, config, ownership, patterns, approve, context,
 # findings, rules, protect, indirect, feeds, startup, preload, defaultbranch, scriptfile,
-# shipgate, executors, hostapi, landings, analyze, safe, preflight, evaluate, main.
+# shipgate, psparse, pstables, psvalues, pseval, pscmdlets, powershell, pscalls, executors,
+# hostapi, landings, analyze, safe, preflight, evaluate, main.
 """Cohorte PreToolUse gate for Claude Code (3.0 — Claude Code only).
 
 Installed per project as `.claude/hooks/cohorte-gate.py` and registered in the project's
@@ -121,6 +122,11 @@ quoted run-time word is matched by its static parts: `"$m:fresh"` may be `migrat
 quoted command name whose directory alone is computed (`"$S/smoke.sh"`) is judged by its
 basename.
 
+PowerShell. A `PowerShell` call, a `.ps1` script and `pwsh -c` are parsed as PowerShell 5.1 and 7 do (psparse.py),
+what is static in them is worked out (pseval.py), and the plain commands they amount to are written for the lexer
+above (powershell.py, pscmdlets.py): the rules that judge Bash judge them, and each finding names what was written.
+What cannot be read is "unsure". A `PowerShell(…)` permissions rule approves such a call, a `Bash(…)` one does not.
+
 A pattern that itself contains a separator (`curl | sh`) matches a run of consecutive
 commands that each match their part, joined by the same separator.
 
@@ -144,7 +150,7 @@ Permission modes. In `bypassPermissions` and `dontAsk` nobody answers a prompt, 
 "ask" becomes a "deny" with the reason attached and what a human can do to allow it. `default`, `acceptEdits` and `plan` keep
 "ask".
 
-Fail closed. If the project is active and the payload is a Bash/Task/Agent call that
+Fail closed. If the project is active and the payload is a Bash/PowerShell/Task/Agent call that
 can't be evaluated (wrong types, internal error, unparseable JSON that still looks like a
 tool call), the answer is "deny". A command the lexer can't parse (an unbalanced quote) is
 not an internal error: it is denied if its raw text contains a deny pattern, and otherwise
@@ -152,9 +158,9 @@ gets "ask" when rules exist. When gate-config.json is invalid (unparseable or wr
 the floor and self-protection still deny, and every other Bash command and every dispatch
 gets "ask" until the config is fixed.
 
-Explicit mode, for scripts and humans:
+Explicit mode, for scripts and humans (a Bash command unless `--shell` says otherwise):
 
-    cohorte-gate.py --check [--cwd DIR] [--unattended] [--] <command…>
+    cohorte-gate.py --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
     cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 
 It prints `gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …` and exits
@@ -406,7 +412,7 @@ KNOWN_VARS = STATIC_VARS + ("CLAUDE_PROJECT_DIR", "PWD")
 REBINDERS_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(export|declare|typeset|local|readonly|read|readarray|mapfile|eval|"
     r"source|let|getopts|unset)(?![A-Za-z0-9_./-])"
-    r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)\s*\.(?=\s)")
+    r"|(?:^|[;&|(\n{]|\b(?:then|do|else|command|builtin|exec)\s)[^\S\n]*\.(?=\s)")     # (a line starts anew: no square on a run of them)
 PRINTF_RE = re.compile(r"(?<![A-Za-z0-9_./-])printf\b")
 PRINTF_V_RE = re.compile(r"\s-v")
 
@@ -665,7 +671,7 @@ class Heredoc(object):
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths", "ps")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -684,6 +690,7 @@ class Seg(object):
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
         self.outer = None       # the segment that closes the group or block around it and redirects its input
         self.maths = []         # the `((…))` commands that ran just before it: math_text
+        self.ps = None          # what it was written as, when it was read from PowerShell (PsCmd)
 
     @property
     def text(self):
@@ -3642,6 +3649,7 @@ PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
 # COH-52: the ticket's own port in a profile's `{port}` placeholder, `--port 5183`, `--port=5183`, `PORT=5183`
 PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
+PS_RULE_RE = re.compile(r"^\s*PowerShell\s*(?:\((.*)\))?\s*$", re.S)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
@@ -3709,6 +3717,37 @@ def e2e_env(prof):
     return out
 
 
+def ps_spellings(read):
+    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it)]:
+    as in the text, with the cmdlet's own name for an alias, and as the plain command it is."""
+    out = []
+    for line in read.lines:
+        for cmd in line:
+            if isinstance(cmd, str):
+                continue
+            src = " ".join(read.source[cmd.at:cmd.end].split())
+            if cmd.name:
+                texts, plain = [src, " ".join([cmd.name] + src.split(" ")[1:])], ">" not in src
+            else:
+                parts = Approvals.simple_commands(cmd.text) or [("", False)]
+                texts, plain = [src] + [t for t, _ in parts], all(p for _, p in parts)
+            out.append((texts, plain))
+    return out
+
+
+def ps_rule_matches(content, texts):
+    """A rule against the spellings of one command, whatever the letter case, as PowerShell reads it."""
+    return any(rule_matches(None if content is None else content.lower(), t.lower()) for t in texts)
+
+
+def ps_allows(read, contents):
+    """Whether each command of a PowerShell call matches one of the rule `contents`."""
+    parts = ps_spellings(read) if read.plain is not None else []
+    # (`Set-Alias git node; git push …`: what is written is not what runs)
+    return bool(parts) and all(plain and any(ps_rule_matches(c, texts[1:] if read.renamed else texts) for c in contents)
+                               for texts, plain in parts)
+
+
 def rule_matches(content, text):
     """Claude Code's `Bash(…)` rule semantics for one simple command: no content or `*` = any
     command; `prefix:*` = the prefix as whole words; a `*` elsewhere = any run of characters;
@@ -3731,6 +3770,7 @@ class Approvals(object):
         self.lines = set()         # the profile's commands of several lines, each line normalized
         self.env = []              # what each profile's verify.e2e_env declares
         self.rules = {"allow": [], "ask": [], "deny": []}
+        self.ps_rules = {"allow": [], "ask": [], "deny": []}       # `PowerShell(…)` ones
         for r in roots:
             p = os.path.join(r, ".claude", "profile.json")
             prof = self._load(p)
@@ -3756,6 +3796,9 @@ class Approvals(object):
                     m = RULE_RE.match(rule) if isinstance(rule, str) else None
                     if m:
                         self.rules[kind].append((rule.strip(), m.group(1)))
+                    m = PS_RULE_RE.match(rule) if isinstance(rule, str) else None
+                    if m:
+                        self.ps_rules[kind].append((rule.strip(), m.group(1)))
 
     @staticmethod
     def _load(path):
@@ -3833,6 +3876,20 @@ class Approvals(object):
                          for t, plain in parts):
             return "allow"
         return None
+
+    def judge_powershell(self, read):
+        """`judge` for a PowerShell call (its PsReading). A `Bash(…)` rule refuses or asks here too;
+        only a `PowerShell(…)` one approves: the same words may be another command there."""
+        parts = ps_spellings(read)
+        for kind in ("deny", "ask"):
+            for texts, _ in parts:
+                for rule, content in self.ps_rules[kind] + self.rules[kind]:
+                    if content is not None and content.strip() not in ("", "*") and ps_rule_matches(content, texts):
+                        return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
+                                      "settings" % (texts[0], rule, kind))
+        if read.plain is not None and self.in_profile(read.source):
+            return "allow"
+        return "allow" if ps_allows(read, [c for _, c in self.ps_rules["allow"]]) else None
 
 
 # ══ core/hooks/gate/context.py ═══════════════════════════════════════════════
@@ -4559,7 +4616,9 @@ class RuleChecks(object):
             if g.sub == "push" and inv.push is not None:
                 return match_push(pat_seg.git.args, g.args, inv.push)
             return match_args(pat_seg.git.args, g.args, git=True)
-        best = None
+        best = self.match_cmdlet(pat_seg, inv.seg)
+        if best == "match":
+            return best
         cands = [(inv.name, inv.args)] + ([inv.core] if inv.core else []) + inv.cores
         pcands = [(pat_seg.name, pat_seg.args)] + ([pat_seg.core] if pat_seg.core else [])
         for pn, pa in pcands:
@@ -8758,6 +8817,7 @@ SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/nix/", "/Library/", "/
                    "/Applications/", "/snap/")
 BINARY_MAGIC = {b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
                 b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+BATCH_RE = re.compile(r"\.(cmd|bat)\Z", re.I)
 SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 
@@ -8776,7 +8836,7 @@ def lang_of_interp(name):
         return "pl"
     if re.match(r"^lua(jit|u)?[0-9.-]*$", n):
         return "lua"
-    return {"rscript": "r", "osascript": "as", "pwsh": "ps"}.get(n)
+    return {"rscript": "r", "osascript": "as", "pwsh": "ps", "powershell": "ps"}.get(n)
 
 
 class ScriptFiles(object):
@@ -8841,6 +8901,12 @@ class ScriptFiles(object):
             word = static_word(t)
         if not word.value:
             return
+        if self.ps_open and lang is None and "." not in os.path.basename(word.value):
+            # (Windows runs `.\build` from `build.ps1`, `build.cmd` or `build.bat`)
+            for ext in (".ps1", ".cmd", ".bat"):
+                full = static_word(word.value + ext)
+                if self.was_written(full, state) or os.path.isfile(self.path_key(full, state)):
+                    self.judge_script(full, state, depth, "ps" if ext == ".ps1" else None, how)
         if self.was_written(word, state):
             # written, copied or downloaded by this same call: what is on disk now is not
             # what will run
@@ -8896,9 +8962,13 @@ class ScriptFiles(object):
     def judge_text(self, text, lang, word, state, depth, how):
         """Text the call itself wrote into the script `word`, known to the letter."""
         n = len(self.findings)
-        if lang == "sh":
+        if self.ps_open and BATCH_RE.search(word.value):
+            self.analyze_batch(text, state.copy(), depth + 1)
+        elif lang == "sh":
             self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
                               else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+        elif lang == "ps":
+            self.analyze_powershell(text, state.copy(), depth + 1)
         else:
             self.code_check(lang, text, state, depth)
         for i in range(n, len(self.findings)):
@@ -8944,15 +9014,23 @@ class ScriptFiles(object):
                      % (how, label, why, size // 1024))
             return
         try:
-            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+            # (a `.ps1` written by Windows PowerShell's `>` is UTF-16)
+            wide = self.ps_open and head[:2] in (b"\xff\xfe", b"\xfe\xff")
+            with open(p, "r", encoding="utf-16" if wide else "utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError:
             return
+        if self.ps_open or lang == "ps":
+            text = text.lstrip("\ufeff")
         n = len(self.findings)
-        if lang == "sh":
+        if self.ps_open and BATCH_RE.search(word.value):
+            self.analyze_batch(text, state.copy(), depth + 1)
+        elif lang == "sh":
             if text.startswith("#!"):
                 text = text.split("\n", 1)[1] if "\n" in text else ""
             self.analyze_text(text, state.copy(), depth + 1)
+        elif lang == "ps":
+            self.analyze_powershell(text, state.copy(), depth + 1)
         else:
             self.script_code_check(lang, text, state, depth)
         for i in range(n, len(self.findings)):
@@ -9240,6 +9318,5377 @@ class ShipGate(object):
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))
 
 
+# ══ core/hooks/gate/psparse.py ═══════════════════════════════════════════════
+PS_MAX_NODES = 40000          # nodes read for one text; beyond, the gate does not judge
+PS_MAX_DEPTH = 60             # brackets, blocks and signs open at the same time
+PS_DASHES = "-\u2013\u2014\u2015"
+PS_SQ = "'\u2018\u2019\u201a\u201b"
+PS_DQ = '"\u201c\u201d\u201e'
+PS_TWICE_RE = re.compile("[%s]{2}" % PS_DQ)
+PS_CURLY = PS_SQ[1:] + PS_DQ[1:]
+PS_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+PS_NUMBER_RE = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|(?:[0-9]+(?:\.(?!\.)[0-9]*)?|\.[0-9]+)(?:[eE][%s+]?[0-9]+)?)"
+                          r"(?:[uU]?[yslnYSLN]|[uUdD])?(?:[kKmMgGtTpP][bB])?" % PS_DASHES.replace("-", r"\-"))
+PS_DASHED_RE = re.compile(r"[%s](?:[^\W\d]|\?)[^\s{}(),;|&%s`.\[:]*:?" % (PS_DASHES.replace("-", r"\-"), PS_SQ + PS_DQ))
+PS_SIMPLE_NAME_RE = re.compile(r"[^\W\d]\w*")
+PS_KEYWORDS = {"if", "foreach", "for", "while", "do", "switch", "function", "filter", "try", "trap", "throw", "return",
+               "break", "continue", "exit"}
+# read by PowerShell, not by the gate
+PS_UNREAD = {"class", "enum", "using", "workflow", "configuration", "data", "parallel", "sequence", "inlinescript",
+             "define", "from", "var", "elseif_", "dynamicparam"}
+# operator -> (precedence, name): the higher binds tighter
+PS_COMPARE = """eq ne ge gt lt le like notlike match notmatch replace contains notcontains in notin split join is isnot
+as""".split()
+PS_BINARY = {"and": 1, "or": 1, "xor": 1, "band": 2, "bor": 2, "bxor": 2, "shl": 3, "shr": 3, "f": 6}
+for _op in PS_COMPARE:
+    PS_BINARY[_op] = 3
+    if _op not in ("is", "isnot", "as", "join"):
+        PS_BINARY["i" + _op] = PS_BINARY["c" + _op] = 3
+PS_UNARY = {"not", "bnot", "split", "isplit", "csplit", "join"}
+PS_ASSIGN_RE = re.compile(r"\?\?=|[-+*/%\u2013\u2014\u2015]=|=")
+PS_REDIR_RE = re.compile(r"(?:([1-6*])?>>|([1-6*])?>&([12])|([1-6*])?>|<)")
+
+
+class Ps(object):
+    __slots__ = ("k", "at", "end", "v", "a", "b", "x")
+
+    def __init__(self, k, at, end, v=None, a=None, b=None, x=None):
+        self.k, self.at, self.end, self.v, self.a, self.b, self.x = k, at, end, v, a, b, x
+
+    def __repr__(self):
+        return "Ps(%s %r)" % (self.k, self.v)
+
+
+def ps_blank(c):
+    """A blank between two words — PowerShell takes every Unicode one."""
+    return c in " \t\f\v\x85\xa0" or (c > "\x7f" and unicodedata.category(c) == "Zs")
+
+
+def ps_ends_word(c):
+    """Does `c` end a bareword?"""
+    return c in "{}(),;|&\r\n\0" or ps_blank(c)
+
+
+class PsReader(object):
+    def __init__(self, text, old=False):
+        self.s = text
+        self.old = old              # Windows PowerShell 5.1
+        self.n = len(text)
+        self.i = 0
+        self.nodes = 0
+        self.depth = 0
+        self.odd_escape = False     # an escape PowerShell 5.1 and 7 do not read alike (`` `e ``, `` `u{…} ``)
+
+    def fail(self, why):
+        raise ParseError(why)
+
+    def node(self, k, at, **more):
+        self.nodes += 1
+        if self.nodes > PS_MAX_NODES:
+            self.fail("too long to read")
+        return Ps(k, at, self.i, **more)
+
+    def deeper(self):
+        self.depth += 1
+        if self.depth > PS_MAX_DEPTH:
+            self.fail("nested too deep")
+
+    def peek(self, k=0):
+        j = self.i + k
+        return self.s[j] if j < self.n else ""
+
+    # -- blanks, comments --------------------------------------------------------------
+    def blanks(self, lines=False):
+        """Skip blanks, comments and continued lines — `lines`: line ends too."""
+        s = self.s
+        while self.i < self.n:
+            c = s[self.i]
+            if ps_blank(c) or (lines and c in "\r\n"):
+                self.i += 1
+            elif c == "`" and self.peek(1) in ("\r", "\n") and self.peek(1):
+                self.i += 3 if s.startswith("\r\n", self.i + 1) else 2
+            elif c == "`" and self.peek(1) and ps_blank(self.peek(1)):
+                self.i += 2                 # (a backtick in front of a blank, between two words, is one too)
+            elif c == "#":
+                j = self.i
+                while j < self.n and s[j] not in "\r\n":
+                    j += 1
+                self.i = j
+            elif c == "<" and self.peek(1) == "#":
+                j = s.find("#>", self.i + 2)
+                if j < 0:
+                    self.fail("unterminated comment")
+                self.i = j + 2
+            else:
+                return
+
+    def ends(self):
+        """Is the statement over here?"""
+        return self.i >= self.n or self.s[self.i] in ";\r\n)}|&"
+
+    # -- blocks and statements -----------------------------------------------------------
+    def block(self, closer):
+        """Statements up to `closer` (consumed), with a `param(…)` in front and named blocks."""
+        at = self.i
+        self.deeper()
+        out = Ps("block", at, at, v=[], b=[])
+        self.blanks(True)
+        self.block_head(out)
+        if closer == ")" and out.a is not None:
+            self.fail("`param` outside a script block")     # (a command of that name)
+        while True:
+            self.blanks(True)
+            if self.i >= self.n:
+                if closer:
+                    self.fail("unterminated `{` or `(`")
+                break
+            c = self.s[self.i]
+            if c == ";":
+                self.i += 1
+                continue
+            if closer and c == closer:
+                self.i += 1
+                break
+            named = self.word_here()
+            if closer != ")" and named in ("begin", "process", "end", "clean") and (out.b or not out.v):
+                keep = self.i
+                self.i += len(named)
+                self.blanks(True)
+                if self.peek() == "{":
+                    b_at = self.i
+                    self.i += 1
+                    body = self.block("}")
+                    body.at = b_at
+                    out.b.append((named, body))
+                    continue
+                self.i = keep
+            if out.b:
+                self.fail("a command outside the named blocks")
+            out.v.append(self.statement())
+            self.blanks()
+            if self.i < self.n and self.s[self.i] not in ";\r\n)}" and not self.self_closed(out.v[-1]):
+                self.fail("unexpected `%s`" % self.s[self.i])
+        self.depth -= 1
+        out.end = self.i
+        return out
+
+    @staticmethod
+    def self_closed(st):
+        """A statement that ends with its block (`if (…) {…} next`), and `cmd & next`."""
+        return st.k in ("if", "loop", "for", "foreach", "switch", "try", "trap", "function", "bg")
+
+    def block_head(self, out):
+        """Attributes and `param(…)`."""
+        keep = self.i
+        while self.peek() == "[":
+            j = self.bracket_end(self.i)
+            self.i = j + 1
+            self.blanks(True)
+        if self.word_here() == "param":
+            self.i += 5
+            self.blanks(True)
+            if self.peek() == "(":
+                self.i += 1
+                out.a = self.parameters()
+                return
+        self.i = keep
+
+    def bracket_end(self, at):
+        """The index of the `]` that closes the `[` at `at`, strings read."""
+        d, j, s = 0, at, self.s
+        while j < self.n:
+            c = s[j]
+            if c in PS_SQ or c in PS_DQ:
+                keep, self.i = self.i, j
+                self.quoted()
+                j, self.i = self.i, keep
+                continue
+            if c == "[":
+                d += 1
+            elif c == "]":
+                d -= 1
+                if not d:
+                    return j
+            j += 1
+        self.fail("unterminated `[`")
+
+    def parameters(self):
+        """`[type]$name = default, …)` after its `(`."""
+        out = []
+        self.deeper()
+        while True:
+            self.blanks(True)
+            c = self.peek()
+            if c == ")":
+                self.i += 1
+                self.depth -= 1
+                return out
+            if c == "[":
+                j = self.bracket_end(self.i)
+                if re.search(r"[({$]", self.s[self.i:j]) and not re.match(
+                        r"\[\s*[\w.]+\s*\((?:[^{}$()]|\$(?:true|false|null)\b)*\)\s*\Z", self.s[self.i:j], re.I):
+                    self.fail("a parameter's attribute that holds code")
+                self.i = j + 1
+                continue
+            if c != "$":
+                self.fail("a parameter that is no variable")
+            var = self.variable(False)
+            if var is None:
+                self.fail("a parameter that is no variable")
+            default = None
+            self.blanks(True)
+            if self.peek() == "=":
+                self.i += 1
+                self.blanks(True)
+                default = self.expression(no_comma=True)
+                self.blanks(True)
+            out.append((var.v, default))
+            if self.peek() == ",":
+                self.i += 1
+            elif self.peek() != ")":
+                self.fail("unexpected `%s` among the parameters" % self.peek())
+
+    def word_here(self):
+        """The plain word at self.i, lower case — what may be a keyword — else ""."""
+        m = PS_SIMPLE_NAME_RE.match(self.s, self.i)
+        if not m:
+            return ""
+        c = self.s[m.end():m.end() + 1]
+        return m.group().lower() if not c or ps_ends_word(c) else ""
+
+    def statement(self):
+        """One statement; self.i on its first character."""
+        at = self.i
+        word = self.word_here()
+        if self.peek() == ":" :
+            m = re.compile(r":[^\W\d]\w*[ \t\r\n]+(?=(?:foreach|for|while|do|switch)\b)", re.I).match(self.s, self.i)
+            if m:
+                self.i = m.end()
+                word = self.word_here()
+        if word in PS_UNREAD:
+            self.fail("`%s`, which the gate does not read" % word)
+        if word == "param" and re.match(r"\s*\(", self.s[self.i + 5:self.i + 40]):
+            self.fail("`param` after a command")
+        if word in PS_KEYWORDS:
+            self.i += len(word)
+            self.deeper()
+            st = getattr(self, "st_" + word)(at)
+            self.depth -= 1
+            st.end = self.i
+            return st
+        return self.chain()
+
+    def after_paren(self, what):
+        """`( … )` after a keyword: a statement."""
+        self.blanks(True)
+        if self.peek() != "(":
+            self.fail("`%s` without its `(`" % what)
+        self.i += 1
+        self.blanks(True)
+        st = self.chain()
+        self.blanks(True)
+        if self.peek() != ")":
+            self.fail("`%s` without its `)`" % what)
+        self.i += 1
+        return st
+
+    def body(self, what):
+        self.blanks(True)
+        if self.peek() != "{":
+            self.fail("`%s` without its block" % what)
+        self.i += 1
+        b = self.block("}")
+        if b.a is not None or b.b:
+            self.fail("`param` or a named block in the block of `%s`" % what)
+        return b
+
+    def next_word(self, *words):
+        """Is one of `words` next, line ends skipped? Consumed, and returned."""
+        keep = self.i
+        self.blanks(True)
+        w = self.word_here()
+        if w in words:
+            self.i += len(w)
+            return w
+        self.i = keep
+        return None
+
+    def st_if(self, at):
+        clauses = [(self.after_paren("if"), self.body("if"))]
+        other = None
+        while True:
+            w = self.next_word("elseif", "else")
+            if w == "elseif":
+                clauses.append((self.after_paren(w), self.body(w)))
+                continue
+            if w == "else":
+                other = self.body(w)
+            return self.node("if", at, v=clauses, b=other)
+
+    def st_while(self, at):
+        cond = self.after_paren("while")
+        return self.node("loop", at, v="while", a=cond, b=self.body("while"))
+
+    def st_do(self, at):
+        b = self.body("do")
+        w = self.next_word("while", "until")
+        if not w:
+            self.fail("`do` without `while` or `until`")
+        return self.node("loop", at, v="do" + w, a=self.after_paren(w), b=b)
+
+    def st_for(self, at):
+        self.blanks(True)
+        if self.peek() != "(":
+            self.fail("`for` without its `(`")
+        self.i += 1
+        parts = []
+        while True:
+            self.blanks(True)
+            c = self.peek()
+            if not c:
+                self.fail("unterminated `for`")
+            parts.append(None if c in ";)" else self.chain())
+            self.blanks()
+            c = self.peek()
+            if c == ")" or len(parts) == 3:
+                self.blanks(True)
+                if self.peek() != ")":
+                    self.fail("`for` without its `)`")
+                self.i += 1
+                break
+            if c not in (";", "\r", "\n") or not c:
+                self.fail("unexpected `%s` in `for`" % c)
+            self.i += 1
+        parts += [None] * (3 - len(parts))
+        return self.node("for", at, v=tuple(parts), b=self.body("for"))
+
+    def st_foreach(self, at):
+        self.blanks(True)
+        if self.peek() == "-":
+            self.fail("`foreach -parallel`")
+        if self.peek() != "(":
+            self.fail("`foreach` without its `(`")
+        self.i += 1
+        self.blanks(True)
+        var = self.variable(False) if self.peek() == "$" else None
+        if var is None or self.next_word("in") is None:
+            self.fail("`foreach` without `$x in`")
+        self.blanks(True)
+        items = self.chain()
+        self.blanks(True)
+        if self.peek() != ")":
+            self.fail("`foreach` without its `)`")
+        self.i += 1
+        return self.node("foreach", at, v=(var, items), b=self.body("foreach"))
+
+    def st_switch(self, at):
+        self.blanks(True)
+        cond = None
+        while self.peek() and self.peek() in PS_DASHES:
+            m = PS_SIMPLE_NAME_RE.match(self.s, self.i + 1)
+            opt = m.group().lower() if m else ""
+            if len(opt) < 1 or not any(o.startswith(opt) for o in ("regex", "wildcard", "exact", "casesensitive", "file")):
+                self.fail("an option of `switch` the gate does not know")
+            self.i = m.end()
+            self.blanks(True)
+            if "file".startswith(opt):
+                f_at = self.i
+                f = self.argument()
+                cond = self.node("expr", f_at, a=f, b=[])
+                self.blanks(True)
+        if cond is None:
+            cond = self.after_paren("switch")
+        self.blanks(True)
+        if self.peek() != "{":
+            self.fail("`switch` without its block")
+        self.i += 1
+        clauses, default = [], None
+        while True:
+            self.blanks(True)
+            while self.peek() == ";":
+                self.i += 1
+                self.blanks(True)
+            c = self.peek()
+            if c == "}" and (clauses or default is not None):
+                self.i += 1
+                return self.node("switch", at, a=cond, v=clauses, b=default)
+            if not c or c in "})|&":
+                self.fail("a clause of `switch`")
+            if self.word_here() == "default":
+                self.i += 7
+                default = self.body("default")
+                continue
+            test = self.argument()
+            clauses.append((test, self.body("switch")))
+
+    def st_function(self, at):
+        self.blanks(True)
+        j = self.i
+        while self.i < self.n and not ps_ends_word(self.s[self.i]) and self.s[self.i] not in "'\"`$":
+            self.i += 1
+        name = self.s[j:self.i]
+        if not name:
+            self.fail("a function without a plain name")
+        self.blanks(True)
+        params = None
+        if self.peek() == "(":
+            self.i += 1
+            params = self.parameters()
+            self.blanks(True)
+        if self.peek() != "{":
+            self.fail("a function without its block")
+        self.i += 1
+        return self.node("function", at, v=name, a=params, b=self.block("}"))
+
+    st_filter = st_function
+
+    def st_try(self, at):
+        b = self.body("try")
+        catches, last = [], None
+        while True:
+            w = self.next_word("catch", "finally")
+            if w == "catch" and last is None:
+                self.blanks(True)
+                while self.peek() == "[":
+                    self.i = self.bracket_end(self.i) + 1
+                    self.blanks(True)
+                    if self.peek() == ",":
+                        self.i += 1
+                        self.blanks(True)
+                catches.append(self.body(w))
+                continue
+            if w == "finally" and last is None:
+                last = self.body(w)
+                continue
+            if w or (not catches and last is None):
+                self.fail("`try` without `catch` or `finally`")
+            return self.node("try", at, b=b, v=catches, a=last)
+
+    def st_trap(self, at):
+        self.blanks(True)
+        if self.peek() == "[":
+            self.i = self.bracket_end(self.i) + 1
+        return self.node("trap", at, b=self.body("trap"))
+
+    def st_return(self, at, word="return"):
+        self.blanks()
+        bare = self.ends() and not (self.peek() == "&" and self.peek(1) != "&")     # (`return & git push`)
+        return self.node("leave", at, v=word, a=None if bare else self.chain())
+
+    def st_exit(self, at):
+        return self.st_return(at, "exit")
+
+    def st_throw(self, at):
+        return self.st_return(at, "throw")
+
+    def st_break(self, at, word="break"):
+        self.blanks()
+        if self.peek() == "&":
+            self.fail("`&` behind `%s`" % word)
+        return self.node("leave", at, v=word, a=None if self.ends() else self.jump_label())
+
+    def st_continue(self, at):
+        return self.st_break(at, "continue")
+
+    def jump_label(self):
+        self.argument()
+        return None
+
+    # -- pipelines -----------------------------------------------------------------------
+    def chain(self):
+        """`a && b || c`, with a last `&`."""
+        at = self.i
+        left = self.pipeline()
+        while True:
+            self.blanks()
+            two = self.s[self.i:self.i + 2]
+            if two in ("&&", "||"):
+                self.i += 2
+                self.blanks(True)
+                right = self.pipeline()
+                left = self.node("chain", at, v=two, a=left, b=right)
+                continue
+            if two[:1] == "&":
+                self.i += 1
+                left = self.node("bg", at, a=left)
+            return left
+
+    def pipeline(self):
+        at = self.i
+        first = self.element(True)
+        if first.k == "assign":
+            return first
+        parts = [first]
+        while True:
+            self.blanks()
+            if self.peek() in ("\r", "\n") and self.peek():
+                keep = self.i
+                self.blanks(True)       # (PowerShell 7: a line that starts with `|` goes on)
+                if not (self.peek() == "|" and self.peek(1) != "|"):
+                    self.i = keep
+            if self.peek() == "|" and self.peek(1) != "|":
+                self.i += 1
+                self.blanks(True)
+                parts.append(self.element(False))
+                continue
+            return parts[0] if len(parts) == 1 else self.node("pipe", at, v=parts)
+
+    def starts_expression(self):
+        """Does what is at self.i read as an expression, at the start of a command?"""
+        s, i = self.s, self.i
+        c, nx = self.peek(), self.peek(1)
+        if c in "$({[," or c in PS_SQ or c in PS_DQ:
+            return True
+        if c == "@":
+            return True
+        if c.isdigit() or c == ".":
+            m = PS_NUMBER_RE.match(s, i)
+            if not m:
+                return False
+            if s.startswith(">&", i + 1):
+                self.fail("a command that starts with a redirection")
+            e = s[m.end():m.end() + 1]
+            if e == ".":
+                if m.group()[-1] in PS_DASHES or not m.group().replace(".", "").isdigit():
+                    self.fail("a number that a `.` follows")
+                return "." in m.group() or s.startswith("..", m.end())
+            return not e or not (e.isalnum() or e in "_\\:~@?=$'\"`") or s.startswith("..", m.end())
+        if c in PS_DASHES:
+            if nx and nx in PS_DASHES:
+                return True
+            m = PS_SIMPLE_NAME_RE.match(s, i + 1)
+            if m:
+                return m.group().lower() in PS_UNARY
+            return True
+        if c == "+":
+            return True
+        if c == "!":
+            if nx and (nx.isdigit() or nx == "." and self.peek(2).isdigit()):
+                self.fail("`!` in front of a number")
+            return not nx or not (nx.isalnum() or nx in "_./\\:*~")
+        return False
+
+    def element(self, first):
+        """One element of a pipeline — `first`: it may be an assignment."""
+        self.blanks(not first)
+        at = self.i
+        c = self.peek()
+        if not c or c in ";)}|\r\n":
+            self.fail("a command is missing" if not c else "unexpected `%s`" % c)
+        if c == "&":
+            if self.peek(1) == "&":
+                self.fail("unexpected `&&`")
+            self.i += 1
+            self.blanks(False)
+            return self.command(at, "&")
+        if c == "." and self.peek(1) and self.peek(1) in PS_CURLY:
+            self.fail("a `.` in front of a curly quote")
+        if c == "." and self.peek(1) and (ps_blank(self.peek(1)) or self.peek(1) in "$({'\"&"):
+            self.i += 1
+            self.blanks(False)
+            return self.command(at, ".")
+        if not self.starts_expression():
+            return self.command(at, "")
+        e = self.expression()
+        if first:
+            self.blanks()
+            m = PS_ASSIGN_RE.match(self.s, self.i)
+            if m and self.assignable(e):
+                self.i = m.end()
+                self.blanks(True)
+                value = self.statement()
+                op = m.group()
+                return self.node("assign", at, v=("-" + op[1:]) if op[0] in PS_DASHES else op, a=e, b=value)
+        redirs = []
+        while True:
+            self.blanks()
+            r = self.redirection()
+            if r is None:
+                break
+            redirs.append(r)
+        if not self.ends():
+            self.fail("unexpected `%s` after an expression" % self.peek())
+        return self.node("expr", at, a=e, b=redirs)
+
+    @staticmethod
+    def assignable(e):
+        while e.k == "cast":
+            e = e.a
+        return e.k in ("var", "mem", "idx") or (e.k == "array" and all(PsReader.assignable(x) for x in e.v)) or \
+            (e.k == "paren" and e.v.k == "expr" and PsReader.assignable(e.v.a))
+
+    def redirection(self):
+        """A redirection at self.i, or None."""
+        s, at = self.s, self.i
+        c = self.peek()
+        if not c or c not in "123456*><":
+            return None
+        m = PS_REDIR_RE.match(s, at)
+        if not m:
+            return None
+        if m.group() == "<":
+            self.fail("`<`, which PowerShell does not read")
+        if m.group(3):
+            self.i = m.end()
+            return self.node("redir", at, v=">&", x=m.group(2) or "1", a=m.group(3))
+        op = ">>" if m.group().endswith(">>") else ">"
+        stream = m.group(1) or m.group(4) or "1"
+        if s[m.end():m.end() + 1] == "&":
+            self.fail("a redirection to a stream PowerShell does not merge")
+        self.i = m.end()
+        self.blanks()
+        if self.ends() or self.peek() in "><,":
+            self.fail("a redirection without its file")
+        target = self.argument(single=True)
+        return self.node("redir", at, v=op, x=stream, a=target)
+
+    # -- a command's words ---------------------------------------------------------------
+    def command(self, at, op):
+        words, redirs, plain = [], [], False
+        mode, self.expr_mode = self.expr_mode, 0        # (`(echo $x. y)`: two words, inside an expression too)
+        while True:
+            self.blanks()
+            if self.ends():
+                break
+            c = self.peek()
+            r = self.redirection()
+            if r is not None:
+                if not words:
+                    self.fail("a command that starts with a redirection")
+                redirs.append(r)
+                continue
+            if c == ",":
+                self.fail("unexpected `,`")
+            if words and c in PS_DASHES and self.peek(1) and self.peek(1) in PS_DASHES and self.peek(2) == "%" and \
+                    (self.i + 3 >= self.n or ps_ends_word(self.s[self.i + 3]) or self.s[self.i + 3] in PS_SQ + PS_DQ):
+                if self.s[self.i + 3:self.i + 4] in tuple(PS_SQ + PS_DQ):
+                    self.fail("a quote right behind `--%`")
+                words.append(self.verbatim())
+                words.append(self.verbatim_rest())
+                continue
+            if not words:
+                words.append(self.command_name(op))
+                continue
+            if c in PS_DASHES:
+                p = self.after_dashes() if plain else self.parameter()
+                if p is not None:
+                    plain = plain or (p.k == "param" and p.v == "-")
+                    words.append(p)
+                    continue
+            words.append(self.argument())
+            if words[-1].k == "str" and words[-1].v == "--%":
+                self.fail("`--%` in quotes")
+        if not words:
+            self.fail("a command is missing")
+        if words[0].k == "str" and words[0].v == "--%":
+            self.fail("a command named `--%`")
+        self.expr_mode = mode
+        return self.node("cmd", at, v=words, x=op, b=redirs)
+
+    def command_name(self, op):
+        c = self.peek()
+        if op and c == "[":
+            self.fail("a command whose name starts with `[`")
+        if op and (c in "$({'\"@" or c in PS_SQ or c in PS_DQ):
+            return self.postfix(self.primary_arg())
+        if c in PS_DASHES + "]:" or c == "." and self.peek(1) and self.peek(1) in "$" + PS_SQ + PS_DQ:
+            self.fail("a command whose name starts with `%s`" % c)
+        if c == "0" and self.peek(1) and self.peek(1) in "xXbB" and not (self.peek(2) and self.peek(2).isalnum()):
+            self.fail("a number cut short")
+        return self.generic(not op)
+
+    def verbatim(self):
+        at = self.i
+        self.i += 3
+        return self.node("str", at, v="--%", x=True)
+
+    def verbatim_rest(self):
+        """What follows `--%`, up to the end of the line, a `|` or a `&&` outside quotes."""
+        s = self.s
+        while self.i < self.n and ps_blank(s[self.i]):
+            self.i += 1
+        at = self.i
+        q = False
+        while self.i < self.n and s[self.i] not in "\r\n":
+            c = s[self.i]
+            if c in PS_DQ:
+                q = not q
+            elif not q and (c == "|" or s.startswith("&&", self.i)):
+                break
+            self.i += 1
+        return self.node("str", at, v=s[at:self.i], x="verbatim")
+
+    def parameter(self):
+        """`-Name`, `-Name:value`; None when the word is no parameter (`-1`, `--x`, `-a"b"`)."""
+        s, at = self.s, self.i
+        c = self.peek(1)
+        if not c:
+            return None
+        if c in PS_DASHES and (self.i + 2 >= self.n or ps_ends_word(s[self.i + 2])):
+            self.i += 2
+            return self.node("param", at, v="-")
+        if not (c.isalpha() or c in "_?"):
+            return None
+        j = at + 1
+        while j < self.n:
+            c = s[j]
+            if ps_ends_word(c) or c in ".[:":
+                break
+            if c in PS_SQ or c in PS_DQ:
+                self.i = j                  # `-a"b c"`: one word, what precedes the quote as it is written
+                w = self.generic()
+                if w.k == "str":
+                    w.v = s[at:j] + w.v
+                else:
+                    w.v.insert(0, s[at:j])
+                w.at = at
+                return w
+            j += 1
+        name = s[at + 1:j]
+        if s[j:j + 1] != ":":
+            self.i = j
+            return self.node("param", at, v=name)
+        self.i = j + 1
+        self.blanks()
+        if self.ends():
+            self.fail("`-%s:` without its value" % name)
+        if self.peek() == ",":
+            self.fail("unexpected `,`")
+        arg = self.argument(inner=True)
+        return self.node("param", at, v=name, a=arg)
+
+    def after_dashes(self):
+        """`-Name` behind a `--`, a comma or a `>`: a plain word, its `:` kept, `$` in it not read."""
+        m = PS_DASHED_RE.match(self.s, self.i)
+        if not m or self.s[m.end():m.end() + 1] and self.s[m.end()] in PS_SQ + PS_DQ and self.s[m.end() - 1] != ":":
+            return None
+        if self.s.startswith("`", m.end()):
+            self.fail("a backtick in a word that starts with a dash")
+        at, self.i = self.i, m.end()
+        return self.node("str", at, v=m.group(), x=True)
+
+    def argument(self, single=False, inner=False):
+        """One argument, commas included (`a,b , c`) — `inner`: the value of a `-Name:`."""
+        at = self.i
+        first = (single or inner) and self.after_dashes() or self.arg_item()
+        if single:
+            return first
+        items = [first]
+        while True:
+            keep = self.i
+            self.blanks()
+            if self.peek() != ",":
+                self.i = keep
+                break
+            self.i += 1
+            self.blanks(True)
+            if self.ends() or self.peek() == ",":
+                self.fail("a value is missing after `,`")
+            items.append(self.after_dashes() or self.arg_item())
+        return first if len(items) == 1 else self.node("array", at, v=items)
+
+    def arg_item(self):
+        c = self.peek()
+        if c == "]" or c == "." and self.peek(1) and self.peek(1) in "$'\"":
+            self.i += 1                     # (one word by itself, whatever follows)
+            return self.node("str", self.i - 1, v=c, x=True)
+        if c in "$({@" or c in PS_SQ or c in PS_DQ:
+            e = self.primary_arg()
+            return e if e.k in ("str", "xstr") and e.x else self.postfix(e)
+        if c.isdigit() or c == ".":
+            m = PS_NUMBER_RE.match(self.s, self.i)
+            if c == "0" and self.peek(1) and self.peek(1) in "xXbB" and not (self.peek(2) and self.peek(2).isalnum()):
+                self.fail("a number cut short")
+            if m and (m.end() >= self.n or ps_ends_word(self.s[m.end()])):
+                at, self.i = self.i, m.end()
+                return self.node("num", at, v=m.group())
+        return self.generic()
+
+    def primary_arg(self):
+        """`$x`, `(…)`, `$(…)`, `@(…)`, `@{…}`, `{…}`, a string or `@x` as an argument. A variable that text
+        follows (`$a/b`) is part of a word."""
+        c = self.peek()
+        if c == "$":
+            keep = self.i
+            if self.peek(1) == "(":
+                e = self.primary()
+                return e
+            v = self.variable(False)
+            if v is None:
+                return self.generic()
+            nx = self.peek()
+            if nx and not ps_ends_word(nx) and (nx not in ".[=" or v.v in ("$", "?", "^") or nx == "=" and self.s[self.i - 1] == "}") and (self.s[self.i - 1] == "}" or not self.s.startswith("::", self.i)):
+                self.i = keep
+                return self.generic()
+            return v
+        if c == "@" and not (self.peek(1) and (self.peek(1) in "({" or self.peek(1) in PS_SQ + PS_DQ)):
+            at = self.i
+            m = PS_SIMPLE_NAME_RE.match(self.s, self.i + 1)
+            if not m:
+                self.fail("unexpected `@`")
+            self.i += 1
+            name = self.scan_name()
+            if self.peek() and not ps_ends_word(self.peek()):
+                self.fail("unexpected `%s` after a splatted variable" % self.peek())
+            return self.node("var", at, v=name, x=True)
+        return self.primary()
+
+    def generic(self, name=False):
+        """A bareword: escapes, quotes and `$…` inside it are read — `$` stands for itself in the `name` of a
+        command (`./$x/git push` runs `./$x/git`)."""
+        at = self.i
+        s = self.s
+        parts, buf, bare = [], [], True
+        while self.i < self.n:
+            c = s[self.i]
+            if ps_ends_word(c):
+                break
+            if c == "`":
+                if self.i + 1 >= self.n:
+                    self.fail("a lone backtick")
+                self.escape(buf)
+            elif c in PS_SQ:
+                buf.append(self.single_quoted())
+            elif c in PS_DQ and name:
+                j = self.i
+                self.double_quoted(parts, buf)
+                if parts:
+                    self.fail("a command name made of a variable: `%s`" % s[j:self.i])
+            elif c in PS_DQ:
+                self.double_quoted(parts, buf)
+            elif c == "$" and not name:
+                self.dollar(parts, buf)
+            elif c == "$" and self.peek(1) and self.peek(1) in "({":
+                self.fail("a command name made of `$%s`" % self.peek(1))
+            else:
+                buf.append(c)
+                self.i += 1
+        if self.i == at:
+            self.fail("unexpected `%s`" % (self.peek() or "end"))
+        if buf and not parts and "".join(buf) == "--%" or s[at] == ":" and \
+                ("`" in s[at:self.i] or "$" in s[at:self.i]):
+            self.fail("a word PowerShell reads its own way: `%s`" % s[at:self.i])
+        return self.string(at, parts, buf, bare)
+
+    def string(self, at, parts, buf, bare):
+        if not parts:
+            return self.node("str", at, v="".join(buf), x=bare)
+        if buf:
+            parts.append("".join(buf))
+        return self.node("xstr", at, v=parts, x=bare)
+
+    # -- strings ---------------------------------------------------------------------------
+    def escape(self, buf):
+        """A backtick and what it escapes."""
+        c = self.peek(1)
+        self.i += 2
+        if self.old and c and c in "eu":
+            self.odd_escape = True
+            buf.append(c)
+        elif c == "u" and self.peek() == "{":
+            m = re.compile(r"\{([0-9a-fA-F]{1,6})\}").match(self.s, self.i)
+            if not m or int(m.group(1), 16) > 0x10FFFF:
+                self.fail("a bad `u{…} escape")
+            self.i = m.end()
+            self.odd_escape = True
+            buf.append(chr(int(m.group(1), 16)))
+        elif c == "u":
+            self.fail("a bad `u{…} escape")
+        else:                       # (`` a`\r\nb ``: the `\r` alone, and the line ends there)
+            if c == "e":
+                self.odd_escape = True
+            buf.append(PS_ESCAPES.get(c, c))
+
+    def quoted(self):
+        """A quoted string at self.i, as a node."""
+        at = self.i
+        if self.s[at] in PS_SQ:
+            v = self.single_quoted()
+            return self.node("str", at, v=v, x=False)
+        parts, buf = [], []
+        self.double_quoted(parts, buf)
+        return self.string(at, parts, buf, False)
+
+    def single_quoted(self):
+        s, j, out = self.s, self.i + 1, []
+        k = j
+        while j < self.n:
+            if s[j] in PS_SQ:
+                out.append(s[k:j])
+                if j + 1 < self.n and s[j + 1] in PS_SQ:
+                    out.append(s[j + 1])
+                    j += 2
+                    k = j
+                    continue
+                self.i = j + 1
+                return "".join(out)
+            j += 1
+        self.fail("unterminated single quote")
+
+    def double_quoted(self, parts, buf):
+        s = self.s
+        self.i += 1
+        while self.i < self.n:
+            c = s[self.i]
+            if c in PS_DQ:
+                if self.i + 1 < self.n and s[self.i + 1] in PS_DQ:
+                    buf.append(s[self.i + 1])
+                    self.i += 2
+                    continue
+                self.i += 1
+                return
+            if c == "`":
+                if self.i + 1 >= self.n:
+                    break
+                self.escape(buf)
+            elif c == "$":
+                self.dollar(parts, buf, True)
+            else:
+                buf.append(c)
+                self.i += 1
+        self.fail("unterminated double quote")
+
+    def dollar(self, parts, buf, in_string=False):
+        """`$x`, `${x}`, `$(…)` inside a string or a bareword — or a plain `$`."""
+        at = self.i
+        if self.peek(1) == "(":
+            self.i += 2
+            e = self.block(")")
+            if in_string != "here" and PS_TWICE_RE.search(self.s, at, self.i):
+                self.fail("a doubled quote inside a `$(…)` of a text")      # (one quote there: PowerShell reads it twice)
+            e = self.node("sub", at, v=e)
+        else:
+            e = self.variable(in_string)
+            if e is None:
+                buf.append("$")
+                self.i = at + 1
+                return
+        if buf:
+            parts.append("".join(buf))
+            del buf[:]
+        parts.append(e)
+
+    def here_string(self):
+        """`@'…'@`, `@"…"@`: the text between the line after the opener and a line that starts
+        with the closer."""
+        s, at = self.s, self.i
+        q = PS_SQ if s[at + 1] in PS_SQ else PS_DQ
+        j = at + 2
+        while j < self.n and ps_blank(s[j]):
+            j += 1
+        m = re.compile(r"\r\n|\n|\r").match(s, j)
+        if not m:
+            self.fail("text after the start of a here-string")
+        start = m.end()
+        j = start
+        if s[j:j + 1] and s[j] in q and s[j + 1:j + 2] == "@":
+            self.i = j + 2
+            return self.node("str", at, v="", x=False)
+        end = None
+        for m in re.compile(r"(\r\n|\n|\r)([%s])@" % re.escape(q)).finditer(s, max(start - 1, 0)):
+            if m.start() >= start or m.end(1) == start:
+                end = m
+                break
+        if end is None:
+            self.fail("unterminated here-string")
+        body = s[start:max(end.start(), start)]
+        if q == PS_DQ and (len(body) - len(body.rstrip("`"))) % 2:
+            self.fail("a backtick in front of the line that ends a here-string")
+        if q == PS_SQ:
+            self.i = end.end()
+            return self.node("str", at, v=body, x=False)
+        inner = PsReader(s[:max(end.start(), start)], self.old)
+        inner.i, inner.nodes, inner.depth = start, self.nodes, self.depth
+        parts, buf = [], []
+        while inner.i < inner.n:
+            c = s[inner.i]
+            if c == "`" and inner.i + 1 < inner.n:
+                inner.escape(buf)
+            elif c == "$":
+                inner.dollar(parts, buf, "here")
+            else:
+                buf.append(c)
+                inner.i += 1
+        self.nodes, self.odd_escape = inner.nodes, self.odd_escape or inner.odd_escape
+        self.i = end.end()
+        return self.string(at, parts, buf, False)
+
+    def scan_name(self):
+        """The characters of a variable's name at self.i (`$` and `@` consumed)."""
+        s, at = self.s, self.i
+        while self.i < self.n:
+            c = s[self.i]
+            if c.isalnum() or c in "_?":
+                self.i += 1
+            elif c == ":" and s[self.i + 1:self.i + 2] != ":" and self.i > at:
+                nx = s[self.i + 1:self.i + 2]
+                if not nx or not (nx.isalnum() or nx in "_?"):
+                    self.fail("`:` after a variable name")
+                self.i += 1
+            else:
+                break
+        return s[at:self.i]
+
+    def variable(self, in_string):
+        """The variable at self.i (on its `$`), or None when the `$` is a plain character."""
+        s, at = self.s, self.i
+        c = self.peek(1)
+        if c == "{":
+            j, name = at + 2, []
+            while j < self.n and s[j] != "}":
+                if s[j] == "`" and j + 1 < self.n:
+                    keep, self.i = self.i, j
+                    self.escape(name)
+                    j, self.i = self.i, keep
+                    continue
+                if s[j] == "{":
+                    self.fail("`{` in a variable name")
+                name.append(s[j])
+                j += 1
+            if j >= self.n or not name:
+                self.fail("a bad `${…}`")
+            self.i = j + 1
+            return self.node("var", at, v="".join(name), x=False)
+        if c and c in "$?^":
+            self.i = at + 2
+            if s.startswith("::", self.i):
+                self.fail("`::` behind `$%s`" % c)
+            return self.node("var", at, v=c, x=False)
+        if c == ":" and self.peek(2) and (self.peek(2).isalnum() or self.peek(2) in "_:$?^"):
+            self.fail("a variable whose name starts with `:`")
+        if c and (c.isalnum() or c == "_"):
+            self.i = at + 1
+            name = self.scan_name()
+            return self.node("var", at, v=name, x=False)
+        return None
+
+    # -- expressions -------------------------------------------------------------------------
+    def primary(self):
+        """The first part of an expression, without what follows it (`.x`, `[0]`)."""
+        s, at = self.s, self.i
+        c = self.peek()
+        if not c:
+            self.fail("an expression is missing")
+        if c in PS_SQ or c in PS_DQ:
+            return self.quoted()
+        if c == "$":
+            if self.peek(1) == "(":
+                self.i += 2
+                b = self.block(")")
+                return self.node("sub", at, v=b)
+            v = self.variable(False)
+            if v is None:
+                self.fail("unexpected `$`")
+            return v
+        if c == "(":
+            self.i += 1
+            self.deeper()
+            self.blanks(True)
+            st = self.chain()
+            self.blanks(True)
+            if self.peek() != ")":
+                self.fail("unterminated `(`")
+            self.i += 1
+            self.depth -= 1
+            return self.node("paren", at, v=st)
+        if c == "{":
+            self.i += 1
+            b = self.block("}")
+            return self.node("sb", at, v=b)
+        if c == "@":
+            nx = self.peek(1)
+            if nx == "(":
+                self.i += 2
+                b = self.block(")")
+                return self.node("arr", at, v=b)
+            if nx == "{":
+                self.i += 2
+                return self.hash(at)
+            if nx and (nx in PS_SQ or nx in PS_DQ):
+                return self.here_string()
+            self.fail("unexpected `@`")
+        if c == "[":
+            j = self.bracket_end(at)
+            name = s[at + 1:j].strip()
+            self.i = j + 1
+            if not re.match(r"^[\w.+,\[\]`\s*&:=/%s-]+\Z" % PS_DASHES[1:], name):
+                self.fail("an attribute or a type name the gate does not read")
+            return self.node("type", at, v=re.sub(r"\s+", "", name))
+        m = PS_NUMBER_RE.match(s, at)
+        if m:
+            e = s[m.end():m.end() + 1]
+            if e and (e.isalpha() or e == "_"):
+                self.fail("a number followed by letters")
+            self.i = m.end()
+            return self.node("num", at, v=m.group())
+        self.fail("unexpected `%s`" % c)
+
+    def hash(self, at):
+        """`@{ key = statement; … }` after its `@{`."""
+        out = []
+        self.deeper()
+        while True:
+            self.blanks(True)
+            while self.peek() == ";":
+                self.i += 1
+                self.blanks(True)
+            c = self.peek()
+            if c == "}":
+                self.i += 1
+                self.depth -= 1
+                return self.node("hash", at, v=out)
+            if not c:
+                self.fail("unterminated `@{`")
+            m = PS_SIMPLE_NAME_RE.match(self.s, self.i)
+            if m:
+                k_at, self.i = self.i, m.end()
+                key = self.node("str", k_at, v=m.group(), x=True)
+            else:
+                key = self.unary()
+            self.blanks(True)
+            if self.peek() != "=":
+                self.fail("a key without `=`")
+            self.i += 1
+            self.blanks(True)
+            out.append((key, self.statement()))
+            self.blanks()
+            if self.peek() not in (";", "\r", "\n", "}"):
+                self.fail("unexpected `%s` in `@{…}`" % self.peek())
+
+    def postfix(self, e):
+        """`.name`, `::name`, `[index]`, `(arguments)` right behind an expression."""
+        s = self.s
+        while True:
+            c = self.peek()
+            static = s.startswith("::", self.i)
+            if c == "[":
+                self.i += 1
+                self.deeper()
+                self.blanks(True)
+                index = self.expression()
+                self.blanks(True)
+                if self.peek() != "]":
+                    self.fail("unterminated `[`")
+                self.i += 1
+                self.depth -= 1
+                e = self.node("idx", e.at, a=e, b=index)
+                continue
+            if not (static or c == "." or (s.startswith("?.", self.i) or s.startswith("?[", self.i)) and e.k != "num"):
+                return e
+            if c == "?":
+                self.i += 1
+                continue
+            keep = self.i
+            self.i += 2 if static else 1
+            if self.expr_mode:
+                self.blanks(True)
+            nx = self.peek()
+            m = PS_SIMPLE_NAME_RE.match(s, self.i)
+            if m:
+                at, self.i = self.i, m.end()
+                name = self.node("str", at, v=m.group(), x=True)
+            elif nx and (nx in PS_SQ or nx in PS_DQ):
+                name = self.quoted()
+            elif nx and (nx in "(" or nx == "$"):
+                if nx == "$" and self.peek(1) != "(" and self.variable_ahead() is False:
+                    self.i = keep
+                    return e
+                name = self.primary()
+            elif nx and nx.isdigit():
+                at = self.i
+                m = PS_NUMBER_RE.match(s, self.i)
+                self.i = m.end()
+                name = self.node("num", at, v=m.group())
+            else:
+                self.i = keep
+                if static or nx and not ps_blank(nx) and nx not in "\r\n" and not (nx == "." and not static):
+                    self.fail("`%s` without a name behind it" % ("::" if static else "."))
+                return e
+            self.i = self.type_arguments()
+            if self.peek() == "(":
+                self.i += 1
+                args = self.call_args()
+                e = self.node("call", e.at, a=e, b=name, v=args, x=static)
+            elif self.peek() == "{":
+                at = self.i
+                self.i += 1
+                b = self.block("}")
+                e = self.node("call", e.at, a=e, b=name, v=[self.node("sb", at, v=b)], x=static)
+            else:
+                e = self.node("mem", e.at, a=e, b=name, x=static)
+
+    def type_arguments(self):
+        """Where the `[type]` of `.Method[type](…)` ends, or self.i. A scan of a few characters, not a pattern: one
+        that looked for the `(` in the rest of the text at every `.b[` would read it as many times."""
+        s, j, d = self.s, self.i, 0
+        while j < min(self.n, self.i + 200) and (s[j].isalnum() or s[j] in "_.,[] "):
+            d += (s[j] == "[") - (s[j] == "]")
+            j += 1
+            if d <= 0:
+                break
+        return j if j > self.i and not d and s[j - 1] == "]" and s[j:j + 1] == "(" else self.i
+
+    expr_mode = 0
+
+    def variable_ahead(self):
+        c = self.peek(1)
+        return bool(c and (c.isalnum() or c in "_{?$^:"))
+
+    def call_args(self):
+        out = []
+        self.deeper()
+        self.expr_mode += 1
+        self.blanks(True)
+        while self.peek() != ")":
+            if self.i >= self.n:
+                self.fail("unterminated `(`")
+            out.append(self.expression(no_comma=True))
+            self.blanks(True)
+            if self.peek() == ",":
+                self.i += 1
+                self.blanks(True)
+                if self.peek() == ")":
+                    self.fail("a value is missing after `,`")
+            elif self.peek() != ")":
+                self.fail("unexpected `%s` among the arguments" % self.peek())
+        self.i += 1
+        self.expr_mode -= 1
+        self.depth -= 1
+        return out
+
+    def expression(self, no_comma=False):
+        self.deeper()
+        self.expr_mode += 1
+        e = self.binary(0, no_comma)
+        self.blanks()
+        if self.peek() == "?" and self.peek(1) != "?":
+            at = e.at
+            self.i += 1
+            self.blanks(True)
+            a = self.expression(no_comma)
+            self.blanks(True)
+            if self.peek() != ":":
+                self.fail("`?` without its `:`")
+            self.i += 1
+            self.blanks(True)
+            b = self.expression(no_comma)
+            e = self.node("tern", at, v=(e, a, b))
+        self.expr_mode -= 1
+        self.depth -= 1
+        return e
+
+    def operator(self, no_comma):
+        """(precedence, name, length) of the binary operator at self.i, or None."""
+        s, i = self.s, self.i
+        c = self.peek()
+        if not c:
+            return None
+        if c in PS_DASHES:
+            m = re.compile(r"[A-Za-z]+").match(s, i + 1)
+            if m:
+                name = m.group().lower()
+                if name in PS_BINARY:
+                    return PS_BINARY[name], name, 1 + len(name)
+                return None
+            if self.peek(1) and (self.peek(1) in PS_DASHES or self.peek(1) == "="):
+                return None
+            return 4, "-", 1
+        if s.startswith("..", i):
+            return 7, "..", 2
+        if s.startswith("??", i) and s[i + 2:i + 3] != "=":
+            return 3.5, "??", 2
+        if c in "+*/%":
+            if self.peek(1) == "=" or (c == "+" and self.peek(1) == "+"):
+                return None
+            return (4 if c == "+" else 5), c, 1
+        if c == "," and not no_comma:
+            return 8, ",", 1
+        return None
+
+    def binary(self, least, no_comma):
+        left = self.unary()
+        while True:
+            self.blanks()
+            op = self.operator(no_comma)
+            if op is None or op[0] < least:
+                return left
+            prec, name, size = op
+            self.i += size
+            self.blanks(True)
+            if name == ",":
+                items = [left]
+                while True:
+                    items.append(self.unary())
+                    self.blanks()
+                    if self.peek() != ",":
+                        break
+                    self.i += 1
+                    self.blanks(True)
+                left = self.node("array", left.at, v=items)
+                continue
+            right = self.binary(prec + 0.25, no_comma)
+            left = self.node("bin", left.at, v=name, a=left, b=right)
+
+    def unary(self):
+        self.deeper()
+        try:
+            return self._unary()
+        finally:
+            self.depth -= 1
+
+    def _unary(self):
+        s, at = self.s, self.i
+        c = self.peek()
+        nx = self.peek(1)
+        if not c:
+            self.fail("an expression is missing")
+        if c == "!":
+            self.i += 1
+            self.blanks(True)
+            return self.node("un", at, v="!", a=self.unary())
+        if c == ",":
+            self.i += 1
+            self.blanks(True)
+            return self.node("array", at, v=[self.unary()])
+        if c in "+" + PS_DASHES:
+            sign = "+" if c == "+" else "-"
+            if nx and (nx == "+" if c == "+" else nx in PS_DASHES):
+                self.i += 2
+                self.blanks(True)
+                return self.node("un", at, v=sign * 2, a=self.unary())
+            m = re.compile(r"[A-Za-z]+").match(s, self.i + 1) if sign == "-" else None
+            if m:
+                name = m.group().lower()
+                if name not in PS_UNARY:
+                    self.fail("unexpected `-%s`" % name)
+                self.i = m.end()
+                self.blanks(True)
+                return self.node("un", at, v=name, a=self.unary())
+            m = PS_NUMBER_RE.match(s, self.i + 1)
+            if m and not (s[m.end():m.end() + 1].isalpha()):
+                self.i = m.end()
+                return self.more(self.node("num", at, v=sign + m.group()))
+            self.i += 1
+            self.blanks(True)
+            return self.node("un", at, v=sign, a=self.unary())
+        e = self.primary()
+        if e.k == "type":
+            keep = self.i
+            if s.startswith("::", self.i) or self.peek() == ".":
+                return self.more(e)
+            self.blanks()
+            c = self.peek()
+            if s.startswith(">&", self.i + 1):
+                return e
+            if c and (c in "$({[@!," or c in PS_SQ or c in PS_DQ or c.isdigit() or c in "+" + PS_DASHES or c == "."):
+                if c in PS_DASHES and s[self.i + 1:self.i + 2].isalpha() and \
+                        not re.match("|".join(PS_UNARY), s[self.i + 1:self.i + 8], re.I):
+                    self.i = keep
+                    return e
+                if c == ",":
+                    self.i = keep
+                    return e
+                return self.node("cast", at, v=e.v, a=self.unary())
+            self.i = keep
+            return e
+        return self.more(e)
+
+    def more(self, e):
+        e = self.postfix(e)
+        two = self.s[self.i:self.i + 2]
+        if two == "++" or (len(two) == 2 and two[0] in PS_DASHES and two[1] in PS_DASHES):
+            if e.k in ("var", "mem", "idx"):
+                self.i += 2
+                return self.node("un", e.at, v="post" + ("++" if two == "++" else "--"), a=e)
+        return e
+
+
+def parse_powershell(text, old=False):
+    """(the block `text` holds, whether an escape in it depends on PowerShell's version).
+    Only ParseError leaves the reader."""
+    try:
+        r = PsReader(text, old)
+        return r.block(None), r.odd_escape
+    except RuntimeError:            # RecursionError
+        raise ParseError("nested too deep")
+
+
+# ══ core/hooks/gate/pstables.py ══════════════════════════════════════════════
+PS_COMMON = """ErrorAction/ea WarningAction/wa InformationAction/infa ProgressAction/proga ErrorVariable/ev
+WarningVariable/wv InformationVariable/iv OutVariable/ov OutBuffer/ob PipelineVariable/pv""".split()
+PS_COMMON_SWITCHES = "Verbose/vb Debug/db WhatIf/wi Confirm/cf UseTransaction/usetx".split()
+
+_LP = "LiteralPath/PSPath/LP"
+_SEL = "Filter,Include,Exclude,Credential"
+_WEB = ("Uri | Method,CustomMethod/CM,Body,Headers,OutFile,InFile,ContentType,TimeoutSec/ConnectionTimeoutSeconds,"
+        "OperationTimeoutSeconds,HttpVersion,WebSession,SessionVariable/SV,Authentication,Credential,"
+        "CertificateThumbprint,Certificate,SslProtocol,Token,UserAgent,MaximumRedirection,MaximumRetryCount,"
+        "RetryIntervalSec,UnixSocket,Proxy,ProxyCredential,Form,TransferEncoding,MaximumFollowRelLink/ML,"
+        "ResponseHeadersVariable/RHV,StatusCodeVariable | UseBasicParsing,PassThru,Resume,SkipHttpErrorCheck,"
+        "SkipCertificateCheck,SkipHeaderValidation,DisableKeepAlive,UseDefaultCredentials,NoProxy,"
+        "ProxyUseDefaultCredentials,AllowInsecureRedirect,AllowUnencryptedAuthentication,"
+        "PreserveAuthorizationOnRedirect,PreserveHttpMethodOnRedirect,FollowRelLink/FL")
+
+PS_PARAMS = {k.lower(): v for k, v in {
+    "Set-Content": "Path,Value | %s,%s,Encoding,Stream | PassThru,Force,NoNewline,AsByteStream" % (_LP, _SEL),
+    "Add-Content": "Path,Value | %s,%s,Encoding,Stream | PassThru,Force,NoNewline,AsByteStream" % (_LP, _SEL),
+    "Clear-Content": "Path | %s,%s,Stream | Force" % (_LP, _SEL),
+    "Get-Content": "Path | %s,%s,ReadCount,TotalCount/First/Head,Tail/Last,Delimiter,Encoding,Stream | "
+                   "Force,Wait,Raw,AsByteStream" % (_LP, _SEL),
+    "Get-ChildItem": "Path,Filter | %s,Include,Exclude,Depth,Attributes,Credential,CodeSigningCert | Recurse/s/r,Force,"
+                     "Name,FollowSymlink,Directory/ad,File/af,Hidden/ah/h,ReadOnly/ar,System/as" % _LP,
+    "Get-Item": "Path | %s,%s,Stream | Force" % (_LP, _SEL),
+    "Out-File": "FilePath/Path,Encoding | %s,Width,InputObject | Append,Force,NoClobber/NoOverwrite,NoNewline" % _LP,
+    "Tee-Object": "FilePath/Path | %s,InputObject,Variable,Encoding | Append" % _LP,
+    "New-Item": "Path | Name,ItemType/Type,Value/Target,Credential,Options | Force",
+    "mkdir": "Path | Name,ItemType/Type,Value/Target,Credential | Force",
+    "Copy-Item": "Path,Destination | %s,%s,FromSession,ToSession | Container,Force,Recurse,PassThru" % (_LP, _SEL),
+    "Move-Item": "Path,Destination | %s,%s | Force,PassThru" % (_LP, _SEL),
+    "Rename-Item": "Path,NewName | %s,Credential | Force,PassThru" % _LP,
+    "Remove-Item": "Path | %s,%s,Stream | Recurse,Force" % (_LP, _SEL),
+    "Clear-Item": "Path | %s,%s | Force" % (_LP, _SEL),
+    "Set-Item": "Path,Value | %s,%s,Options,Type | Force,PassThru" % (_LP, _SEL),
+    "Set-ItemProperty": "Path,Name/PSProperty,Value | %s,%s,InputObject,Type | PassThru,Force" % (_LP, _SEL),
+    "New-ItemProperty": "Path,Name/PSProperty | %s,%s,PropertyType/Type,Value | Force" % (_LP, _SEL),
+    "Remove-ItemProperty": "Path,Name/PSProperty | %s,%s | Force" % (_LP, _SEL),
+    "Clear-ItemProperty": "Path,Name | %s,%s | Force,PassThru" % (_LP, _SEL),
+    "Copy-ItemProperty": "Path,Destination,Name/PSProperty | %s,%s | Force,PassThru" % (_LP, _SEL),
+    "Move-ItemProperty": "Path,Destination,Name/PSProperty | %s,%s | Force,PassThru" % (_LP, _SEL),
+    "Rename-ItemProperty": "Path,Name/PSProperty,NewName | %s,%s | Force,PassThru" % (_LP, _SEL),
+    "Set-Acl": "Path,AclObject | %s,InputObject,CentralAccessPolicy,Filter,Include,Exclude | ClearCentralAccessPolicy,"
+               "Passthru" % _LP,
+    "Unblock-File": "Path | %s |" % _LP,
+    "Set-Location": "Path | %s,StackName | PassThru" % _LP,
+    "Push-Location": "Path | %s,StackName | PassThru" % _LP,
+    "Pop-Location": " | StackName | PassThru",
+    "Expand-Archive": "Path,DestinationPath | LiteralPath/PSPath | Force,PassThru",
+    "Compress-Archive": "Path,DestinationPath | LiteralPath/PSPath,CompressionLevel | Update,Force,PassThru",
+    "Export-Csv": "Path,Delimiter | %s,InputObject,Encoding,QuoteFields/QF,UseQuotes/UQ | Force,NoClobber/NoOverwrite,"
+                  "Append,UseCulture,IncludeTypeInformation/ITI,NoTypeInformation/NTI,NoHeader" % _LP,
+    "Export-Clixml": "Path | %s,InputObject,Depth,Encoding | Force,NoClobber/NoOverwrite" % _LP,
+    "Export-Alias": "Path,Name | %s,As,Description,Scope | PassThru,Append,Force,NoClobber/NoOverwrite" % _LP,
+    "Export-FormatData": " | Path/FilePath,%s,InputObject | Force,NoClobber,IncludeScriptBlock" % _LP,
+    "Start-Transcript": "Path | %s,OutputDirectory | Append,Force,NoClobber/NoOverwrite,IncludeInvocationHeader,"
+                        "UseMinimalHeader" % _LP,
+    "Invoke-WebRequest": _WEB,
+    "Invoke-RestMethod": _WEB,
+    "Invoke-Expression": "Command | |",
+    "Invoke-Command": "ScriptBlock,X1 | ComputerName/Cn,Session,Credential,FilePath/PSPath,ArgumentList/Args,"
+                      "InputObject,HostName,VMName,VMId,ContainerId,JobName,ThrottleLimit,ConnectionUri,Port,"
+                      "ConfigurationName,UserName,KeyFilePath | NoNewScope,AsJob,HideComputerName,UseSSL,"
+                      "InDisconnectedSession,RunAsAdministrator",
+    "Start-Job": "ScriptBlock,InitializationScript | FilePath,%s,ArgumentList/Args,Name,Credential,InputObject,"
+                 "WorkingDirectory,PSVersion,DefinitionName | RunAs32" % _LP,
+    "Start-ThreadJob": "ScriptBlock | FilePath,ArgumentList,Name,InitializationScript,InputObject,ThrottleLimit,"
+                       "StreamingHost |",
+    "Start-Process": "FilePath/PSPath/Path,ArgumentList/Args | Credential/RunAs,WorkingDirectory,"
+                     "RedirectStandardError/RSE,RedirectStandardInput/RSI,RedirectStandardOutput/RSO,Verb,WindowStyle,"
+                     "Environment | LoadUserProfile/Lup,NoNewWindow/nnw,PassThru,Wait,UseNewEnvironment",
+    "Import-Module": "Name | FullyQualifiedName,Assembly,ModuleInfo,Prefix,Function,Cmdlet,Variable,Alias,"
+                     "MinimumVersion/Version,MaximumVersion,RequiredVersion,ArgumentList/Args,Scope,PSSession,CimSession | "
+                     "Global,PassThru,AsCustomObject,DisableNameChecking,NoClobber,Force,SkipEditionCheck,UseWindowsPowerShell",
+    "New-Module": "Name,ScriptBlock | Function,Cmdlet,ArgumentList/Args | ReturnResult,AsCustomObject",
+    "Set-Alias": "Name,Value | Description,Option,Scope | PassThru,Force",
+    "New-Alias": "Name,Value | Description,Option,Scope | PassThru,Force",
+    "Set-Variable": "Name,Value | Include,Exclude,Description,Option,Visibility,Scope | Force,PassThru,Append",
+    "New-Variable": "Name,Value | Description,Option,Visibility,Scope | Force,PassThru",
+    "New-PSDrive": "Name,PSProvider,Root | Description,Scope,Credential | Persist",
+    "New-Object": "TypeName,ArgumentList/Args | Property,ComObject | Strict",
+    "Join-Path": "Path/PSPath,ChildPath,AdditionalChildPath | Credential,Extension | Resolve",
+    "Split-Path": "Path | %s,Credential | Qualifier,NoQualifier,Parent,Leaf,LeafBase,Extension,Resolve,IsAbsolute" % _LP,
+    "Resolve-Path": "Path | %s,RelativeBasePath,Credential | Relative,Force" % _LP,
+    "Convert-Path": "Path | %s | Force" % _LP,
+    "Test-Path": "Path | %s,%s,PathType/Type,OlderThan,NewerThan | IsValid" % (_LP, _SEL),
+    "Select-String": "Pattern,Path | %s,InputObject,Culture,Include,Exclude,Encoding,Context | Raw,SimpleMatch,"
+                     "CaseSensitive,Quiet,List,NoEmphasis,NotMatch,AllMatches" % _LP,
+    "Select-Object": "Property | InputObject,ExcludeProperty,ExpandProperty,Last,First,Skip,SkipLast,Index,SkipIndex | "
+                     "Unique,CaseInsensitive,Wait",
+    "Sort-Object": "Property | InputObject,Culture,Top,Bottom | Stable,Descending,Unique,CaseSensitive",
+    "ForEach-Object": "Process | InputObject,Begin,End,RemainingScripts,MemberName,ArgumentList/Args,Parallel,"
+                      "ThrottleLimit,TimeoutSeconds | AsJob,UseNewRunspace",
+    "Get-Command": "Name | Verb,Noun,Module/PSSnapin,FullyQualifiedModule,CommandType/Type,TotalCount,ArgumentList/Args,"
+                   "ParameterName,ParameterType | Syntax,ShowCommandInfo,All,ListImported,UseFuzzyMatching,"
+                   "UseAbbreviationExpansion",
+    "Get-Variable": "Name | Include,Exclude,Scope | ValueOnly",
+    "Get-FileHash": "Path | %s,Algorithm,InputStream |" % _LP,
+    "Write-Output": "InputObject | | NoEnumerate",
+    "Write-Host": "Object/Msg/Message | Separator,ForegroundColor,BackgroundColor | NoNewline",
+    "Out-Null": " | InputObject |",
+    "Get-Location": " | PSProvider,PSDrive,StackName | Stack",
+    "Trace-Command": "Name,Expression/Command,Option | InputObject,ArgumentList/Args,ListenerOption,FilePath/PSPath/Path | "
+                     "Force,Debugger,PSHost",
+    "Set-TraceSource": "Name,Option | ListenerOption,FilePath/PSPath/Path,RemoveListener,RemoveFileListener | Force,"
+                       "Debugger,PSHost,PassThru",
+    "Send-MailMessage": "To,Subject,Body,SmtpServer | From,Attachments/PSPath,Cc,Bcc,Credential,Encoding,Port,Priority,"
+                        "ReplyTo | BodyAsHtml/BAH,UseSsl",
+}.items()}
+
+PS_ALIASES = dict(p.split("=") for p in """?=where-object %=foreach-object ac=add-content asnp=add-pssnapin
+cat=get-content cd=set-location chdir=set-location clc=clear-content clear=clear-host clhy=clear-history cli=clear-item
+clp=clear-itemproperty cls=clear-host clv=clear-variable cnsn=connect-pssession compare=compare-object copy=copy-item
+cp=copy-item cpi=copy-item cpp=copy-itemproperty curl=invoke-webrequest cvpa=convert-path dbp=disable-psbreakpoint
+del=remove-item diff=compare-object dir=get-childitem dnsn=disconnect-pssession ebp=enable-psbreakpoint
+echo=write-output epal=export-alias epcsv=export-csv epsn=export-pssession erase=remove-item etsn=enter-pssession
+exsn=exit-pssession fc=format-custom fhx=format-hex fl=format-list foreach=foreach-object ft=format-table
+fw=format-wide gal=get-alias gbp=get-psbreakpoint gc=get-content gcb=get-clipboard gci=get-childitem gcm=get-command
+gcs=get-pscallstack gdr=get-psdrive gerr=get-error ghy=get-history gi=get-item gin=get-computerinfo gjb=get-job
+gl=get-location gm=get-member gmo=get-module gp=get-itemproperty gps=get-process gpv=get-itempropertyvalue
+group=group-object gsn=get-pssession gsv=get-service gtz=get-timezone gu=get-unique gv=get-variable
+gwmi=get-wmiobject h=get-history history=get-history icm=invoke-command iex=invoke-expression ihy=invoke-history
+ii=invoke-item ipal=import-alias ipcsv=import-csv ipmo=import-module ipsn=import-pssession irm=invoke-restmethod
+iwmi=invoke-wmimethod iwr=invoke-webrequest kill=stop-process lp=out-printer ls=get-childitem man=get-help help=get-help
+md=mkdir mi=move-item mount=new-psdrive move=move-item mp=move-itemproperty mv=move-item nal=new-alias ndr=new-psdrive
+ni=new-item nmo=new-module nsn=new-pssession nv=new-variable ogv=out-gridview oh=out-host popd=pop-location
+ps=get-process pushd=push-location pwd=get-location r=invoke-history rbp=remove-psbreakpoint rcjb=receive-job
+rcsn=receive-pssession rd=remove-item rdr=remove-psdrive ren=rename-item ri=remove-item rjb=remove-job rm=remove-item
+rmdir=remove-item rmo=remove-module rni=rename-item rnp=rename-itemproperty rp=remove-itemproperty rsn=remove-pssession
+rv=remove-variable rvpa=resolve-path rwmi=remove-wmiobject sajb=start-job sal=set-alias saps=start-process
+sasv=start-service sbp=set-psbreakpoint sc=set-content scb=set-clipboard select=select-object set=set-variable
+si=set-item sl=set-location sleep=start-sleep sls=select-string sort=sort-object sp=set-itemproperty spjb=stop-job
+spps=stop-process spsv=stop-service start=start-process stz=set-timezone sv=set-variable swmi=set-wmiinstance
+tee=tee-object trcm=trace-command type=get-content wget=invoke-webrequest where=where-object wjb=wait-job
+write=write-output measure=measure-object""".split())
+# Aliases only some PowerShells have (`rm` is Remove-Item on Windows, /bin/rm elsewhere): read as the cmdlet when
+# the words are ones it takes, else as the program
+PS_ALSO_PROGRAMS = set("""cat clear compare cp curl diff kill ls man mount mv ps rm rmdir sc sleep sort start tee wget
+write mkdir""".split())
+PS_WEB_ALIASES = {"curl", "wget"}
+
+# Cmdlets that print, compute or show: no file, no program, no variable
+PS_QUIET = set("""get-acl get-alias get-authenticodesignature get-callstack get-cimclass get-computerinfo get-culture
+get-date get-diagnostics get-error get-event get-eventlog get-winevent get-executionpolicy get-filehash get-formatdata
+get-help get-history get-host get-hotfix get-installedmodule get-installedpsresource get-itemproperty
+get-itempropertyvalue get-job get-localuser get-localgroup get-member get-module get-netadapter get-netipaddress
+get-nettcpconnection get-netudpendpoint get-package get-packageprovider get-packagesource get-process get-psbreakpoint
+get-pscallstack get-psdrive get-psprovider get-psrepository get-psresourcerepository get-pssession get-random
+get-runspace get-scheduledtask get-securerandom get-service get-timezone get-tracesource get-typedata get-uiculture
+get-unique get-uptime get-verb get-volume get-disk get-partition get-dnsclientcache resolve-dnsname
+compare-object convertfrom-clixml convertfrom-csv convertfrom-json convertfrom-markdown convertfrom-stringdata
+convertto-clixml convertto-csv convertto-html convertto-json convertto-xml format-custom format-hex format-list
+format-table format-wide group-object import-clixml import-csv import-powershelldatafile join-string measure-object
+new-guid new-timespan new-temporaryfile out-default out-host out-string select-xml show-markdown start-sleep
+stop-transcript test-connection test-json test-netconnection wait-job receive-job wait-process write-debug write-error
+write-information write-progress write-verbose write-warning clear-host set-strictmode update-list
+where-object sort-object select-object get-command get-location join-path split-path resolve-path convert-path
+test-path out-null write-output write-host""".split())
+# Read as text files: `cat`
+PS_READ_FILES = {"import-csv", "import-clixml", "format-hex", "import-powershelldatafile", "select-xml", "get-acl",
+                 "get-authenticodesignature", "convertfrom-markdown", "show-markdown"}
+# Cmdlets that write one file named by a parameter
+PS_WRITE_ONE = {"export-csv": ("path",), "export-clixml": ("path",), "export-alias": ("path",),
+                "export-formatdata": ("path",), "start-transcript": ("path", "outputdirectory"),
+                "compress-archive": ("destinationpath",), "unblock-file": ("path",),
+                "set-tracesource": ("filepath",)}
+# Cmdlets the gate has no reading for, that run code, reach another machine or change how PowerShell reads commands
+PS_CLOSED = {
+    "add-type": "compiles code", "add-pssnapin": "loads code", "invoke-history": "runs an earlier command",
+    "invoke-item": "opens a file with its program", "invoke-cimmethod": "calls the system's management interface",
+    "invoke-wmimethod": "calls the system's management interface", "set-wmiinstance": "calls the system's management "
+    "interface", "enter-pssession": "opens another shell", "import-pssession": "imports commands",
+    "import-alias": "gives commands other names", "update-typedata": "changes what values do",
+    "update-formatdata": "changes what values do", "invoke-asworkflow": "runs code", "new-service": "installs a program",
+    "set-service": "changes what a service runs", "register-scheduledtask": "runs a command later",
+    "register-scheduledjob": "runs a command later", "new-scheduledtaskaction": "runs a command later",
+    "set-scheduledtask": "runs a command later", "set-scheduledjob": "runs a command later", "invoke-dscresource":
+    "runs code", "start-dscconfiguration": "runs code", "connect-pssession": "opens another shell",
+    "receive-pssession": "runs in another shell", "restore-item": "writes files", "start-bitstransfer": "downloads files",
+    "set-authenticodesignature": "writes a file", "export-pssession": "writes a module", "invoke-pester": "runs scripts",
+    "new-modulemanifest": "writes a file", "update-modulemanifest": "writes a file", "new-scriptfileinfo": "writes a file",
+    "update-scriptfileinfo": "writes a file", "export-certificate": "writes a file", "export-pfxcertificate":
+    "writes a file", "new-psscriptfileinfo": "writes a file", "update-psscriptfileinfo": "writes a file",
+    "update-psmodulemanifest": "writes a file", "save-module": "writes files", "save-script": "writes files",
+    "save-package": "writes files", "save-psresource": "writes files", "save-help": "writes files",
+    "compress-psresource": "writes a file", "invoke-scriptanalyzer": "may rewrite the files it reads",
+}
+
+# .NET types whose static members only compute or read, and the members of the others that do
+PS_PURE_TYPES = set("""string char int int16 int32 int64 long uint32 uint64 ulong uint ushort short byte sbyte bool boolean
+double single float decimal bigint math mathf convert guid datetime datetimeoffset timespan version uri regex
+bitconverter array object type enum nullable consolecolor stringcomparison text.encoding text.regularexpressions.regex
+text.stringbuilder text.utf8encoding io.path globalization.cultureinfo numerics.biginteger random
+collections.arraylist collections.hashtable collections.generic.list collections.generic.dictionary
+collections.generic.hashset collections.generic.queue collections.generic.stack collections.queue collections.stack
+collections.specialized.ordereddictionary diagnostics.stopwatch text.json.jsondocument text.json.jsonserializer
+web.httputility net.webutility security.cryptography.sha256 security.cryptography.sha1 security.cryptography.md5
+security.cryptography.sha512 security.cryptography.hashalgorithm security.cryptography.randomnumbergenerator
+management.automation.semanticversion management.automation.psobject runtime.interopservices.runtimeinformation
+runtime.interopservices.osplatform net.ipaddress net.dns stringsplitoptions io.searchoption environment.specialfolder
+linq.enumerable xml.linq.xdocument xml.xmldocument xml psobject pscustomobject hashtable ordered datetimekind
+management.automation.language.parser net.networkinformation.networkinterface xml.linq.xelement text.normalizationform
+collections.generic.keyvaluepair tuple valuetuple io.memorystream io.stringreader io.stringwriter exception
+argumentexception invalidoperationexception timezoneinfo buffer gc threading.thread""".split())
+PS_PURE_STATIC = {
+    "io.file": set("exists readalltext readalllines readallbytes readlines getattributes getlastwritetime "
+                   "getlastwritetimeutc getcreationtime openread opentext".split()),
+    "io.directory": set("exists getfiles getdirectories getfilesystementries enumeratefiles enumeratedirectories "
+                        "enumeratefilesystementries getcurrentdirectory getparent getlastwritetime".split()),
+    "environment": set("getenvironmentvariable getenvironmentvariables getfolderpath expandenvironmentvariables "
+                       "getcommandlineargs getlogicaldrives".split()),
+    "console": set("writeline write beep clear readline read readkey resetcolor".split()),
+    "diagnostics.process": set("getprocesses getprocessesbyname getprocessbyid getcurrentprocess".split()),
+    "io.compression.zipfile": {"openread"},
+    "reflection.assembly": {"getexecutingassembly"},
+    "diagnostics.fileversioninfo": {"getversioninfo"},
+}
+# …and those that write: which arguments are files written (w), deleted or moved away (d), made folders (m)
+PS_FILE_CALLS = {
+    ("io.file", "writealltext"): "w", ("io.file", "writealllines"): "w", ("io.file", "writeallbytes"): "w",
+    ("io.file", "appendalltext"): "a", ("io.file", "appendalllines"): "a", ("io.file", "appendtext"): "a",
+    ("io.file", "appendallbytes"): "a", ("io.file", "writealltextasync"): "w", ("io.file", "writealllinesasync"): "w",
+    ("io.file", "writeallbytesasync"): "w", ("io.file", "appendalltextasync"): "a",
+    ("io.file", "appendalllinesasync"): "a", ("io.file", "create"): "w", ("io.file", "createtext"): "w",
+    ("io.file", "openwrite"): "w", ("io.file", "open"): "w", ("io.file", "setattributes"): "c",
+    ("io.file", "setlastwritetime"): "c", ("io.file", "setcreationtime"): "c", ("io.file", "setunixfilemode"): "c",
+    ("io.file", "delete"): "d", ("io.file", "move"): "dw", ("io.file", "copy"): "-w", ("io.file", "replace"): "dww",
+    ("io.file", "encrypt"): "w", ("io.file", "decrypt"): "w", ("io.file", "createsymboliclink"): "l-",
+    ("io.directory", "createsymboliclink"): "l-", ("io.directory", "createdirectory"): "m",
+    ("io.directory", "delete"): "D", ("io.directory", "move"): "Dw",
+    ("io.compression.zipfile", "extracttodirectory"): "-x", ("io.compression.zipfile", "createfromdirectory"): "-w",
+    ("io.compression.zipfile", "open"): "w",
+}
+# Instance methods that only compute, whatever the value they are called on
+PS_PURE_METHODS = set("""trim trimstart trimend split replace tolower toupper tolowerinvariant toupperinvariant substring
+startswith endswith contains indexof lastindexof indexofany padleft padright tostring gettype equals compareto
+tochararray insert remove normalize add addrange containskey containsvalue getenumerator toarray count append
+appendline appendformat clear push pop peek enqueue dequeue sort reverse gethashcode adddays addhours addminutes
+addseconds addmonths addyears addmilliseconds subtract touniversaltime tolocaltime toshortdatestring tolongdatestring
+getbytes getstring getchars matches match ismatch groups next nextdouble nextbytes computehash getvalue trygetvalue
+hasexited selectnodes selectsinglenode getattribute getelementsbytagname elements element descendants attribute
+isassignablefrom getproperties getproperty getmembers getmethods stop start_ restart reset waitforexit close dispose
+flush refresh createelement appendchild setattribute removeattribute innertext first last where_ exists find findall
+findindex foreach_ removeat removeall toolower item keys values setvalue getlength union unionwith intersectwith
+exceptwith isinrole copyto_ clone tobytearray makerelativeuri getleftpart getcomponents enumeratearray enumerateobject
+getint32 getrawtext parse readtoend readline""".split()) - {"start_", "where_", "foreach_", "copyto_"}
+PS_VERB_RE = re.compile(r"^[a-z]+-[a-z][a-z0-9]*$", re.I)
+PS_TOOLS = set("""git gh glab node nodejs npm npx pnpm pnpx yarn bun bunx deno cohorte bash sh zsh docker docker-compose
+podman kubectl python python3 py pip pip3 uv tsc eslint prettier vitest jest playwright cargo go dotnet make cmake
+wsl cmd pwsh powershell curl wget tar terraform prisma wrangler vercel netlify supabase turbo nx vite next hub
+corepack ruby perl php composer java mvn gradle tsx ts-node code""".split())
+
+
+# ══ core/hooks/gate/psvalues.py ══════════════════════════════════════════════
+PS_NAME_CHARS_RE = re.compile(r"[A-Za-z0-9_]")
+PS_BARE_RE = re.compile(r"^[A-Za-z0-9_./:@%+,-][A-Za-z0-9_./:@%+,=-]*$")
+# An argument that is written like a path: its `\` separates folders, as `/` does
+PS_PATHLIKE_RE = re.compile(r"^[^\s\"'`()|<>&;\x00-\x1f]*\Z|^(?:[A-Za-z]:|\.{1,2}|~)?\\[^\"'`()|<>&;\x00-\x1f]*\Z|"
+                            r"^[A-Za-z]:[^\"'`()|<>&;\x00-\x1f]*\Z")
+PS_WILD = set("*?[")
+# `C:\Progra~1`: the short name a disk gives a long one, for the names the gate depends on
+PS_SHORT_NAME_RE = re.compile(r"^([^~.]{1,6})~[0-9]+(\.[^.~]{0,3})?$")
+PS_SHORT_NAMES = {("claude", ""): ".claude", ("settin", ".jso"): "settings.json", ("gate-c", ".jso"): "gate-config.json",
+                  ("cohort", ".py"): "cohorte-gate.py", ("cohort", ""): "cohorte-ui", ("prefli", ".ok"): "preflight.ok",
+                  ("profil", ".jso"): "profile.json", ("pipeli", ".jso"): "pipeline.json", ("git", ""): ".git"}
+
+
+class PsGap(object):
+    """A part of a text only the run knows. `computed`: the gate has what it is made of and
+    cannot work it out; `env`: the environment variable it is; `files`: the files it names;
+    `unset`: a variable nothing in the call gave a value (most likely an empty text)."""
+    __slots__ = ("computed", "env", "files", "unset")
+
+    def __init__(self, computed=False, env=None, files=None, unset=False):
+        self.computed, self.env, self.files, self.unset = computed, env, files, unset
+
+
+class PsFiles(object):
+    """The files `Get-ChildItem` gives: under `root` (a PsText), named like `pattern`."""
+    __slots__ = ("root", "pattern", "deep", "filtered", "only")
+
+    def __init__(self, root, pattern="*", deep=False, filtered=False, only=None):
+        self.root, self.pattern, self.deep, self.filtered, self.only = root, pattern, deep, filtered, only
+
+    def narrowed(self, pattern=None):
+        if pattern is not None and self.pattern == "*":
+            return PsFiles(self.root, pattern, self.deep, self.filtered, self.only)
+        return PsFiles(self.root, self.pattern, self.deep, True, self.only)
+
+
+class PsText(object):
+    """One text: literal parts and gaps. `bare`: written without quotes; `num`: a number."""
+    __slots__ = ("parts", "bare", "num")
+
+    def __init__(self, parts, bare=False, num=False):
+        out = []
+        for p in parts:
+            if isinstance(p, str):
+                if not p:
+                    continue
+                if out and isinstance(out[-1], str):
+                    out[-1] += p
+                    continue
+            out.append(p)
+        self.parts, self.bare, self.num = out, bare, num
+
+    @property
+    def text(self):
+        """The text when all of it is known, else None."""
+        if not self.parts:
+            return ""
+        return self.parts[0] if len(self.parts) == 1 and isinstance(self.parts[0], str) else None
+
+    @property
+    def gaps(self):
+        return [p for p in self.parts if not isinstance(p, str)]
+
+    @property
+    def files(self):
+        return self.parts[0].files if len(self.parts) == 1 and not isinstance(self.parts[0], str) else None
+
+    def key(self):
+        return (tuple(p if isinstance(p, str) else (p.computed, p.env, p.unset, id(p.files) if p.files else 0)
+                      for p in self.parts), self.num)
+
+    def without_unset(self):
+        return PsText([p for p in self.parts if isinstance(p, str) or not p.unset], self.bare)
+
+
+class PsVal(object):
+    """A value: its texts (`many`: there may be others), and what else it is."""
+    __slots__ = ("items", "many", "kind", "table", "block", "inner", "alts", "listed")
+
+    def __init__(self, items=(), many=False, kind="text", table=None, block=None, inner=(), listed=False):
+        self.items, self.many, self.kind = list(items), many, kind
+        self.table = table          # {key, lower case: PsVal} of a hashtable
+        self.block = block          # (block node, scopes) of a script block
+        self.inner = list(inner)    # the script blocks somewhere inside it
+        self.alts = None            # the values it may have, when a branch decides
+        self.listed = listed        # an array, even of one
+
+    @property
+    def one(self):
+        """The PsText when the value is exactly one, else None."""
+        return self.items[0] if len(self.items) == 1 and not self.many else None
+
+    @property
+    def text(self):
+        return self.items[0].text if len(self.items) == 1 and not self.many else None
+
+    @property
+    def known(self):
+        return not self.many and all(i.text is not None for i in self.items)
+
+    @property
+    def computed(self):
+        return any(g.computed for i in self.items for g in i.gaps)
+
+    def key(self):
+        return (tuple(i.key() for i in self.items), self.many, self.kind, id(self.block[0]) if self.block else 0,
+                tuple(sorted((k, v.key()) for k, v in self.table.items())) if self.table else 0)
+
+
+def ps_text(v, bare=False, num=False):
+    return PsVal([PsText([v], bare, num)])
+
+
+def ps_unknown(kind="text", computed=False, many=False, unset=False):
+    return PsVal([PsText([PsGap(computed, unset=unset)])], many=many, kind=kind)
+
+
+def ps_joined(val, sep=" "):
+    """The parts of the one text a value becomes inside a string."""
+    if val.many and len(val.items) != 1:
+        return [PsGap(val.computed)]
+    out = []
+    for k, i in enumerate(val.items):
+        if k:
+            out.append(sep)
+        out += i.parts
+    return out
+
+
+def ps_list(vals):
+    """Several values one after the other."""
+    vals = [v for v in vals if v is not None]
+    if len(vals) == 1:
+        return vals[0]
+    out = PsVal(listed=True)
+    kinds = set()
+    for v in vals:
+        out.items += v.items
+        out.many = out.many or v.many
+        out.inner += v.inner + ([v.block] if v.block else [])
+        kinds.add(v.kind)
+        if v.block or v.table is not None:
+            out.items.append(PsText([PsGap(True)]))
+    out.kind = kinds.pop() if len(kinds) == 1 else "text" if not kinds or kinds == {"text", "files"} else "object"
+    if out.kind in ("block", "table"):
+        out.kind = "object"
+    return out
+
+
+# ── words of the canonical command ───────────────────────────────────────────
+def ps_quote(text):
+    """`text` as one word of the canonical command."""
+    if PS_BARE_RE.match(text):
+        return text
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def ps_glob_word(text):
+    """`text` with its wildcards left to expand, all the rest quoted."""
+    return "".join(p if p in PS_WILD or p == "]" else ps_quote(p) for p in re.split(r"([*?\[\]])", text) if p)
+
+
+def ps_word(item, glob=False):
+    """The word a PsText is: `'lit'`, or `"$NAME/lit"` around what only the run knows."""
+    t = item.text
+    if t is not None:
+        return ps_glob_word(t) if glob and PS_WILD & set(t) else ps_quote(t)
+    out = []
+    for k, p in enumerate(item.parts):
+        if isinstance(p, str):
+            out.append(re.sub(r'(["\\$`])', r"\\\1", p))
+            continue
+        name = p.env or "ps_x"
+        nxt = item.parts[k + 1] if k + 1 < len(item.parts) else ""
+        braces = isinstance(nxt, str) and PS_NAME_CHARS_RE.match(nxt or " ")
+        out.append("${%s}" % name if braces else "$" + name)
+    return '"' + "".join(out) + '"'
+
+
+def ps_slashes(item):
+    """An argument that is a path, with `/` between its folders."""
+    if not any(isinstance(p, str) and "\\" in p for p in item.parts):
+        return item
+    if not all(PS_PATHLIKE_RE.match(p) for p in item.parts if isinstance(p, str)):
+        return item
+    return PsText([p.replace("\\", "/") if isinstance(p, str) else p for p in item.parts], item.bare)
+
+
+# ── paths as PowerShell's file cmdlets read them ─────────────────────────────
+PS_DRIVE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_.-]*|\d+):(.*)$", re.S)
+PS_PROVIDER_RE = re.compile(r"^(?:[A-Za-z.]+\\)?([A-Za-z]+)::(.*)$", re.S)
+PS_OTHER_PROVIDERS = {"environment": "env", "env": "env", "function": "function", "alias": "alias", "variable": "variable",
+                      "registry": "registry", "hklm": "registry", "hkcu": "registry", "hkcr": "registry",
+                      "hku": "registry", "hkcc": "registry", "certificate": "cert", "cert": "cert", "wsman": "wsman"}
+
+
+def ps_component(c):
+    """One name of a path as a Windows disk reads it: no trailing dot or blank, no stream."""
+    if c in (".", "..") or not c:
+        return c
+    c = c.split(":", 1)[0]
+    c = c.rstrip(". ") or c
+    m = PS_SHORT_NAME_RE.match(c)
+    if m:
+        c = PS_SHORT_NAMES.get((m.group(1).lower(), (m.group(2) or "").lower()), c)
+    return c
+
+
+def ps_path(item, drives, literal=False):
+    """(provider, PsText) a path names: ("file", …), ("null", …), ("env"|"function"|…, name) — or
+    ("unknown", …) for a drive the gate does not know."""
+    parts = list(item.parts)
+    if not parts:
+        return "file", item
+    head = parts[0] if isinstance(parts[0], str) else ""
+    m = PS_PROVIDER_RE.match(head)
+    if m and m.group(1).lower() == "filesystem":
+        head = m.group(2)
+    elif m and m.group(1).lower() in PS_OTHER_PROVIDERS:
+        return PS_OTHER_PROVIDERS[m.group(1).lower()], PsText([m.group(2).lstrip("\\/")] + parts[1:])
+    elif m and "\\" in head[:m.start(2)]:
+        return "unknown", item
+    slashed = head.replace("\\", "/")
+    m = re.match(r"^//[?.]/(?:UNC/(?=[^/]))?", slashed, re.I)
+    if m:
+        slashed = ("//" if "UNC" in m.group().upper() else "") + slashed[m.end():]
+        head = slashed
+    m = re.match(r"^//(?:localhost|127\.0\.0\.1|\.|\[?::1\]?)/([A-Za-z])\$(/.*)?$", slashed, re.I | re.S)
+    if m:
+        slashed = head = m.group(1) + ":" + (m.group(2) or "/")
+    m = PS_DRIVE_RE.match(head)
+    lead = ""
+    if m:
+        drive, rest = m.group(1).lower(), m.group(2)
+        if drive in drives:
+            root = drives[drive]
+            if root is None:
+                return "unknown", item
+            rest = rest.lstrip("\\/")
+            parts = list(root.parts) + ["/" + rest] + parts[1:]
+            return ps_path(PsText(parts), {}, literal)
+        if drive in PS_OTHER_PROVIDERS:
+            return PS_OTHER_PROVIDERS[drive], PsText([rest.lstrip("\\/")] + parts[1:])
+        if drive == "temp":
+            return "file", PsText([PsGap(env="TMPDIR"), "/" + rest.lstrip("\\/")] + parts[1:])
+        if len(drive) == 1:
+            # (`C:x` is a path of the drive's own current folder: the one the call stands in)
+            if rest[:1] in ("\\", "/") or not rest and len(parts) == 1:
+                lead = drive.upper() + ":"
+                head = rest or "/"
+            else:
+                head = rest
+        elif len(parts) == 1 and rest and "/" not in rest and "\\" not in rest and "." in drive:
+            head = m.group(1)           # `file.txt:stream`
+        else:
+            return "unknown", item
+    parts[0:1] = [head] if isinstance(parts[0], str) else ["", parts[0]]
+    out = []
+    for k, p in enumerate(parts):
+        if not isinstance(p, str):
+            out.append(p)
+            continue
+        cs = p.replace("\\", "/").split("/")
+        for j, c in enumerate(cs):
+            whole = (j or not k) and (j < len(cs) - 1 or k == len(parts) - 1)
+            cs[j] = ps_component(c) if whole else c.split(":", 1)[0] if ":" in c else c
+        out.append("/".join(cs))
+    if lead:
+        out.insert(0, lead)
+    first = out[0] if isinstance(out[0], str) else ""
+    if (first == "~" and len(parts) == 1) or first.startswith("~/"):
+        out[0] = home_dir().replace("\\", "/") + first[1:]
+    t = PsText(out, item.bare)
+    if t.text is not None and re.match(r"^(?:.*/)?(?:nul|/dev/null)$", t.text, re.I) and not t.text.startswith("./"):
+        return "null", t
+    return "file", t
+
+
+def ps_parent(text):
+    d = posixpath.dirname(text.rstrip("/").replace("\\", "/"))
+    return d or "."
+
+
+def ps_split_args(line):
+    """The arguments a Windows program finds in its command line."""
+    out, i, n = [], 0, len(line)
+    while i < n:
+        while i < n and line[i] in " \t\n\r":
+            i += 1
+        if i >= n:
+            break
+        buf, q = [], False
+        while i < n and (q or line[i] not in " \t\n\r"):
+            k = i
+            while k < n and line[k] == "\\":
+                k += 1
+            if k > i and k < n and line[k] == '"':
+                buf.append("\\" * ((k - i) // 2))
+                if (k - i) % 2:
+                    buf.append('"')
+                    i = k + 1
+                else:
+                    i = k
+                continue
+            if k > i:
+                buf.append(line[i:k])
+                i = k
+                continue
+            if line[i] == '"':
+                if q and line[i + 1:i + 2] == '"':
+                    buf.append('"')
+                    i += 2
+                    continue
+                q = not q
+                i += 1
+                continue
+            buf.append(line[i])
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+# ══ core/hooks/gate/pseval.py ════════════════════════════════════════════════
+PS_MAX_TEXT = 200000        # characters of one computed text
+PS_MAX_PARTS = 5000         # texts and pieces of texts in one value
+PS_MAX_LIST = 200           # values of one computed list
+# Variables PowerShell sets itself: known to hold nothing the call chose
+PS_AUTOMATIC = set("""? ^ $ args input pid psversiontable error matches myinvocation host pscommandpath
+pshome psculture psuiculture executioncontext stacktrace lastexitcode iswindows islinux ismacos iscoreclr
+psboundparameters pscmdlet this event sender eventargs eventsubscriber foreach switch nestedpromptlevel psitem _
+psscriptroot shellid profile consolefilename enabledexperimentalfeatures psedition""".split())
+# …and those it keeps, or that change what every later command does
+PS_READ_ONLY = {"true", "false", "home", "pid", "pshome", "host", "executioncontext", "shellid", "pwd", "whatifpreference",
+                "confirmpreference"}
+PS_SCOPES = {"global", "script", "local", "private", "using"}
+# Environment variables that name folders: the hook runs with the same ones
+PS_FOLDER_VARS = {"temp", "tmp", "tmpdir", "appdata", "localappdata", "systemroot", "windir", "programfiles", "programdata",
+                  "programfiles(x86)", "systemdrive", "public", "allusersprofile"}
+PS_CASED_ENV = ("GIT_", "COHORTE_", "CLAUDE_", "NODE_", "NPM_", "PATH", "HOME", "BASH_", "ENV", "PYTHON", "SHELL")
+PS_REGEX_LITERAL_RE = re.compile(r"^(?:[^\\.^$*+?()\[\]{}|]|\\[^A-Za-z0-9]|\\[nrt])*\Z")
+PS_FILE_PROPS = {"fullname", "pspath", "path", "providerpath", "target", "resolvedtarget", "definition", "source"}
+
+
+class PsEval(object):
+    # -- variables -----------------------------------------------------------------------
+    def lookup(self, name, node=None):
+        low = name.lower()
+        space, _, rest = low.partition(":")
+        if rest and space in PS_SCOPES:
+            low, space, rest = rest, low, ""
+        if rest:
+            if space == "env":
+                return self.env_value(name.split(":", 1)[1])
+            if space in ("function", "alias"):
+                f = self.functions.get(rest) if space == "function" else None
+                if f is not None:
+                    return PsVal([PsText([PsGap(True)])], kind="block", block=(f[1], list(self.scopes)))
+                return ps_unknown(computed=True)
+            if space == "variable":
+                return self.lookup(rest)
+            return ps_unknown(kind="text")          # (`${c:\x.txt}`: what the file holds)
+        for scope in reversed(self.scopes):
+            if low in scope:
+                v = scope[low]
+                return self.chosen(("var", low), v.alts) if v.alts else v
+        if low in ("true", "false"):
+            return ps_text(low.capitalize())
+        if low == "null":
+            return PsVal()
+        if low == "home":
+            return ps_text(home_dir().replace("\\", "/"))
+        if low == "pwd":
+            return PsVal([PsText([PsGap(env="PWD")])], kind="files")
+        if low == "ofs":
+            return ps_text(" ")
+        if low in ("_", "psitem"):
+            return ps_unknown(kind="object")
+        if low == "matches":
+            return ps_unknown(computed=True)
+        if low in PS_AUTOMATIC:
+            return ps_unknown(kind="object" if low in ("executioncontext", "myinvocation", "pscmdlet", "this") else "text",
+                              many=low in ("args", "input"))
+        return ps_unknown(unset=not self.inherits, computed=False)
+
+    def env_value(self, name):
+        low = name.lower()
+        if low in self.environ:
+            v = self.environ[low]
+            return self.chosen(("env", low), v.alts) if v.alts else v
+        if low in ("userprofile", "home"):
+            return ps_text(home_dir().replace("\\", "/"))
+        real = {k.lower(): v for k, v in os.environ.items()} if low in PS_FOLDER_VARS else {}
+        if low == "temp" and low not in real:
+            low = "tmpdir"
+        if real.get(low):
+            return ps_text(real[low].replace("\\", "/").rstrip("/") or "/")
+        if not re.match(r"^[A-Za-z_]\w*$", name):
+            return ps_unknown()
+        if name not in os.environ and name.upper().startswith(PS_CASED_ENV):
+            name = name.upper()
+        return PsVal([PsText([PsGap(env=name)])])
+
+    def assign(self, name, val, node):
+        low = name.lower()
+        space, _, rest = low.partition(":")
+        if rest and space in PS_SCOPES:
+            for scope in ([self.scopes[0]] if space in ("global", "script") else []) + [self.scopes[-1]]:
+                scope[rest] = val
+            return
+        if rest and space == "env":
+            return self.set_env(name.split(":", 1)[1], val, node)
+        if rest and space == "variable":
+            return self.assign(rest, val, node)
+        if rest and space == "function":
+            return self.define(rest, val, node)
+        if rest and space == "alias":
+            return self.name_alias(rest, val, node)
+        if rest:
+            # `${C:\x.txt} = 'text'` writes the file
+            return self.write_file(PsVal([PsText([name])]), val, "an assignment to `${%s}`" % name, node)
+        if low == "null":
+            return
+        if low in PS_READ_ONLY:
+            self.note("`$%s` is given another value, which PowerShell may refuse" % name, node)
+        if low == "psdefaultparametervalues":
+            self.note("`$PSDefaultParameterValues` changes the parameters of the commands that follow", node)
+        if low == "ofs" and val.text != " ":
+            self.odd_joins = True
+        self.scopes[-1][low] = val
+        for seen in self.tried:
+            seen.setdefault(low, []).append(val)
+
+    def set_env(self, name, val, node):
+        """`$env:NAME = …`: exported, like in a shell; an empty value removes it."""
+        low = name.lower()
+        if not re.match(r"^[A-Za-z_][\w()]*$", name):
+            return self.note("an environment variable named at run time", node)
+        self.environ[low] = val
+        up = name.upper()
+        if low in ("userprofile", "homepath", "homedrive"):
+            up = "HOME"
+        t = val.one or PsText(ps_joined(val))
+        for n in dict.fromkeys([up, name]) if up != "HOME" else ["HOME"]:
+            if not re.match(r"^\w+$", n):
+                continue
+            if not val.items and not val.many:
+                self.say("unset " + n, node, "$env:" + name)
+            elif re.match(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)$", n) and \
+                    re.match(r"^[\w.:@+-]*$", t.text or "/"):
+                continue
+            else:
+                self.say("export %s=%s" % (n, self.word(t)), node, "$env:" + name)
+
+    # -- a value among several -------------------------------------------------------------
+    def chosen(self, key, options):
+        """One of `options`: the statement being read is read again for each of the others."""
+        if self.pick is None:
+            return ps_unknown(computed=True)
+        k = self.pick.get(key, 0)
+        self.menu[key] = len(options)
+        return options[min(k, len(options) - 1)]
+
+    # -- expressions -----------------------------------------------------------------------
+    def ev(self, n):
+        self.work()
+        v = getattr(self, "ev_" + n.k, self.ev_other)(n)
+        if len(v.items) > PS_MAX_PARTS or sum(len(i.parts) for i in v.items) > PS_MAX_PARTS:
+            return ps_unknown("object", many=True, computed=True)       # (`$a = $a + $a`, over and over)
+        return v
+
+    def ev_other(self, n):
+        return self.stmt(n)
+
+    def ev_str(self, n):
+        return ps_text(n.v, bare=n.x is True)
+
+    def ev_xstr(self, n):
+        parts = []
+        for p in n.v:
+            if isinstance(p, str):
+                parts.append(p)
+            else:
+                v = self.ev(p)
+                if len(v.items) > 1 and self.odd_joins:
+                    v = ps_unknown(computed=True)
+                parts += ps_joined(v)
+        return PsVal([PsText(parts, bare=bool(n.x))])
+
+    def ev_num(self, n):
+        return ps_text(n.v, bare=True, num=True)
+
+    @staticmethod
+    def number(t):
+        """The integer a text is, else None."""
+        if t is None or not re.match(r"^[+-]?\d{1,18}$", t):
+            m = re.match(r"^0[xX]([0-9a-fA-F]{1,15})$", t or "")
+            return int(m.group(1), 16) if m else None
+        return int(t)
+
+    def ev_var(self, n):
+        return self.lookup(n.v, n)
+
+    def ev_sub(self, n):
+        return self.block(n.v)
+
+    def ev_arr(self, n):
+        v = self.block(n.v)
+        out = PsVal(v.items, v.many, v.kind, v.table, v.block, v.inner, True)
+        return out
+
+    def ev_paren(self, n):
+        return self.stmt(n.v)
+
+    def ev_sb(self, n):
+        return PsVal([PsText([PsGap()])], kind="block", block=(n.v, list(self.scopes)))
+
+    def ev_hash(self, n):
+        table, inner = {}, []
+        for k, st in n.v:
+            v = self.stmt(st)
+            t = self.ev(k).text
+            if t is None:
+                t = "\0"
+            table[t.lower()] = v
+            inner += v.inner + ([v.block] if v.block else [])
+        return PsVal([PsText([PsGap()])], kind="table", table=table, inner=inner)
+
+    def ev_array(self, n):
+        out = ps_list([self.ev(x) for x in n.v])
+        return PsVal(out.items, out.many, out.kind, None, None, out.inner, True)
+
+    def ev_type(self, n):
+        return PsVal([PsText([PsGap()])], kind="type:" + self.type_name(n.v))
+
+    @staticmethod
+    def type_name(v):
+        v = v.split(",")[0].strip().lower().replace("`", "").split("[")[0]
+        v = v.rstrip("0123456789") if v.startswith("system.collections") else v
+        return v[7:] if v.startswith("system.") else v
+
+    def ev_cast(self, n):
+        v = self.ev(n.a)
+        name = n.v.lower().replace("system.", "", 1)
+        base = self.type_name(n.v)
+        if name in ("string",):
+            return PsVal([PsText(ps_joined(v))]) if v.kind != "block" else v
+        if name in ("string[]", "object[]", "array", "object", "psobject"):
+            return PsVal(v.items, v.many, v.kind, v.table, v.block, v.inner, True) if name.endswith("]") else v
+        if name in ("pscustomobject", "hashtable", "ordered", "management.automation.pscustomobject"):
+            return v
+        if name == "void":
+            return PsVal()
+        if name in ("char", "char[]"):
+            out = []
+            for i in v.items:
+                t = i.text
+                num = self.number(t) if t is not None and i.num else None
+                if num is not None and num < 0x110000:
+                    out.append(PsText([chr(num)]))
+                elif t is not None and not i.num:
+                    out += [PsText([c]) for c in t[:PS_MAX_TEXT]]
+                else:
+                    out.append(PsText([PsGap(t is not None or v.computed)]))
+            return PsVal(out, v.many, listed=name != "char")
+        if name in ("int", "long", "int32", "int64", "int[]") and all(self.number(i.text) is not None for i in v.items):
+            return PsVal([PsText([str(self.number(i.text))], True, True) for i in v.items], v.many)
+        if base in ("scriptblock", "management.automation.scriptblock"):
+            return self.code_value(v, n)
+        if base in ("io.fileinfo", "io.directoryinfo"):
+            return PsVal(v.items, v.many, "files")
+        if base not in PS_PURE_TYPES and base not in ("bool", "switch", "securestring", "mailaddress", "net.mail.mailaddress",
+                                                       "validatenotnullorempty", "parameter", "cmdletbinding"):
+            self.note("a value made a `[%s]`, a type the gate does not know" % n.v, n)
+        return ps_unknown(computed=v.known and bool(v.items) and base not in ("bool", "switch", "xml", "xml.xmldocument",
+                                                                             "version", "datetime"), kind="text")
+
+    def code_value(self, v, node):
+        """A script block made of a text."""
+        if v.block:
+            return v
+        t = v.text
+        if t is None:
+            self.note("a script block is made of a text built at run time", node, code=True)
+            return ps_unknown("object", computed=True)
+        b, odd = parse_powershell(t)
+        return PsVal([PsText([PsGap()])], kind="block", block=(b, list(self.scopes)))
+
+    def ev_un(self, n):
+        v = self.ev(n.a)
+        if n.v == "join":
+            return PsVal([PsText([p for i in v.items for p in i.parts])]) if not v.many else ps_unknown(computed=v.computed)
+        if n.v in ("split", "isplit", "csplit"):
+            t = v.text
+            return PsVal([PsText([x]) for x in t.split()[:PS_MAX_LIST]], listed=True) if t is not None \
+                else ps_unknown(many=True, computed=v.computed)
+        if n.v in ("+", "-") and self.number(v.text) is not None:
+            x = self.number(v.text)
+            return ps_text(str(-x if n.v == "-" else x), True, True)
+        if n.v[-2:] in ("++", "--") and n.a.k == "var":
+            x = self.number(v.text)
+            new = ps_text(str(x + (1 if "+" in n.v else -1)), True, True) if x is not None else ps_unknown()
+            self.assign(n.a.v, new, n)
+            return v if n.v.startswith("post") else new
+        return ps_unknown()
+
+    def ev_tern(self, n):
+        self.ev(n.v[0])
+        k = self.chosen(("tern", n.at), [1, 2]) if self.pick is not None else None
+        return self.ev(n.v[k]) if k in (1, 2) else ps_unknown(computed=True)
+
+    def ev_bin(self, n):
+        op = n.v
+        a = self.ev(n.a)
+        if op == "??":
+            if a.known:
+                return a if a.items else self.ev(n.b)
+            k = self.chosen(("??", n.at), [0, 1])
+            return self.ev(n.b) if k == 1 else a
+        b = self.ev(n.b)
+        op = op[1:] if op[0] in "ic" and op[1:] in ("replace", "split") else op
+        if op == "+":
+            return self.plus(a, b)
+        if op == "*":
+            t, k = a.text, self.number(b.text)
+            if t is not None and k is not None:
+                x = self.number(t) if a.items[0].num else None
+                if x is not None:
+                    return ps_text(str(x * k), True, True)
+                if 0 <= k and len(t) * k <= PS_MAX_TEXT:
+                    return ps_text(t * k)
+            return ps_unknown(computed=a.known and b.known)
+        if op == "..":
+            x, y = self.number(a.text), self.number(b.text)
+            if x is not None and y is not None and abs(y - x) < PS_MAX_LIST:
+                step = 1 if y >= x else -1
+                return PsVal([PsText([str(k)], True, True) for k in range(x, y + step, step)], listed=True)
+            return ps_unknown(many=True, computed=x is None and a.known)
+        if op == "f":
+            return self.formatted(a, b)
+        if op == "join":
+            if a.many or b.text is None:
+                return ps_unknown(computed=a.computed or a.known)
+            return PsVal([PsText(ps_joined(a, b.text))])
+        if op in ("replace", "split"):
+            return self.replaced(op, a, b)
+        if op == "as":
+            return a
+        if op in ("-", "/", "%", "band", "bor", "bxor", "shl", "shr"):
+            x, y = self.number(a.text), self.number(b.text)
+            if x is not None and y is not None:
+                if op in "/%" and (not y or x < 0 or y < 0 or x % y and op == "/"):
+                    return ps_unknown(computed=True)
+                r = {"-": lambda: x - y, "/": lambda: x // y, "%": lambda: x % y, "band": lambda: x & y,
+                     "bor": lambda: x | y, "bxor": lambda: x ^ y, "shl": lambda: x << (y & 63), "shr": lambda: x >> (y & 63)}[op]()
+                return ps_text(str(r), True, True)
+            return ps_unknown(computed=a.known and b.known and bool(a.items))
+        if a.listed or a.many or len(a.items) > 1:
+            return ps_unknown(a.kind, many=True, computed=a.computed or a.known)     # (the items that match)
+        return ps_unknown()             # (a comparison: true or false)
+
+    def plus(self, a, b):
+        if a.listed or len(a.items) > 1 or a.many:
+            return ps_list([a, b]) if a.items else PsVal(b.items, b.many, b.kind, None, None, b.inner, True)
+        if a.table is not None or a.block:
+            return ps_unknown("object", computed=True)
+        if not a.items:
+            return b
+        if a.items[0].num:
+            x, y = self.number(a.text), self.number(b.text)
+            return ps_text(str(x + y), True, True) if x is not None and y is not None else \
+                ps_unknown(computed=a.known and b.known)
+        out = PsVal([PsText(a.items[0].parts + ps_joined(b))])
+        return out if sum(len(p) for p in out.items[0].parts if isinstance(p, str)) <= PS_MAX_TEXT else ps_unknown(computed=True)
+
+    def formatted(self, a, b):
+        t = a.text
+        if t is None:
+            return ps_unknown(computed=a.computed)
+        out = []
+        for m in re.finditer(r"\{\{|\}\}|\{(\d{1,3})([^{}]*)\}|[^{}]+|[{}]", t):
+            if m.group(1) is None:
+                out.append({"{{": "{", "}}": "}"}.get(m.group(), m.group()))
+                continue
+            k = int(m.group(1))
+            if b.many or k >= len(b.items):
+                out.append(PsGap(b.computed))
+            elif m.group(2):
+                out.append(PsGap(b.items[k].text is not None))
+            else:
+                out += b.items[k].parts
+        r = PsVal([PsText(out)])
+        return r if sum(len(p) for p in out if isinstance(p, str)) <= PS_MAX_TEXT else ps_unknown(computed=True)
+
+    def replaced(self, op, a, b):
+        """`-replace` and `-split` with a pattern that is plain text."""
+        pat = b.items[0].text if b.items else None
+        new = b.items[1].text if len(b.items) > 1 else ""
+        if not a.known or not a.items:
+            return ps_unknown(a.kind if op == "replace" and a.kind == "text" else "text",
+                              many=a.many or op == "split", computed=a.computed)
+        if pat is None or b.many or not PS_REGEX_LITERAL_RE.match(pat) or (op == "replace" and (new is None or "$" in new)):
+            return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
+        lit = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), pat)
+        if not lit:
+            return ps_unknown(many=op == "split", computed=True)
+        rx = re.compile(re.escape(lit), re.I)
+        if op == "replace":
+            return PsVal([PsText([rx.sub(lambda m: new, i.text)]) for i in a.items], listed=a.listed)
+        return PsVal([PsText([x]) for i in a.items for x in rx.split(i.text)[:PS_MAX_LIST]], listed=True)
+
+    # -- members ---------------------------------------------------------------------------
+    def ev_idx(self, n):
+        a, b = self.ev(n.a), self.ev(n.b)
+        if a.table is not None:
+            t = b.text
+            return a.table.get(t.lower(), ps_unknown(computed="\0" in a.table)) if t is not None else ps_unknown(computed=True)
+        ks = [self.number(i.text) for i in b.items]
+        if a.known and not b.many and all(k is not None for k in ks) and ks:
+            src = a.items
+            if len(src) == 1 and not a.listed:
+                src = [PsText([c]) for c in src[0].text]
+            out = [src[k] for k in ks if -len(src) <= k < len(src)]
+            return PsVal(out, listed=len(ks) > 1)
+        if a.kind == "files" and any(i.files for i in a.items):
+            return PsVal([PsText([PsGap(files=i.files.narrowed())]) if i.files else i for i in a.items], a.many, "files")
+        return ps_unknown(a.kind if a.kind in ("files", "text") else "object", many=len(ks) > 1 or b.many,
+                          computed=a.computed or (a.known and bool(a.items)))
+
+    def member_name(self, n):
+        return (n.b.v if n.b.k == "str" else self.ev(n.b).text) if n.b.k != "num" else n.b.v
+
+    def ev_mem(self, n):
+        name = self.member_name(n)
+        a = self.ev(n.a)
+        if name is None:
+            self.note("a member named at run time", n)
+            return ps_unknown("object", computed=True)
+        low = name.lower()
+        if n.x or a.kind.startswith("type:"):
+            full = a.kind[5:] + "." + low
+            if full == "environment.newline":
+                return ps_text("\n")
+            if full in ("io.path.directoryseparatorchar", "io.path.altdirectoryseparatorchar"):
+                return ps_text("/")
+            if full == "environment.currentdirectory":
+                return PsVal([PsText([PsGap(env="PWD")])], kind="files")
+            if full == "string.empty":
+                return ps_text("")
+            return ps_unknown("object" if low == "out" else "text")
+        if a.table is not None:
+            if low in a.table:
+                return a.table[low]
+            return ps_unknown(computed="\0" in a.table)
+        return self.property(a, low)
+
+    def property(self, a, low):
+        """`.FullName`, `.Name`, `.Source`, … of a value."""
+        if low in ("count", "length"):
+            return ps_text(str(len(a.items)), True, True) if a.known and a.kind == "text" and len(a.items) != 1 else ps_unknown()
+        if a.kind == "command":
+            return a if low in ("source", "path", "name", "definition") else ps_unknown("object")
+        if a.kind != "files":
+            # (`$x.b`: whatever the object holds — never something the call spelled, unless `computed`)
+            return ps_unknown("object" if a.kind == "object" else "text", many=a.many, computed=a.computed)
+        if low in PS_FILE_PROPS:
+            return a
+        out = []
+        for i in a.items:
+            t = i.text
+            if t is None:
+                f = i.files
+                tail = i.parts[-1] if isinstance(i.parts[-1], str) and "/" in i.parts[-1] else None
+                if low == "name" and tail:
+                    out.append(PsText([tail.rstrip("/").rsplit("/", 1)[-1]]))
+                elif low in ("directoryname", "directory", "psparentpath", "parent") and f and not f.deep:
+                    out.append(f.root)
+                else:
+                    out.append(PsText([PsGap()]))
+                continue
+            t = t.replace("\\", "/").rstrip("/")
+            base = t.rsplit("/", 1)[-1]
+            stem, dot, ext = base.rpartition(".")
+            out.append(PsText([{"name": base, "basename": stem if dot else base, "extension": dot + ext if dot else "",
+                                "directoryname": ps_parent(t), "directory": ps_parent(t), "parent": ps_parent(t),
+                                "psparentpath": ps_parent(t), "pschildname": base}.get(low, PsGap())]))
+        return PsVal(out, a.many, "files" if low in ("directory", "parent") else "text")
+
+    # -- .NET ------------------------------------------------------------------------------
+    def ev_call(self, n):
+        name = self.member_name(n)
+        a = self.ev(n.a)
+        args = [self.ev(x) for x in n.v]
+        for v in args:
+            self.run_inner(v, n)
+        if name is None:
+            self.note("a method named at run time", n)
+            return ps_unknown("object", computed=True)
+        low = name.lower()
+        if n.x or a.kind.startswith("type:"):
+            return self.static_call(a.kind[5:] if a.kind.startswith("type:") else "?", low, args, n)
+        if a.block and low in ("invoke", "invokereturnasis"):
+            return self.run_code(a.block, args, n)
+        if a.block and low in ("getnewclosure", "tostring"):
+            return a
+        if low in ("foreach", "where"):
+            blocks = [v for v in args if v.block]
+            for v in blocks:
+                self.per_item(a, v.block, n)
+            if blocks:
+                return ps_unknown(a.kind, many=True) if low == "foreach" else a
+            low = "tostring" if args and args[0].text and args[0].text.lower() in PS_PURE_METHODS else "?"
+        if low == "invokescript" or low in ("newscriptblock", "addscript") and args:
+            if args[0].text is not None or args[0].block:
+                v = self.code_value(args[0], n)
+                self.run_code(v.block, [], n)
+                return ps_unknown("object" if low == "addscript" else "text")
+        if low == "save" and args:
+            self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
+            return PsVal()
+        if low == "downloadfile" and len(args) > 1:
+            self.write_file(args[1], ps_unknown(), "`.%s()`" % name, n)
+            return PsVal()
+        if low in PS_PURE_METHODS and not (low in ("replace", "refresh", "stop", "restart", "start") and a.kind in (
+                "files", "object")):
+            return self.pure_method(a, low, args)
+        if low in ("downloadstring", "downloaddata", "getstringasync"):
+            return ps_unknown()
+        if low == "write" or low == "writeline" and a.kind == "text":
+            return PsVal()
+        self.note("the method `.%s()`, which the gate does not know to only compute" % name, n)
+        return ps_unknown("object", computed=True)
+
+    def pure_method(self, a, low, args):
+        t, x = a.text, [v.text for v in args]
+        lit = t is not None and None not in x and a.kind in ("text", "files")
+        if a.kind.startswith("list"):
+            return ps_unknown("object", many=True, computed=True) if low not in ("add", "clear") else PsVal()
+        if low == "tostring" and not args:
+            return PsVal([PsText(ps_joined(a))]) if a.kind != "object" else ps_unknown(computed=a.computed)
+        if lit:
+            k = [self.number(v) for v in x]
+            if low in ("trim", "trimstart", "trimend") and len(x) < 2 and not (x and "\\" in x[0]):
+                f = {"trim": t.strip, "trimstart": t.lstrip, "trimend": t.rstrip}[low]
+                return ps_text(f(*x) if x else f())
+            if low in ("tolower", "tolowerinvariant") and not x:
+                return ps_text(t.lower())
+            if low in ("toupper", "toupperinvariant") and not x:
+                return ps_text(t.upper())
+            if low == "replace" and len(x) == 2 and x[0] and len(t) * (len(x[1]) + 1) <= PS_MAX_TEXT:
+                return ps_text(t.replace(x[0], x[1]))
+            if low == "substring" and k and None not in k and 0 <= k[0] <= len(t):
+                return ps_text(t[k[0]:] if len(k) == 1 else t[k[0]:k[0] + max(k[1], 0)])
+            if low == "insert" and len(x) == 2 and k[0] is not None and 0 <= k[0] <= len(t):
+                return ps_text(t[:k[0]] + x[1] + t[k[0]:])
+            if low == "remove" and k and None not in k and 0 <= k[0] <= len(t):
+                return ps_text(t[:k[0]] + (t[k[0] + max(k[1], 0):] if len(k) > 1 else ""))
+            if low == "split" and len(x) == 1 and len(x[0]) == 1:
+                return PsVal([PsText([p]) for p in t.split(x[0])[:PS_MAX_LIST]], listed=True)
+            if low == "tochararray":
+                return PsVal([PsText([c]) for c in t[:PS_MAX_LIST]], len(t) > PS_MAX_LIST, listed=True)
+            if low in ("startswith", "endswith", "contains", "equals", "indexof", "lastindexof", "gettype", "ismatch", "count",
+                       "compareto", "gethashcode"):
+                return ps_unknown()
+        return ps_unknown("text" if a.kind != "object" else "object", many=low in ("split", "getenumerator", "toarray"),
+                          computed=a.computed or any(v.computed for v in args) or (a.known and bool(a.items)))
+
+    def static_call(self, typ, low, args, n):
+        x = [v.text for v in args]
+        lit = None not in x
+        if low == "new":
+            return self.new_object(typ, args, n)
+        if typ in ("scriptblock", "management.automation.scriptblock") and low == "create" and args:
+            return self.code_value(args[0], n)
+        if typ in ("powershell", "management.automation.powershell") and low == "create":
+            return PsVal([PsText([PsGap()])], kind="object")
+        if typ == "diagnostics.process" and low == "start" and args:
+            self.start_program(args[0], args[1] if len(args) > 1 else PsVal(), None, n, "`[Process]::Start`")
+            return ps_unknown("object")
+        how = PS_FILE_CALLS.get((typ, low))
+        if how is not None:
+            self.file_call(how, args, "`[%s]::%s`" % (n.a.v if n.a.k == "type" else typ, n.b.v if n.b.k == "str" else low), n)
+            return ps_unknown("object") if low in ("open", "openwrite", "create", "createtext", "appendtext") else PsVal()
+        if typ == "environment" and low == "setenvironmentvariable" and len(args) > 1:
+            if len(args) > 2 and (x[2] or "").lower() != "process":
+                self.note("an environment variable set for the user or the machine", n)
+            if x[0] is None:
+                return self.note("an environment variable named at run time", n)
+            self.set_env(x[0], args[1], n)
+            return PsVal()
+        if typ == "environment" and low == "getenvironmentvariable" and args and x[0]:
+            return self.env_value(x[0])
+        if typ == "environment" and low == "expandenvironmentvariables" and lit:
+            return ps_unknown(computed=True) if "%" in x[0] else args[0]
+        if typ == "environment" and low == "getfolderpath":
+            return ps_text(home_dir().replace("\\", "/")) if x and x[0] and x[0].lower() == "userprofile" else ps_unknown()
+        if typ == "io.path":
+            return self.path_call(low, args, x, n)
+        if typ == "string" and low in ("join", "concat"):
+            if low == "join" and args and x[0] is not None:
+                rest = ps_list(args[1:]) if len(args) > 1 else PsVal()
+                return PsVal([PsText(ps_joined(rest, x[0]))])
+            if low == "concat":
+                rest = ps_list(args) if args else PsVal()
+                return PsVal([PsText([p for i in rest.items for p in i.parts])]) if not rest.many else ps_unknown(computed=True)
+        if typ == "string" and low == "format" and args and x[0] is not None:
+            return self.formatted(args[0], ps_list(args[1:]) if len(args) > 1 else PsVal())
+        if typ in ("char",) and low == "convertfromutf32" and self.number(x[0] if x else None) is not None:
+            return ps_text(chr(min(self.number(x[0]), 0x10FFFF)))
+        if low == "getcurrentdirectory" and typ == "io.directory":
+            return PsVal([PsText([PsGap(env="PWD")])], kind="files")
+        if typ == "io.directory" and low.startswith(("getfiles", "enumeratefiles")) and args and args[0].one is not None:
+            pat = x[1] if len(x) > 1 and x[1] else "*"
+            return PsVal([PsText([PsGap(files=PsFiles(args[0].one, pat, len(args) > 2))])], many=True, kind="files")
+        if typ in PS_PURE_TYPES or low in PS_PURE_STATIC.get(typ, ()):
+            return ps_unknown(computed=any(v.computed for v in args) or lit and bool(args) and typ in ("convert", "text.encoding", "regex", "string", "char",
+                                                                    "text.regularexpressions.regex", "uri", "io.path",
+                                                                    "web.httputility", "net.webutility", "bitconverter"),
+                              many=typ.startswith("io.") and "lines" in low)
+        self.note("`[%s]::%s()`, which the gate does not know to only compute" % (typ, low), n)
+        return ps_unknown("object", computed=True)
+
+    def path_call(self, low, args, x, n):
+        if low == "combine" or low == "join":
+            parts = []
+            for i in (ps_list(args) if args else PsVal()).items:
+                first = i.parts[0] if i.parts and isinstance(i.parts[0], str) else ""
+                if low == "combine" and re.match(r"^([\\/]|[A-Za-z]:)", first):
+                    parts = []
+                last = parts[-1] if parts else "/"
+                if not (isinstance(last, str) and last.endswith(("/", "\\"))):
+                    parts.append("/")
+                parts += i.parts
+            return PsVal([PsText(parts)])
+        if low in ("getfullpath",) and args:
+            return args[0]
+        if low in ("getfilename", "getdirectoryname", "getextension", "getfilenamewithoutextension") and args:
+            v = PsVal(args[0].items, args[0].many, "files")
+            return self.property(v, {"getfilename": "name", "getdirectoryname": "directoryname", "getextension": "extension",
+                                     "getfilenamewithoutextension": "basename"}[low])
+        if low == "gettemppath":
+            return self.env_value("TEMP")
+        if low in ("gettempfilename", "getrandomfilename"):
+            return ps_unknown()
+        if low == "changeextension" and args and None not in x[:2] and len(x) > 1:
+            return ps_text(re.sub(r"\.[^./\\]*\Z", "", x[0]) + "." + x[1].lstrip("."))
+        return ps_unknown(computed=None not in x and bool(x))
+
+    def new_object(self, typ, args, n):
+        """`New-Object X`, `[X]::new()`."""
+        if typ == "string" and args:
+            v = args[0]
+            if self.number(args[1].text if len(args) > 1 else None) is not None and v.text is not None:
+                k = self.number(args[1].text)
+                return ps_text(v.text * k) if 0 <= k * len(v.text) <= PS_MAX_TEXT else ps_unknown(computed=True)
+            return PsVal([PsText([p for i in v.items for p in i.parts])]) if not v.many else ps_unknown(computed=True)
+        if typ in ("io.fileinfo", "io.directoryinfo") and args:
+            return PsVal(args[0].items, args[0].many, "files")
+        if typ.startswith("collections."):
+            return PsVal([PsText([PsGap(True)])], many=True, kind="list")
+        if typ in PS_PURE_TYPES or typ in ("net.webclient", "net.http.httpclient", "timers.timer"):
+            return ps_unknown("text", computed=typ == "text.stringbuilder" and bool(args) or typ == "uri")
+        if typ in ("io.streamreader",):
+            return ps_unknown()
+        if typ in ("io.streamwriter", "io.filestream") and args:
+            self.write_file(args[0], ps_unknown(), "`[%s]::new`" % typ, n)
+            return ps_unknown("list")
+        self.note("an object of the type `%s`, which the gate does not know" % typ, n)
+        return ps_unknown("object", computed=True)
+
+
+# ══ core/hooks/gate/pscmdlets.py ═════════════════════════════════════════════
+PS_SCRIPT_RE = re.compile(r"\.(ps1|psm1)\Z", re.I)
+CMD_BUILTIN_RE = re.compile(r"^(del|erase|rd|rmdir|copy|move|rename|ren|mkdir|md|type|echo|chdir|cd|pushd|popd|set|call|"
+                            r"start|rem|cls|exit|ver|vol|title|dir|mklink|if|for|path|prompt|goto|setlocal|endlocal|"
+                            r"assoc|ftype|date|time|verify|pause|color|break)(?=[\s/\\.,;=(:]|\Z)", re.I)
+CMD_SILENT = {"rem", "cls", "exit", "ver", "vol", "title", "prompt", "setlocal", "endlocal", "verify", "pause", "color",
+              "break", "popd", "date", "time"}
+
+
+def ps_resplit(parts):
+    """The words a Windows program finds in a command line made of texts and gaps."""
+    gaps, line = [], ""
+    for p in parts:
+        if isinstance(p, str):
+            line += p.replace("\x01", "").replace("\x02", "")
+        else:
+            gaps.append(p)
+            line += "\x01%d\x02" % (len(gaps) - 1)
+    return [PsText([p if k % 2 == 0 else gaps[int(p)] for k, p in enumerate(re.split("\x01([0-9]+)\x02", w))], True)
+            for w in ps_split_args(line)]
+
+
+class PsCmdlets(object):
+    # -- files ---------------------------------------------------------------------------------
+    def label_of(self, via):
+        return via.strip("`")
+
+    def path_words(self, val, literal, node=None, what=None):
+        """The words of the files a value names (`what`: they are written — what cannot be worked
+        out is a note). [(word, soft)] becomes plain words for a reader."""
+        out = []
+        for item in val.items:
+            self.sized(item)
+            f = item.files
+            if f is not None:
+                out += self.files_words(f)[0]
+                continue
+            kind, p = ps_path(item, self.drives, literal)
+            if kind == "file":
+                out += self.wild_words(p, literal)
+            elif kind == "null":
+                out.append("/dev/null")
+            else:
+                out.append(self.word(item))
+        return out
+
+    def wild_words(self, p, literal):
+        """A path that may hold wildcards: PowerShell's match a name that starts with a dot too."""
+        t = p.text
+        if literal or t is None or not PS_WILD & set(t):
+            return [self.word(p)]
+        t = re.sub(r"`(.)", r"\1", t)
+        head, slash, last = t.rpartition("/")
+        out = [ps_glob_word(t)]
+        if last[:1] in ("*", "?", "["):
+            out.append(ps_glob_word(head + slash + "." + last if last[:1] == "*" else head + slash + "*" + last[1:]))
+        return out
+
+    def files_words(self, f):
+        """(words, whether a word is a folder to search) of the files `Get-ChildItem` gives."""
+        kind, root = ps_path(f.root, self.drives)
+        if kind != "file":
+            return ['"$ps_x"'], False
+        t = root.text
+        if t is None:
+            return [self.word(PsText(root.parts + ["/" + f.pattern]))], False
+        t = t.rstrip("/") or "/"
+        if f.deep:
+            return [ps_glob_word(t) if PS_WILD & set(t) else ps_quote(t)], True
+        return self.wild_words(PsText([t.rstrip("/") + "/" + f.pattern]), False), False
+
+    def file_words(self, val, literal, make, node, via, name=None):
+        """Says `make(words)` for the files `val` names. Returns the other places it names:
+        [(provider, name)]."""
+        label = self.label_of(via)
+        others = []
+        items = list(val.items)
+        if val.many and (not items or val.known):
+            items.append(PsText([PsGap(val.computed)]))
+        _, cname, cwords = self.said_as if self.said_as and self.said_as[0] == label else (None, None, ())
+
+        def say(text, soft=False):
+            self.say(text, node, label, cname, cwords, soft)
+        for item in items:
+            self.sized(item)
+            f = item.files
+            if f is not None:
+                words, search = self.files_words(f)
+                if search:
+                    kinds = {"f": " -type f", "d": " -type d"}.get(f.only, "")
+                    names = "" if f.pattern == "*" else " -name " + ps_quote(f.pattern)
+                    say("find %s%s%s -exec %s ';'" % (words[0], kinds, names, make("{}")), f.filtered)
+                else:
+                    say(make(" ".join(words)), f.filtered or f.only is not None)
+                continue
+            kind, p = ps_path(item, self.drives, literal)
+            if kind == "null":
+                continue
+            if kind == "unknown":
+                self.note("%s names a place on a drive the gate does not know" % via, node)
+                continue
+            if kind != "file":
+                others.append((kind, p))
+                continue
+            if any(g.computed for g in p.gaps):
+                self.note("%s works on a file whose name is computed at run time" % via, node)
+            say(make(" ".join(self.wild_words(p, literal))))
+            if any(g.unset for g in p.gaps):
+                q = p.without_unset()
+                if q.parts:
+                    say(make(" ".join(self.wild_words(q, literal))))
+        return others
+
+    def write_file(self, val, content, via, node, literal=False, append=False):
+        """A file is given `content` (a PsVal)."""
+        if content is not None and content.known and not content.alts:
+            text = "\n".join(i.text for i in content.items)
+            say = ("printf '%s\\n' " if "\\" in text else "echo ") + ps_quote(text) if "\0" not in text else "echo"
+        else:
+            item = PsText(ps_joined(content, "\n")) if content is not None and content.items else PsText([PsGap()])
+            say = "echo " + self.word(item)
+        op = ">>" if append else ">"
+        self.wrote.update(self.path_words(val, literal))
+
+        def make(words):
+            if words == "{}":
+                return "tee {}"
+            one = words.split(" ")
+            return "%s %s %s" % (say, op, words) if len(one) == 1 or "'" in words else "tee " + words
+        for kind, p in self.file_words(val, literal, make, node, via):
+            t = p.text
+            if t is None:
+                self.note("%s writes a place named at run time" % via, node)
+            elif kind == "env":
+                self.set_env(t, content if content is not None else ps_unknown(), node)
+            elif kind == "function":
+                self.define(t, content if content is not None else ps_unknown(), node)
+            elif kind == "alias":
+                self.name_alias(t, content if content is not None else ps_unknown(), node)
+            elif kind == "variable":
+                self.assign(t, content if content is not None else ps_unknown(), node)
+            else:
+                self.note("%s writes a place that is no file (%s)" % (via, kind), node)
+
+    def targets(self, b, up, node, via):
+        """(the paths a cmdlet works on, are they literal)."""
+        if "literalpath" in b:
+            return b["literalpath"], True
+        v = b.val("path", "filepath")
+        if v is None:
+            v = up
+        if v is None:
+            self.note("%s without the file it works on" % via, node)
+            return PsVal(), False
+        return v, False
+
+    def narrowed(self, val, b):
+        """`-Filter`, `-Include`, `-Exclude` on the paths of a cmdlet."""
+        if not any(k in b for k in ("filter", "include", "exclude")):
+            return val
+        out = []
+        for i in val.items:
+            f = i.files
+            if f is None:
+                t = i.text
+                if t is not None and not PS_WILD & set(t):
+                    out.append(i)
+                    continue
+                f = PsFiles(PsText([ps_parent(t)]) if t is not None else i, t.replace("\\", "/").rsplit("/", 1)[-1] if t else "*")
+            p = b.val("filter", "include")
+            one = p.text if p is not None and "exclude" not in b else None
+            out.append(PsText([PsGap(files=f.narrowed(one) if one and one != "*" else f.narrowed())]))
+        return PsVal(out, val.many, "files")
+
+    def file_call(self, how, args, via, node):
+        """A static .NET method that writes, moves or deletes files. Its relative paths start from
+        the folder PowerShell was started in."""
+        for k, h in enumerate(how):
+            if k >= len(args) or h == "-":
+                continue
+            v = args[k]
+            if self.moved and any(not re.match(r"^([\\/]|[A-Za-z]:)", i.parts[0] if i.parts and isinstance(i.parts[0], str)
+                                               else "/") for i in v.items):
+                self.note("%s is given a relative path after a change of folder: .NET reads it from the folder "
+                          "PowerShell started in" % via, node)
+            if h in "wa":
+                content = args[k + 1] if how in ("w", "a") and len(args) > k + 1 else ps_unknown()
+                self.write_file(v, content if content.kind == "text" else ps_unknown(), via, node, True, h == "a")
+                continue
+            make = {"d": lambda w: "rm -f " + w, "D": lambda w: "rm -rf " + w, "m": lambda w: "mkdir -p " + w,
+                    "c": lambda w: "chmod u+w " + w}.get(h)
+            if h == "x":
+                src = self.path_words(args[0], True) if args else []
+                make = lambda w: "unzip %s -d %s" % (" ".join(src) or '"$ps_x"', w)
+            elif h == "l":
+                to = self.path_words(args[1], True) if len(args) > 1 else []
+                make = lambda w: "ln -s %s %s" % (" ".join(to) or '"$ps_x"', w)
+            if self.file_words(v, True, make, node, via):
+                self.note("%s works on a place that is no file" % via, node)
+
+    # -- reading ---------------------------------------------------------------------------------
+    def entry(self, text, node, label=None):
+        _, name, words = self.said_as
+        return [self.cmd(text, node, label, name, words)]
+
+    def c_get_content(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Get-Content`")
+        if len(val.items) == 1 and val.items[0].text is not None:
+            kind, p = ps_path(val.items[0], self.drives)
+            if kind == "env" and p.text:
+                return [], self.env_value(p.text), True
+        words = self.path_words(val, literal) or ['"$ps_x"']
+        return self.entry("cat " + " ".join(words), node), ps_unknown("text", many=True, computed=any(
+            w in self.wrote for w in words)), up is not None
+
+    def c_get_childitem(self, b, node, up, piped):
+        val = b.val("literalpath", "path")
+        fed = val is None and up is not None
+        val = up if fed else val if val is not None else ps_text(".")
+        pat = b.val("filter", "include")
+        pat = pat.text if pat is not None else "*"
+        only = "f" if b.on("file") else "d" if b.on("directory") else None
+        out, texts = [], []
+        for i in val.items:
+            kind, p = ps_path(i, self.drives) if i.files is None else ("file", i.files.root)
+            if kind == "env":
+                return self.entry("printenv", node), ps_unknown("object", many=True), fed
+            if kind != "file":
+                return [], ps_unknown("object", many=True), fed
+            t, mask = p.text, pat or "*"
+            deep = b.on("recurse") or "depth" in b
+            odd = pat is None or "exclude" in b or "attributes" in b
+            if t is not None and PS_WILD & set(t.rsplit("/", 1)[-1]) and "literalpath" not in b:
+                last = t.rsplit("/", 1)[-1]
+                p = PsText([t[:len(t) - len(last)] or "."])
+                mask, odd = (last if mask == "*" else mask), odd or mask != "*"
+            out.append(PsText([PsGap(files=PsFiles(p, mask, deep, odd, only))]))
+            root = " ".join(self.wild_words(p, "literalpath" in b))
+            texts.append("find %s%s%s" % (root, " -type " + only if only else "", " -name " + ps_quote(mask) if mask != "*" else "")
+                         if deep or only else "ls " + " ".join(self.wild_words(PsText([p.text.rstrip("/") + "/" + mask]), False)
+                                                           if mask != "*" and p.text else [root]))
+        for t in texts[:-1]:
+            self.put(self.entry(t, node))
+        return self.entry(texts[-1], node) if texts else [], PsVal(out, True, "files") if out else ps_unknown(
+            "files", many=True, computed=val.computed), fed
+
+    def c_get_item(self, b, node, up, piped):
+        val = b.val("literalpath", "path")
+        val = val if val is not None else up if up is not None else ps_text(".")
+        out = []
+        for i in val.items:
+            kind, p = ps_path(i, self.drives) if i.files is None else ("file", i)
+            if kind == "env" and p.text:
+                v = self.env_value(p.text)
+                return [], PsVal([PsText([PsGap()])], kind="table", table={"value": v, "name": ps_text(p.text)}), True
+            t = i.text
+            if kind == "file" and t is not None and PS_WILD & set(t) and "literalpath" not in b:
+                t = p.text
+                last = t.rsplit("/", 1)[-1]
+                out.append(PsText([PsGap(files=PsFiles(PsText([t[:len(t) - len(last)] or "."]), last))]))
+            else:
+                out.append(i)
+        return [], PsVal(out, val.many, "files"), up is not None
+
+    c_resolve_path = c_convert_path = c_get_item
+
+    def c_join_path(self, b, node, up, piped):
+        base = b.val("path")
+        base = base if base is not None else up if up is not None else PsVal()
+        more = [v for v in [b.val("childpath"), b.val("additionalchildpath")] + b.rest if v is not None]
+        out = list(base.items)
+        for m in more:
+            if m.many or not m.items:
+                out = [PsText(i.parts + ["/", PsGap(m.computed)]) for i in out]
+                continue
+            out = [PsText(i.parts + ["/"] + c.parts) for i in out for c in m.items]
+        fixed = []
+        for i in out:
+            parts = [re.sub(r"[\\/]{2,}", lambda m: "/" if "/" in m.group() else m.group(), p) if isinstance(p, str) else p for p in i.parts]
+            fixed.append(PsText(parts))
+        return [], PsVal(fixed, base.many, "text"), up is not None
+
+    def c_split_path(self, b, node, up, piped):
+        val = b.val("literalpath", "path")
+        val = PsVal((val if val is not None else up if up is not None else ps_unknown()).items, False, "files")
+        what = next((k for k in ("leaf", "leafbase", "extension") if b.on(k)), "parent")
+        if any(b.on(k) for k in ("qualifier", "noqualifier", "isabsolute")):
+            return [], ps_unknown(computed=val.known), up is not None
+        return [], self.property(val, {"leaf": "name", "leafbase": "basename", "extension": "extension"}.get(what, "directoryname")), \
+            up is not None
+
+    def c_test_path(self, b, node, up, piped):
+        val = b.val("literalpath", "path")
+        words = self.path_words(val if val is not None else up if up is not None else ps_unknown(), "literalpath" in b)
+        for w in words[1:]:
+            self.put(self.entry("test -e " + w, node))
+        return self.entry("test -e " + words[0], node) if words else [], ps_unknown(), up is not None
+
+    def c_select_string(self, b, node, up, piped):
+        pat = b.val("pattern")
+        words = ["-e " + self.word(i) for i in (pat.items if pat is not None else ())]
+        val = b.val("literalpath", "path")
+        apart = False
+        if val is None and up is not None and up.kind == "files":
+            val, apart = up, True
+        if val is not None:
+            words += self.path_words(val, "literalpath" in b) or ['"$ps_x"']
+        return self.entry(" ".join(["grep"] + words), node), ps_unknown("text", many=True, computed=(
+            val is None and up is not None and up.known and bool(up.items))), apart
+
+    def c_write_output(self, b, node, up, piped):
+        vals = [v for v in [b.val("inputobject")] + b.rest if v is not None]
+        val = ps_list(vals) if vals else up if up is not None else PsVal()
+        if not vals and up is not None:
+            return (self.entry("cat", node) if piped else []), up, False
+        return self.entry(self.feeder(val) if val.known else "echo " + self.word(PsText(ps_joined(val, "\n"))), node), val, False
+
+    def c_write_host(self, b, node, up, piped):
+        vals = [v for v in [b.val("object")] + b.rest if v is not None]
+        if not vals:
+            return (self.entry("cat", node) if piped else []), PsVal(), False
+        return self.entry(self.feeder(ps_list(vals)), node), PsVal(), False
+
+    def c_out_null(self, b, node, up, piped):
+        return (self.entry("cat", node) if piped else []), PsVal(), False
+
+    def c_select_object(self, b, node, up, piped):
+        prop = b.val("expandproperty")
+        for v in b.values():
+            if v.block:
+                self.over(up if up is not None else ps_unknown("object"), self.current,
+                          lambda v=v: self.run_code(v.block, [], node, here=True), v.block[0])
+        entry = self.entry("cat", node) if piped else []
+        val = up if up is not None else ps_unknown("object", many=True)
+        if prop is not None:
+            t = prop.text
+            if val.table is not None and t is not None:
+                return entry, val.table.get(t.lower(), ps_unknown()), False
+            return entry, self.property(val, t.lower()) if t else ps_unknown("object", many=True), False
+        if "property" in b and not (b["property"].text or "").strip() == "*":
+            return entry, ps_unknown("object", many=True), False
+        return entry, val, False
+
+    def c_where_object(self, args, node, up, piped):
+        """The filter is run on what comes in; the files it may let through stay all of them, but
+        for a name the filter spells."""
+        val = up if up is not None else ps_unknown("object")
+        entry = self.entry("cat", node) if piped else []
+        test = None
+        for a in args:
+            x = a.a if a.k == "param" else a
+            if x is None:
+                continue
+            v = self.ev(x)
+            self.run_inner(v, a)
+            if v.block:
+                self.over(val, self.current, lambda v=v: self.run_code(v.block, [], node, here=True), v.block[0])
+                b = v.block[0].v
+                test = b[0].a if len(b) == 1 and b[0].k == "expr" else None
+        if val.kind == "files" and any(i.files for i in val.items):
+            name = None
+            if test is not None and test.k == "bin" and test.a.k == "mem" and test.a.a.k == "var" and test.b.k == "str":
+                prop = (test.a.b.v or "").lower() if test.a.b.k == "str" else ""
+                op = test.v.lstrip("ic") if test.v not in ("in", "is") else test.v
+                if prop == "name" and test.v in ("like", "ilike", "eq", "ieq"):
+                    name = test.b.v
+                elif prop == "extension" and op == "eq":
+                    name = "*" + test.b.v
+            val = PsVal([PsText([PsGap(files=i.files.narrowed(name))]) if i.files else i for i in val.items], val.many, "files")
+        return entry, val, False
+
+    def c_foreach_object(self, b, node, up, piped):
+        val = up if up is not None else b.val("inputobject") or ps_unknown("object")
+        outs = []
+        for v in [b.val("begin")] + [b.val("process"), b.val("parallel")] + b.rest + [b.val("remainingscripts"), b.val("end")]:
+            if v is None:
+                continue
+            if v.block:
+                outs.append(self.per_item(val, v.block, node))
+                continue
+            t = (v.text or "").lower()
+            if v is b.val("process") and t:
+                if t in PS_PURE_METHODS and "argumentlist" in b or t in ("tostring", "trim", "toupper", "tolower"):
+                    outs.append(ps_unknown(many=True))
+                elif re.match(r"^(delete|kill|start|stop|moveto|copyto|create\w*|open\w*|append\w*|encrypt|decrypt|replace|invoke"
+                              r"|refresh|close|dispose|save|set\w*)\Z", t):
+                    self.note("`ForEach-Object %s` calls a method the gate does not follow" % v.text, node)
+                else:
+                    outs.append(self.property(val, t))
+            elif v.items or v.many:
+                self.note("`ForEach-Object` runs what is computed at run time", node)
+        if "membername" in b:
+            self.note("`ForEach-Object -MemberName` calls a method the gate does not follow", node)
+        out = ps_list([o for o in outs if o.items or o.many] or [PsVal()])
+        return [], PsVal(out.items, True, out.kind, inner=out.inner) if out.items else PsVal(), True
+
+    # -- writing -----------------------------------------------------------------------------------
+    def c_set_content(self, b, node, up, piped, append=False, via="`Set-Content`"):
+        paths = b.val("literalpath", "path")
+        if paths is None:
+            self.note("%s without the file it works on" % via, node)
+            return [], PsVal(), True
+        content = b.val("value", "inputobject")
+        self.write_file(self.narrowed(paths, b), content if content is not None else up, via, node, "literalpath" in b, append)
+        return [], PsVal(), True
+
+    def c_add_content(self, b, node, up, piped):
+        return self.c_set_content(b, node, up, piped, True, "`Add-Content`")
+
+    def c_out_file(self, b, node, up, piped):
+        b["path"] = b.val("path", "filepath") or PsVal()
+        return self.c_set_content(b, node, up, piped, b.on("append"), "`Out-File`")
+
+    def c_tee_object(self, b, node, up, piped):
+        paths = b.val("literalpath", "path", "filepath")
+        if paths is not None:
+            self.write_file(paths, up, "`Tee-Object`", node, "literalpath" in b, b.on("append"))
+        return (self.entry("cat", node) if piped else []), up if up is not None else ps_unknown(many=True), False
+
+    def c_clear_content(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Clear-Content`")
+        if self.file_words(self.narrowed(val, b), literal, lambda w: "truncate -s 0 " + w, node, "`Clear-Content`"):
+            self.note("`Clear-Content` empties a place that is no file", node)
+        return [], PsVal(), True
+
+    def c_clear_item(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Clear-Item`")
+        return self.drop(self.file_words(val, literal, lambda w: "truncate -s 0 " + w, node, "`Clear-Item`"), node, "`Clear-Item`")
+
+    def drop(self, others, node, via):
+        """Items of other providers a cmdlet removes or empties."""
+        for kind, p in others:
+            t = p.text
+            if kind == "env" and t and not PS_WILD & set(t):
+                self.set_env(t, PsVal(), node)
+            elif kind == "function" and t:
+                self.functions.pop(t.lower(), None)
+            elif kind == "alias" and t:
+                self.aliases.pop(t.lower(), None)
+            elif kind == "variable" and t:
+                self.scopes[-1][t.lower()] = PsVal()
+            else:
+                self.note("%s works on a place that is no file (%s)" % (via, kind), node)
+        return [], PsVal(), True
+
+    def c_remove_item(self, b, node, up, piped):
+        flags = ("-r " if b.on("recurse") else "") + ("-f " if b.on("force") else "")
+        make = lambda w: "rm " + flags + w
+        if "path" not in b and "literalpath" not in b and up is not None and up.kind != "files" and not up.known and piped:
+            # what a command prints names the files: as `| xargs rm`
+            return self.entry("xargs rm " + flags.strip(), node, "Remove-Item"), PsVal(), False
+        val, literal = self.targets(b, up, node, "`Remove-Item`")
+        return self.drop(self.file_words(self.narrowed(val, b), literal, make, node, "`Remove-Item`"), node, "`Remove-Item`")
+
+    def one_path(self, val, node, via):
+        """The word of a destination: one place, a file or a folder."""
+        item = val.one if val is not None else PsText(["."])
+        if item is None:
+            self.note("%s to a place the gate cannot read" % via, node)
+            return '"$ps_x"'
+        if item.files is not None:
+            return self.files_words(item.files)[0][0]
+        kind, p = ps_path(item, self.drives)
+        if kind == "null":
+            return "/dev/null"
+        if kind != "file" or any(g.computed for g in p.gaps):
+            self.note("%s to a place %s" % (via, "that is no file the gate knows" if kind != "file" else "computed at run time"), node)
+        return ps_word(p)
+
+    def c_copy_item(self, b, node, up, piped):
+        if "tosession" in b or "fromsession" in b:
+            self.note("`Copy-Item` copies from or to another machine", node)
+        val, literal = self.targets(b, up, node, "`Copy-Item`")
+        to = self.one_path(b.val("destination"), node, "`Copy-Item`")
+        flag = "-r " if b.on("recurse") else ""
+        for kind, p in self.file_words(self.narrowed(val, b), literal, lambda w: "cp %s%s %s" % (flag, w, to), node, "`Copy-Item`"):
+            if kind not in ("env", "variable"):
+                self.note("`Copy-Item` copies a place that is no file (%s)" % kind, node)
+            self.note("`Copy-Item` gives a value of `%s:` to another name" % kind, node)
+        return [], PsVal(), True
+
+    def c_move_item(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Move-Item`")
+        to = self.one_path(b.val("destination"), node, "`Move-Item`")
+        if self.file_words(self.narrowed(val, b), literal, lambda w: "mv %s %s" % (w, to), node, "`Move-Item`"):
+            self.note("`Move-Item` moves a place that is no file", node)
+        return [], PsVal(), True
+
+    def c_rename_item(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Rename-Item`")
+        new = b.val("newname") or ps_unknown()
+        for i in val.items:
+            v = new
+            if new.block:
+                self.current(PsVal([i], kind="files"))
+                v = self.block(new.block[0])
+            name = v.one or PsText([PsGap(v.computed)])
+            t = i.text
+            if name.text is not None and re.search(r"[\\/]", name.text):
+                to = name
+            elif t is not None:
+                to = PsText([ps_parent(t), "/"] + name.parts)
+            elif i.files is not None and not i.files.deep:
+                to = PsText(i.files.root.parts + ["/"] + name.parts)
+            else:
+                to = PsText([PsGap(), "/"] + name.parts)
+            to = self.one_path(PsVal([to]), node, "`Rename-Item`")
+            if self.file_words(PsVal([i], kind=val.kind), literal, lambda w: "mv %s %s" % (w, to), node, "`Rename-Item`"):
+                self.note("`Rename-Item` renames a place that is no file", node)
+        if not val.items:
+            self.file_words(val, literal, lambda w: 'mv %s "$ps_x"' % w, node, "`Rename-Item`")
+        return [], PsVal(), True
+
+    def c_new_item(self, b, node, up, piped, folder=False, via="`New-Item`"):
+        base, name = b.val("path"), b.val("name")
+        if base is None and name is None:
+            self.note("%s without the item it makes" % via, node)
+            return [], PsVal(), True
+        if name is not None:
+            base = PsVal([PsText((i.parts + ["/"] if base is not None else []) + n.parts)
+                          for i in (base.items if base is not None else [PsText([])]) for n in name.items], name.many)
+        value = b.val("value")
+        kind = b.val("itemtype")
+        kind = "directory" if folder else (kind.text or "?").lower() if kind is not None else "file"
+        if kind in ("symboliclink", "junction", "hardlink") or "link" in kind:
+            to = self.path_words(value, True) if value is not None else []
+            make = lambda w: "ln %s%s %s" % ("" if kind == "hardlink" else "-s ", " ".join(to) or '"$ps_x"', w)
+        elif "directory".startswith(kind) or kind == "container":
+            make = lambda w: "mkdir -p " + w
+        else:
+            self.write_file(base, value if value is not None else PsVal(), via, node, True, True)
+            return [], PsVal(base.items, kind="files"), True
+        if self.file_words(base, True, make, node, via):
+            self.note("%s makes a place that is no file" % via, node)
+        return [], PsVal(base.items, kind="files"), True
+
+    def c_mkdir(self, b, node, up, piped):
+        for v in b.rest:
+            self.file_words(v, True, lambda w: "mkdir -p " + w, node, "`mkdir`")
+        return self.c_new_item(b, node, up, piped, True, "`mkdir`")
+
+    def c_set_item(self, b, node, up, piped):
+        val, literal = self.targets(b, None, node, "`Set-Item`")
+        self.write_file(val, b.val("value") or up, "`Set-Item`", node, literal)
+        return [], PsVal(), True
+
+    def c_set_itemproperty(self, b, node, up, piped):
+        via = "`%s`" % self.said_as[0]
+        val, literal = self.targets(b, up, node, via)
+        if self.file_words(val, literal, lambda w: "chmod u+w " + w, node, via):
+            self.note("%s changes a place that is no file (the registry, …)" % via, node)
+        return [], PsVal(), True
+
+    c_new_itemproperty = c_remove_itemproperty = c_clear_itemproperty = c_copy_itemproperty = c_move_itemproperty = \
+        c_rename_itemproperty = c_set_acl = c_set_itemproperty
+
+    def c_expand_archive(self, b, node, up, piped):
+        val, literal = self.targets(b, up, node, "`Expand-Archive`")
+        src = " ".join(self.path_words(val, literal)) or '"$ps_x"'
+        to = b.val("destinationpath")
+        if to is None:
+            t = val.text
+            to = ps_text("./" + re.sub(r"\.zip\Z", "", t.replace("\\", "/").rsplit("/", 1)[-1], flags=re.I)) if t else ps_text(".")
+        self.file_words(to, True, lambda w: "unzip %s -d %s" % (src, w), node, "`Expand-Archive`")
+        return [], PsVal(), True
+
+    def c_invoke_webrequest(self, b, node, up, piped):
+        words = ["curl"]
+        how = b.val("method", "custommethod")
+        body = b.val("body", "form") or (up if up is not None and "uri" in b else None)
+        if how is not None:
+            words += ["-X", self.word(PsText([how.text.upper()])) if how.text else '"$ps_x"']
+        heads = b.val("headers")
+        if heads is not None and heads.table is not None:
+            for k, v in sorted(heads.table.items()):
+                words += ["-H", self.word(PsText([k + ": "] + ps_joined(v)))]
+        if body is not None:
+            words += ["-d", self.word(PsText(ps_joined(body))) if body.table is None else '"$ps_x"']
+        if "infile" in b:
+            words += ["-T"] + (self.path_words(b["infile"], True) or ['"$ps_x"'])[:1]
+        uri = b.val("uri") or up
+        words += [self.word(i) for i in uri.items] if uri is not None and uri.items else ['"$ps_x"']
+        if "outfile" in b:
+            label = "`%s`" % self.said_as[0]
+            text = " ".join(words)
+            if self.file_words(b["outfile"], True, lambda w: "%s -o %s" % (text, w), node, label):
+                self.note("%s writes a place that is no file" % label, node)
+            return [], PsVal(), True
+        return self.entry(" ".join(words), node), ps_unknown("text", many=True), up is not None
+
+    c_invoke_restmethod = c_invoke_webrequest
+
+    # -- where the call stands -------------------------------------------------------------------------
+    def c_set_location(self, b, node, up, piped, verb="cd"):
+        val = b.val("literalpath", "path")
+        val = val if val is not None else up
+        self.moved = True
+        if val is None:
+            self.say(verb + (" ~" if "stackname" not in b else ' "$ps_x"'), node)
+            return [], PsVal(), True
+        item = val.one
+        if item is None or item.text in ("-", "+") or item.files is not None:
+            self.say(verb + ' "$ps_x"', node)
+            return [], PsVal(), True
+        kind, p = ps_path(item, self.drives, "literalpath" in b)
+        if kind != "file":
+            self.note("the call moves to a drive that is no folder", node)
+            return [], PsVal(), True
+        if any(g.computed for g in p.gaps):
+            p = PsText([PsGap()])
+        self.say("%s %s" % (verb, self.word(p, "literalpath" not in b)), node)
+        return [], PsVal(p.parts and [p] or [], kind="files") if b.on("passthru") else PsVal(), True
+
+    def c_push_location(self, b, node, up, piped):
+        if b.val("literalpath", "path") is None and up is None:
+            return [], PsVal(), True
+        return self.c_set_location(b, node, up, piped, "pushd")
+
+    def c_pop_location(self, b, node, up, piped):
+        self.moved = True
+        self.say("popd", node)
+        return [], PsVal(), True
+
+    def c_get_location(self, b, node, up, piped):
+        return (self.entry("pwd", node) if not self.quiet else []), PsVal([PsText([PsGap(env="PWD")])], kind="files"), False
+
+    def c_new_psdrive(self, b, node, up, piped):
+        name, root, how = b.val("name"), b.val("root"), b.val("psprovider")
+        if name is None or name.text is None or root is None or root.one is None or how is None or \
+                (how.text or "").lower() != "filesystem" or root.computed:
+            self.note("a drive of another kind, or one the gate cannot read", node)
+            if name is not None and name.text:
+                self.drives[name.text.lower()] = None
+            return [], PsVal(), True
+        item = root.one
+        kind, p = ps_path(item, self.drives, True)
+        if kind == "file" and p.text is not None and not re.match(r"^(/|[A-Za-z]:)", p.text):
+            p = PsText([PsGap(env="PWD"), "/" + p.text])
+        self.drives[name.text.lower()] = p if kind == "file" else None
+        return [], PsVal(), True
+
+    # -- variables, names ---------------------------------------------------------------------------------
+    def c_set_variable(self, b, node, up, piped):
+        name = b.val("name")
+        val = b.val("value")
+        val = val if val is not None else up if up is not None else PsVal()
+        if name is None or not name.known:
+            self.note("a variable named at run time", node)
+            return [], PsVal(), True
+        if "option" in b and (b["option"].text or "?").lower() != "none":
+            self.note("a variable that keeps its value whatever is assigned to it", node)
+        for i in name.items:
+            self.assign(("global:" if "scope" in b else "") + i.text, val if not b.on("append") else ps_unknown(computed=True), node)
+        return [], PsVal(), True
+
+    c_new_variable = c_set_variable
+
+    def c_get_variable(self, b, node, up, piped):
+        t = b["name"].text if "name" in b else None
+        if t is None or PS_WILD & set(t):
+            return [], ps_unknown("object", many=True, computed="name" in b), True
+        v = self.lookup(t)
+        return [], v if b.on("valueonly") else PsVal([PsText([PsGap()])], kind="table", table={"value": v, "name": ps_text(t)}), True
+
+    def c_clear_variable(self, args, node, up, piped):
+        for a in args:
+            t = self.ev(a).text if a.k != "param" else None
+            if t:
+                self.scopes[-1][t.lower()] = PsVal()
+        return [], PsVal(), True
+
+    c_remove_variable = c_clear_variable
+
+    def c_set_alias(self, b, node, up, piped):
+        name, val = b.val("name"), b.val("value")
+        if "option" in b:
+            self.note("an alias that keeps its meaning whatever is assigned to it", node)
+        self.name_alias(name.text if name is not None else None, val if val is not None else ps_unknown(), node,
+                        "scope" in b)
+        return [], PsVal(), True
+
+    c_new_alias = c_set_alias
+
+    def c_get_command(self, b, node, up, piped):
+        v = b.val("name")
+        if v is None or not v.known or any(PS_WILD & set(i.text) for i in v.items):
+            return [], ps_unknown("object", many=True, computed=v is not None), up is not None
+        return [], PsVal(v.items, kind="command"), up is not None
+
+    def c_new_object(self, b, node, up, piped):
+        if "comobject" in b:
+            self.note("a COM object, which may start programs and write files", node)
+            return [], ps_unknown("object", computed=True), True
+        t = b["typename"].text if "typename" in b else None
+        if t is None:
+            self.note("an object of a type named at run time", node)
+            return [], ps_unknown("object", computed=True), True
+        if t.lower() in ("psobject", "pscustomobject", "management.automation.psobject"):
+            return [], b.val("property") or ps_unknown("text"), True
+        args = b.val("argumentlist")
+        vals = [PsVal([i], kind=args.kind) for i in args.items] if args is not None and args.block is None else [args] if args else []
+        return [], self.new_object(self.type_name(t), vals, node), True
+
+    # -- running -----------------------------------------------------------------------------------------------
+    def c_invoke_expression(self, b, node, up, piped):
+        val = b.val("command")
+        val = val if val is not None else up if up is not None else ps_unknown()
+        if val.block:
+            return [], self.run_code(val.block, [], node), True
+        if val.known and len(val.items) > 1:
+            out = [self.inner_text(PsVal([i]), node, "`Invoke-Expression`") for i in val.items]
+            return [], out[-1], True
+        return [], self.inner_text(val, node, "`Invoke-Expression`"), True
+
+    def script_file(self, val, args, node):
+        """A script run by its path."""
+        for i in val.items:
+            kind, p = ps_path(i, self.drives, True)
+            words = [i2 for v in args for i2 in v.items]
+            self.say(" ".join(["pwsh -File", self.word(p)] + [self.word(x) for x in words]), node)
+            if p.text is None or kind != "file":
+                self.note("a script named at run time is run", node)
+
+    def c_invoke_command(self, b, node, up, piped):
+        if any(k in b for k in ("computername", "session", "hostname", "vmname", "vmid", "containerid", "connectionuri")):
+            self.note("`Invoke-Command` runs on another machine", node)
+        args = b.val("argumentlist")
+        vals = [PsVal([i], kind=args.kind) for i in args.items] if args is not None else []
+        if "filepath" in b:
+            self.script_file(b["filepath"], vals, node)
+        v = b.val("scriptblock")
+        if v is None:
+            return [], ps_unknown("object", many=True), True
+        if v.block is None:
+            self.note("`Invoke-Command` runs a block the gate cannot read", node)
+            return [], ps_unknown("object", many=True), True
+        return [], self.run_code(v.block, vals, node, up), True
+
+    def c_start_job(self, b, node, up, piped):
+        """A block in a process of its own."""
+        self.r.flat = False
+        self.raw("( ")
+        snap = self.snapshot()
+        if "workingdirectory" in b:
+            self.say("cd " + self.one_path(b["workingdirectory"], node, "`Start-Job`"), node)
+        for k in ("initializationscript", "scriptblock"):
+            v = b.val(k)
+            if v is not None and v.block:
+                args = b.val("argumentlist")
+                self.run_code(v.block, [PsVal([i], kind=args.kind) for i in args.items] if args is not None else [], node, up)
+            elif v is not None:
+                self.note("a job runs a block the gate cannot read", node)
+        f = b.val("filepath", "literalpath")
+        if f is not None:
+            self.script_file(f, [], node)
+        self.restore(snap)
+        self.raw(": ) ; ")
+        return [], ps_unknown("object"), True
+
+    c_start_threadjob = c_start_job
+
+    def c_start_process(self, b, node, up, piped):
+        for k, why in (("verb", "asks for another user's rights"), ("credential", "runs as another user"),
+                       ("environment", "sets the environment of the program")):
+            if k in b and not (k == "verb" and (b[k].text or "").lower() == "open"):
+                self.note("`Start-Process` %s" % why, node)
+        file = b.val("filepath")
+        if file is None:
+            self.note("`Start-Process` without its program", node)
+            return [], ps_unknown("object"), True
+        self.start_program(file, b.val("argumentlist") or PsVal(), b, node, "`Start-Process`")
+        return [], ps_unknown("object"), True
+
+    def start_program(self, file, args, b, node, via):
+        """A program and the text of its arguments, which Windows splits again."""
+        name = file.one
+        if name is None or name.text is None or args.many or args.alts and self.pick is None:
+            self.note("%s runs a program or arguments computed at run time" % via, node)
+            return
+        if re.match(r"^[a-z][a-z0-9+.-]+://", name.text, re.I):
+            self.say("open " + self.word(name), node)
+            return
+        parts = []
+        for i in args.items:
+            parts += ([" "] if parts else []) + i.parts
+        tail = ""
+        for key, op in (("redirectstandardoutput", " > "), ("redirectstandarderror", " 2> ")):
+            if b and key in b:
+                tail += op + self.one_path(b[key], node, via)
+        where = b.val("workingdirectory") if b else None
+        if where is not None:
+            self.r.flat = False
+            self.raw("( ")
+            self.say("cd " + self.one_path(where, node, via), node)
+        entries, _, _ = self.native(PsText(name.parts), node, None, items=ps_resplit(parts))
+        if entries and tail:
+            entries = list(entries) + [tail]
+            self.r.flat = False
+        self.put(list(entries))
+        if where is not None:
+            self.raw(": ) ; ")
+
+    def c_import_module(self, b, node, up, piped):
+        v = b.val("name", "fullyqualifiedname", "assembly")
+        for i in v.items if v is not None else ():
+            t = i.text
+            if t is None:
+                self.note("a module named at run time is loaded", node)
+            elif PS_SCRIPT_RE.search(t):
+                self.script_file(PsVal([i]), [], node)
+            elif re.search(r"[\\/]|\.(psd1|dll|cdxml)\Z", t, re.I):
+                self.note("a module is loaded from a file the gate does not read", node)
+            else:
+                self.say("import-module " + self.word(i), node)
+        return [], PsVal(), True
+
+    def c_new_module(self, b, node, up, piped):
+        for v in b.values():
+            if v.block:
+                self.run_code(v.block, [], node)
+        return [], ps_unknown("object"), True
+
+    def c_trace_command(self, b, node, up, piped):
+        for v in b.values():
+            if v.block:
+                self.run_code(v.block, [], node, up)
+        if "filepath" in b:
+            self.write_file(b["filepath"], ps_unknown(), "`Trace-Command`", node, append=True)
+        return [], ps_unknown("object", many=True), True
+
+
+# ── cmd ──────────────────────────────────────────────────────────────────────
+def cmd_pieces(line):
+    """A line of cmd cut at its operators: [("cmd", text) | ("op", "&"|"&&"|"||"|"|") | ("odd", why)]; a `^`
+    makes the character after it plain, quotes keep all but themselves."""
+    out, buf, q, i, n = [], [], False, 0, len(line)
+    while i < n:
+        c = line[i]
+        if c == '"':
+            q = not q
+        elif q:
+            pass
+        elif c == "^":
+            i += 1
+            if i < n:
+                buf.append("\x03" + line[i] if line[i] in '&|<>"()' else line[i])
+            i += 1
+            continue
+        elif c in "&|":
+            two = line[i:i + 2]
+            op = two if two in ("&&", "||") else c
+            if c == "&" and buf and buf[-1] == ">":
+                buf.append(c)
+                i += 1
+                continue
+            out += [("cmd", "".join(buf)), ("op", op)]
+            buf = []
+            i += len(op)
+            continue
+        elif c in "()":
+            out.append(("odd", "a block in parentheses"))
+        elif c in "\r\n":
+            out += [("cmd", "".join(buf)), ("op", "&")]
+            buf = []
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    out.append(("cmd", "".join(buf)))
+    return out
+
+
+def cmd_redirections(text):
+    """(the command without its redirections, [(operator, file)])."""
+    out, redirs, i, n, q = [], [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if c == "\x03":
+            out.append(text[i + 1:i + 2])
+            i += 2
+            continue
+        if c == '"':
+            q = not q
+        if q or c not in "<>":
+            out.append(c)
+            i += 1
+            continue
+        fd = out.pop() if out and out[-1] in "0123456789" and (len(out) < 2 or out[-2] in " \t") else ""
+        op = c
+        i += 1
+        if text[i:i + 1] == ">":
+            op, i = ">>", i + 1
+        if text[i:i + 1] == "&":
+            i += 2
+            redirs.append((fd + ">&", text[i - 1:i]))
+            continue
+        while i < n and text[i] in " \t":
+            i += 1
+        buf, quoted = [], False
+        while i < n and (quoted or text[i] not in " \t<>"):
+            if text[i] == '"':
+                quoted = not quoted
+            elif text[i] != "\x03":
+                buf.append(text[i])
+            i += 1
+        redirs.append((fd + op, "".join(buf)))
+    return "".join(out), redirs
+
+
+def cmd_words(text):
+    """The words of a builtin of cmd: blanks, `,`, `;` and `=` separate, quotes go; `/q` is an option
+    wherever it is glued."""
+    out, buf, q, has = [], [], False, False
+    for c in text + " ":
+        if c == '"':
+            q, has = not q, True
+        elif q or c not in " \t,;=":
+            if c == "/" and not q and re.match(r"^/[A-Za-z?-]{1,2}(:\S*)?\Z", "".join(buf)):
+                out.append("".join(buf))
+                buf = []
+            buf.append(c)
+        elif buf or has:
+            out.append("".join(buf))
+            buf, has = [], False
+    if q and buf:
+        out.append("".join(buf).rstrip())
+    return out
+
+
+def cmd_line(line, tr, node):
+    """Says what a line of `cmd` amounts to."""
+    line = line.strip()
+    if line.startswith('"') and (line.count('"') != 2 or re.search(r"[&<>()@^|]", line) or " " not in line):
+        k = line.rfind('"')
+        line = line[1:k] + line[k + 1:] if k else line[1:]     # (cmd drops the outer quotes)
+    cur = []
+    if line.count('"') % 2:
+        tr.note("a quote is left open in a line of `cmd`", node)
+    if len(line) > 8191:
+        tr.note("a line of `cmd` too long to run", node)
+    for kind, text in cmd_pieces(line):
+        if kind == "odd":
+            tr.note("`cmd` runs %s, which the gate does not follow" % text, node)
+        elif kind == "op":
+            if text == "|" and cur:
+                cur.append(" | ")
+            else:
+                cmd_done(cur, tr)
+                cur = []
+        else:
+            cur += cmd_command(text, tr, node)
+    cmd_done(cur, tr)
+
+
+def cmd_done(entries, tr):
+    """One statement of the line is over."""
+    while entries and entries[-1] == " | ":
+        entries.pop()
+    tr.put(entries)
+
+
+def cmd_command(text, tr, node):
+    """One command of a line of `cmd`: what it amounts to."""
+    text, redirs = cmd_redirections(text)
+    text = text.strip().lstrip("@").strip()
+    entries, words = [], []
+    gap = re.compile(r"%([A-Za-z_]\w*)%")
+    if "%" in gap.sub("", text) and re.search(r"%[^%\s]+[:%~]|%%", text) or "!" in text and "/v" in tr.src.lower():
+        tr.note("`cmd` expands a variable the gate cannot follow", node)
+
+    def item(w):
+        return PsText([p if k % 2 == 0 else PsGap(env=p.upper()) for k, p in enumerate(gap.split(w))])
+
+    def paths(ws, label, make, literal=False):
+        n = len(tr.sink)
+        if tr.file_words(PsVal([item(w) for w in ws]), literal, make, node, "`%s`" % label):
+            tr.note("`%s` on a place that is no file" % label, node)
+        return n
+    m = CMD_BUILTIN_RE.match(text)
+    if m:
+        name = m.group(1).lower()
+        rest = text[m.end():]
+        ws = cmd_words(rest)
+        opts = {w.lower() for w in ws if re.match(r"^/[A-Za-z-]", w)}
+        pos = [w for w in ws if not re.match(r"^/[A-Za-z?-]{1,2}(:.*)?\Z", w)]
+        if name in ("if", "for", "goto", "path", "assoc", "ftype"):
+            tr.note("`cmd` runs `%s`, which the gate does not follow" % name, node)
+        elif name in ("call", "start"):
+            if name == "start":
+                rest = re.sub(r'^\s*"[^"]*"', "", rest)
+                rest = re.sub(r"^(\s*/[A-Za-z]+)+(?=\s)", "", rest)
+            return cmd_command(rest, tr, node) if rest.strip() else []
+        elif name in ("del", "erase"):
+            paths(pos, name, lambda w: "rm -f " + w)
+            for w in pos:
+                paths([w.rstrip("\\/") + "\\*"], name, lambda w: "rm -f " + w)      # (a folder: its files)
+        elif name in ("rd", "rmdir"):
+            paths(pos, name, lambda w: "rm -rf " + w if "/s" in opts else "rmdir " + w)
+        elif name in ("mkdir", "md"):
+            paths(pos, name, lambda w: "mkdir -p " + w)
+        elif name in ("copy", "move", "ren", "rename"):
+            verb = "cp" if name == "copy" else "mv"
+            pos = [w for x in pos for w in x.split("+") if w]
+            if len(pos) == 1:
+                pos.append(".")
+            if len(pos) > 1:
+                if name in ("ren", "rename"):
+                    to = PsText([ps_parent(pos[0]) + "/"] + item(pos[-1]).parts)
+                else:
+                    to = item(pos[-1])
+                to = tr.one_path(PsVal([to]), node, "`%s`" % name)
+                paths(pos[:-1], name, lambda w: "%s %s %s" % (verb, w, to))
+        elif name == "mklink":
+            if len(pos) > 1:
+                to = tr.one_path(PsVal([item(pos[1])]), node, "`mklink`")
+                paths(pos[:1], name, lambda w: "ln -s %s %s" % (to, w), True)
+        elif name in ("cd", "chdir", "pushd"):
+            where = rest.strip().strip('"')
+            where = re.sub(r"^/d\s+", "", where, flags=re.I).strip().strip('"')
+            if where:
+                tr.say("cd " + tr.one_path(PsVal([item(where)]), node, "`cd`"), node)
+        elif name == "type":
+            entries = [tr.cmd("cat " + " ".join(tr.path_words(PsVal([item(w) for w in pos]), False)), node)]
+        elif name == "dir":
+            entries = [tr.cmd(" ".join(["ls"] + tr.path_words(PsVal([item(w) for w in pos]), False)), node)]
+        elif name == "echo":
+            entries = [tr.cmd("echo " + tr.word(item(rest[1:])), node)]
+        elif name == "set":
+            v = re.match(r'"?([A-Za-z_]\w*)=(.*)\Z', rest.strip(), re.S)
+            if v:
+                tr.say("export %s=%s" % (v.group(1), tr.word(item(v.group(2)))), node)
+            elif rest.strip():
+                tr.note("`set` in a line of `cmd` the gate cannot follow", node)
+        elif name not in CMD_SILENT:
+            tr.note("`cmd` runs `%s`, which the gate does not follow" % name, node)
+    elif text:
+        parts = [p if k % 2 == 0 else PsGap(env=p.upper()) for k, p in enumerate(gap.split(text))]
+        ws = ps_resplit(parts)
+        if ws and re.match(r"(?i)^[^\\/:]+\.(bat|cmd)\Z", ws[0].text or ""):
+            ws[0] = PsText(["./"] + ws[0].parts, True)      # (`cmd` looks in the folder it stands in first)
+        elif ws and re.match(r"[\w-]+\Z", ws[0].text or "") and ws[0].text.lower() not in PS_TOOLS:
+            ws[0] = PsText(["./" + ws[0].text], True)
+        if ws:
+            got = tr.native(ws[0], node, None, items=ws[1:])
+            entries = list(got[0])
+    for op, target in redirs:
+        if op.endswith("&"):
+            words.append("2>&1" if op == "2>&" else "")
+        elif op.endswith("<"):
+            words.append("< " + tr.one_path(PsVal([item(target)]), node, "a redirection"))
+        else:
+            words.append("%s %s" % (op.lstrip("1"), tr.one_path(PsVal([item(target)]), node, "a redirection")))
+    words = [w for w in words if w]
+    if words:
+        if not entries:
+            entries = [tr.cmd("echo", node)]
+        last = entries[-1]
+        entries = entries[:-1] + [tr.cmd(last.text + " " + " ".join(words), node, last.label)]
+    return entries
+
+
+# ══ core/hooks/gate/powershell.py ════════════════════════════════════════════
+PS_MAX_WORK = 60000         # expressions and statements read for one call
+PS_MAX_OUT = 4000           # commands it may amount to
+PS_MAX_WORDS = 3000         # words of one command
+PS_MAX_FOLDERS = 400        # folders and wildcards of one path
+PS_MAX_CALLS = 12           # functions, blocks and texts inside one another
+PS_MAX_CHOICES = 12         # readings of one statement
+PS_NO_ENTRY = ()
+# Cmdlets that give back what they are given, put another way
+PS_REWORKS = {"out-string", "group-object", "compare-object", "get-random", "select-xml", "get-unique"}
+# Cmdlets that change what the commands after them mean
+PS_CHANGES_STATE = {"set-alias", "new-alias", "set-variable", "new-variable", "set-item", "new-psdrive", "set-location",
+                    "push-location", "pop-location"}
+# Cmdlets whose script blocks are code they run, or a value of their own
+PS_BLOCK_TAKERS = {"foreach-object", "select-object", "invoke-command", "invoke-expression", "start-job", "start-threadjob",
+                   "new-module", "trace-command", "set-item", "new-item", "set-variable", "new-variable", "set-alias",
+                   "new-object", "write-output", "write-host"}
+# Programs of Windows that start what they are given: a script, a library, another program
+PS_RUNS_CODE = {"wmic", "schtasks", "mshta", "rundll32", "regsvr32", "cscript", "wscript", "forfiles", "psexec", "runas",
+                "conhost", "installutil", "msiexec", "at"}
+PS_EXE_RE = re.compile(r"\.(exe|com|cmd|bat|ps1)\Z", re.I)
+PS_MODULE_RE = re.compile(r"^(?:Microsoft\.[\w.]+|CimCmdlets|ThreadJob|Pester)[\\/](?=[A-Za-z]+-[A-Za-z]+\Z)", re.I)
+PS_CMD_META_RE = re.compile(r"[&|<>^%]")
+
+
+class PsCmd(object):
+    """One command of the canonical text, and what it was written as."""
+    __slots__ = ("text", "at", "end", "label", "name", "words", "soft")
+
+    def __init__(self, text, at, end, label=None, name=None, words=(), soft=False):
+        self.text, self.at, self.end = text, at, end
+        self.label = label          # how a message names it (`Remove-Item`), None: as written
+        self.name = name            # the cmdlet, lower case, and its words: for the project's patterns
+        self.words = list(words)
+        self.soft = soft            # it names more files than the command may touch
+
+
+class PsReading(object):
+    def __init__(self, source):
+        self.source = source
+        self.out = []               # the canonical text: PsCmd and what joins them
+        self.lines = []             # the same without blocks and branches: [[PsCmd or " | "]]
+        self.flat = True            # …which says all of it
+        self.notes = []             # (why, start, end, is code)
+        self.text = ""
+        self.spans = []             # (start, end, PsCmd) in `text`
+        self.odd = False            # an escape in it that depends on PowerShell's version
+        self.renamed = False        # it calls a command by a name it gave it itself
+
+    def close(self):
+        at, parts = 0, []
+        for e in self.out:
+            t = e.text if isinstance(e, PsCmd) else e
+            if isinstance(e, PsCmd):
+                self.spans.append((at, at + len(t), e))
+            parts.append(t)
+            at += len(t)
+        self.text = "".join(parts) or ":"
+        return self
+
+    @property
+    def plain(self):
+        """The commands one after the other, for the outright allow; None when that loses something."""
+        if not self.flat or self.notes:
+            return None
+        return "; ".join("".join(self.spelled(e) if isinstance(e, PsCmd) else e for e in ln) for ln in self.lines) or ":"
+
+    def spelled(self, cmd):
+        """A program's command as it was written, when both shells read the same words there: a
+        command of the project's profile is compared to the letter."""
+        src = self.source[cmd.at:cmd.end].strip()
+        if cmd.label or cmd.name or src == cmd.text or re.search(r"[$`(){}@\\\n;|&]", src.replace("2>&1", "")):
+            return cmd.text
+        try:
+            a, b = parse_command(src), parse_command(cmd.text)
+        except ParseError:
+            return cmd.text
+        same = len(a) == len(b) == 1 and [(w.value, w.dynamic, w.glob) for w in a[0].words] == \
+            [(w.value, w.dynamic, w.glob) for w in b[0].words] and len(a[0].redirs) == len(b[0].redirs)
+        return src if same else cmd.text
+
+
+class PsUnbound(Exception):
+    """The words do not fit the cmdlet's parameters."""
+
+
+class PsBound(dict):
+    """The parameters of a cmdlet call: {name, lower case: PsVal}, `rest` the words left over."""
+    def val(self, *names):
+        for n in names:
+            if n in self:
+                return self[n]
+        return None
+
+    def on(self, name):
+        v = self.get(name)
+        return v is not None and (v.text or "true").lower() != "false"
+
+
+PS_BINDINGS = {}
+
+
+def ps_binding(name):
+    """(positional names, {every spelling: (name, takes a value)}) of a cmdlet."""
+    if name not in PS_BINDINGS:
+        pos, valued, switches = (x.strip() for x in (PS_PARAMS[name] + " | |").split("|")[:3])
+        spell, order = {}, []
+        for group, takes in ((pos.split(","), True), (valued.split(","), True), (PS_COMMON, True),
+                             (switches.split(","), False), (PS_COMMON_SWITCHES, False)):
+            for p in group:
+                names = [x.strip().lower() for x in p.split("/") if x.strip()]
+                for x in names:
+                    spell.setdefault(x, (names[0], takes))
+                if group is not PS_COMMON and names and p in pos.split(","):
+                    order.append(names[0])
+        PS_BINDINGS[name] = order, spell
+    return PS_BINDINGS[name]
+
+
+def ps_parameter(name, spell):
+    """The parameter `-name` stands for: its name, an alias, or the start of only one."""
+    low = name.lower()
+    if low in spell:
+        return spell[low]
+    hits = {spell[k] for k in spell if k.startswith(low)}
+    return hits.pop() if len(hits) == 1 else None
+
+
+class PsTranslator(PsCmdlets, PsEval):
+    """Reads one text (or a script it holds) into `self.r`."""
+    def __init__(self, text, inherits=False):
+        self.src = text
+        self.r = PsReading(text)
+        self.inherits = inherits    # variables of a caller may exist
+        self.scopes = [{}]
+        self.environ = {}
+        self.functions = {}         # name -> [parameters, body, called]
+        self.aliases = {}
+        self.drives = {}
+        self.sink = self.r.out      # where the canonical commands go
+        self.pick, self.menu = None, {}
+        self.odd_joins = False
+        self.worked = self.said = self.calls = 0
+        self.anchor = None          # the node of the outer text, when an inner text is read
+        self.quiet = 0
+        self.maybe = 0              # branches and loops open around the statement
+        self.moved = False          # the call changed folder
+        self.skipped = 0            # `&&`, `||` and `try` open around it: what follows them may not run
+        self.tried = []             # for each `try` open: {variable: the values it was given there}
+        self.wrote = set()          # the files (words) the call gave a content
+        self.shared = {}            # (table, name) -> definition: made for every scope (`global:`)
+        self.others = []            # other readings of the program being read
+        self.said_as = None         # (title, name, words) of the cmdlet being read
+
+    @staticmethod
+    def sized(item):
+        """A path of thousands of folders or wildcards is no path a disk has, and takes the rules minutes."""
+        for p in item.parts if item is not None else ():
+            if isinstance(p, str) and len(p) > PS_MAX_FOLDERS and len(re.findall(r"[/\\\[*?]", p)) > PS_MAX_FOLDERS and \
+                    not re.search(r"\s", p):
+                raise ParseError("an argument too long to read")
+
+    def work(self):
+        self.worked += 1
+        if self.worked > PS_MAX_WORK:
+            raise ParseError("too much to follow")
+
+    # -- output ----------------------------------------------------------------------------
+    def span(self, node):
+        n = self.anchor or node
+        return (n.at, n.end) if n is not None else (0, len(self.src))
+
+    def note(self, why, node, code=False):
+        at, end = self.span(node)
+        self.r.notes.append((why, at, end, code))
+
+    def cmd(self, text, node, label=None, name=None, words=(), soft=False):
+        self.said += 1
+        if self.said > PS_MAX_OUT:
+            raise ParseError("too many commands to follow")
+        at, end = self.span(node)
+        return PsCmd(text, at, end, label, name, words, soft)
+
+    def say(self, text, node, label=None, name=None, words=(), soft=False):
+        self.put([self.cmd(text, node, label, name, words, soft)])
+
+    def put(self, entries):
+        """One statement of the canonical text."""
+        if not entries:
+            return
+        self.sink.extend(entries)
+        self.sink.append("; ")
+        line = []
+        for e in entries:
+            if isinstance(e, PsCmd) or e == " | ":
+                line.append(e)
+        if line:
+            self.r.lines.append(line)
+            if self.maybe and re.match(r"(cd|pushd|popd|export|unset)\b", line[0].text):
+                self.r.flat = False         # (what follows runs with it, or without)
+        others, self.others = self.others, []
+        for e in others:
+            self.put([e])
+
+    def raw(self, *texts):
+        self.sink.extend(texts)
+
+    def word(self, item, glob=False):
+        if "\0" in "".join(p for p in item.parts if isinstance(p, str)):
+            raise ParseError("a NUL character")
+        return ps_word(item, glob)
+
+    # -- statements ------------------------------------------------------------------------
+    def program(self, block):
+        self.block(block)
+        for name, f in sorted(self.functions.items()):
+            if not f[2]:
+                # defined and not called: read once, its parameters unknown
+                self.call_block(f[0], f[1], None, f[1])
+        return self.r
+
+    def block(self, b):
+        """The statements of a block, one after the other: what they output."""
+        if b.a is not None:
+            self.parameters(b.a, [], {}, False)
+        out = []
+        for _, inner in b.b:
+            out.append(self.block(inner))
+        for st in b.v:
+            out.append(self.stmt(st, True))
+        return ps_list([v for v in out if v is not None and (v.items or v.many or v.block or v.table is not None)] or [PsVal()])
+
+    def stmt(self, n, whole=False):
+        """One statement; its output. `whole`: it stands alone, so its alternatives are read."""
+        self.work()
+        do = getattr(self, "do_" + n.k, None)
+        if do is None:
+            return self.ev(n)
+        if n.k in ("pipe", "cmd", "expr", "assign", "chain", "leave") and (whole or self.pick is None):
+            return self.each_choice(lambda: do(n), n)
+        return do(n)
+
+    def each_choice(self, fn, node):
+        outer = (self.pick, self.menu)
+        pick, results, ends = {}, [], []
+        start = self.snapshot()
+        while True:
+            self.pick, self.menu = pick, {}
+            results.append(fn())
+            menu = self.menu
+            if not menu:
+                break
+            ends.append(self.snapshot())
+            keys = list(menu)
+            pick = {k: min(pick.get(k, 0), menu[k] - 1) for k in keys}
+            while keys and pick[keys[-1]] + 1 >= menu[keys[-1]]:
+                pick.pop(keys.pop())
+            if not keys:
+                break
+            pick[keys[-1]] += 1
+            if len(results) >= PS_MAX_CHOICES:
+                self.note("too many values to try", node)
+                break
+            self.restore(start)
+        self.pick, self.menu = outer
+        if len(ends) > 1:
+            self.merge(ends)
+        return self.either(results)
+
+    def either(self, vals):
+        """The value that is one of `vals`."""
+        seen = {}
+        for v in vals:
+            for w in v.alts or [v]:
+                seen.setdefault(w.key(), w)
+        vals = list(seen.values())
+        if len(vals) == 1:
+            return vals[0]
+        if len(vals) > 6:
+            return ps_unknown("object", many=True, computed=True)
+        out = ps_unknown(vals[0].kind, many=any(v.many or len(v.items) != 1 for v in vals), computed=True)
+        out.inner = [b for v in vals for b in v.inner + ([v.block] if v.block else [])]
+        out.alts = vals
+        return out
+
+    def snapshot(self):
+        return [dict(s) for s in self.scopes], dict(self.environ)
+
+    def restore(self, snap):
+        for s, old in zip(self.scopes, snap[0]):
+            s.clear()
+            s.update(old)
+        self.environ = dict(snap[1])
+
+    def merge(self, snaps):
+        """The variables after a branch: each holds one of the values the branches gave it."""
+        for k, scope in enumerate(self.scopes):
+            views = [s[0][k] for s in snaps if k < len(s[0])]
+            for name in set().union(*views):
+                vals = [v[name] if name in v else ps_unknown(unset=True) for v in views]
+                scope[name] = vals[0] if all(v is vals[0] for v in vals) else self.either(vals)
+        for name in set().union(*(s[1] for s in snaps)):
+            vals = [s[1][name] for s in snaps if name in s[1]]
+            if len(vals) == len(snaps):
+                self.environ[name] = self.either(vals)
+            else:
+                self.environ[name] = ps_unknown(computed=True)
+
+    def branches(self, bodies, optional):
+        """Bodies of which one runs (or none, `optional`): what they output."""
+        start = self.snapshot()
+        ends, outs = [start] if optional else [], []
+        for b in bodies:
+            self.restore(start)
+            outs.append(b())
+            ends.append(self.snapshot())
+        self.merge(ends)
+        return self.either(outs) if outs and not optional else ps_unknown(
+            "text", many=True, computed=any(v.computed or v.known and v.items for v in outs))
+
+    def do_if(self, n):
+        outs, bodies = [], []
+
+        def body(b):
+            self.raw("then ")
+            return self.body(b)
+        for k, (cond, b) in enumerate(n.v):
+            self.raw("elif " if k else "if ")
+            self.body_of(lambda: self.stmt(cond, True))
+            bodies.append(b)
+            start = self.snapshot()
+            outs.append(body(b))
+            end = self.snapshot()
+            self.restore(start)
+            if k == 0:
+                ends = [end]
+            else:
+                ends.append(end)
+        if n.b is not None:
+            self.raw("else ")
+            outs.append(self.body(n.b))
+        ends.append(self.snapshot())
+        self.raw("fi; ")
+        self.merge(ends)
+        if n.b is None:
+            outs.append(PsVal())
+        return self.either(outs)
+
+    def body_of(self, fn):
+        """The commands `fn` says, `:` when it says none. They may not run."""
+        n = len(self.sink)
+        self.maybe += 1
+        v = fn()
+        self.maybe -= 1
+        if len(self.sink) == n:
+            self.raw(":; ")
+        return v
+
+    def body(self, b):
+        return self.body_of(lambda: self.block(b))
+
+    @staticmethod
+    def assigned(node, out=None):
+        """The variables a piece of code may give a value."""
+        out = set() if out is None else out
+        todo = [node]
+        while todo:
+            n = todo.pop()
+            if isinstance(n, (list, tuple)):
+                todo += n
+                continue
+            if n is None or isinstance(n, (str, bool)):
+                continue
+            if n.k == "assign" or n.k == "un" and n.v[-2:] in ("++", "--"):
+                t = [n.a]
+                while t:
+                    x = t.pop()
+                    if x.k == "var":
+                        out.add(x.v.lower())
+                    elif x.k == "array":
+                        t += x.v
+                    elif x.k in ("cast", "mem", "idx"):
+                        t.append(x.a)
+                    elif x.k == "paren" and x.v.k == "expr":
+                        t.append(x.v.a)
+            elif n.k == "foreach":
+                out.add(n.v[0].v.lower())
+            elif n.k == "cmd":
+                out.add("\0")       # (Set-Variable, a function: seen by reading the body twice)
+            todo += [n.v, n.a, n.b]
+        return out
+
+    def loop(self, node, turn):
+        """A loop's body, `turn()`: read twice when a turn may see what the one before assigned,
+        and what it assigns is then one of the values seen, or another."""
+        names = self.assigned(node) - {"\0"}
+        before = self.snapshot()
+        out = turn()
+        first = self.snapshot()
+        self.merge([before, first])
+        if names or before[0] != first[0]:
+            seen = self.snapshot()
+            turn()
+            again = self.snapshot()
+            for scope in self.scopes:
+                for name in list(scope):
+                    a = [s[0][self.scopes.index(scope)].get(name) for s in (first, again)]
+                    if a[0] is not None and a[1] is not None and a[0].key() != a[1].key():
+                        scope[name] = ps_unknown("text", many=a[1].many, computed=a[1].computed or a[1].known)
+            self.merge([seen, self.snapshot()])
+        return PsVal(out.items, True, out.kind, inner=out.inner) if out.items else PsVal()
+
+    def do_loop(self, n):
+        self.raw("while ")
+        self.body_of(lambda: self.stmt(n.a, True))
+        self.raw("do ")
+
+        def turn():
+            v = self.body(n.b)
+            if n.v != "while" or self.assigned(n.a):
+                self.stmt(n.a, True)
+            return v
+        out = self.loop([n.a, n.b], turn)
+        self.raw("done; ")
+        return out
+
+    def do_for(self, n):
+        init, cond, step = n.v
+        if init is not None:
+            self.stmt(init, True)
+        for name in self.assigned([step]) - {"\0"}:
+            self.scopes[-1][name] = ps_unknown()        # (the counter)
+        self.raw("while ")
+        self.body_of(lambda: self.stmt(cond, True) if cond is not None else None)
+        self.raw("do ")
+
+        def turn():
+            v = self.body(n.b)
+            if step is not None:
+                self.stmt(step, True)
+            return v
+        out = self.loop([n.b], turn)
+        self.raw("done; ")
+        return out
+
+    def do_foreach(self, n):
+        var, items = n.v
+        v = self.stmt(items, True)
+        return self.over(v, lambda x: self.assign(var.v, x, n), lambda: self.body(n.b), n.b)
+
+    def over(self, v, give, turn, node):
+        """`turn` for each item of `v`, handed over by `give`."""
+        vals = [PsVal([i], kind=v.kind) for i in v.items] if v.kind not in ("table", "block") else [v]
+        if v.alts:
+            vals = [PsVal([i], kind=w.kind) for w in v.alts for i in w.items]
+        if not vals and not v.many:
+            vals = []
+        elif v.many and v.known:
+            vals.append(ps_unknown(v.kind))
+        cost = self.said
+        outs = []
+        self.raw("while :; do ")
+        first = len(self.sink)
+        self.maybe += 1
+        if len(vals) <= 1:
+            x = vals[0] if vals else ps_unknown("object" if v.kind == "object" else "text")
+            if not vals and not v.many:
+                x = ps_unknown(v.kind)
+            give(x)
+            outs.append(self.loop(node, lambda: (give(x), turn())[1]))
+        else:
+            for x in vals:
+                give(x)
+                outs.append(turn())
+                if self.said - cost > PS_MAX_OUT // 4:
+                    raise ParseError("a loop over too many values")
+        self.maybe -= 1
+        if len(self.sink) == first:
+            self.raw(":; ")
+        self.raw("done; ")
+        out = ps_list([o for o in outs if o.items or o.many] or [PsVal()])
+        return PsVal(out.items, out.many or v.many, out.kind, inner=out.inner, listed=True)
+
+    def do_switch(self, n):
+        v = self.stmt(n.a, True)
+        bodies = []
+
+        def clause(test, b):
+            def run():
+                self.raw("then ")
+                self.scopes[-1]["_"] = PsVal([v.items[0]], kind=v.kind) if v.items else ps_unknown()
+                return self.body(b)
+            return run
+        start = self.snapshot()
+        ends, outs = [start], []
+        for test, b in n.v:
+            self.restore(start)
+            self.raw("if ")
+
+            def cond(test=test):
+                self.scopes[-1]["_"] = v
+                t = self.ev(test)
+                if t.block:
+                    self.run_code(t.block, [], test)
+            self.body_of(cond)
+            outs.append(clause(test, b)())
+            self.raw("fi; ")
+            ends.append(self.snapshot())
+        if n.b is not None:
+            self.restore(start)
+            outs.append(self.body(n.b))
+            ends.append(self.snapshot())
+        self.merge(ends)
+        out = self.either(outs + ([PsVal()] if n.b is None else []))
+        return out if len(outs) > 1 or n.b is None else outs[0]
+
+    def do_try(self, n):
+        start = self.snapshot()
+        self.tried.append({})
+        self.skipped += 1
+        out = [self.block(n.b)]
+        self.skipped -= 1
+        after = self.snapshot()
+        # it may stop anywhere: a variable holds any of the values it had in it
+        ends = [start, after]
+        for name, vals in self.tried.pop().items():
+            for v in vals[-PS_MAX_CHOICES:]:
+                there = [dict(s) for s in after[0]], dict(after[1])
+                there[0][-1][name] = v
+                ends.append(there)
+        self.merge(ends)
+        after = self.snapshot()
+        ends = [after]
+        for c in n.v:
+            self.restore(after)
+            self.raw("if :; then ")
+            self.scopes[-1]["_"] = ps_unknown("object")
+            out.append(self.body(c))
+            self.raw("fi; ")
+            ends.append(self.snapshot())
+        self.merge(ends)
+        if n.a is not None:
+            self.block(n.a)
+        return self.either(out)
+
+    def do_trap(self, n):
+        self.block(n.b)
+        return PsVal()
+
+    def do_function(self, n):
+        name = n.v.lower()
+        name = name.split(":", 1)[1] if name.split(":", 1)[0] in ("global", "script", "local", "private") else name
+        self.defines(self.functions, name, [n.a if n.a is not None else n.b.a, n.b, False], n,
+                     n.v.lower().startswith("global:"))
+        return PsVal()
+
+    def defines(self, table, name, what, node, shared=False):
+        """A function or an alias from here on, in this scope (`shared`: in all). One that may not be
+        made, over a name that is a command already, leaves two meanings: unsure."""
+        old = table.get(name)
+        if (self.maybe or self.skipped) and (old is not None and old[:2] != what[:2] or old is None and (
+                name in PS_TOOLS or name in PS_ALIASES or name in PS_PARAMS or name in PS_QUIET)):
+            self.note("`%s` is given another meaning, on a condition" % name, node)
+        table[name] = what
+        if shared:
+            self.shared[(table is self.aliases, name)] = what
+
+    def define(self, name, val, node):
+        """`function:name = { … }`, `Set-Item function:name`."""
+        if val.block is None:
+            self.note("the function `%s` is given a body the gate cannot read" % name, node)
+            return
+        b = val.block[0]
+        self.defines(self.functions, name.lower().split(":")[-1], [b.a, b, False], node, name.lower().startswith("global:"))
+
+    def name_alias(self, name, val, node, shared=False):
+        t = val.text
+        if t is None or name is None:
+            self.note("an alias is given a command the gate cannot read", node)
+            return
+        self.defines(self.aliases, name.lower(), t, node, shared)
+
+    def do_leave(self, n):
+        return self.stmt(n.a) if n.a is not None else PsVal()
+
+    def do_assign(self, n):
+        val = self.stmt(n.b)
+        if n.v == "=":
+            self.give(n.a, val, n)
+        elif n.v == "??=":
+            old = self.ev(n.a)
+            self.give(n.a, old if old.known and old.items else self.either([old, val]), n)
+        else:
+            old = self.ev(n.a)
+            if n.v == "+=":
+                new = val if not old.items and not old.many and not old.listed else self.plus(old, val)
+            else:
+                x, y = self.number(old.text), self.number(val.text)
+                new = ps_text(str({"-=": x - y, "*=": x * y}[n.v]), True, True) if None not in (x, y) and n.v in (
+                    "-=", "*=") else ps_unknown(computed=old.known and val.known)
+            self.give(n.a, new, n)
+        return PsVal() if self.quiet == 0 else val
+
+    def give(self, target, val, node):
+        """An assignment to `target`."""
+        k = target.k
+        if k == "var":
+            self.assign(target.v, val, node)
+        elif k == "cast":
+            if self.type_name(target.v) in ("string", "int", "char", "scriptblock", "string[]", "array", "object") and \
+                    val.kind == "text":
+                val = self.ev_cast_value(target, val)
+            elif self.type_name(target.v) not in PS_PURE_TYPES and val.kind == "text":
+                self.note("a variable with a condition on its values (`[%s]`)" % target.v[:40], node)
+            self.give(target.a, val, node)
+        elif k == "array":
+            for j, t in enumerate(target.v):
+                last = j == len(target.v) - 1
+                if val.many or val.alts:
+                    self.give(t, ps_unknown(val.kind, many=last, computed=val.computed), node)
+                else:
+                    self.give(t, PsVal(val.items[j:] if last else val.items[j:j + 1], kind=val.kind), node)
+        elif k == "paren" and target.v.k == "expr":
+            self.give(target.v.a, val, node)
+        elif k in ("mem", "idx"):
+            self.give_member(target, val, node)
+        else:
+            self.note("an assignment the gate cannot follow", node)
+
+    def ev_cast_value(self, target, val):
+        """`[string]$x = …`: the value as that type."""
+        name = target.v.lower()
+        if name == "string":
+            return PsVal([PsText(ps_joined(val))])
+        if name in ("scriptblock", "char"):
+            return self.code_value(val, target) if name == "scriptblock" else ps_unknown(computed=val.known)
+        return val
+
+    def give_member(self, target, val, node):
+        """`$x.a = …`, `$x['a'] = …`: a value of the call's own, or something outside it."""
+        base = target.a
+        root = base
+        while root.k in ("mem", "idx"):
+            root = root.a
+        key = None
+        if target.k == "idx":
+            i = self.ev(target.b)
+            key = i.text
+        else:
+            key = self.member_name(target)
+        self.run_inner(val, node)
+        if root.k == "var" and root.v.lower() == "psdefaultparametervalues":
+            self.note("`$PSDefaultParameterValues` changes the parameters of the commands that follow", node)
+            return
+        v = self.ev(base)
+        if v.kind.startswith("type:"):
+            if v.kind[5:] in ("environment",) and (key or "").lower() == "currentdirectory":
+                self.note("the current folder is changed behind PowerShell's back", node)
+            elif v.kind[5:] not in ("console", "net.servicepointmanager", "threading.thread", "environment",
+                                    "globalization.cultureinfo", "io.directory"):
+                self.note("a setting of `[%s]` is changed" % v.kind[5:], node)
+            return
+        if v.table is not None and base.k == "var":
+            table = dict(v.table)
+            table["\0" if key is None else key.lower()] = val
+            self.assign(base.v, PsVal(v.items, v.many, "table", table, None, v.inner), node)
+            return
+        if v.kind == "files":
+            t = v
+            self.file_words(t, False, lambda w: "chmod u+w " + w, node, "a property of a file")
+            return
+        if root.k == "var" and root.v.lower() in ("host", "psstyle"):
+            return
+        if v.kind == "object" and root.k == "var" and root.v.lower() not in ("_", "psitem") or root.k == "var" and \
+                root.v.lower() in ("executioncontext", "myinvocation"):
+            self.note("a property of an object the gate cannot follow is changed", node)
+            return
+        if base.k == "var" and target.k == "idx" and v.kind == "text":
+            self.assign(base.v, ps_unknown(many=True, computed=True), node)
+        elif base.k == "var" and val.computed:
+            self.assign(base.v, ps_unknown(v.kind, many=v.many, computed=True), node)
+        elif base.k == "var" and val.items and v.table is None and v.kind == "text":
+            self.assign(base.v, ps_unknown(v.kind, many=v.many, computed=True), node)
+
+    # -- pipelines ---------------------------------------------------------------------------
+    def do_bg(self, n):
+        k = len(self.sink)
+        v = self.stmt(n.a)
+        if self.sink[-1:] == ["; "] and len(self.sink) > k:
+            self.r.flat = False
+            self.sink[k:] = ["{ "] + self.sink[k:] + ["} & "] if self.sink[k:].count("; ") > 1 else self.sink[k:-1] + [" & "]
+        return v
+
+    def do_chain(self, n):
+        out = []
+
+        def side(x):
+            keep, self.sink = self.sink, []
+            out.append(self.stmt(x) if x.k == "chain" else self.stmt(x))
+            mine, self.sink = self.sink, keep
+            if not mine:
+                return [":"]
+            if mine[-1] == "; ":
+                mine.pop()
+            if any(isinstance(e, str) and e != " | " for e in mine):
+                return ["{ "] + mine + ["; }"]
+            return mine
+        a = side(n.a)
+        self.skipped += 1
+        if n.a.k == "chain" and a[0] == "{ " and all(e in (" && ", " || ", " | ") for e in a[1:-1] if isinstance(e, str)):
+            a = a[1:-1]
+        if n.v == "||":
+            start = self.snapshot()
+            b = side(n.b)
+            self.merge([start, self.snapshot()])
+        else:
+            b = side(n.b)
+        self.skipped -= 1
+        self.sink.extend(a + [" %s " % n.v] + b + ["; "])
+        return ps_list([v for v in out if v.items or v.many] or [PsVal()])
+
+    def do_cmd(self, n):
+        return self.pipeline([n])
+
+    def do_expr(self, n):
+        return self.pipeline([n])
+
+    def do_pipe(self, n):
+        return self.pipeline(n.v)
+
+    def pipeline(self, elements):
+        """The elements of a pipeline: each says what it runs, and gives its output to the next."""
+        line, up = [], None         # the canonical pipeline so far; what flows out of it
+        for k, el in enumerate(elements):
+            keep, self.sink = self.sink, []
+            if el.k == "expr":
+                up = self.ev(el.a)
+                entry = PS_NO_ENTRY
+                if up.block and k + 1 == len(elements):
+                    up = PsVal(up.items, up.many, up.kind, up.table, up.block, up.inner)
+            else:
+                fed, up = up if k else None, None
+                entry, up, apart = self.command(el, fed, bool(line))
+                if entry and k and not line and not apart and fed is not None and self.takes_input(entry):
+                    line, entry = [], [self.cmd(self.feeder(fed), elements[k - 1]), " | "] + list(entry)
+                elif apart:
+                    before, self.sink = self.sink, keep
+                    self.put(line)
+                    keep, self.sink = self.sink, before
+                    line = []
+            mine, self.sink = self.sink, keep
+            if mine:
+                self.sink.extend(mine)
+            if el.b:
+                entry = self.redirected(list(entry), up, el)
+            if entry:
+                line += ([" | "] if line else []) + list(entry)
+        self.put(line)
+        return up if up is not None else PsVal()
+
+    @staticmethod
+    def takes_input(entry):
+        """Does what the pipeline runs next read its input? (all but the commands the gate itself wrote)"""
+        first = next((e for e in entry if isinstance(e, PsCmd)), None)
+        return first is not None and first.label is None
+
+    def feeder(self, val):
+        """A command that prints `val`: what a program behind the pipe reads."""
+        t = val.known and "\n".join(i.text for i in val.items)
+        if not isinstance(t, str):
+            return "echo " + self.word(PsText(ps_joined(val, "\n")))
+        return ("printf '%s\\n' " if "\\" in t else "echo ") + ps_quote(t)
+
+    def redirected(self, entry, up, el):
+        """The redirections of one element."""
+        words = []
+        for r in el.b:
+            if r.v == ">&":
+                if r.x in "2*":
+                    words.append("2>&1")
+                continue
+            val = self.ev(r.a)
+            item = val.one or PsText(ps_joined(val))
+            if item.text == "" and not val.items:
+                w = "/dev/null"
+            else:
+                kind, p = ps_path(item, self.drives)
+                if kind == "null":
+                    w = "/dev/null"
+                elif kind != "file":
+                    self.note("a redirection to a place that is no file", r)
+                    continue
+                else:
+                    if p.gaps and any(g.computed for g in p.gaps):
+                        self.note("a redirection to a file named at run time", r)
+                    w = self.word(p)
+            self.wrote.add(w)
+            op = {"1": r.v, "2": "2" + r.v, "*": "&" + r.v}.get(r.x, r.v)
+            words.append(op + " " + w)
+        if not words:
+            return entry
+        tail = " " + " ".join(words)
+        cmds = [e for e in entry if isinstance(e, PsCmd)]
+        if not cmds:
+            return [self.cmd((self.feeder(up) if up is not None and (up.items or up.many) else ":") + tail, el)]
+        last = entry[-1]
+        if isinstance(last, PsCmd):
+            entry[-1] = PsCmd(last.text + tail, last.at, last.end, last.label, last.name, last.words, last.soft)
+            return entry
+        self.r.flat = False
+        return entry + [tail]
+
+    # -- a command ------------------------------------------------------------------------------
+    def command(self, n, up, piped):
+        """(what it runs, its output, whether that stands apart from the pipeline before it)."""
+        head = n.v[0]
+        if head.k in ("str",):
+            name = head.v
+        else:
+            v = self.ev(head)
+            if v.block:
+                return self.apart(lambda: self.run_code(v.block, n.v[1:], n, up, n.x == ".", nodes=True))
+            name = v.text if v.kind != "files" or v.text else None
+            if name is None:
+                item = v.one or PsText([PsGap(True)])
+                return self.native(item, n, up)
+        name = name.strip()
+        if not name:
+            self.note("an empty command name", n)
+            return PS_NO_ENTRY, PsVal(), False
+        return self.named(name, n, up, piped, n.v[1:])
+
+    def apart(self, fn):
+        return PS_NO_ENTRY, fn(), True
+
+    def named(self, name, n, up, piped, args):
+        if len(args) > PS_MAX_WORDS:
+            raise ParseError("a command of too many words")
+        low = PS_MODULE_RE.sub("", name).lower()
+        for _ in range(5):
+            if low in self.aliases:
+                self.r.renamed = True
+                name, low = self.aliases[low], self.aliases[low].lower()
+                low = PS_MODULE_RE.sub("", low)
+            else:
+                break
+        if low in self.functions:
+            f = self.functions[low]
+            f[2] = self.r.renamed = True
+            return self.apart(lambda: self.call_block(f[0], f[1], args, n, up))
+        cmdlet = PS_ALIASES.get(low, low if low in PS_PARAMS or low in PS_QUIET or low in PS_CLOSED else None)
+        if cmdlet is None and "get-" + low in PS_QUIET:
+            cmdlet = "get-" + low       # (PowerShell tries `Get-` in front of a name it does not find)
+        if cmdlet is None and PS_VERB_RE.match(low):
+            cmdlet = low
+        if cmdlet is not None:
+            before = self.snapshot(), len(self.sink), len(self.r.notes), len(self.r.lines), self.said
+            try:
+                if low in PS_WEB_ALIASES and not self.binds(cmdlet, args):
+                    raise PsUnbound("")
+                return self.cmdlet(cmdlet, name, args, n, up, piped)
+            except PsUnbound as e:
+                if low not in PS_ALSO_PROGRAMS:
+                    self.note("`%s` is given %s" % (name, e), n)
+                    return self.other_cmdlet(cmdlet, n, args, up)
+                self.restore(before[0])
+                del self.sink[before[1]:], self.r.notes[before[2]:], self.r.lines[before[3]:]
+        return self.native(PsText([name], True), n, up)
+
+    # -- programs --------------------------------------------------------------------------------
+    def program_name(self, item):
+        """How a program is named in the canonical text: `C:\\…\\git.exe` is that path, `git.exe` git."""
+        t = item.text
+        if t is None:
+            return ps_slashes(item)
+        t = t.replace("\\", "/")
+        stem = PS_EXE_RE.sub("", t)
+        base = stem.rsplit("/", 1)[-1].lower()
+        if "/" not in t:
+            return PsText([stem if base in PS_TOOLS or not t.lower().endswith(".ps1") else "./" + t])
+        if base in PS_TOOLS or "/node_modules/.bin/" in "/" + t:
+            return PsText([stem])
+        kind, p = ps_path(PsText([t]), self.drives)
+        return p if kind == "file" else PsText([t])
+
+    def argument_items(self, nodes):
+        """The words a program is given: PsText, or None for any number of them."""
+        out = []
+        k = 0
+        while k < len(nodes):
+            a = nodes[k]
+            k += 1
+            if a.k == "param":
+                dash = self.src[a.at] if self.anchor is None and a.at < len(self.src) and self.src[a.at] in PS_DASHES else "-"
+                if a.a is None:
+                    out.append(PsText([dash + a.v], True))
+                    continue
+                v = self.ev(a.a)
+                spaced = self.anchor is None and self.src[a.at + len(a.v) + 2:a.at + len(a.v) + 3].isspace()
+                if spaced:
+                    out.append(PsText([dash + a.v + ":"], True))
+                    out += v.items
+                elif len(v.items) == 1 and not v.many:
+                    out.append(PsText([dash + a.v + ":"] + v.items[0].parts, True))
+                else:
+                    out += [PsText([dash + a.v + ":"] + (i.parts if i.text is not None else [PsGap(True)])) for i in v.items]
+                    if v.many:
+                        out.append(None)
+                continue
+            if a.k == "str" and a.x is True and a.v == "--%" and k < len(nodes) and nodes[k].x == "verbatim":
+                for w in ps_split_args(nodes[k].v):
+                    parts = re.split(r"%([A-Za-z_]\w*)%", w)
+                    out.append(PsText([p if j % 2 == 0 else PsGap(env=p.upper()) for j, p in enumerate(parts)]))
+                k += 1
+                continue
+            if a.k == "array":
+                out += self.array_words(a)
+                continue
+            if a.k == "var" and a.x:
+                v = self.lookup(a.v, a)
+                if v.table is not None or v.block:
+                    self.note("a table splatted on a program", a)
+                    continue
+                out += v.items + ([None] if v.many else [])
+                continue
+            v = self.ev(a)
+            self.run_inner(v, a)
+            if v.kind == "block" or v.table is not None:
+                out.append(PsText([PsGap()]))
+                continue
+            if a.k == "str" and a.x and (v.text == "~" or v.text.startswith(("~/", "~\\"))):
+                out.append(ps_path(v.items[0], {})[1])
+                continue
+            out += v.items
+            if v.many:
+                out.append(None)
+        return out
+
+    def array_words(self, a):
+        """`a,b` given to a program is that text, one word; `a, b` two."""
+        vals = [self.ev(x) for x in a.v]
+        if self.anchor is None and all(x.k in ("str", "num") and x.x is not False for x in a.v):
+            text = self.src[a.at:a.end]
+            if "`" not in text and "'" not in text and '"' not in text and a.end <= len(self.src):
+                return [PsText([w], True) for w in text.split()]
+        out = []
+        for j, v in enumerate(vals):
+            for i in v.items:
+                out.append(PsText(i.parts + ([PsGap(True)] if j < len(vals) - 1 else [])))
+        return out
+
+    def native(self, name, n, up, nodes=None, items=None, label=None):
+        """A program and its arguments."""
+        nodes = n.v[1:] if nodes is None else nodes
+        items = self.argument_items(nodes) if items is None else items
+        prog = self.program_name(name)
+        low = (prog.text or "").rsplit("/", 1)[-1].lower()
+        if low == "cmd" and items is not None:
+            return self.cmd_exe(items, n, up)
+        if low == "wsl":
+            return self.wsl(items, n)
+        if low in ("pwsh", "powershell", "pwsh-preview"):
+            got = self.inner_powershell(items, n, up)
+            if got is not None:
+                return got
+        if low in PS_RUNS_CODE:
+            self.note("`%s` runs code or a program the gate does not follow" % low, n, code=True)
+        if low in ("robocopy", "xcopy") or low == "certutil" and any(
+                i is not None and re.match(r"(?i)^[-/](urlcache|decode|encode)", i.text or "") for i in items):
+            self.windows_copy(low, items, n)
+        if low == "subst" and items and items[0] is not None and (items[0].text or "").endswith(":"):
+            root = items[1] if len(items) > 1 else None
+            self.drives[items[0].text[:-1].lower()] = root
+        if low in ("setx",):
+            self.note("`setx` sets a variable of the user's next shells", n)
+        if n.x == "." and (name.text or "").lower().endswith(".ps1") or prog.text is not None and \
+                prog.text.lower().endswith(".ps1"):
+            prog = PsText([prog.text or ""])
+            items = [PsText(["-File"], True), prog] + items
+            prog = PsText(["pwsh"])
+        if low == "where" and all(i is not None and re.match(r"^[\w.*-]+$", i.text or "/") for i in items):
+            prog = PsText(["which"])            # (`where.exe`)
+        texts = self.program_words(prog, items, n)
+        entries = [self.cmd(texts[0], n, label)]
+        for other in texts[1:]:
+            # (what an older PowerShell hands over, what an unset variable leaves)
+            self.others.append(self.cmd(other, n, label))
+        if low in ("npm", "npx", "pnpm", "yarn") and any(
+                i is not None and i.text is not None and PS_CMD_META_RE.search(i.text) and
+                (not re.search(r"\s", i.text) or '"' in i.text) and not re.match(r"^[@^~><=\w./*%-]+$", i.text) for i in items):
+            self.note("`%s` is a batch file on Windows, and an argument holds characters cmd reads (`& | < >`)" % low, n)
+        return entries, ps_unknown(many=True), False
+
+    def windows_copy(self, name, items, n):
+        """`robocopy <from> <to> [files]`, `xcopy <from> <to>`, `certutil … <file>`: the files they write."""
+        pos = [i for i in items if i is None or not re.match(r"^[-/][A-Za-z]", i.text or "")]
+        if len(pos) < 2 or None in pos[:2]:
+            return self.note("`%s` copies files the gate cannot tell" % name, n) if pos else None
+        to = pos[-1] if name == "certutil" else pos[1]
+        flags = {(i.text or "").lower() for i in items if i is not None}
+        self.file_words(PsVal([to]), True, lambda w: "cp -r %s %s" % (self.word(ps_slashes(pos[0])), w), n, "`%s`" % name)
+        if flags & {"/mir", "/purge"}:
+            self.file_words(PsVal([to]), True, lambda w: "rm -r " + w, n, "`%s`" % name)
+        return None
+
+    def program_words(self, prog, items, n):
+        def line(its):
+            out = [self.word(prog)]
+            for i in its:
+                if i is None:
+                    out.append("$ps_xs")
+                else:
+                    out.append(self.word(ps_slashes(i), i.bare))
+            return " ".join(out)
+        if len(items) > PS_MAX_WORDS:
+            raise ParseError("a command of too many words")
+        for i in items:
+            self.sized(i)
+        if any(g.computed for i in items if i is not None for g in i.gaps):
+            self.note("an argument of `%s` is computed at run time" % (prog.text or "a program"), n)
+        texts = [line(items)]
+        if any(g.unset for i in items if i is not None for g in i.gaps):
+            texts.append(line([i if i is None else i.without_unset() for i in items if i is None or i.without_unset().parts]))
+        old = self.old_words(items)
+        if old is not None:
+            texts.append(line(old))
+        return texts
+
+    @staticmethod
+    def old_words(items):
+        """What Windows PowerShell 5.1 hands a program when it differs: it does not escape the `"` of
+        an argument, nor the `\\` before the quote it adds, and drops an empty one. Else None."""
+        if not any(i is not None and any(isinstance(p, str) and ('"' in p or p.endswith("\\")) for p in i.parts) or
+                   i is not None and not i.parts for i in items):
+            return None
+        gaps, line = [], []
+        for i in items:
+            if i is None:
+                gaps.append(None)
+                line.append("\x01%d\x02" % (len(gaps) - 1))
+                continue
+            t = ""
+            for p in i.parts:
+                if isinstance(p, str):
+                    t += p
+                else:
+                    gaps.append(p)
+                    t += "\x01%d\x02" % (len(gaps) - 1)
+            line.append('"%s"' % t if re.search(r"\s", t) else t)
+        out = []
+        for w in ps_split_args(" ".join(line)):
+            parts = [p if k % 2 == 0 else gaps[int(p)] for k, p in enumerate(re.split("\x01([0-9]+)\x02", w))]
+            out.append(None if None in parts else PsText(parts, True))
+        same = [i for i in items]
+        if len(out) == len(same) and all((a is None) == (b is None) and (a is None or a.parts == b.parts)
+                                         for a, b in zip(out, same)):
+            return None
+        return out
+
+    # -- shells inside -----------------------------------------------------------------------------
+    def inner_powershell(self, items, n, up):
+        """`pwsh -Command …`, `-EncodedCommand`: read here; None for the other forms."""
+        k = 0
+        while k < len(items):
+            i = items[k]
+            t = i.text if i is not None else None
+            if t is None:
+                self.note("another PowerShell is given arguments computed at run time", n)
+                return PS_NO_ENTRY, ps_unknown(), False
+            low = t.lower()
+            low = "-" + low[1:] if low[:1] in ("/",) + tuple(PS_DASHES) and len(low) > 1 else low
+            if not low.startswith("-") and low.endswith(".ps1"):
+                return None
+            if not low.startswith("-") or low in ("-c", "-cwa") or len(low) > 2 and "-commandwithargs".startswith(low):
+                rest = items[k:] if not low.startswith("-") else items[k + 1:]
+                if [r.text if r is not None else None for r in rest] in ([], ["-"]):
+                    return None
+                if any(r is None for r in rest):
+                    self.note("another PowerShell runs a text built at run time", n, code=True)
+                    return PS_NO_ENTRY, ps_unknown(), False
+                blocks = [a for a in n.v[1:] if a.k == "sb"]
+                if blocks:
+                    return self.apart(lambda: self.run_code((blocks[0].v, [{}]), [], n))
+                parts = []
+                for r in rest:
+                    parts += ([" "] if parts else []) + r.parts
+                return self.apart(lambda: self.inner_text(PsVal([PsText(parts)]), n, "another PowerShell", child=True))
+            if len(low) > 1 and "-encodedcommand".startswith(low) or low == "-ec":
+                v = items[k + 1] if k + 1 < len(items) else None
+                try:
+                    code = base64.b64decode(v.text, validate=True).decode("utf-16-le")
+                except Exception:
+                    self.note("an encoded command the gate cannot decode", n, code=True)
+                    return PS_NO_ENTRY, ps_unknown(), False
+                return self.apart(lambda: self.inner_text(ps_text(code), n, "another PowerShell", child=True))
+            if low in ("-f", "-fi", "-fil", "-file"):
+                return None
+            k += 2 if low in PS_SHELL_VALUED else 1
+        return None
+
+    def inner_text(self, val, node, who, child=False):
+        """PowerShell code in a text: read in place. `child`: in a process of its own."""
+        t = val.text
+        if t is None:
+            self.note("%s runs a text built at run time" % who, node, code=True)
+            return ps_unknown("object", many=True, computed=val.computed)
+        b, odd = parse_powershell(t)
+        if odd:
+            self.note("an escape PowerShell 5.1 and 7 read differently", node)
+        keep = self.anchor, self.scopes, dict(self.functions), dict(self.aliases)
+        self.anchor = self.anchor or node
+        if child:
+            self.scopes, self.functions, self.aliases = [{}], {}, {}
+            self.raw("( ")
+            self.r.flat = False
+        try:
+            return self.nested(lambda: self.block(b), node)
+        finally:
+            if child:
+                self.raw(": ) ; ")
+            self.anchor, self.scopes = keep[0], keep[1]
+            if child:
+                self.functions, self.aliases = keep[2], keep[3]
+
+    def nested(self, fn, node):
+        self.calls += 1
+        try:
+            if self.calls > PS_MAX_CALLS:
+                self.note("code that runs itself, or nested too deep", node)
+                return ps_unknown("object", many=True, computed=True)
+            return fn()
+        finally:
+            self.calls -= 1
+
+    def wsl(self, items, n):
+        """`wsl [options] <command line>`: a line for the Linux shell, where `C:\\x` is /mnt/c/x."""
+        k = 0
+        while k < len(items) and items[k] is not None and (items[k].text or "").startswith("-"):
+            t = items[k].text.lower()
+            k += 1
+            if t in ("-e", "--exec", "--"):
+                break
+            if t in ("-d", "--distribution", "-u", "--user", "--cd", "--shell-type"):
+                k += 1
+        rest = items[k:]
+        if any(i is None or i.gaps for i in rest):
+            self.note("`wsl` runs a command built at run time", n)
+        if not rest:
+            return [self.cmd("wsl", n)], ps_unknown(many=True), False
+        words = [i.text if i is not None and i.text is not None else "$ps_x" for i in rest]
+        # (a word with a blank keeps the quotes Windows puts around it; the shell reads the others)
+        text = " ".join('"%s"' % w.replace('"', '\\"') if re.search(r"\s", w) or not w else w for w in words)
+        text = re.sub(r"/mnt/([A-Za-z])/", lambda m: m.group(1).upper() + ":/", text)
+        return [self.cmd("bash -c " + ps_quote(text), n)], ps_unknown(many=True), False
+
+    def cmd_exe(self, items, n, up):
+        """`cmd /c …`: its line, read by cmd's rules."""
+        k = 0
+        while k < len(items) and items[k] is not None and re.match(r"^/+[a-z](:\w+)?$", (items[k].text or "").lower()) and \
+                (items[k].text or "").lower().strip("/") not in ("c", "k", "r"):
+            if (items[k].text or "").lower().startswith("/v"):
+                self.note("`cmd /v` changes how its line is read", n)
+            k += 1
+        t = items[k].text if k < len(items) and items[k] is not None else None
+        if t is None:
+            if up is not None and up.known and k >= len(items):
+                return self.apart(lambda: self.cmd_text("\n".join(i.text for i in up.items), n))
+            if up is not None or k < len(items):
+                self.note("`cmd` runs a text built at run time", n, code=True)
+            return [self.cmd("true", n)], ps_unknown(many=True), False
+        m = re.match(r"^/+[ckr]", t, re.I)
+        if not m:
+            self.note("`cmd` is given an option the gate does not know", n)
+            return PS_NO_ENTRY, ps_unknown(), False
+        rest = [PsText([t[m.end():]])] if t[m.end():] else []
+        rest += items[k + 1:]
+        if any(i is None or i.text is None for i in rest):
+            self.note("`cmd` runs a text built at run time", n, code=True)
+            return PS_NO_ENTRY, ps_unknown(), False
+        words = [i.text for i in rest]
+        line = words[0] if len(words) == 1 else " ".join(
+            '"%s"' % w if re.search(r"\s", w) and not w.startswith('"') else w for w in words)
+        return self.apart(lambda: self.cmd_text(line, n))
+
+    def cmd_text(self, text, node):
+        """Lines of `cmd`, in a process of their own."""
+        self.raw("( ")
+        self.r.flat = False
+        for line in re.sub(r"\^\r?\n", "", text).splitlines():
+            if not re.match(r"[\s@]*(:|rem\b|echo\s+off\b|\Z)", line, re.I):
+                cmd_line(line, self, node)
+        self.raw(": ) ; ")
+        return ps_unknown(many=True)
+
+    # -- blocks and functions ------------------------------------------------------------------------
+    def run_inner(self, val, node):
+        """The script blocks somewhere in a value handed to a command: read as if it ran them."""
+        for b in val.inner:
+            self.run_code(b, [], node)
+
+    def run_code(self, block, args, node, up=None, here=False, nodes=False):
+        """`& { … }`, `{ … }.Invoke()`: the block with its arguments."""
+        body, scopes = block
+        keep = self.scopes
+        if any(s is not None for s in scopes) and len(scopes) and not any(scopes[0] is s for s in keep):
+            self.scopes = list(scopes)
+        try:
+            return self.call_block(body.a, body, args, node, up, here, nodes)
+        finally:
+            self.scopes = keep
+
+    def call_block(self, params, body, args, node, up=None, here=False, nodes=True):
+        """The body of a function or a block, its parameters bound to `args` (nodes, or values;
+        None: unknown)."""
+        def run():
+            vals, named, unknown = [], {}, args is None
+            if args is not None and nodes:
+                vals, named, unknown = self.call_values(args, params)
+            elif args:
+                vals = list(args)
+            tables = self.functions, self.aliases
+            if not here:
+                self.scopes = self.scopes + [{}]
+                self.functions, self.aliases = dict(tables[0]), dict(tables[1])
+            try:
+                if params is not None:
+                    vals = self.parameters(params, vals, named, unknown)
+                self.scopes[-1]["args"] = ps_unknown(many=True) if unknown else ps_list(vals) if vals else PsVal()
+                self.scopes[-1]["input"] = up if up is not None else ps_unknown(many=True)
+                keep_a, body.a = body.a, None
+                try:
+                    if up is not None:
+                        return self.over(up, self.current, lambda: self.body(body), body) if self.uses_item(body) else self.block(body)
+                    return self.block(body)
+                finally:
+                    body.a = keep_a
+            finally:
+                if not here:
+                    self.scopes = self.scopes[:-1]
+                    self.functions, self.aliases = tables
+                    for (alias, name), what in self.shared.items():
+                        tables[alias][name] = what
+        return self.nested(run, node)
+
+    def current(self, val):
+        self.scopes[-1]["_"] = self.scopes[-1]["psitem"] = val
+
+    @staticmethod
+    def uses_item(body):
+        todo = [body]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, (list, tuple)):
+                todo += x
+            elif x is not None and not isinstance(x, (str, bool)):
+                if x.k == "var" and x.v.lower() in ("_", "psitem"):
+                    return True
+                todo += [x.v, x.a, x.b]
+        return False
+
+    def call_values(self, args, params):
+        """The words of a call of a function: (positional values, {name: value}, whether some are not known)."""
+        names = [p[0].lower() for p in params or ()]
+        vals, named, unknown, k = [], {}, False, 0
+        while k < len(args):
+            a = args[k]
+            k += 1
+            if a.k == "param" and a.v != "-":
+                hits = [x for x in names if x == a.v.lower()] or [x for x in names if x.startswith(a.v.lower())]
+                if a.a is not None:
+                    v = self.ev(a.a)
+                elif k < len(args) and args[k].k != "param" and hits:
+                    v = self.ev(args[k])
+                    k += 1
+                else:
+                    v = ps_text("True")
+                if len(hits) == 1:
+                    named[hits[0]] = v
+                elif names or a.a is not None:
+                    unknown = True
+                    vals.append(ps_text("-" + a.v) if a.a is None else ps_unknown(computed=True))
+                else:
+                    vals.append(ps_text("-" + a.v))
+                continue
+            if a.k == "var" and a.x:
+                v = self.lookup(a.v, a)
+                if v.table is not None:
+                    named.update({t: x for t, x in v.table.items() if t in names})
+                    unknown = unknown or any(t not in names for t in v.table)
+                else:
+                    vals += [PsVal([i], kind=v.kind) for i in v.items]
+                    unknown = unknown or v.many
+                continue
+            vals.append(self.ev(a))
+        return vals, named, unknown
+
+    def parameters(self, params, vals, named, unknown):
+        """Binds `params` in the current scope; the values left over."""
+        vals = list(vals)
+        last = None
+        for name, default in params:
+            low = name.lower()
+            if low in named:
+                v = named[low]
+            elif vals:
+                v = vals.pop(0)
+                last = low
+            elif unknown:
+                v = ps_unknown()
+            else:
+                v = self.ev(default) if default is not None else PsVal()
+            self.scopes[-1][low] = v
+        if vals and last is not None:
+            # (more words than parameters: the last one takes them all, when it is declared so)
+            v = self.scopes[-1][last]
+            self.scopes[-1][last] = self.either([v, ps_list([v] + vals)])
+        return vals
+
+    def per_item(self, val, block, node):
+        """`$x | ForEach-Object { … }`, `.ForEach({ … })`."""
+        body, _ = block
+        if body.a is not None or body.b:
+            return self.call_block(body.a, body, [], node, val, True, False)
+        return self.nested(lambda: self.over(val, self.current, lambda: self.body(body), body), node)
+
+    # -- cmdlets -------------------------------------------------------------------------------------
+    def binds(self, cmdlet, args):
+        try:
+            _, spell = ps_binding(cmdlet)
+        except KeyError:
+            return False
+        named = [a for a in args if a.k == "param"]
+        return all(a.v == "-" or ps_parameter(a.v, spell) for a in named) and not any(
+            a.k == "str" and a.x and a.v.startswith("--") for a in args)
+
+    def bind(self, cmdlet, args):
+        """The parameters of a cmdlet call."""
+        order, spell = ps_binding(cmdlet)
+        b, loose, k = PsBound(), [], 0
+        b.nodes = {}
+
+        def put(name, v):
+            if name in ("whatif", "confirm") and cmdlet in PS_CHANGES_STATE:
+                self.note("`%s -%s` may not take effect" % (self.title(cmdlet), name), args[0])
+            if name in ("outvariable", "pipelinevariable", "errorvariable", "warningvariable", "informationvariable", "variable") \
+                    and name != "variable" or name == "variable" and cmdlet == "tee-object":
+                if v.text:
+                    self.scopes[-1][v.text.lstrip("+").lower()] = ps_unknown("object", many=True, computed=True)
+            if name in b:
+                raise PsUnbound("`-%s` twice" % name)
+            b[name] = v
+        while k < len(args):
+            a = args[k]
+            k += 1
+            if a.k == "param" and a.v != "-":
+                p = ps_parameter(a.v, spell)
+                if p is None:
+                    raise PsUnbound("`-%s`, a parameter the gate does not know" % a.v)
+                if a.a is not None:
+                    v = self.ev(a.a)
+                elif not p[1]:
+                    v = ps_text("True")
+                elif k < len(args) and args[k].k != "param":
+                    v = self.ev(args[k])
+                    k += 1
+                else:
+                    raise PsUnbound("`-%s` without a value" % a.v)
+                put(p[0], v)
+                continue
+            if a.k == "param":
+                loose += [self.ev(x) if x.k != "param" else ps_text("-" + x.v) for x in args[k:]]
+                break
+            if a.k == "var" and a.x:
+                v = self.lookup(a.v, a)
+                if v.table is not None:
+                    for t, x in v.table.items():
+                        p = ps_parameter(t, spell) if t != "\0" else None
+                        if p is None:
+                            raise PsUnbound("parameters computed at run time" if t == "\0" else
+                                            "`-%s`, a parameter the gate does not know" % t)
+                        put(p[0], x)
+                elif v.many or not v.known:
+                    raise PsUnbound("parameters computed at run time")
+                else:
+                    loose += [PsVal([i], kind=v.kind) for i in v.items]
+                continue
+            if a.k == "str" and a.x is True and a.v == "--%":
+                raise PsUnbound("`--%`")
+            loose.append(self.ev(a))
+        if "literalpath" in b:
+            order = [o for o in order if o not in ("path", "filepath")]
+        b.rest = []
+        order = [o for o in order if o not in b]
+        for v in loose:
+            if order:
+                b[order.pop(0)] = v
+            else:
+                b.rest.append(v)
+        for v in b.values():
+            self.run_inner(v, None if not args else args[0])
+        return b
+
+    def cmdlet(self, name, written, args, n, up, piped):
+        fn = getattr(self, "c_" + name.replace("-", "_"), None)
+        if name in PS_CLOSED:
+            for a in args:
+                self.give_up(a)
+            self.note("`%s` %s" % (written, PS_CLOSED[name]), n)
+            return PS_NO_ENTRY, ps_unknown("object", many=True), False
+        if name in PS_WRITE_ONE:
+            b = self.bind(name, args)
+            for p in PS_WRITE_ONE[name] + ("literalpath",):
+                if p in b and not (p == "literalpath" and name == "compress-archive"):
+                    self.write_file(b[p], ps_unknown(), "`%s`" % self.title(name), n, literal=p == "literalpath", append=True)
+            return PS_NO_ENTRY, PsVal(), True
+        if fn is not None:
+            b = self.bind(name, args) if name in PS_PARAMS else None
+            if b is not None and b.rest and name not in ("write-output", "write-host", "foreach-object", "join-path", "mkdir",
+                                                        "out-null"):
+                raise PsUnbound("more words than it takes")
+            if b is not None and name not in PS_BLOCK_TAKERS:
+                for k, v in b.items():
+                    if v.block and k != "newname" and (up is not None or k != "value"):
+                        # `gci x | Copy-Item -Destination { … }`: worked out for each item
+                        self.current(up if up is not None else ps_unknown("object"))
+                        b[k] = self.block(v.block[0])
+            self.said_as = self.title(name), name, self.pattern_words(name, args)
+            return fn(b if b is not None else args, n, up, piped)
+        if name in PS_QUIET:
+            return self.quiet_cmdlet(name, args, n, up, piped)
+        return self.other_cmdlet(name, n, args, up)
+
+    @staticmethod
+    def title(name):
+        return "-".join(p[:1].upper() + p[1:] for p in name.split("-")) if name not in PS_TITLES else PS_TITLES[name]
+
+    def pattern_words(self, name, args):
+        """The words of a cmdlet call as a pattern of the project would spell them."""
+        out = []
+        for a in args:
+            if a.k == "param":
+                out.append("-" + a.v)
+                if a.a is None:
+                    continue
+                a = a.a
+            t = a.v if a.k in ("str", "num") else None
+            out.append(t if t is not None else "\0")
+        return out
+
+    def give_up(self, a):
+        """An argument of a command that is not followed: what it runs itself is still read."""
+        if a.k == "param":
+            if a.a is not None:
+                self.give_up(a.a)
+            return
+        if a.k == "var" and a.x:
+            return
+        v = self.ev(a)
+        self.run_inner(v, a)
+        if v.block:
+            self.run_code(v.block, [], a)
+
+    def other_cmdlet(self, name, n, args, up):
+        """A cmdlet of a module the gate does not know: a program by that name."""
+        items = []
+        for a in args:
+            if a.k == "param":
+                items.append(PsText(["-" + a.v], True))
+                if a.a is None:
+                    continue
+                a = a.a
+            if a.k == "var" and a.x:
+                items.append(None)
+                continue
+            v = self.ev(a)
+            self.run_inner(v, a)
+            if v.block:
+                self.run_code(v.block, [], a)
+            items += [ps_path(i, self.drives)[1] if i.parts else i for i in v.items if v.table is None and not v.block]
+        text = " ".join([name] + ["$ps_xs" if i is None else self.word(i, i.bare) for i in items])
+        return [self.cmd(text, n)], ps_unknown("object", many=True), False
+
+    def quiet_cmdlet(self, name, args, n, up, piped):
+        """A cmdlet that only prints or computes. Its script blocks (`Where-Object { … }`) run."""
+        vals, k = [], 0
+        for a in args:
+            if a.k == "param":
+                if a.v.lower() in ("ov", "outvariable", "pv", "pipelinevariable") or \
+                        "outvariable".startswith(a.v.lower()) and len(a.v) > 3:
+                    k = 1
+                if a.a is None:
+                    continue
+                a = a.a
+            if a.k == "var" and a.x:
+                v = self.lookup(a.v, a)
+                self.run_inner(v, a)
+                continue
+            v = self.ev(a)
+            if k and v.text:
+                self.scopes[-1][v.text.lstrip("+").lower()] = ps_unknown("object", many=True)
+                k = 0
+            self.run_inner(v, a)
+            if v.block:
+                self.over(up if up is not None else ps_unknown("object"), self.current, lambda v=v: self.run_code(
+                    v.block, [], n, here=True), v.block[0])
+            vals.append(v)
+        if name in PS_READ_FILES and vals and vals[0].items and vals[0].kind != "block":
+            w = self.path_words(vals[0], False)
+            return [self.cmd("cat " + " ".join(w or ['"$ps_x"']), n, None, name, self.pattern_words(name, args))], \
+                ps_unknown("object" if name != "import-csv" else "text", many=True), False
+        entry = [self.cmd("cat", n, self.title(name), name, self.pattern_words(name, args))] if piped else PS_NO_ENTRY
+        src = up if up is not None else vals[0] if vals else None
+        if name == "convertto-json":
+            return entry, PsVal([PsText(["{", PsGap()])]) if src is not None and (src.table is not None or src.kind != "text") \
+                else ps_unknown(computed=src is not None and src.known), False
+        if name.startswith("convertfrom-") or name in PS_REWORKS:
+            return entry, ps_unknown("text" if name == "out-string" else "object", many=True, computed=src is not None and (
+                src.computed or src.known and bool(src.items) and src.kind in ("text", "files"))), False
+        if name in ("write-error", "write-warning", "write-verbose", "write-debug", "write-progress", "write-information",
+                    "out-default", "out-host", "start-sleep", "clear-host", "set-strictmode"):
+            return entry, PsVal(), False
+        if up is not None and name in ("sort-object", "get-unique", "select-object", "where-object"):
+            return entry, up, False
+        return entry, ps_unknown("text" if name.startswith("convert") or name in ("out-string", "get-date", "get-random")
+                                 else "object", many=True), False
+
+
+PS_TITLES = {"get-childitem": "Get-ChildItem", "mkdir": "mkdir", "foreach-object": "ForEach-Object", "set-itemproperty":
+             "Set-ItemProperty", "new-psdrive": "New-PSDrive", "invoke-webrequest": "Invoke-WebRequest",
+             "invoke-restmethod": "Invoke-RestMethod", "start-threadjob": "Start-ThreadJob"}
+# Options of pwsh/powershell that take a value
+PS_SHELL_VALUED = {"-executionpolicy", "-ex", "-exec", "-ep", "-inputformat", "-if", "-outputformat", "-of", "-o",
+                   "-windowstyle", "-w", "-workingdirectory", "-wd", "-configurationname", "-config", "-configurationfile",
+                   "-custompipename", "-settingsfile", "-settings", "-version", "-v", "-psconsolefile"}
+
+
+def read_batch(text):
+    """The PsReading of a batch file (`.cmd`, `.bat`)."""
+    tr = PsTranslator(text)
+    tr.cmd_text(text, Ps("cmd", 0, len(text), []))
+    return tr.r.close()
+
+
+def read_powershell(text, inherits=False, old=False):
+    """The PsReading of `text`. `old`: read by Windows PowerShell 5.1, where `` `e `` and
+    `` `u{…} `` are the letters themselves. ParseError when it cannot be read."""
+    block, odd = parse_powershell(text, old)
+    tr = PsTranslator(text, inherits)
+    try:
+        r = tr.program(block)
+    except RuntimeError:            # RecursionError
+        raise ParseError("nested too deep")
+    r.odd = odd
+    return r.close()
+
+
+# ══ core/hooks/gate/pscalls.py ═══════════════════════════════════════════════
+PS_PIECE_RE = re.compile(r"[;\n\r&|{}()]")
+PS_PIECES = 40              # commands of an unreadable text judged one by one…
+PS_PIECE_MAX = 2000         # …each up to this many characters
+PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression", re.I)
+
+
+class PowerShellCalls(object):
+    def analyze_powershell(self, text, state, depth, inherits=False):
+        """Judges `text`; its PsReading, or None when there is none."""
+        if depth > PS_MAX_CALLS:
+            self.opaque("commands are nested too deep", text)
+            return None
+        plain = as_disk(text)
+        if plain != text:
+            self.analyze_powershell(plain, state.copy(), depth, inherits)
+        n = len(self.findings)
+        self.ps_open += 1
+        read = self.powershell_reading(text, state.copy(), depth, inherits, False)
+        if read is not None and read.odd:
+            # `` `e `` is an escape for PowerShell 7 and the letter for 5.1: both are judged
+            self.powershell_reading(text, state.copy(), depth, inherits, True)
+        self.ps_open -= 1
+        self.findings[n:] = [(lv, self.ps_words(why)) for lv, why in self.findings[n:]]
+        return read
+
+    def powershell_reading(self, text, state, depth, inherits, old):
+        try:
+            read = read_powershell(text, inherits, old)
+            blocked = rebound_vars(read.text, KNOWN_VARS)
+            if blocked:
+                state.rebound |= blocked
+                state.env = {k: v for k, v in state.env.items() if k not in blocked}
+            segs = parse_command(read.text, state.env)
+        except ParseError as e:
+            self.powershell_pieces(text, state, depth, inherits)
+            self.unparseable(text, e)
+            return None
+        spans, k = read.spans, 0
+        for seg in segs:
+            while k < len(spans) and spans[k][1] <= seg.start:
+                k += 1
+            if k < len(spans) and spans[k][0] < seg.end:
+                cmd = spans[k][2]
+                seg.src, seg.start, seg.end, seg.ps = text, cmd.at, cmd.end, cmd
+        self.walk(segs, state, depth, read.text + "\n" + text)
+        for why, at, end, _code in read.notes:
+            self.opaque(why, text[at:end] or text)
+        return read
+
+    def analyze_batch(self, text, state, depth):
+        """A `.cmd` or `.bat` file a PowerShell call runs."""
+        if depth > PS_MAX_CALLS:
+            return self.opaque("commands are nested too deep", text)
+        try:
+            read = read_batch(text)
+            segs = parse_command(read.text, state.env)
+        except ParseError as e:
+            return self.unparseable(text, e)
+        self.walk(segs, state, depth, read.text + "\n" + text)
+        for why, _at, _end, _code in read.notes:
+            self.opaque(why, text)
+        return None
+
+    def powershell_pieces(self, text, state, depth, inherits):
+        """A text with no reading (a construct the gate does not know, a limit passed): its last
+        commands that name something guarded, each read alone. Only what is denied counts."""
+        pieces = [p.strip() for p in PS_PIECE_RE.split(text[-PS_PIECES * PS_PIECE_MAX:])]
+        pieces = [p for p in pieces if p and PS_WORDS_RE.search(p[-PS_PIECE_MAX:])]
+        n = len(self.findings)
+        for p in pieces[-PS_PIECES:]:
+            if p == text.strip():
+                continue
+            p = p[-PS_PIECE_MAX:]
+            for m in [None] + list(re.finditer(r"(?<![\w.-])(?:git|gh|iex)\b", p, re.I))[-3:]:
+                try:
+                    read = read_powershell(p if m is None else p[m.start():], inherits)
+                    self.walk(parse_command(read.text, state.env), state.copy(), depth + 1, read.text)
+                except ParseError:
+                    pass
+        self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
+
+    @staticmethod
+    def ps_words(why):
+        """A reason, for a command that is PowerShell's."""
+        return why.replace("not Bash. Bash is for", "not PowerShell. PowerShell is for").replace("` from Bash — ", "` from PowerShell — ")
+
+    def ps_found(self, seg, start):
+        """The findings of one command read from PowerShell, from index `start`: named after what
+        was written; a deny of a command that may touch fewer files than it names is unsure."""
+        cmd = seg.ps
+        for k in range(start, len(self.findings)):
+            level, why = self.findings[k]
+            if cmd.label:
+                why = re.sub(r"\A(?:`[a-z]+`|a redirection)(?= )", lambda m: "`%s`" % cmd.label, why)
+            if cmd.soft and level == "deny":
+                level = "unsure"
+            self.findings[k] = (level, why)
+
+    @staticmethod
+    def match_cmdlet(pat, seg):
+        """Does the config pattern `Remove-Item -Recurse` (or by an alias, or a shortened
+        parameter) match the cmdlet call `seg` was read from? "match", "possible" or None."""
+        cmd = seg.ps
+        if cmd is None or cmd.name is None or PS_ALIASES.get(pat.name, pat.name) != cmd.name:
+            return None
+        spell = ps_binding(cmd.name)[1] if cmd.name in PS_PARAMS else {}
+        if any(w.value.startswith("-") and ps_parameter(w.value[1:], spell) is None for w in pat.args):
+            return None                 # (`rm -rf`: the other shell's `rm`, matched on the plain command)
+
+        def spelled(v):
+            v = v.lower().replace("\\", "/")
+            p = ps_parameter(v[1:], spell) if v.startswith("-") else None
+            return "-" + p[0] if p else v
+        have = [spelled(w) for w in cmd.words]
+        missing = [w for w in pat.args if spelled(w.value) not in have]
+        return "match" if not missing else "possible" if "\0" in cmd.words else None
+
+    def powershell_words(self, words, seg, state, depth):
+        """The words after `pwsh -Command`, in a call of another shell: one text."""
+        text = " ".join(w.value for w in words)
+        if not any(w.dynamic for w in words):
+            self.analyze_powershell(text, state.copy(), depth + 1)
+            return
+        known = self.known_words(words[0], state) if len(words) == 1 else None
+        for t in known or [None]:
+            if t is not None:
+                self.analyze_powershell(t.value, state.copy(), depth + 1)
+                continue
+            n = len(self.findings)
+            self.analyze_powershell(text.replace(DYN, "$ps_x"), state.copy(), depth + 1)
+            self.findings[n:] = [f for f in self.findings[n:] if f[0] != "unsure"]
+            self.opaque("PowerShell code built at run time", text.replace(DYN, "$…"))
+
+
 # ══ core/hooks/gate/executors.py ═════════════════════════════════════════════
 LUA_RE = re.compile(r"^lua(jit|u)?[0-9.-]*$")
 R_NAMES = {"rscript", "r"}
@@ -9249,15 +14698,19 @@ APPLE_RUN_RE = re.compile(r"\b(do\s+shell\s+script|do\s+script|write\s+text|run\
                           r"(?:(\"(?:[^\"\\]|\\.)*\")[ \t]*(&)?)?", re.I)
 JXA_CALL_RE = re.compile(r"\b(?:doShellScript|doScript)\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\")\s*[,)]")
 JXA_RUN_RE = re.compile(r"\b(?:doShellScript|doScript)\b|NSTask")
-# PowerShell that only reads: cmdlets that print, one after the other, plain words around them
-PS_READS_RE = re.compile(r"^(get-(?!credential)[a-z]+|test-(path|connection|netconnection)|select-(object|string)|"
-                         r"where-object|sort-object|group-object|measure-object|format-[a-z]+|convertto-[a-z]+|"
-                         r"convertfrom-[a-z]+|compare-object|resolve-path|join-path|split-path|write-(output|host)|"
-                         r"out-string|out-null|\$psversiontable(\.[a-z.]+)?)$", re.I)
+# The options of pwsh that take a value
 PS_VALUED = {"-executionpolicy", "-ex", "-ep", "-inputformat", "-outputformat", "-windowstyle", "-w", "-workingdirectory",
              "-wd", "-configurationname", "-configurationfile", "-custompipename", "-settingsfile", "-version"}
 MAKE_VAR_RE = re.compile(r"\$\(([A-Za-z_][\w.-]*)\)|\$\{([A-Za-z_][\w.-]*)\}|\$([@<^?*+%A-Za-z])")
 AT_SPEC = OptSpec("l d r c m M v V b B k f= q= t=", abbrev=False)
+
+
+def ps_decoded(w):
+    """The code of `-EncodedCommand` (base64 of UTF-16), None when it is not known."""
+    try:
+        return None if w.dynamic else base64.b64decode(w.value, validate=True).decode("utf-16-le")
+    except ValueError:
+        return None
 
 
 def make_commands(text, given):
@@ -9403,8 +14856,8 @@ class Executors(object):
             self.analyze_text(re.sub(r"\\(.)", r"\1", m.group(2)[1:-1]).replace(DYN, "$RUN_TIME"), there, depth + 1)
 
     def powershell(self, inv, seg, state, depth):
-        """`pwsh -Command …`: read for what is forbidden in plain words; let through only when
-        every command in it is one that prints. `-File x.ps1`: like any script."""
+        """`pwsh -Command …`, `-EncodedCommand …`: judged like a PowerShell call (pscalls.py).
+        `-File x.ps1`: like any script."""
         args, k = inv.args, 0
         while k < len(args):
             w = args[k]
@@ -9412,7 +14865,7 @@ class Executors(object):
             v = "-" + v.lstrip("-/") if v[:1] == "-" or (v[:1] == "/" and v[1:].isalpha() and len(v) < 5) else v
             if v[:1] != "-":
                 if inv.name == "powershell" and not v.endswith(".ps1"):
-                    self.powershell_text(args[k:], seg, state, depth)
+                    self.powershell_words(args[k:], seg, state, depth)
                 else:
                     self.interp_file(inv.name, "ps", w, state, depth)
                 return
@@ -9420,7 +14873,7 @@ class Executors(object):
                 rest = args[k + 1:]
                 if v == "-" or not rest or rest[0].value == "-":
                     break
-                self.powershell_text(rest, seg, state, depth)
+                self.powershell_words(rest, seg, state, depth)
                 return
             if v in ("-file", "-f"):
                 if k + 1 < len(args) and args[k + 1].value != "-":
@@ -9428,7 +14881,11 @@ class Executors(object):
                     return
                 break
             if len(v) > 1 and "-encodedcommand".startswith(v) or v == "-ec":
-                self.opaque("`%s` runs an encoded command" % inv.name, seg.text)
+                code = ps_decoded(args[k + 1]) if k + 1 < len(args) else None
+                if code is None:
+                    self.opaque("`%s` runs an encoded command the gate cannot decode" % inv.name, seg.text)
+                else:
+                    self.powershell_words([static_word(code)], seg, state, depth)
                 return
             if v in ("-help", "-h", "-?") or (v in ("-version", "-v") and inv.name != "powershell"):
                 return
@@ -9439,20 +14896,7 @@ class Executors(object):
             if text is None:
                 self.opaque("`%s` runs what its input holds" % inv.name, src.raw)
             else:
-                self.powershell_text([static_word(text)], seg, state, depth)
-
-    def powershell_text(self, words, seg, state, depth):
-        text = " ".join(w.value for w in words)
-        plain = not any(w.dynamic for w in words) and re.match(r"^[\w\s./\\:;,|='\"@*-]*$", text)
-        if plain:
-            n = len(self.findings)
-            self.analyze_text(text, state.copy(), depth + 1)
-            self.findings[n:] = [f for f in self.findings[n:] if f[0] != "unsure"]
-        heads = [p.split()[0] for p in re.split(r"[|;\n]", text) if p.strip()]
-        reads = (plain or re.match(r"^\s*\$PSVersionTable[\w.]*\s*$", text, re.I)) and \
-            not any(w.dynamic for w in words) and all(PS_READS_RE.match(h) for h in heads)
-        if not reads:
-            self.opaque("PowerShell code, which the gate does not read", text.replace(DYN, "$…") or seg.text)
+                self.powershell_words([static_word(text)], seg, state, depth)
 
     def make_text(self, inv, seg, state, depth):
         """`make --eval='…'`, `make -f -`: makefile text given by the call, whose recipes are
@@ -10070,14 +15514,15 @@ RECALL_MAX = 3000       # commands
 MATH_WORK = 100000      # characters (and 100 for each text) of variables read as expressions, in one call
 
 
-class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
-               HostApi, Landings, SelfProtection, RuleChecks, Findings):
+class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, PowerShellCalls,
+               Executors, HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
         self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
         self.math_open = set()      # the variables' texts being read as expressions (math_word)…
         self.math_work = 0          # …and what that took so far, over the whole call
+        self.ps_open = 0            # PowerShell texts being judged, one inside another
         self.recalled = 0           # commands read again for a call of a function or of an alias
 
     def analyze_text(self, text, state, depth):
@@ -10457,11 +15902,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
-        front = state.front
+        front, found = state.front, len(self.findings)
         try:
             return self.eval_command(seg, prev, prev_inv, state, depth)
         finally:
             state.front = front
+            if seg.ps is not None:
+                self.ps_found(seg, found)
 
     def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
@@ -11305,7 +16752,8 @@ SYS_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin
 SED_OK_FLAGS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-s",
                 "--separate", "-u", "--unbuffered", "-z", "--null-data"}
 SED_ADDR = r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/I?)"
-SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?)?\s*!?\s*[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
+# (each run of blanks has one place to go: three in a row took a minute on 4,000 spaces)
+SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?\s*)?(?:!\s*)?[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
 GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
                  "--show-current", "--contains", "--merged", "--no-merged", "--no-color",
                  "--color", "--format", "--sort", "--points-at"}
@@ -12852,7 +18300,8 @@ class Dispatch(object):
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-GATED_TOOLS = {"Bash"} | DISPATCH_TOOLS | EDIT_TOOLS
+SHELL_TOOLS = {"Bash", "PowerShell"}
+GATED_TOOLS = SHELL_TOOLS | DISPATCH_TOOLS | EDIT_TOOLS
 UNATTENDED_MODES = {"bypassPermissions", "dontAsk"}
 
 
@@ -12919,6 +18368,8 @@ DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer 
                    "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
                    "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
                    "— do not retry this command.")
+# (Claude Code knows the run's grants as `Bash(…)` rules, which say nothing of its PowerShell tool)
+PS_GRANTED = ("allow", "Cohorte gate: allowed without asking (granted to this run)")
 # What an agent can do about a command the gate could not read, where nobody can confirm it.
 UNSURE_HOW = ("Write it so the gate can read it: one command per call, literal command names and paths, no "
               "code computed, downloaded or piped into a shell or an interpreter")
@@ -12982,15 +18433,25 @@ def is_install(text):
     return False
 
 
-def detached_deny(ctx, cmd):
+def safe_powershell(ctx, read):
+    """Why a PowerShell call is safe to run without asking, or None: the plain commands it amounts
+    to are, and no rule of the settings refuses or asks for what was written."""
+    if read.plain is None or isinstance(ctx.approvals().judge_powershell(read), tuple):
+        return None
+    return SafeCommands(ctx).judge(read.plain)
+
+
+def detached_deny(ctx, cmd, read=None):
     """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
-    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
+    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics. `read`: the
+    reading of a PowerShell call; the run's grants are written for Bash and hold for the same commands there."""
     if not is_detached():
         return None
+    said = cmd
     try:
-        if ctx.approvals().judge(cmd) == "allow":
+        if (ctx.approvals().judge(cmd) if read is None else ctx.approvals().judge_powershell(read)) == "allow":
             return None
     except Exception:
         pass
@@ -13000,13 +18461,19 @@ def detached_deny(ctx, cmd):
         grants = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
-        m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        m = re.match(r"^(?:Bash|PowerShell)\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
+    if read is not None:
+        if contents and ps_allows(read, contents):
+            return PS_GRANTED
+        cmd = read.plain or ""
     # each command of the call is granted or one the gate allows by itself (`git commit -m x
     # 2>&1 | tail -3`, `git add -A && git status`)
     try:
         if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+            if read is not None and all(p for _, p in ctx.approvals().simple_commands(cmd) or [("", False)]):
+                return PS_GRANTED
             return None
     except Exception:
         pass
@@ -13030,8 +18497,9 @@ def detached_deny(ctx, cmd):
                     "the lockfile by hand" % short(hit[0], 80))
     except Exception:
         pass
-    log_denied(cmd)
-    return ("deny", DETACHED_REASON)
+    log_denied(said)
+    return ("deny", DETACHED_REASON if read is None else DETACHED_REASON.replace(
+        "(cat, grep, rg, find, ls, `sed -n`, ", "(Get-Content, Select-String, Get-ChildItem, Test-Path, "))
 
 
 def added_dirs():
@@ -13107,14 +18575,18 @@ def evaluate(payload):
     if not isinstance(ti, dict):
         raise PayloadError("tool_input is not an object")
     decision = None
-    if tool == "Bash" or tool in EDIT_TOOLS:
+    if tool in SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):
             raise PayloadError("tool_input.command is not a string")
         an = Analyzer(ctx)
-        an.analyze_text(cmd, State(ctx.cwd0), 0)
+        read = None         # what a PowerShell call was read as (powershell.py)
+        if tool == "PowerShell":
+            read = an.analyze_powershell(cmd, State(ctx.cwd0), 0)
+        else:
+            an.analyze_text(cmd, State(ctx.cwd0), 0)
         decision = an.verdict()
         if ctx.errors and (decision is None or decision[0] != "deny"):
             decision = ("ask", "gate-config.json is invalid (%s), so every command needs "
@@ -13123,11 +18595,11 @@ def evaluate(payload):
         if decision is None and not ctx.errors:
             # Nothing to deny or ask: allow outright what is safe (safe.py), so Claude Code
             # doesn't prompt for a read-only pipeline or a write under the temp directory.
-            why = SafeCommands(ctx).judge(cmd)
+            why = SafeCommands(ctx).judge(cmd) if read is None else safe_powershell(ctx, read)
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
-            denied = detached_deny(ctx, cmd)
-            if denied and denied[0] == "deny":
+            denied = detached_deny(ctx, cmd, read)
+            if denied and denied[0] in ("deny", "allow"):
                 return denied
             decision = denied         # (a question: mapped below like any other)
     elif tool in DISPATCH_TOOLS:
@@ -13170,7 +18642,7 @@ def evaluate(payload):
             return "deny", "Cohorte gate: " + re.sub(r"\s+—\s+confirm\b", "", reason) + unsure_hint(where)
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
-        reason += unattended_hint(mode, reason)
+        reason += unattended_hint(mode, reason, tool)
     return level, "Cohorte gate: " + reason
 
 
@@ -13179,7 +18651,7 @@ def unsure_hint(where):
     return " (refused, not asked: %s. %s.)" % (where, UNSURE_HOW)
 
 
-def unattended_hint(mode, reason):
+def unattended_hint(mode, reason, tool="Bash"):
     """What a human can do about an "ask" that became a deny because nobody can answer it. The
     gate has no allow list: a hook "ask" can't be pre-approved from settings.json."""
     how = ["run it from a session in `default` or `acceptEdits` mode, where the gate asks "
@@ -13194,7 +18666,8 @@ def unattended_hint(mode, reason):
     if "without a permission prompt of its own" in reason:
         how.append("or, for a command the pipeline should run unattended, declare it in the "
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
-                   "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
+                   "or add a `%s(…)` rule to permissions.allow in .claude/settings.json" % (
+                       "PowerShell" if tool == "PowerShell" else "Bash"))
     if "ship-check has not passed" in reason:
         how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "
@@ -13243,7 +18716,7 @@ def hook(raw):
     try:
         decision = evaluate(payload)
     except Exception as e:
-        if (not isinstance(tool, str) or tool in ("Bash",) or tool in DISPATCH_TOOLS) \
+        if (not isinstance(tool, str) or tool in SHELL_TOOLS or tool in DISPATCH_TOOLS) \
                 and is_active_fallback(payload):
             emit("deny", "Cohorte gate failed closed: this call could not be evaluated "
                  "(%s: %s). Refused for safety." % (type(e).__name__, e))
@@ -13258,6 +18731,7 @@ def check_cli(argv):
     rest = argv[1:]
     cwd = os.getcwd()
     unattended = False
+    shell = "Bash"
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -13271,19 +18745,23 @@ def check_cli(argv):
             i += 1
         elif a.startswith("--cwd="):
             cwd = a[6:]
+        elif a.startswith("--shell=") or a == "--shell" and i + 1 < len(rest):
+            i += a == "--shell"
+            shell = {"bash": "Bash", "powershell": "PowerShell", "pwsh": "PowerShell"}.get(
+                (a[8:] if a != "--shell" else rest[i]).lower())
         else:
             break
         i += 1
     words = rest[i:]
-    if not words:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--] <%s>\n"
+    if not words or shell is None:
+        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)
     payload = {"cwd": os.path.abspath(cwd),
                "permission_mode": "bypassPermissions" if unattended else "default"}
     if mode == "--check":
-        payload["tool_name"] = "Bash"
+        payload["tool_name"] = shell
         payload["tool_input"] = {"command": subject}
     else:
         payload["tool_name"] = "Agent"
@@ -13314,7 +18792,9 @@ def approval(payload):
     ctx = Ctx(payload["cwd"], payload["permission_mode"])
     if not ctx.active:
         return None
-    verdict = ctx.approvals().judge(payload["tool_input"]["command"])
+    cmd = payload["tool_input"]["command"]
+    verdict = ctx.approvals().judge(cmd) if payload["tool_name"] == "Bash" else \
+        ctx.approvals().judge_powershell(read_powershell(cmd))
     if verdict == "allow":
         return None
     if verdict is not None:

@@ -13,7 +13,8 @@ import shlex
 import sys
 
 from .context import Ctx
-from .evaluate import default_cwd, DISPATCH_TOOLS, evaluate, UNATTENDED_MODES
+from .powershell import read_powershell
+from .evaluate import default_cwd, DISPATCH_TOOLS, evaluate, SHELL_TOOLS, UNATTENDED_MODES
 
 # ── entry points ─────────────────────────────────────────────────────────────
 def emit(decision, reason):
@@ -51,7 +52,7 @@ def hook(raw):
     try:
         decision = evaluate(payload)
     except Exception as e:
-        if (not isinstance(tool, str) or tool in ("Bash",) or tool in DISPATCH_TOOLS) \
+        if (not isinstance(tool, str) or tool in SHELL_TOOLS or tool in DISPATCH_TOOLS) \
                 and is_active_fallback(payload):
             emit("deny", "Cohorte gate failed closed: this call could not be evaluated "
                  "(%s: %s). Refused for safety." % (type(e).__name__, e))
@@ -66,6 +67,7 @@ def check_cli(argv):
     rest = argv[1:]
     cwd = os.getcwd()
     unattended = False
+    shell = "Bash"
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -79,19 +81,23 @@ def check_cli(argv):
             i += 1
         elif a.startswith("--cwd="):
             cwd = a[6:]
+        elif a.startswith("--shell=") or a == "--shell" and i + 1 < len(rest):
+            i += a == "--shell"
+            shell = {"bash": "Bash", "powershell": "PowerShell", "pwsh": "PowerShell"}.get(
+                (a[8:] if a != "--shell" else rest[i]).lower())
         else:
             break
         i += 1
     words = rest[i:]
-    if not words:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--] <%s>\n"
+    if not words or shell is None:
+        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)
     payload = {"cwd": os.path.abspath(cwd),
                "permission_mode": "bypassPermissions" if unattended else "default"}
     if mode == "--check":
-        payload["tool_name"] = "Bash"
+        payload["tool_name"] = shell
         payload["tool_input"] = {"command": subject}
     else:
         payload["tool_name"] = "Agent"
@@ -122,7 +128,9 @@ def approval(payload):
     ctx = Ctx(payload["cwd"], payload["permission_mode"])
     if not ctx.active:
         return None
-    verdict = ctx.approvals().judge(payload["tool_input"]["command"])
+    cmd = payload["tool_input"]["command"]
+    verdict = ctx.approvals().judge(cmd) if payload["tool_name"] == "Bash" else \
+        ctx.approvals().judge_powershell(read_powershell(cmd))
     if verdict == "allow":
         return None
     if verdict is not None:

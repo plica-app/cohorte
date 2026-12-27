@@ -31,6 +31,8 @@ const SUITE = [
   ["validate-core", ["scripts/validate-core.mjs"]],
   ["install", ["scripts/test-install.mjs"]],
   ["gate", ["scripts/test-gate.mjs"]],
+  ["gate-powershell", ["scripts/test-gate-powershell.mjs"]],
+  ["gate-powershell-fuzz", ["scripts/test-gate-powershell-fuzz.mjs"]],
   ["portable", ["scripts/test-portable.mjs"]],
   ["profile-commands", ["scripts/test-profile-commands.mjs"]],
   ["reader-fuzz", ["scripts/test-reader-fuzz.mjs"], null, WIN && "the reference is bash running POSIX programs, which Git Bash is not: it rewrites arguments for Windows programs"],

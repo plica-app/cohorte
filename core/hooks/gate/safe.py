@@ -111,7 +111,8 @@ SYS_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin
 SED_OK_FLAGS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-s",
                 "--separate", "-u", "--unbuffered", "-z", "--null-data"}
 SED_ADDR = r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/I?)"
-SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?)?\s*!?\s*[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
+# (each run of blanks has one place to go: three in a row took a minute on 4,000 spaces)
+SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?\s*)?(?:!\s*)?[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
 GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
                  "--show-current", "--contains", "--merged", "--no-merged", "--no-color",
                  "--color", "--format", "--sort", "--points-at"}

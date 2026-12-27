@@ -28,7 +28,7 @@ export const OUT = "core/hooks/gate.py";
 // `from .x import` lines may only name those.
 export const MODULES = ["runtime", "shell", "options", "git", "config", "ownership", "patterns", "approve", "context",
   "findings", "rules", "protect", "indirect", "feeds", "startup", "preload", "defaultbranch", "scriptfile", "shipgate",
-  "executors", "hostapi", "landings", "analyze", "safe", "preflight", "evaluate", "main"];
+  "psparse", "pstables", "psvalues", "pseval", "pscmdlets", "powershell", "pscalls", "executors", "hostapi", "landings", "analyze", "safe", "preflight", "evaluate", "main"];
 
 const IMPORT_RE = /^import ([A-Za-z_][A-Za-z0-9_]*)$/;
 const FROM_RE = /^from \.([A-Za-z_][A-Za-z0-9_]*) import (.+)$/;

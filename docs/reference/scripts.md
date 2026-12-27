@@ -312,6 +312,10 @@ Node 20–24 and Python 3.9–3.13.
   the preflight phase gate (missing/stale/digest-mismatch/unreadable stamp), and worktree-aware HEAD
   matching. The gate is the only component that can block a user's command; `py_compile` proves
   only that it parses.
+- `scripts/test-gate-powershell.mjs` — the same gate on PowerShell calls: the cases of
+  `gate-powershell-cases.txt` (forced pushes, writes on the gate's files, what cannot be read, ordinary commands), a run's
+  grants, ownership, and long repeats of each token. `scripts/test-gate-powershell-fuzz.mjs` compares the gate's PowerShell
+  parser with PowerShell's own on generated texts (parsed, never run; `--n`, `--seed`; skipped without `pwsh`).
 - `scripts/test-lib.mjs` — tests for `lib/*.js`, the shipped code behind `cohorte doctor` and
   `cohorte specs`: the block-YAML parser (against the real `PIPELINE.template.md` and real-world
   profile shapes — indentless lists, `- db:wipe` staying a string, block scalars) and the JS port

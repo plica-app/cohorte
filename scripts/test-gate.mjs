@@ -2867,6 +2867,11 @@ console.log("gate.py — a work budget: a command too long to judge is unsure, q
   const zeros = timed(`printf '%${"0".repeat(50000)}' x; git push --force origin main`);
   check("50,000 zeros in a printf conversion hide nothing ⇒ deny", zeros.r.decision === "deny", zeros.r.reason || zeros.r.stderr);
   check("…in linear time", zeros.ms < 6000, `${zeros.ms} ms`);
+  // a run of blanks had several places to go: in a sed script (the cube of its length) and in front of a `.`
+  const blanks = timed(`sed -n '${" ".repeat(20000)}x' f.txt`);
+  check("20,000 blanks in a sed script ⇒ judged in linear time", blanks.r.status === 0 && blanks.ms < 6000, `${blanks.ms} ms`);
+  const lines = timed(`echo a${"\n".repeat(150000)}git push --force origin main`);
+  check("150,000 empty lines hide nothing, in linear time ⇒ deny", lines.r.decision === "deny" && lines.ms < 6000, `${lines.ms} ms ${lines.r.reason}`);
 }
 
 // ── the default branch floor, after the audit (R7, R8) ───────────────────────
