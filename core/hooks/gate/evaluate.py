@@ -1,6 +1,6 @@
 """The decision for one PreToolUse payload.
 
-`evaluate` routes Bash to `Analyzer`, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
+`evaluate` routes Bash and Monitor to `Analyzer`, refuses PowerShell, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
 NotebookEdit to surface ownership and self-protection, and turns "ask" into "deny" in
 permission modes where nobody can answer.
 """
@@ -23,7 +23,10 @@ from .shell import parse_command, ParseError
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-GATED_TOOLS = {"Bash"} | DISPATCH_TOOLS | EDIT_TOOLS
+# Tools whose `command` a POSIX shell runs: Monitor runs it as Bash does, in the background
+POSIX_SHELL_TOOLS = {"Bash", "Monitor"}
+SHELL_TOOLS = POSIX_SHELL_TOOLS | {"PowerShell"}
+GATED_TOOLS = SHELL_TOOLS | DISPATCH_TOOLS | EDIT_TOOLS
 UNATTENDED_MODES = {"bypassPermissions", "dontAsk"}
 
 
@@ -278,9 +281,14 @@ def evaluate(payload):
     if not isinstance(ti, dict):
         raise PayloadError("tool_input is not an object")
     decision = None
-    if tool == "Bash" or tool in EDIT_TOOLS:
+    if tool in POSIX_SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
-    if tool == "Bash":
+    if tool == "PowerShell":
+        decision = ("deny", "the gate cannot read PowerShell yet, so no PowerShell command runs in a "
+                    "Cohorte project — use the Bash tool (on Windows it comes with Git for Windows)")
+    elif tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
+        return None                   # a WebSocket it listens to: no command runs
+    elif tool in POSIX_SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):
             raise PayloadError("tool_input.command is not a string")

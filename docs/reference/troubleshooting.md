@@ -103,13 +103,15 @@ going down)".
 
 ## Gate & permissions
 
-**Every Bash call in the project is refused (and edits and agent dispatches with it).**
-The gate is registered fail-closed (`onFailure: block`) on `Bash|Task|Agent` and
+**Every shell command in the project is refused (and edits and agent dispatches with it).**
+The gate is registered fail-closed (`onFailure: block`) on `Bash|PowerShell|Monitor|Task|Agent` and
 `Write|Edit|MultiEdit|NotebookEdit`: when the hook itself cannot run, Claude Code refuses every one of those
-calls. Usual causes: no `python3` on PATH (Python ≥ 3.9 is required — on Windows
-make sure `python3` resolves, not only `py`), or `.claude/hooks/cohorte-gate.py` missing while
+calls. Usual causes: no Python ≥ 3.9 on PATH (the refusal says so, and what to install on your OS; `python3`,
+`python`, and on Windows `py -3`, are looked for — never the Microsoft Store alias, never a Python inside the
+project folder, such as an activated `.venv`), or `.claude/hooks/cohorte-gate.cjs` or `cohorte-gate.py` missing while
 `.claude/settings.json` still registers it (a partial checkout, a deleted file). Fix: install
-Python, or run `cohorte sync` to restore the hook file. `cohorte doctor` reports a registration
+Python and restart Claude Code, or run `cohorte sync` to restore the hook files. A project synced by an older cohorte
+names `python3` in its settings, which Windows does not have: `cohorte sync` there too. `cohorte doctor` reports a registration
 whose file is missing as bad. Older Claude Code clients (< 2.1.295) ignore `onFailure` and fail
 open instead.
 
@@ -118,7 +120,7 @@ A missing or unparseable `.claude/gate-config.json` makes the hook allow everyth
 bricks a repo over its config). `cohorte doctor` "Gate config" flags a config that is missing or
 drifted from the profile, with the command that regenerates it from the `gate` block. Prove it
 fires with
-`python3 .claude/hooks/cohorte-gate.py --check "<a deny pattern>"` from the repo root.
+`node .claude/hooks/cohorte-gate.cjs --check "<a deny pattern>"` from the repo root.
 
 **The gate prompts twice for the same command.**
 Double hook registration in `.claude/settings.json`. `cohorte doctor` flags it; `cohorte sync` rewrites the

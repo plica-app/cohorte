@@ -28,7 +28,7 @@ nothing if `~/.claude/settings.json` is not valid JSON: show the error and stop.
 ## 2b. Re-wire this repo — run `<sync>`
 
 Always, from the repo root (one Bash call), and show its output. It refreshes the committed gate
-(`.claude/hooks/cohorte-gate.py`) and its registration, bumps the `<state>/pipeline.json` pointer,
+(`.claude/hooks/cohorte-gate.py` and `cohorte-gate.cjs`) and its registration, bumps the `<state>/pipeline.json` pointer,
 writes `<state>/profile.json` from the current `PIPELINE.md`, and keeps the `.gitignore` entries. Tell the
 human to commit the result.
 
@@ -117,6 +117,8 @@ Six of the §Reconcile steps matter specifically here, after the profile's own c
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,
   `.mcp.json` if added) so teammates get them. Say it first: everyone who works on this project updates their machine
   (`npm i -g @plica/cohorte@latest && cohorte update`) before that commit reaches them — an older core cannot use it.
+- **Isolation scripts** (if reconcile rendered them again): commit both `.cjs` and merge them to the default branch. Until
+  then the gate asks before each `cohorte take`, a feature in the background is not started, and `cohorte run` says so.
 - The kanban config is global and user-scoped
   (`<config>`) — never committed. The core update never touches it; only the
   reconcile above seeds the file and writes kanban board links (into that global file, not the repo).

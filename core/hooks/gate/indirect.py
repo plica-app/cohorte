@@ -19,7 +19,7 @@ from .context import SHIPPED_SCRIPTS
 
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                               r"cohorte-gate\.py|\.claude/profile\.json", re.I)
+                               r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json", re.I)
 # Code that removes, moves or rewrites what it names
 CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove(dirs)?\s*\(|\brmdir|\brename|\btruncate|"
                         r"Remove-Item|\bopen\s*\([^\n]{0,300}?['\"][rb+]*[wax][rwabx+]*['\"]|write_text|write_bytes|"
@@ -46,7 +46,7 @@ SPAWN_RE = {
 XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
 tee sed gsed perl chmod chown chgrp dd git gzip bzip2 xz sh bash zsh""".split())
 PROTECTED_FEED_RE = re.compile(r"(^|[\s/'\"=])\.claude(/|[\s'\"]|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|profile\.json", re.I)
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|profile\.json", re.I)
 # Modules that start no process and load no code
 SAFE_MODULES = set("""json sys re math datetime pathlib collections itertools functools csv hashlib base64
 time random string textwrap sqlite3 yaml tomllib statistics decimal fractions typing dataclasses enum
@@ -91,7 +91,7 @@ ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[
 CODE_STRING_RE = re.compile(r"\'\'\'(.*?)\'\'\'|\"\"\"(.*?)\"\"\"|`([^`]*)`|"
                             r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
 PROTECTED_BASES = (r"(?:settings(?:\.local)?\.json|profile\.json|pipeline\.json|gate-config\.json|"
-                   r"cohorte-gate\.py|preflight\.ok|ship\.ok)")
+                   r"cohorte-gate\.(?:py|cjs)|preflight\.ok|ship\.ok)")
 # a string that is a path: to the `.claude` folder (or a pattern, or a part filled in at run
 # time, right inside it), to a protected name, to a protected name inside `.claude`
 DOT_CLAUDE_DIR_RE = re.compile(r"(?:^|[/\\])\.claude(?:[/\\]?$|[/\\][^/\\]*[*?\[{$%#])", re.I)

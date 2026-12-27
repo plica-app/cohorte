@@ -172,10 +172,12 @@ console.log("doctor.js — the /cohorte-check port");
   writeFileSync(join(d, ".claude", "gate-config.json"), JSON.stringify(gate));
   writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.9.9" }));
   write(join(d, ".claude", "hooks", "cohorte-gate.py"), "# gate");
+  write(join(d, ".claude", "hooks", "cohorte-gate.cjs"), "// launcher");
   writeFileSync(join(d, ".mcp.json"), JSON.stringify({ mcpServers: { serena: {} } }));
-  const hook = { type: "command", command: 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"' };
+  const hook = { type: "command", command: "node", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], onFailure: "block" };
+  const SHELLS = "Bash|PowerShell|Monitor|Task|Agent";
   const wired = { hooks: { PreToolUse: [
-    { matcher: "Bash|Task|Agent", hooks: [hook] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [hook] },
+    { matcher: SHELLS, hooks: [hook] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [hook] },
   ] } };
   writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify(wired));
 
@@ -186,7 +188,7 @@ console.log("doctor.js — the /cohorte-check port");
   eq("surface agent present ⇒ ok", by(s.checks, "agents").status, "ok");
   eq("gate mirrors the profile ⇒ ok", by(s.checks, "gate").status, "ok");
   // Not a git repo here, so "committed" is unknown — never reported as a failure.
-  eq("project gate registered for Bash|Task|Agent + Write|Edit ⇒ ok", by(s.checks, "hooks").status, "ok");
+  eq("project gate registered for the shell tools, the dispatches + Write|Edit ⇒ ok", by(s.checks, "hooks").status, "ok");
   eq("retrieval wired in .mcp.json ⇒ ok", by(s.checks, "retrieval").status, "ok");
   eq("workflows + cohorte-profile-reader ⇒ ok", by(s.checks, "workflows").status, "ok");
   eq("the --json shape keeps a runtimes[] for panels", s.runtimes.map(r => r.id), ["claude"]);
@@ -215,12 +217,35 @@ console.log("doctor.js — the /cohorte-check port");
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("a matcher without Agent is bad (the phase gate never fires on Claude Code ≥ 2.1.63)",
     by(s.checks, "hooks").status === "bad" && /Agent/.test(by(s.checks, "hooks").detail), by(s.checks, "hooks").detail);
-  setHooks([{ matcher: "Bash|Task|Agent", hooks: [hook] }, { matcher: "Bash", hooks: [hook] },
+  setHooks([{ matcher: SHELLS, hooks: [hook] }, { matcher: "Bash", hooks: [hook] },
     { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [hook] }]);
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("a duplicate Bash registration is flagged (it double-prompts)",
     by(s.checks, "hooks").status === "warn" && /2×/.test(by(s.checks, "hooks").detail), by(s.checks, "hooks").detail);
+  setHooks([{ matcher: "Bash|Task|Agent", hooks: [hook] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [hook] }]);
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("a matcher without PowerShell is flagged, `cohorte sync` named",
+    by(s.checks, "hooks").status === "warn" && /PowerShell/.test(by(s.checks, "hooks").detail) && /cohorte sync/.test(by(s.checks, "hooks").fix), JSON.stringify(by(s.checks, "hooks")));
+  // The two forms an earlier sync wrote: recognised as ours, and `cohorte sync` named.
+  for (const [what, old] of [["shell", { type: "command", command: 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"' }],
+    ["exec", { type: "command", command: "python3", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.py"] }]]) {
+    setHooks([{ matcher: "Bash|Task|Agent", hooks: [old] }, { matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [old] }]);
+    s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+    const row = by(s.checks, "hooks");
+    check(`the ${what} registration of an older cohorte ⇒ warn, cohorte sync`, row.status === "warn" && /older cohorte/.test(row.detail) && /^cohorte sync/.test(row.fix) && !/not registered/.test(row.detail), JSON.stringify(row));
+  }
   writeFileSync(join(d, ".claude", "settings.json"), JSON.stringify(wired));
+  { // no Python this machine can use: said, with what to install
+    const PATH = process.env.PATH; const PYENV = process.env.PYENV;
+    process.env.PATH = d; delete process.env.PYENV;
+    s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+    process.env.PATH = PATH; if (PYENV !== undefined) process.env.PYENV = PYENV;
+    check("no Python ⇒ bad, and the fix is an install, not a sync", by(s.checks, "hooks").status === "bad" && /no Python 3\.9/.test(by(s.checks, "hooks").detail) && /^install Python/.test(by(s.checks, "hooks").fix), JSON.stringify(by(s.checks, "hooks")));
+  }
+  rmSync(join(d, ".claude", "hooks", "cohorte-gate.cjs"));
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("registered but missing launcher is bad", by(s.checks, "hooks").status === "bad" && /cohorte-gate\.cjs is registered but missing/.test(by(s.checks, "hooks").detail), by(s.checks, "hooks").detail);
+  write(join(d, ".claude", "hooks", "cohorte-gate.cjs"), "// launcher");
   rmSync(join(d, ".claude", "hooks", "cohorte-gate.py"));
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("registered but missing gate file is bad (fail-closed hook refuses every Bash call)",

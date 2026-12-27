@@ -56,13 +56,14 @@ fix only with the human's go-ahead (or hand them the command).
    (interactive — they inherit the session model).
 
 3. **Hooks & gate.** `<state>/gate-config.json` exists and mirrors the profile's `gate` block
-   (regenerate if drifted). `.claude/hooks/cohorte-gate.py` exists **and is committed**
-   (`git ls-files --error-unmatch .claude/hooks/cohorte-gate.py`), and `.claude/settings.json`
-   registers it exactly once per matcher group — `Bash|Task|Agent` (shell + subagent dispatches; the
+   (regenerate if drifted). `.claude/hooks/cohorte-gate.py` and `.claude/hooks/cohorte-gate.cjs` (it finds a
+   Python and starts the first) exist **and are committed**
+   (`git ls-files --error-unmatch .claude/hooks/cohorte-gate.py .claude/hooks/cohorte-gate.cjs`), and `.claude/settings.json`
+   registers the second exactly once per matcher group — `Bash|PowerShell|Monitor|Task|Agent` (shell + subagent dispatches; the
    preflight phase gate keys off dispatches, and `Agent` is the tool's name since Claude Code 2.1.63)
    and `Write|Edit|MultiEdit|NotebookEdit` (self-protection of the gate's own files). A registration whose file is
-   missing is ❌ — with `onFailure: block` it refuses every Bash call; fix: `<sync>`.
-   Test the evaluator too: `python3 .claude/hooks/cohorte-gate.py --check "<a pattern from the ask list>"`
+   missing is ❌ — with `onFailure: block` it refuses every shell call; one that names `python3` is an older cohorte's (⚠️); fix: `<sync>`.
+   Test the evaluator too: `node .claude/hooks/cohorte-gate.cjs --check "<a pattern from the ask list>"`
    must return a non-`allow` verdict (exit 1 ask / 2 deny).
    Then the **preflight stamp is local, never versioned**: `git ls-files --error-unmatch
    <state>/preflight.ok` must miss, and `.gitignore` must cover it. A tracked stamp is a ❌ (not a

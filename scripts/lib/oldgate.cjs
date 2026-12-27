@@ -13,7 +13,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { run } = require('./proc.cjs');
+const { runGate } = require('./python.cjs');
 const { repoTop, mainCheckout } = require('./git.cjs');
 
 const GATE = path.join('.claude', 'hooks', 'cohorte-gate.py');
@@ -55,7 +55,7 @@ function readGate(file) {
 
 /**
  * `o`: { cwd, env }. Only the gate's `gate: allow` with exit 0 lets a command run: an "ask" has nobody to ask here, no
- * python3 is no answer, and neither is an exit 0 without the words (an empty gate file, a python3 that is a stub).
+ * Python is no answer, and neither is an exit 0 without the words (an empty gate file).
  */
 function refusedByOldGate(tool, cmds, { cwd, env = process.env }) {
   const gates = oldGates(cwd, env);
@@ -67,10 +67,10 @@ function refusedByOldGate(tool, cmds, { cwd, env = process.env }) {
   const no = [];
   for (const cmd of cmds) {
     for (const gate of gates) {
-      const r = run('python3', [gate, '--check', '--cwd', cwd, '--', cmd], { cwd, fullEnv: env, timeout: 60000 });
-      const said = /^gate: (.*)/m.exec(r.stdout || '');
+      const r = runGate(gate, ['--check', '--cwd', cwd, '--', cmd], { cwd, env });
+      const said = r.ok && /^gate: (.*)/m.exec(r.stdout.toString('utf8'));
       if (r.status === 0 && said && said[1].trim() === 'allow') continue;
-      no.push(`${tool}: not run — ${cmd}\n${tool}:   ${said ? said[1] : 'the gate did not answer (python3 ≥ 3.9 is needed)'}\n`);
+      no.push(`${tool}: not run — ${cmd}\n${tool}:   ${said ? said[1] : `the gate did not answer${r.ok ? '' : `: ${r.why} — ${r.fix}`}`}\n`);
       break;
     }
   }

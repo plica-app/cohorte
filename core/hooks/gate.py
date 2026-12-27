@@ -4108,6 +4108,7 @@ class Ctx(object):
                         (".claude", "ship.ok"),
                         (".claude", "settings.json"), (".claude", "settings.local.json"),
                         (".claude", "hooks", "cohorte-gate.py"),
+                        (".claude", "hooks", "cohorte-gate.cjs"),   # (what starts it)
                         # profile.json drives ownership enforcement: as protected as the config.
                         (".claude", "profile.json")):
                 add(write, os.path.join(r, *rel))
@@ -4748,7 +4749,7 @@ VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)\}|\$([A-Za-z_][A-Za-z0
 VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|"
                                r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
@@ -4774,9 +4775,9 @@ INTERP_WRITE_RE = re.compile(r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?[rbt]?['\"][r
                              r"\bFileUtils\.\w+|\bfile_put_contents\s*\(|\bfopen\s*\([^)]*,\s*['\"][waxc]|"
                              r"\bopen\s*\(?[^;,]*,\s*['\"]\+?>")
 HANDED_TEXT_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                            r"cohorte-gate\.py|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
+                            r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json|\.claude/cohorte(-ui)?/", re.I)
 PROTECTED_BASENAMES = {"gate-config.json", "preflight.ok", "ship.ok", "settings.json", "settings.local.json", "profile.json",
-                      "cohorte-gate.py", "pipeline.json", ".claude", "hooks", "~", "",
+                      "cohorte-gate.py", "cohorte-gate.cjs", "pipeline.json", ".claude", "hooks", "~", "",
                       ".", ".."}
 
 
@@ -6113,7 +6114,7 @@ class SelfProtection(object):
 # ══ core/hooks/gate/indirect.py ══════════════════════════════════════════════
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
-                               r"cohorte-gate\.py|\.claude/profile\.json", re.I)
+                               r"cohorte-gate\.(?:py|cjs)|\.claude/profile\.json", re.I)
 # Code that removes, moves or rewrites what it names
 CHANGES_RE = re.compile(r"rmtree|rmSync|rm_rf|\bunlink|\bremove(dirs)?\s*\(|\brmdir|\brename|\btruncate|"
                         r"Remove-Item|\bopen\s*\([^\n]{0,300}?['\"][rb+]*[wax][rwabx+]*['\"]|write_text|write_bytes|"
@@ -6140,7 +6141,7 @@ SPAWN_RE = {
 XARGS_WRITERS = set("""rm unlink shred rmdir srm trash trash-put mv cp install ln rsync touch truncate
 tee sed gsed perl chmod chown chgrp dd git gzip bzip2 xz sh bash zsh""".split())
 PROTECTED_FEED_RE = re.compile(r"(^|[\s/'\"=])\.claude(/|[\s'\"]|$)|gate-config\.json|preflight\.ok|ship\.ok|"
-                               r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|profile\.json", re.I)
+                               r"settings(\.local)?\.json|cohorte-gate\.(?:py|cjs)|pipeline\.json|profile\.json", re.I)
 # Modules that start no process and load no code
 SAFE_MODULES = set("""json sys re math datetime pathlib collections itertools functools csv hashlib base64
 time random string textwrap sqlite3 yaml tomllib statistics decimal fractions typing dataclasses enum
@@ -6185,7 +6186,7 @@ ARGV_LIT_RE = re.compile(r"""(?:'[^'\\\n]*'|"[^"\\\n]*")(?:\s*,\s*[\[(]?\s*(?:'[
 CODE_STRING_RE = re.compile(r"\'\'\'(.*?)\'\'\'|\"\"\"(.*?)\"\"\"|`([^`]*)`|"
                             r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
 PROTECTED_BASES = (r"(?:settings(?:\.local)?\.json|profile\.json|pipeline\.json|gate-config\.json|"
-                   r"cohorte-gate\.py|preflight\.ok|ship\.ok)")
+                   r"cohorte-gate\.(?:py|cjs)|preflight\.ok|ship\.ok)")
 # a string that is a path: to the `.claude` folder (or a pattern, or a part filled in at run
 # time, right inside it), to a protected name, to a protected name inside `.claude`
 DOT_CLAUDE_DIR_RE = re.compile(r"(?:^|[/\\])\.claude(?:[/\\]?$|[/\\][^/\\]*[*?\[{$%#])", re.I)
@@ -12886,7 +12887,10 @@ class Dispatch(object):
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-GATED_TOOLS = {"Bash"} | DISPATCH_TOOLS | EDIT_TOOLS
+# Tools whose `command` a POSIX shell runs: Monitor runs it as Bash does, in the background
+POSIX_SHELL_TOOLS = {"Bash", "Monitor"}
+SHELL_TOOLS = POSIX_SHELL_TOOLS | {"PowerShell"}
+GATED_TOOLS = SHELL_TOOLS | DISPATCH_TOOLS | EDIT_TOOLS
 UNATTENDED_MODES = {"bypassPermissions", "dontAsk"}
 
 
@@ -13141,9 +13145,14 @@ def evaluate(payload):
     if not isinstance(ti, dict):
         raise PayloadError("tool_input is not an object")
     decision = None
-    if tool == "Bash" or tool in EDIT_TOOLS:
+    if tool in POSIX_SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
-    if tool == "Bash":
+    if tool == "PowerShell":
+        decision = ("deny", "the gate cannot read PowerShell yet, so no PowerShell command runs in a "
+                    "Cohorte project — use the Bash tool (on Windows it comes with Git for Windows)")
+    elif tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
+        return None                   # a WebSocket it listens to: no command runs
+    elif tool in POSIX_SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):
             raise PayloadError("tool_input.command is not a string")
@@ -13277,7 +13286,7 @@ def hook(raw):
     try:
         decision = evaluate(payload)
     except Exception as e:
-        if (not isinstance(tool, str) or tool in ("Bash",) or tool in DISPATCH_TOOLS) \
+        if (not isinstance(tool, str) or tool in SHELL_TOOLS or tool in DISPATCH_TOOLS) \
                 and is_active_fallback(payload):
             emit("deny", "Cohorte gate failed closed: this call could not be evaluated "
                  "(%s: %s). Refused for safety." % (type(e).__name__, e))
@@ -13310,7 +13319,7 @@ def check_cli(argv):
         i += 1
     words = rest[i:]
     if not words:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--] <%s>\n"
+        sys.stderr.write("usage: cohorte-gate.cjs %s [--cwd DIR] [--unattended] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)

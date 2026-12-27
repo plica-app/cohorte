@@ -1,0 +1,68 @@
+name: CI Claude gate
+
+# The gate under the real Claude Code (scripts/ci/claude-gate-contract.mjs): `claude -p` against a Messages API played on
+# the runner, so no key, no account and no model call. In its own workflow, like ci-macos.yml, so that it is
+# informational: not a required check, and not part of the CI run that publish.yml waits for. Claude Code is pinned; to
+# try a newer one, change CLAUDE_CODE below in a pull request and read this job.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CLAUDE_CODE: 2.1.358
+
+jobs:
+  contract:
+    name: Gate under Claude Code (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'ubuntu, Bash', os: ubuntu-latest, shells: 'Bash' }
+          - { name: 'ubuntu, Bash and PowerShell', os: ubuntu-latest, shells: 'Bash,PowerShell', powershell: '1' }
+          - { name: 'windows, Git Bash', os: windows-latest, shells: 'Bash,PowerShell', powershell: '1' }
+          - { name: 'windows, no Git Bash', os: windows-latest, shells: 'PowerShell', no-git-bash: true }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      # On Windows this puts python.exe on PATH, as python.org's installer does, and `python3` is left as the image has
+      # it: the launcher has to find its way.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install Claude Code (pinned)
+        run: |
+          npm install --global "@anthropic-ai/claude-code@$env:CLAUDE_CODE"
+          claude --version
+      # Claude Code looks for bash.exe from git's place and in the usual folders: git stays, its shells go.
+      - name: Take Git Bash away
+        if: matrix.no-git-bash
+        run: |
+          foreach ($f in 'bin\bash.exe', 'bin\sh.exe', 'usr\bin\bash.exe', 'usr\bin\sh.exe') {
+            $p = Join-Path 'C:\Program Files\Git' $f
+            if (Test-Path $p) { Rename-Item $p "$(Split-Path $p -Leaf).away" }
+          }
+          git --version
+          Get-Command bash, sh -All -ErrorAction SilentlyContinue | Format-Table Source
+      - name: What there is
+        run: |
+          Get-Command node, git, python3, python, py -All -ErrorAction SilentlyContinue | Format-Table Name, Source
+          exit 0
+      - name: What starts the gate, by itself
+        run: node scripts/test-all.mjs --only gate-launcher
+      - name: The gate, asked by Claude Code
+        env:
+          COHORTE_CONTRACT_SHELLS: ${{ matrix.shells }}
+          CLAUDE_CODE_USE_POWERSHELL_TOOL: ${{ matrix.powershell }}
+        run: node scripts/ci/claude-gate-contract.mjs --verbose
