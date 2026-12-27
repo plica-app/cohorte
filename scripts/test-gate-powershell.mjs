@@ -10,7 +10,8 @@
 //   node scripts/test-gate-powershell.mjs
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,7 +175,40 @@ async function table(title, rows, more = {}) {
   ], { env: { COHORTE_RUN_ID: "r1" } });
 }
 
-// ── 4. surface ownership, an unreadable config ──
+// ── 4. what cohorte itself writes on Windows: the rules of `sync`, the command lines of the prompts ──
+{
+  const { GATE_MATCHER, powershellRules } = createRequire(import.meta.url)(join(root, "lib", "project.js"));
+  const hook = { matcher: GATE_MATCHER, hooks: [{ type: "command", command: "node", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], onFailure: "block" }] };
+  for (const [name, home] of [["plain", "me"], ["spaced", "Jane Doe"]]) {
+    const config = join(top, home, ".claude"), core = join(config, "cohorte");
+    cpSync(join(root, "scripts"), join(core, "pipeline", "scripts"), { recursive: true, filter: (f) => !/test-|gate-powershell/.test(f.slice(root.length)) });
+    cpSync(join(root, "lib"), join(core, "lib"), { recursive: true });
+    const S = project(`sync-${name}`, { ".claude/settings.json": JSON.stringify({ permissions: { allow: ["Bash(npm test:*)"], deny: ["Bash(printenv:*)"] }, hooks: { PreToolUse: [hook] } }) });
+    const { allow, deny } = powershellRules(S, core, true);
+    writeFileSync(join(S, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow, deny } }));
+    const at = { cwd: S, env: { CLAUDE_CONFIG_DIR: config } }, nobody = { cwd: S, env: { ...at.env, COHORTE_DETACHED: "1" } };
+    // each rule, on a call it covers: `preflight.cjs` and `verify-run.cjs` are also judged by the command they are handed
+    const call = (r) => { const c = r.slice("PowerShell(".length, -1).replace(/:\*$/, ""); return /preflight\.cjs"?$/.test(c) ? `${c} specs/reports/x.preflight.txt "npm test"` : /verify-run\.cjs"?$/.test(c) ? `${c} stop x` : /switch$/.test(c) ? `${c} feat` : /Get-Command$/.test(c) ? `${c} git` : /rg$/.test(c) ? `${c} foo src` : c; };
+    const syncs = (r) => /project\.js"? sync|cohorte sync/.test(r);
+    await table(`sync's rules hold in a run, core in \`${home}\``, allow.filter((r) => !syncs(r)).map((r) => ["allow/none", call(r)]), nobody);
+    await table("…the one for `sync` in a session only", allow.filter(syncs).map((r) => ["allow/none", call(r)]), at);
+    await table("…as for Bash", allow.filter(syncs).map((r) => ["deny", call(r), "a cohorte run never does it"]), nobody);
+    const script = `"${core.split("\\").join("/")}/pipeline/scripts/preflight.cjs"`;
+    await table("…and cover nothing else", [
+      ["deny", `node ${script} x.txt "git push --force origin main"`], ["ask", `node ${script} x.txt "node evil.js"`], ["deny", `node ${script} x.txt "npm test"; node evil.js`],
+      ["ask", `$a = 'node evil.js'; node ${script} x.txt $a`], ["deny", `function node { evil }; node ${script} x.txt "npm test"`], ["deny", "node evil.js"], ["deny", "git status; node evil.js"], ["deny", "printenv X"],
+      ["deny", "git switch -C main feat"], ["deny", `node ${script} .claude/settings.json "npm test"`],
+    ], nobody);
+    // the prompts name `git push --force` as what never to write
+    const lines = execFileSync(process.execPath, [join(root, "scripts", "test-prompts.mjs"), "--plain"], { encoding: "utf8" }).split("\n").map((l) => l.slice(l.indexOf(": ") + 2)).filter((l) => l.trim() && l !== "git push --force");
+    const slash = core.split("\\").join("/");
+    const written = [...new Set(lines.map((l) => (/\s/.test(slash) ? l.replace(/<core>(\/[^\s"]*)/g, `"${slash}$1"`) : l.replace(/<core>/g, slash)).replace(/\$ARGUMENTS/g, "feat-1").replace(/--env "?<[^<>]*>=<[^<>]*>"?/g, "").replace(/<[^<>]*>/g, "x1").replace(/\[|\]|…/g, "").trim()))];
+    // (a placeholder stands for a command, or a variable, of the profile there: neither script takes one that is not)
+    await table("no command line of a prompt is refused, nor asked about", written.map((l) => [/(?:preflight|verify-run)\.cjs/.test(l) ? "none/allow/ask" : "none/allow", l]), at);
+  }
+}
+
+// ── 5. surface ownership, an unreadable config ──
 {
   const O = project("owner", { "api/x.ts": "x", ".claude/profile.json": JSON.stringify({ commands: { test: "npm test" }, surfaces: [{ id: "api", agent: "api-impl", path: "api" }, { id: "web", agent: "web-impl", path: "src" }], contract: { path: "contract.yml" }, ownership: { enforce: true } }) });
   await table("a surface agent writes with Write/Edit, in its own tree", [
@@ -186,7 +220,7 @@ async function table(title, rows, more = {}) {
   await table("gate-config.json cannot be read: all is asked, the floor holds", [["ask", "ls", "gate-config.json is invalid"], ["deny", "git push -f origin main", "never allowed"]], { cwd: B });
 }
 
-// ── 5. the scripts a call runs ──
+// ── 6. the scripts a call runs ──
 {
   const push = "git push -f origin main";
   const F = project("scripts");       // (written after the commit: files nobody reviewed)
@@ -203,7 +237,7 @@ async function table(title, rows, more = {}) {
   await table("…from a Bash call too", [["deny", "pwsh y.ps1"], ["deny", "pwsh -File y.ps1"], ["none", "pwsh ok.ps1"]], { cwd: F, tool: "Bash" });
 }
 
-// ── 6. what the gate takes a text to give ──
+// ── 7. what the gate takes a text to give ──
 {
   const VALUES = `
 import importlib.util, json, sys
@@ -225,7 +259,7 @@ print(json.dumps([known, bad]))
   check(`${known} values the gate works out are the ones PowerShell gives`, known > 300 && !bad.length, bad.slice(0, 5).join(" ;; "));
 }
 
-// ── 7. `pwsh -c` in a Bash call ──
+// ── 8. `pwsh -c` in a Bash call ──
 await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the same way", [
   ["deny", "pwsh -c 'git push -f origin main'"], ["deny", "pwsh -nop -c \"git push -f origin $B\""], ["deny", "pwsh -enc ZwBpAHQAIABwAHUAcwBoACAALQBmACAAbwByAGkAZwBpAG4AIABtAGEAaQBuAA=="],
   ["deny", "pwsh -c 'Set-Content .claude/settings.json x'", "self-protection"], ["deny", "powershell.exe -c \"iex 'git push -f origin main'\""], ["deny", "echo 'git push -f origin main' | pwsh -c -"],
@@ -233,7 +267,7 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   ["allow/none", "pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'"], ["allow/none", "pwsh --version"],
 ], { tool: "Bash" });
 
-// ── 8. texts made to exhaust the reader ── (a hook that times out lets the call through on Claude Code < 2.1.295)
+// ── 9. texts made to exhaust the reader ── (a hook that times out lets the call through on Claude Code < 2.1.295)
 {
   const KIND = ["`", "`a", "`n", "'", '"', "''", '""', "$(", "@(", "@{", "{", "(", "[", "[a", "${", "<#", "#\n", "@'\n", "-", "--", "–", "7", "0x", " ", "\t", "\n", "\\", "\\a", "/", "\\\\?\\", "..\\", "*", "?", "[a]", "$a", "$a.", "$a[0]", "%a%", "$", "@", ",", ",1", ";", "|", "|a", "&", "&&a", "||", ">", "a>b ", "2>&1 ", "a ", "a.b ", ":a ", "=", "+1", "!", "~", "^", "~1", "::", '"$a" ', "\u00a0", "“", "é", "$a=$a+$a;", "$a+='x';", "if(1){$a=1}else{$a=2};", "1..200|%{", "foreach($a in 1,2,3){", "function f{f};f;", "iex 'ls';", "cmd /c a&", "try{$a=1}catch{};", "'a','b'|%{", "a:\\b\\"];
   const PUSH = "git push -f origin main", SIZE = 100000, rows = [];
@@ -255,7 +289,7 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   console.log(`    the slowest: ${slow[0].toFixed(2)} s (${JSON.stringify(slow[1])})`);
 }
 
-// ── 9. the hook itself ── (what cannot be read, or not in time, is refused with a sentence: no name of a Python class)
+// ── 10. the hook itself ── (what cannot be read, or not in time, is refused with a sentence: no name of a Python class)
 {
   const env = { ...baseEnv, CLAUDE_PROJECT_DIR: P };
   const hook = (command, tool = "PowerShell", gate = GATE) => {

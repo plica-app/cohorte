@@ -1288,6 +1288,26 @@ deny|$a=@('--force') | ? { $_ -like $env:X }; $b=[string]$a; git push origin fea
 ask|$a=@('x')+$null+'--force'; git push origin feat $a[-1]
 deny|$k=0; $a='-f'; $a=@($a)[$k-1]; git push origin main $a
 none|npm i @?x
+none|Get-ChildItem src -Filter *.js | % { git mv $_.FullName ($_.FullName -replace '\.js$','.ts') }
+none|Get-ChildItem src -Filter *.js | % { git mv $_.FullName $_.FullName }
+none|Get-ChildItem src -Filter *.js | % { git mv $_.FullName "$($_.BaseName).ts" }
+none|Get-ChildItem src -Filter *.js | % { git mv $_.Name ($_.Name -replace '\.js$','.ts') }
+deny|Get-ChildItem .claude -Filter *.json | % { git mv $_.FullName ($_.FullName -replace '\.json$','.ts') }
+deny|Get-ChildItem .claude -Filter *.js | % { git mv $_.FullName ($_.FullName -replace '\.js$','.json') }
+ask|Get-ChildItem .claude -Filter *.txt | % { cp $_.FullName ($_.FullName -replace '\.txt$','.json') }
+ask|Get-ChildItem . -Recurse -Filter *.txt | % { cp $_.FullName ($_.FullName -replace '\.txt$','.json') }
+ask|Get-ChildItem . -Recurse -Filter *.txt | % { Move-Item $_.FullName ($_.FullName -replace '\.txt$','.json') -Force }
+none|Get-ChildItem src -Recurse -Filter *.js | % { git mv $_.FullName ($_.FullName -replace '\.js$','.ts') }
+none|Get-ChildItem src -Recurse -Filter *.js | % { Move-Item $_.FullName ($_.FullName -replace '\.js$','.ts') }
+none|Get-ChildItem src -Filter *.js | % { Copy-Item $_ ($_.FullName -replace '\.js$','.ts') }
+ask|Get-ChildItem src -Filter *.js | % { git push origin ($_.FullName -replace '\.js$','.ts') }
+ask|Get-ChildItem src -Filter *.js | % { git mv $_.FullName ($_.FullName -replace 'src','.claude') }
+ask|Get-ChildItem src -Filter *.js | % { node ($_.FullName -replace '\.js$','.ts') $x }
+ask|Get-ChildItem src -Filter *.js | % { git mv $_.FullName ($_.FullName -replace 'src/','.claude/') }
+ask|Get-ChildItem src -Filter *.js | % { git mv $_.FullName $_.FullName.Replace('src','.claude') }
+ask|Get-ChildItem src -Filter *.js | % { Copy-Item $_.FullName ($_.FullName -replace 'src','.claude') }
+ask|Get-ChildItem src -Filter *.js | % { Move-Item $_.FullName $_.FullName.Replace('src','.claude') }
+ask|$x=@("--force"); git push origin feat @x::
 
 ## cannot be told
 deny|cmd /c 'start "" /b git push -f origin main'

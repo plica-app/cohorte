@@ -7,6 +7,32 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.14.0 — 2026-12-27
+
+- **Cohorte runs on native Windows, without Git Bash or WSL.** Install, sync, the gate, the worktrees and the whole flow
+  (`cohorte take`, `run`, `autopilot`, `ui`) go through the same Node code on Windows, macOS and Linux. What Windows needs
+  is in the [Windows guide](https://github.com/plica-app/cohorte/blob/main/docs/guide/windows.md).
+- **What proves it is cohorte's CI on Windows,** with a stand-in in the place of the model. No feature was taken from the
+  ticket to the pull request by a real Claude session there yet.
+- **In a team, everyone updates before the next `cohorte sync` is committed.** Then run `cohorte sync` in each project and
+  commit it: the gate is now started by `.claude/hooks/cohorte-gate.cjs`, a new file of the project. Version 1.13 refuses
+  to sync such a project and says how to update; 1.12 and earlier would put the old gate back. `gate.hook_form` has no
+  effect any more: take it out of the profile.
+- **The gate finds Python by itself** (3.9 or later, as `python3`, `py -3` or `python`), never one inside the project. No
+  Python, a crash or a timeout is a refusal that says what to do.
+- **PowerShell commands are judged like Bash ones,** with the same rules, `.ps1` and `.cmd` files included. What the gate
+  cannot read is asked about, and refused in a background run. The `Monitor` tool, which runs commands too, is judged as well.
+- **The worktree scripts are Node files.** If your project has `scripts/new-feature.sh`, run `/cohorte-update`: it renders
+  `new-feature.cjs` and `remove-feature.cjs`. Commit and merge both: until they are on the default branch the gate asks
+  before each `cohorte take`, and refuses them in a background run. The `.sh` still work on macOS and Linux.
+- **Holes closed for Bash too.** `rm "$PWD/.claude/"*`, a copy or an extraction into a folder named at run time
+  (`"$PWD/.claude"`, git's top folder), git variables exported earlier in the call, `npm exec -c`, `pushd`: the gate said
+  nothing, or did not see the file it protects. In a background run they were already refused.
+- **On Windows, run `cohorte sync` once in each checkout:** it writes the `PowerShell(…)` permissions to
+  `.claude/settings.local.json`, a file of that checkout, not to be committed.
+- **Read-only agents lose `PowerShell` and `Monitor` too,** where only `Bash` was taken away.
+- **Ctrl-C always exits with 130,** and a stopped job no longer waits for what it left running.
+
 ## 1.13.2 — 2026-12-27
 
 - **A `printf` command could freeze the gate,** with `%0A` repeated a few dozen times in its format, or thousands of zeros in

@@ -10310,6 +10310,8 @@ class PsReader(object):
                 self.fail("a variable whose name starts with `:`")
             if not name and self.peek() and self.peek() in "$^":
                 name, self.i = self.peek(), self.i + 1
+            if name and self.peek() == ":":
+                self.fail("a splatted variable glued to `:`")
             if not name or name[0] == "?" and len(name) > 1 or \
                     self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
                 self.i = at                 # (`@scope/package`: a word)
@@ -11570,6 +11572,7 @@ PS_SCOPES = {"global", "script", "local", "private", "using"}
 PS_FOLDER_VARS = {"temp", "tmp", "tmpdir", "appdata", "localappdata", "systemroot", "windir", "programfiles", "programdata",
                   "programfiles(x86)", "systemdrive", "public", "allusersprofile"}
 PS_CASED_ENV = ("GIT_", "COHORTE_", "CLAUDE_", "NODE_", "NPM_", "PATH", "HOME", "BASH_", "ENV", "PYTHON", "SHELL")
+PS_TELLING_RE = re.compile(r"(?i)^[-+:]|claude|cohorte|\.git\b|settings|\.(?:json|ok)$")     # (a part of a name the rules look for)
 PS_REGEX_LITERAL_RE = re.compile(r"^(?:[^\\.^$*+?()\[\]{}|]|\\[^A-Za-z0-9]|\\[nrt])*\Z")
 PS_SHARE_RE = re.compile(r"(?:\A|::)[\\/]{2}[\w.$-]*(?:[\\/]|\Z)|[\\/]\?\?[\\/]")
 PS_FILE_PROPS = {"fullname", "pspath", "path", "providerpath", "target", "resolvedtarget", "definition", "source"}
@@ -11983,15 +11986,18 @@ class PsEval(object):
         pat = b.items[0].text if b.items else None
         new = b.items[1].text if len(b.items) > 1 else ""
         if not a.known or not a.items:
+            told = op == "replace" and (new is None or PS_TELLING_RE.search(new))
             return ps_unknown(a.kind if op == "replace" and a.kind == "text" else "text",
-                              many=a.many or op == "split", computed=a.computed)
+                              many=a.many or op == "split", computed=a.computed or bool(told))
+        end = "$" if op == "replace" and pat and re.search(r"[^\\$]\$\Z", pat) else ""      # (`'\.js$'`)
+        pat = pat[:-1] if end else pat
         if pat is None or b.many or not PS_REGEX_LITERAL_RE.match(pat) or (op == "replace" and (new is None or "$" in new)) or \
                 (op == "split" and len(b.items) > 1):
             return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
         lit = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), pat)
         if not lit or not (exact or lit.isascii() and all(i.text.isascii() for i in a.items)):      # (which letters are alike?)
             return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
-        rx = re.compile(re.escape(lit), 0 if exact else re.I)
+        rx = re.compile(re.escape(lit) + end, 0 if exact else re.I)
         if op == "replace":
             if len(new) > len(lit):
                 ps_sized(sum(len(i.text) // len(lit) * len(new) for i in a.items))

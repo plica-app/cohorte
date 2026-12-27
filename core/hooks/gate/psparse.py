@@ -846,6 +846,8 @@ class PsReader(object):
                 self.fail("a variable whose name starts with `:`")
             if not name and self.peek() and self.peek() in "$^":
                 name, self.i = self.peek(), self.i + 1
+            if name and self.peek() == ":":
+                self.fail("a splatted variable glued to `:`")
             if not name or name[0] == "?" and len(name) > 1 or \
                     self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
                 self.i = at                 # (`@scope/package`: a word)
