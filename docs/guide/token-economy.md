@@ -32,16 +32,16 @@ in its context. The profile therefore stores **two forms of each noisy command**
 | `test_quiet_cmd` / `lint_quiet_cmd` | `pnpm --filter api test --reporter=dot` | agents, preflight |
 | `commands.test_quiet` / `lint_quiet` | `pnpm test --reporter=dot` | repo-wide gates |
 
-Rules for every consumer: run the quiet variant when set; when it's empty (older profile), run
-`<full cmd> 2>&1 | tail -40` — never the bare command into context; need the full log? redirect
-to a file and grep it. `/cohorte-setup` **asks** for these variants (detected defaults offered
+Rules for every consumer: run the quiet variant when set; when it's empty (older profile), the
+preflight runs `<full cmd> 2>&1 | tail -40` and an agent's own shell the plain command; need the full log? have the
+runner write it to a file and grep it. `/cohorte-setup` **asks** for these variants (detected defaults offered
 first) instead of silently storing a bare `pnpm test`; `/cohorte-update` tops up older profiles.
 
 ## The diff is computed once and staged
 
 `/cohorte-review` runs **one** `git diff --stat`, groups changed paths by surface, and stages a full
 patch **only for the touched surfaces** to `specs/reports/<id>.<surface>.diff`. Reviewers (which
-have no Bash) read the artifact — hunks plus immediate context, opening a full source file only
+have no shell) read the artifact — hunks plus immediate context, opening a full source file only
 when a finding demands it — instead of N agents each re-running git and re-reading whole files.
 
 ## Conventions baked at render time

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's superseded run is cancelled; a run on main never is (publish.yml waits for CI's).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     # The whole suite, on every OS a user installs from. Installer behaviour is asserted by

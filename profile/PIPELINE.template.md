@@ -60,7 +60,7 @@ surfaces:
     path: apps/api                            # the ONLY tree this surface's agent may touch
     label: backend (AdonisJS)
     agent: backend                            # rendered to .claude/agents/backend.md (committed)
-    tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__serena]   # mcp__<provider> mirrors retrieval.provider
+    tools: [Read, Write, Edit, Bash, PowerShell, Grep, Glob, mcp__serena]   # mcp__<provider> mirrors retrieval.provider
     model: sonnet                             # frontmatter model tier: sonnet | haiku | inherit
                                               #   sonnet = default (applies the frozen contract — cheap
                                               #   vs the Opus lead); haiku = purely mechanical scaffolding;
@@ -68,7 +68,7 @@ surfaces:
     test_cmd: pnpm --filter api test
     # Bridled variants — what agents actually RUN (dot reporter / failures-only /
     # --quiet), so a green run costs lines, not pages. "" ⇒ callers fall back to
-    # `set -o pipefail; <cmd> 2>&1 | tail -40`. /cohorte-setup asks for these; never store a bare
+    # the plain command. /cohorte-setup asks for these; never store a bare
     # `pnpm test` as the thing agents execute.
     test_quiet_cmd: pnpm --filter api test --reporter=dot
     lint_cmd: pnpm --filter api lint
@@ -83,7 +83,7 @@ surfaces:
     agent: frontend
     # a design surface lists the READ tools of the design server (`design.mcp_server`, an entry of .mcp.json), by name —
     # never a claude.ai connector's (`mcp__claude_ai_…`): no run of the pipeline loads one. See pipeline/schema/design.md
-    tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__figma__create_session, mcp__figma__get_metadata, mcp__figma__get_design_context, mcp__figma__get_screenshot, mcp__figma__get_variable_defs, mcp__serena]
+    tools: [Read, Write, Edit, Bash, PowerShell, Grep, Glob, mcp__figma__create_session, mcp__figma__get_metadata, mcp__figma__get_design_context, mcp__figma__get_screenshot, mcp__figma__get_variable_defs, mcp__serena]
     model: sonnet                             # default even for design surfaces — designs + contract are
                                               #   frozen inputs the agent applies; `inherit` (bills at the
                                               #   lead's tier, often Opus) ONLY if this surface must make
@@ -109,7 +109,7 @@ contract:
 # ── surface ownership (enforced by the gate hook) ──────────────────────────
 # A surface agent may write only under its surfaces[].path (+ an optional per-surface
 # `owns_also: [db/migrations]`, + shared_writable below); contract.path is read-only to it.
-# Write/Edit outside ⇒ denied; Bash writes ⇒ best effort. The lead is never restricted.
+# Write/Edit outside ⇒ denied; shell writes ⇒ best effort. The lead is never restricted.
 ownership:
   enforce: true                               # false ⇒ back to convention + review only
   shared_writable: []                         # e.g. [pnpm-lock.yaml] — files every surface may touch
@@ -244,7 +244,7 @@ isolation:
   registry: .worktrees/slots.tsv
 
 # ── gate (drives the pipeline gate hook + permissions) ─────────────────────
-# Confirm-first or hard-deny on dangerous Bash, inspecting the FULL command
+# Confirm-first or hard-deny on dangerous shell commands, inspecting the FULL command
 # string (so chained `cd x && …` forms are caught).
 gate:
   # Three tiers. `deny` = always hard-blocked. `ask` = always confirm (branch-independent risk).

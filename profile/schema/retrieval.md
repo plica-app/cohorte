@@ -40,7 +40,7 @@ follow is provider-agnostic: _"prefer the retrieval MCP tools over Grep/Glob + w
 **Serena health check** — run after wiring in `/cohorte-setup` AND on every `/cohorte-update`
 reconcile (wiring that worked once can rot: PATH changes, tool uninstalled, entry hand-edited):
 
-1. **CLI resolves:** `command -v serena`. Fails but `~/.local/bin/serena` exists ⇒ PATH repair
+1. **CLI resolves:** `command -v serena` (`Get-Command serena` in PowerShell). Fails but `~/.local/bin/serena` exists ⇒ PATH repair
    above; missing entirely ⇒ reinstall.
 2. **Registered:** this repo's `.mcp.json` has the `serena` entry ⇒ else re-run the `claude mcp add`.
    If the entry is the bare `serena` form on a POSIX machine, upgrade it to the PATH-proof launcher

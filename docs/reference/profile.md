@@ -54,7 +54,7 @@ surfaces:
     path: apps/api               # the ONLY tree this surface's agent may touch
     label: backend (AdonisJS)
     agent: backend               # rendered as backend.md in the runtime's agents dir
-    tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__serena]
+    tools: [Read, Write, Edit, Bash, PowerShell, Grep, Glob, mcp__serena]   # PowerShell: the only shell on Windows without Git Bash
     model: sonnet                # sonnet (default) | haiku (mechanical) | inherit (rare)
     test_cmd: pnpm --filter api test
     test_quiet_cmd: pnpm --filter api test --reporter=dot

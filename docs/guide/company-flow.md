@@ -245,7 +245,7 @@ merging, abandoning, taking over — are taken at a terminal. The one-shot verbs
 checkpoint prompt of a foreground `cohorte autopilot <id>` (`approve | correct | abandon [note]:`) the word
 you type is the decision — `approve` at CP3 ships and opens the PR, with no second question; `cohorte run`
 asks `yes` before a ship, an abandon and a merge; the screen asks `y` after the key.
-From a pipe (a script, a Claude Code session's Bash call) they are refused with exit code `5` and the
+From a pipe (a script, a Claude Code session's shell call) they are refused with exit code `5` and the
 command to type. What a session relays for you — CP1 approve, CP2 continue/correct, a reply to the lead
 — passes from a pipe with `--note "<your words>"`, and is recorded as relayed. An agent of a run cohorte
 started (`COHORTE_RUN_ID` in its environment) may only read: `ticket list`, `ticket show`,

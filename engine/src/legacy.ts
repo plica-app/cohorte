@@ -46,6 +46,8 @@ export interface Doctor {
 export const doctor: Doctor = load('lib/doctor.js');
 /** The permission rules for the machine's cohorte core (its scripts, commands, spill files) — lib/project.js. `oldGate`: the scripts by their .sh names. */
 export const machineAllow: (coreDir: string, oldGate?: boolean) => string[] = load('lib/project.js').machineAllow;
+/** The rules for the PowerShell tool, with the project's own commands and denials: empty off Windows, or while the project's gate does not see that tool. */
+export const powershellRules: (root: string, coreDir: string) => { allow: string[]; deny: string[]; ask: string[] } = load('lib/project.js').powershellRules;
 export type GateRun = { ok: true; status: number; stdout: Buffer; stderr: Buffer } | { ok: false; why: string; fix: string };
 /** Asks a project's gate, on the Python its own hook would find — core/hooks/gate.cjs, read at the first question. */
 export const runGate: (gate: string, argv: string[], o?: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number }) => GateRun = load('scripts/lib/python.cjs').runGate;

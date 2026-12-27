@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The test suite, hermetic. `npm test` runs this (after `pretest` builds the engine).
 //
-//   node scripts/test-all.mjs [--only a,b] [--list]
+//   node scripts/test-all.mjs [--only a,b | --except a,b] [--list]
 //
 // Every script runs in its own process, with:
 //   - HOME / USERPROFILE pointed at a throwaway folder, CLAUDE_CONFIG_DIR pointed at a protected "bait" folder
@@ -44,6 +44,7 @@ const SUITE = [
   ["ci-scripts", ["scripts/test-ci-scripts.mjs"], null, WIN && "scripts/ci/*.sh run on the Linux runners only"],
   ["lib", ["scripts/test-lib.mjs"]],
   ["workflows", ["scripts/test-workflows.mjs"]],
+  ["prompts", ["scripts/test-prompts.mjs"]],
   ["isolation", ["scripts/test-isolation.mjs"]],
   ["kanban-move", ["scripts/test-kanban-move.mjs"]],
   ["journal-count", ["scripts/test-journal-count.mjs"]],
@@ -64,9 +65,12 @@ const SUITE = [
 
 const argv = process.argv.slice(2);
 if (argv.includes("--list")) { for (const [n] of SUITE) console.log(n); process.exit(0); }
-const onlyArg = argv.find((a) => a.startsWith("--only=")) || (argv.includes("--only") ? `--only=${argv[argv.indexOf("--only") + 1]}` : null);
-const only = onlyArg ? new Set(onlyArg.slice(7).split(",").filter(Boolean)) : null;
-if (only) for (const n of only) if (!SUITE.some(([s]) => s === n)) { console.error(`test-all: unknown script ${n} (--list)`); process.exit(2); }
+const listOf = (flag) => {
+  const v = argv.find((a) => a.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] || "" : null);
+  return v === null ? null : new Set(v.split(",").filter(Boolean));
+};
+const only = listOf("--only"); const except = listOf("--except");
+for (const n of [...(only || []), ...(except || [])]) if (!SUITE.some(([s]) => s === n)) { console.error(`test-all: unknown script ${n} (--list)`); process.exit(2); }
 
 // ── the real folders nothing may touch ────────────────────────────────────────────────────────────────────
 const realHome = homedir();
@@ -153,7 +157,7 @@ if (!env.npm_config_cache) env.npm_config_cache = join(realHome, ".npm");
 const before = snapshot();
 const results = [];
 for (const [name, args, cwd, skip] of SUITE) {
-  if (only && !only.has(name)) continue;
+  if ((only && !only.has(name)) || except?.has(name)) continue;
   if (skip) { console.log(`\n━━ ${name} — skipped on this platform (${skip})`); results.push({ name, ok: true, ms: 0, why: "skipped" }); continue; }
   const script = args[0].startsWith("/") || /^[A-Za-z]:/.test(args[0]) ? args[0] : join(root, args[0]);
   console.log(`\n━━ ${name} ${"━".repeat(Math.max(2, 60 - name.length))}`);

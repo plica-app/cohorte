@@ -40,10 +40,13 @@ try {
   const id = a.json?.talk;
   check("--detach says which conversation it is", a.code === 0 && typeof id === "string" && id.length > 0, JSON.stringify(a.json));
   const asks = await until("it asks", () => { const t = talk(id); return t?.state === "asks" ? t : null; });
+  const watched = (state) => until(`watch saw it: ${state}`, () => seen(id).some((e) => e.talk.state === state)); // before the turn that ends that state
+  await watched("asks");
   check("its words, unchanged", asks?.need === need, JSON.stringify(asks?.need));
   check("the question, with its options", asks?.questions[0]?.questions[0]?.question === "Who may export?" && asks.questions[0].questions[0].options?.length === 2, JSON.stringify(asks?.questions));
   cli("ticket", "ask", "--to", id, "--note=I must check first", "--detach");
   const waits = await until("it waits", () => { const t = talk(id); return t?.state === "waits" ? t : null; });
+  await watched("waits");
   check("a turn that ends with neither a question nor a ticket waits, with its last words", /^ok: /.test(waits?.message) && !waits.questions.length && !waits.tickets.length, JSON.stringify(waits));
   const r = cli("ticket", "ask", "--to", id, "--note=Who may export?\nThe manager only", "--detach");
   check("the reply is its next turn, the same conversation", r.code === 0 && r.json?.talk === id, JSON.stringify(r.json));
@@ -51,7 +54,7 @@ try {
   const ids = cli("ticket", "list").json.tickets.filter((t) => t.status === "validate").map((t) => t.id);
   check("filed: it names its ticket, which waits for CP0, and asks nothing more", filed?.tickets.length === 1 && ids.includes(filed.tickets[0]) && !filed.questions.length, JSON.stringify(filed));
   check("its last words come without the machine block", !/cohorte-ticket|```/.test(filed?.message || ""), JSON.stringify(filed?.message));
-  await until("watch saw it filed", () => seen(id).some((e) => e.talk.state === "filed"));
+  await watched("filed");
   // a turn may end between two reads of watch: `writing` is then not seen, the state it leads to always is
   const lines = seen(id).map((e) => e.talk).filter((t, i, all) => t.state !== all[i - 1]?.state);
   const rests = lines.filter((t) => t.state !== "writing").map((t) => t.state).join();

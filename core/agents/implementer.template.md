@@ -11,7 +11,7 @@ shared surface is the frozen contract and the spec.
 
 > **Tools — the rule (the gate enforces it):** create and modify files ONLY with **Write/Edit**
 > (they create missing folders). Read with **Read/Grep/Glob** (or the retrieval MCP), never
-> `cat`/`head` through Bash. **Bash only runs the project's commands** — test, lint, typecheck, build,
+> `cat`/`head` in the shell. **The shell only runs the project's commands** — test, lint, typecheck, build,
 > generate, install, migrations, read-only git. Never write through the shell: no `>`/`>>` into the
 > repo, `tee`, `cat <<EOF > f`, `python3 - <<EOF … open(p,'w')`, `node -e … writeFileSync`, `sed -i`,
 > `perl -i`, `cp`/`mv`/`rm`/`mkdir`/`touch` — the gate denies them for you (only Write/Edit get its
@@ -36,7 +36,7 @@ any write to the contract (`contract.path`). A shell write in the checkout (redi
 `cp`/`mv`/`rm`/`mkdir`/`touch`, `sed -i`, an inline script that opens a file for writing) is denied
 outright, even inside your tree; files the project's own commands write (`npm run generate`) are not. Don't look for a way around a denial. If you need a change outside your tree,
 put it in your handoff and the lead routes it. The reviewer still flags any file of yours that
-lands outside your tree. Redirect logs outside the repo (`$TMPDIR`) or inside your own tree.
+lands outside your tree. Send logs outside the repo or inside your own tree.
 
 ## Your conventions (baked from `PIPELINE.md` at render time)
 
@@ -134,11 +134,11 @@ permission (and stops an unattended run).
 
 **Reading a result.** Never `node -e`, `python -c` or a script in `/tmp` to pick through a test report: run the one
 test file with a verbose reporter, or write the report under `specs/reports/` (`--outputFile=specs/reports/<id>.json`)
-and read it with Read, Grep or `jq`. The same for a page or a log you want to look at: `specs/reports/`, never `/tmp`
+and read it with Read or Grep. The same for a page or a log you want to look at: `specs/reports/`, never `/tmp`
 (outside the project, each read asks the developer).
 
 **Long test runs — foreground, bounded, and nothing left behind.**
-- Run tests in the **foreground** with an explicit Bash timeout sized for the suite (up to
+- Run tests in the **foreground** with an explicit timeout sized for the suite (up to
   600000 ms), never at the 120 s default. Never send a test run to the background, and never let
   it drift there: a run that hit the timeout and kept going is an orphan, not a pending result.
 - **Leave nothing running at handoff.** Any process you started (a test runner, a watcher, a

@@ -68,26 +68,25 @@ first one. Absent ⇒ skip this section.
 
 ## 0. Deterministic pre-flight — no agents while red
 
-**One plain command per Bash call** in this step — never chain commands with `&&`, `;` or a
+**One plain command per shell call** in this step — never chain commands with `&&`, `;` or a
 pipe, and write files with the Write tool, not a `printf` tacked onto another call: a compound call
 stops on a permission prompt every time.
 
 1. Start the clock (§3's metrics line reads it back):
    `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS review` — it prints the epoch and keeps
    it in `specs/reports/$ARGUMENTS.review.start`, inside this checkout (never a shared `/tmp` path:
-   two worktrees would overwrite each other's). Script absent (older core) ⇒ `date +%s` alone, and
-   keep the number for §3.
-2. Run the profile's mechanical gates via the shipped script, the command alone:
+   two worktrees would overwrite each other's).
+2. Run the profile's mechanical gates via the shipped script, the command alone, on one line:
 
 ```
-node <core>/pipeline/scripts/preflight.cjs specs/reports/$ARGUMENTS.preflight.txt \
-  "<commands.typecheck>" "<commands.lint_quiet, else lint>" "<commands.test_quiet, else test>" \
+node <core>/pipeline/scripts/preflight.cjs specs/reports/$ARGUMENTS.preflight.txt
+  "<commands.typecheck>" "<commands.lint_quiet, else lint>" "<commands.test_quiet, else test>"
   [": cohorte-security-scans" '<commands.security[0]>' '<commands.security[1]>' …]
 ```
 
 The bracketed tail is passed only when `commands.security` (a list, or one string) has entries.
 The marker comes first, then each command in order. Drop empty and `<placeholder>` entries. Any
-command containing `$`, a backtick or `\` is **single-quoted** (a `'` inside becomes `'\''`). In
+command containing `$`, `"`, a backtick or `\` is **single-quoted** (a `'` inside becomes `'\''`, in PowerShell `''`). In
 double quotes this shell would expand the command's own variables first. Scans are checks like the
 others: a red one aborts below (`<core>/pipeline/schema/preflight.md` §Security scans). No command
 left once placeholders are dropped ⇒ do not call the script: that is the exit-2 case below.
@@ -109,9 +108,9 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
   rediscovers it at agent prices. This abort is the whole point of the step. Before stopping, write
   the **aborted verdict** (§3's contract, degraded form) so an automated driver gets a diagnosis
   rather than silence:
-  `{"id":"$ARGUMENTS","phase":"review","ts":"<ISO>","aborted":"preflight","verdict":"BLOCK","blocking":null}`
-  → `specs/reports/$ARGUMENTS.verdict.json`, with the **Write tool** (`<ISO>` = the current UTC time;
-  `date -u +%Y-%m-%dT%H:%M:%SZ` as its own call if you need it).
+  `{"id":"$ARGUMENTS","phase":"review","ts":"","aborted":"preflight","verdict":"BLOCK","blocking":null}`
+  → `specs/reports/$ARGUMENTS.verdict.json`, with the **Write tool**, then
+  `node <core>/pipeline/scripts/phase-clock.cjs seal $ARGUMENTS`, which fills in `ts`.
 - **Zero exit** ⇒ it stamped `<state>/preflight.ok`, which the gate hook checks before letting
   `cohorte-review` dispatches through (`<core>/pipeline/schema/preflight.md`). Continue.
 - Script absent (older core) ⇒ run the same commands yourself (marker and security scans
@@ -128,8 +127,8 @@ left once placeholders are dropped ⇒ do not call the script: that is the exit-
   back to `git diff`.
 - **List the changed paths ONCE, patches only for retained surfaces.** One call:
   `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --numstat --out specs/reports/$ARGUMENTS.stat.txt`
-  (`added<TAB>deleted<TAB>path`, full paths), then group the paths by `surfaces[].path` prefix with
-  one `awk` over that file — deterministic, never file by file. Paths under no surface (contract
+  (`added<TAB>deleted<TAB>path`, full paths), then group the paths by `surfaces[].path` prefix from
+  one Read of that file — never file by file. Paths under no surface (contract
   file, root config) are the **`shared` remainder**: attach them to the most relevant surface's
   reviewer and say so in its dispatch. A surface with no changed paths gets no reviewer and no
   `.diff`. **An empty list is not a SHIP:** nothing was reviewed, so nothing is certified — write the
@@ -195,7 +194,7 @@ Each surface's verdict in the JSON is the same rule over that surface's findings
 routes them. Append ONE metrics line for the batch — one plain command, which computes `seconds`
 from §0's start file and appends to the **main checkout's** `<state>/pipeline-metrics.jsonl` (from a
 worktree too; write the line even when a surface died):
-`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS review '{"<key>":"<verdict>:<finding count>",…}'`.
+`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS review <key>=<verdict>:<finding count> …`.
 **Stage the full report to `specs/reports/$ARGUMENTS.md`** (overwrite) — a gitignored buffer so a
 `/cohorte-fix` after a `/clear` can still read the findings; the `specs/reports/` subfolder is skipped by the
 non-recursive `specs/*.md` glob, so it's never mistaken for a spec (no phantom card, no bogus stage).
@@ -204,13 +203,13 @@ non-recursive `specs/*.md` glob, so it's never mistaken for a spec (no phantom c
 between the pipeline and any automated driver, which parses no prose:
 
 ```json
-{ "id": "$ARGUMENTS", "phase": "review", "ts": "<ISO>", "verdict": "REVISE",
+{ "id": "$ARGUMENTS", "phase": "review", "ts": "", "verdict": "REVISE",
   "findings": 7, "blocking": 2, "security": 1, "deferred": 3, "unreviewed": [],
   "severity": {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 1},
   "surfaces": {"backend": {"verdict":"BLOCK","findings":4,"blocking":2}},
   "blocking_items": ["backend|apps/api/src/routes/order.ts|missing authz on post"],
   "out_of_reach": [],
-  "fingerprint": "b3f1c2a90d4e5f67" }
+  "fingerprint": "" }
 ```
 
 - **`blocking` = CRITICAL findings + `security` findings, deduplicated** (a finding that is both
@@ -223,9 +222,9 @@ between the pipeline and any automated driver, which parses no prose:
   line-bearing identity would change every pass and the drift detection would never fire), and the
   **problem**, not the fix, cut to its first 8 words, lowercased, every run of non-alphanumerics
   collapsed to one space. Identity of a finding, not its wording.
-- **`fingerprint`** — computed by the script, never by hand, in one plain command of its own:
-  `node <core>/pipeline/scripts/phase-clock.cjs fingerprint '<item>' '<item>' …` (each item single-quoted; it
-  prints the first 16 hex chars of sha256 over the sorted items). Empty list ⇒ `""`, without running it. A driver comparing two consecutive fingerprints detects a
+- **`fingerprint`** and **`ts`** — filled in by the script, never by hand, in one plain command once the file is
+  written (and after every rewrite of it): `node <core>/pipeline/scripts/phase-clock.cjs seal $ARGUMENTS`. The
+  fingerprint is the first 16 hex chars of sha256 over the sorted `blocking_items`, `""` for none. A driver comparing two consecutive fingerprints detects a
   fix loop that is treading water.
 - **`deferred`** — the count of merged `## Deferred` items §3.5 parked in the backlog. Informational:
   it never enters `blocking`, so it can never cost a driver an iteration.
@@ -271,7 +270,7 @@ exactly the leak this step closes. Append each merged `## Deferred` item to
   problem; already there (from a prior round or an `/cohorte-audit`) ⇒ skip it, don't stack duplicates round
   after round.
 - Write with the Edit tool (the Write tool when the file does not exist yet) — never `awk`, `sed` or a `>>`
-  in Bash, which an unattended run cannot get approved: find the `## <domain>` heading with the Grep tool, Read
+  in the shell, which an unattended run cannot get approved: find the `## <domain>` heading with the Grep tool, Read
   that line alone (offset/limit), and insert the lines directly under it (heading absent ⇒ add a new
   `## <domain>` block at the end of the file — a line appended at the end without its heading lands under
   whichever domain happens to be last). Never read the whole backlog into context to rewrite it.
@@ -309,7 +308,7 @@ surviving severity** — exactly one row applies:
     passing check) or for the human who exercised it by hand; one tagged `· pr-checks` or `· post-merge` stays open
     too, and is never a finding: nothing can prove it before the PR. Ticking is the lead's job (the reviewer is read-only).
   - **Stamp the freshness gate** so `/cohorte-ship` can refuse code edited after this verdict:
-    two plain commands, one per Bash call (no `$(…)`, no variable) —
+    two plain commands, one per shell call (no `$(…)`, no variable) —
     `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --base-only` prints the base sha, then
     `node <core>/pipeline/scripts/feature-diff.cjs --base <that sha> --digest` prints the digest; write both into
     the spec front-matter with the Edit tool, as `reviewed_base: <sha>` and `reviewed_digest: <digest>` — the

@@ -65,7 +65,7 @@ carries its own copy of `specs/<id>.md` and `specs/reports/`, and that copy is t
 has been writing): `<worktree>/specs/<id>.md` front-matter `status` · the worktree's
 `specs/reports/<id>.loop.json` (`phase`/`round`/`outcome`, or `reason` for a stopped run) and `<id>.verdict.json`
 (`verdict`/`blocking`) when present · then ONE
-`git -C <worktree> fetch --quiet origin <default_branch> || true` and
+`git -C <worktree> fetch --quiet origin <default_branch>` (a failure is not one: go on) and
 `git -C <worktree> rev-list --count origin/<default_branch>..HEAD` and `..origin/<default_branch>`
 (ahead / **behind** — behind is the number that matters, and against the *remote* ref: the local
 one goes stale the moment a PR merges on the host, which is precisely when status gets asked).
