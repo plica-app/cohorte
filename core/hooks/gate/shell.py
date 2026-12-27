@@ -1506,7 +1506,7 @@ MATH_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
 # The builtins that take a variable's name, and those that declare one
 NAMING = {"read", "unset", "getopts", "mapfile", "readarray", "export", "declare", "typeset", "local", "readonly",
           "integer", "float"}
-PRINTF_CONV_RE = re.compile(r"%(?:%|[-+ #0']*(\*|\d+)?(?:\.(\*|\d+)?)?[hlLjzt]*([A-Za-z(]))")
+PRINTF_CONV_RE = re.compile(r"%(?:%|[-+ #0']*(\*|[1-9]\d*)?(?:\.(\*|\d+)?)?[hlLjzt]*([A-Za-z(]))")
 
 
 def seg_math(seg):
@@ -1568,7 +1568,8 @@ def command_math(name, args):
     return out
 
 
-PRINTF_PLAIN_RE = re.compile(r"(?:[^%]|%(?:%|[-+ #0']*[0-9]*(?:\.[0-9]*)?(?:hh?|ll?|[jzt])?[sbcqdiouxXeEfFgGaA]))*\Z", re.S)
+# (a width starts with no `0`: that is a flag. Read both ways, `%0A` repeated doubled the time at each one)
+PRINTF_PLAIN_RE = re.compile(r"(?:[^%]|%(?:%|[-+ #0']*(?:[1-9][0-9]*)?(?:\.[0-9]*)?(?:hh?|ll?|[jzt])?[sbcqdiouxXeEfFgGaA]))*\Z", re.S)
 PRINTF_ONE_RE = re.compile(r"%[-+ #0'0-9.hljzt]*([A-Za-z])")
 TEST_UNARY = {"-" + flag for flag in "nzfdesrwxLhpSbcgkuGON"}
 TEST_BINARY = {"=", "==", "!=", "<", ">", "=~", "-nt", "-ot", "-ef"}
