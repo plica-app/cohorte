@@ -21,8 +21,8 @@ from .pstables import (
     PS_PURE_TYPES, PS_QUIET, PS_REACH, PS_READ_FILES, PS_TOOLS, PS_VERB_RE, PS_WEB_ALIASES, PS_WRITE_ONE,
 )
 from .psvalues import (
-    ps_array, PS_CHOICE, ps_item, ps_joined, ps_list, ps_path, ps_quote, ps_slashes, ps_split_args, ps_text, ps_unknown,
-    ps_word, PsGap, PsText, PsVal,
+    ps_array, PS_CHOICE, ps_item, ps_joined, ps_letters, ps_list, ps_path, ps_quote, ps_slashes, ps_split_args, ps_text,
+    ps_unknown, ps_word, PsGap, PsText, PsVal,
 )
 from .pseval import PsEval
 from .pscmdlets import cmd_line, PsCmdlets
@@ -1169,7 +1169,7 @@ class PsTranslator(PsCmdlets, PsEval):
                 if v.table is not None or v.block:
                     self.note("a table splatted on a program", a)
                     continue
-                if v.text and not v.listed and not v.items[0].num:
+                if ps_letters(v):
                     self.note("a text is splatted: PowerShell hands over its letters", a)
                 for i in v.items:
                     out += i.val.items if i.val is not None and i.val.table is None else [i]
@@ -1624,7 +1624,7 @@ class PsTranslator(PsCmdlets, PsEval):
                     named.update({t: x for t, x in v.table.items() if t in names})
                     unknown = unknown or any(t not in names for t in v.table)
                 else:
-                    if v.text and not v.listed and not v.items[0].num:
+                    if ps_letters(v):
                         self.note("a text is splatted: PowerShell hands over its letters", a)
                     vals += [ps_item(i, v.kind) for i in v.items]
                     unknown = unknown or v.many

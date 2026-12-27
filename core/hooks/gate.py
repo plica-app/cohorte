@@ -11338,6 +11338,12 @@ def ps_item(i, kind="text"):
     return i.val if i.val is not None else PsVal([i], kind=kind)
 
 
+def ps_letters(v):
+    """Is it one text, told in part at least? Splatted, it goes letter by letter."""
+    return len(v.items) == 1 and not v.listed and not v.many and not v.items[0].num and \
+        any(isinstance(p, str) and p for p in v.items[0].parts)
+
+
 def ps_nested(v):
     """A value as one item of an array."""
     if v.table is None and not v.block and len(v.items) == 1 and not v.many and not v.listed and not v.alts:
@@ -11762,6 +11768,8 @@ class PsEval(object):
             return self.either([self.single(w) for w in v.alts])
         if not v.items and not v.many and v.table is None and not v.block:
             return PsVal()              # (nothing came out: `$null`, not an empty array)
+        if len(v.items) > 1 and any(i.val is not None and (i.val.many or not i.val.items) for i in v.items):
+            return self.fewer(v)        # (nothing, as an item, does not come out)
         return ps_item(v.items[0], v.kind) if len(v.items) == 1 and not v.many and (v.listed or v.items[0].val is not None) else v
 
     @staticmethod
@@ -12664,7 +12672,8 @@ class PsCmdlets(object):
             return val
         ks = {k: [self.number(i.text) for i in v.items] for k, v in how.items()}
         n = {k: v[0] if len(v) == 1 and not how[k].many and v[0] is not None and v[0] >= 0 else None for k, v in ks.items()}
-        if not val.counted or val.alts or val.table is not None or val.block or val.kind == "files":
+        if not val.counted or val.alts or val.table is not None or val.block or val.kind == "files" or \
+                any(i.val is not None and (i.val.many or not i.val.items) for i in val.items):      # (nothing, as an item, is not piped)
             return self.fewer(val)
         it = val.items
         if set(how) == {"unique"} and b.on("unique") and val.known and not any(i.num or i.val is not None for i in it):
@@ -14599,7 +14608,7 @@ class PsTranslator(PsCmdlets, PsEval):
                 if v.table is not None or v.block:
                     self.note("a table splatted on a program", a)
                     continue
-                if v.text and not v.listed and not v.items[0].num:
+                if ps_letters(v):
                     self.note("a text is splatted: PowerShell hands over its letters", a)
                 for i in v.items:
                     out += i.val.items if i.val is not None and i.val.table is None else [i]
@@ -15054,7 +15063,7 @@ class PsTranslator(PsCmdlets, PsEval):
                     named.update({t: x for t, x in v.table.items() if t in names})
                     unknown = unknown or any(t not in names for t in v.table)
                 else:
-                    if v.text and not v.listed and not v.items[0].num:
+                    if ps_letters(v):
                         self.note("a text is splatted: PowerShell hands over its letters", a)
                     vals += [ps_item(i, v.kind) for i in v.items]
                     unknown = unknown or v.many

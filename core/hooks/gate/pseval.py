@@ -231,6 +231,8 @@ class PsEval(object):
             return self.either([self.single(w) for w in v.alts])
         if not v.items and not v.many and v.table is None and not v.block:
             return PsVal()              # (nothing came out: `$null`, not an empty array)
+        if len(v.items) > 1 and any(i.val is not None and (i.val.many or not i.val.items) for i in v.items):
+            return self.fewer(v)        # (nothing, as an item, does not come out)
         return ps_item(v.items[0], v.kind) if len(v.items) == 1 and not v.many and (v.listed or v.items[0].val is not None) else v
 
     @staticmethod

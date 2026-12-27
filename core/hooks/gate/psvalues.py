@@ -184,6 +184,12 @@ def ps_item(i, kind="text"):
     return i.val if i.val is not None else PsVal([i], kind=kind)
 
 
+def ps_letters(v):
+    """Is it one text, told in part at least? Splatted, it goes letter by letter."""
+    return len(v.items) == 1 and not v.listed and not v.many and not v.items[0].num and \
+        any(isinstance(p, str) and p for p in v.items[0].parts)
+
+
 def ps_nested(v):
     """A value as one item of an array."""
     if v.table is None and not v.block and len(v.items) == 1 and not v.many and not v.listed and not v.alts:

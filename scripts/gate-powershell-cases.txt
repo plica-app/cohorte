@@ -1282,6 +1282,12 @@ allow|$OFS=','; $a='a','b'; "$a"
 deny|1..2 | % { if ($_ -eq 1) { return }; git push -f origin main }
 deny|$b='feat'; foreach($i in 1,2){ 1 | % { break }; $b='main' }; git push -f origin main
 none|cd D:\other; npm test
+ask|$a=@(); $a=$a | select -First 1; $a='x',$a,'--force' | select -Skip 1 -First 1; git push origin feat $a
+ask|$h=@{}; $a=$h[(gc x)]; $a+='feat'; git push @a
+deny|$a=@('--force') | ? { $_ -like $env:X }; $b=[string]$a; git push origin feat $b
+ask|$a=@('x')+$null+'--force'; git push origin feat $a[-1]
+deny|$k=0; $a='-f'; $a=@($a)[$k-1]; git push origin main $a
+none|npm i @?x
 
 ## cannot be told
 deny|cmd /c 'start "" /b git push -f origin main'

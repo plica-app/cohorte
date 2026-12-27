@@ -380,7 +380,8 @@ class PsCmdlets(object):
             return val
         ks = {k: [self.number(i.text) for i in v.items] for k, v in how.items()}
         n = {k: v[0] if len(v) == 1 and not how[k].many and v[0] is not None and v[0] >= 0 else None for k, v in ks.items()}
-        if not val.counted or val.alts or val.table is not None or val.block or val.kind == "files":
+        if not val.counted or val.alts or val.table is not None or val.block or val.kind == "files" or \
+                any(i.val is not None and (i.val.many or not i.val.items) for i in val.items):      # (nothing, as an item, is not piped)
             return self.fewer(val)
         it = val.items
         if set(how) == {"unique"} and b.on("unique") and val.known and not any(i.num or i.val is not None for i in it):
