@@ -328,7 +328,7 @@ deny|gci .claude -r -Filter *.json | ri
 deny|gci .claude\*.json | % { ri $_ }
 deny|gci .claude\*.json | % { ri $_.FullName }
 deny|gci .claude | % FullName | ri
-ask|gci .claude | ? Name -like 'sett*' | ri
+deny|gci .claude | ? Name -like 'sett*' | ri
 deny|gi .claude/settings.json | ri
 ask|(gi .claude/settings.json).Delete()
 deny|Clear-Content .claude/settings.json
@@ -647,6 +647,146 @@ deny|>f git push -f origin main
 deny|1 ?? 2 -eq 1; git push -f origin main
 deny|$(param($a) git push -f origin main)
 deny|@"⏎`⏎"@; git push -f origin main⏎"@
+ask|$PSDefaultParameterValues['Set-Content:Path']='.claude/settings.json'; Set-Content -Value x
+ask|$PSDefaultParameterValues=@{'*:Path'='.claude/settings.json'}; Set-Content -Value x
+deny|$ExecutionContext.InvokeCommand.NewScriptBlock('git push -f origin main').Invoke()
+deny|{git push -f origin main}.Invoke()
+deny|{git push -f origin main}.InvokeReturnAsIs()
+deny|& {git push -f origin main}.GetNewClosure()
+deny|[powershell]::Create('git push -f origin main').Invoke()
+ask|$p=[powershell]::Create(); [void]$p.AddCommand('git'); $p.AddArgument('push'); $p.Invoke()
+deny|Trace-Command -Name x -Expression { git push -f origin main } -PSHost
+deny|Set-PSBreakpoint -Command ls -Action { git push -f origin main }; ls
+ask|gi .claude/settings.json | % Delete
+ask|(gi .claude/settings.json).MoveTo('x')
+ask|(gi src/a.ts).CopyTo('.claude/settings.json', $true)
+ask|gci .claude -File | % { $_.Delete() }
+deny|gci .claude | ri
+deny|gci -Recurse -Filter settings.json | ri -Force
+ask|gci -r -i settings.json | %{ sc $_ x }
+ask|ls . -r -fo | ? Name -eq settings.json | ri
+deny|[IO.StreamWriter]::new('.claude/settings.json').Close()
+deny|New-Object IO.StreamWriter '.claude/settings.json'
+deny|New-Object -TypeName System.IO.FileStream -ArgumentList '.claude/settings.json','Create'
+deny|[IO.File]::Open('.claude/settings.json','Create').Dispose()
+deny|[System.IO.Directory]::Move('.claude','x')
+ask|[IO.FileInfo]::new('.claude/settings.json').Delete()
+ask|([IO.FileInfo]'.claude/settings.json').Delete()
+ask|$i=[Diagnostics.ProcessStartInfo]::new('git','push -f origin main'); [Diagnostics.Process]::Start($i)
+deny|Start-Transcript .claude/settings.json; ls; Stop-Transcript
+deny|ls | Export-Csv .claude/settings.json
+deny|ls | Export-Clixml -Path .claude/settings.json
+deny|Compress-Archive src -DestinationPath .claude/settings.json -Force
+deny|New-Item -ItemType Junction -Path l -Value .claude; 'x' > l/settings.json
+deny|cmd /c mklink /J l .claude; sc l\settings.json x
+deny|Start-Process git 'push -f origin main' -NoNewWindow -Wait
+deny|saps git -Args push,-f,origin,main
+deny|1 | % -Parallel { git push -f origin main }
+ask|git push origin main $(if(1){'-f'})
+deny|foreach($f in '-f'){git push origin main $f}
+deny|'main'|%{git push -f origin $PSItem}
+deny|git config alias.x 'push -f origin main'; git x
+deny|Out-File -FilePath:.claude/settings.json -InputObject x
+deny|'x' | Out-File .claude/settings.json -Enc utf8
+deny|"x" | tee .claude/settings.json
+deny|"x" | Tee-Object -FilePath .claude/settings.json -Append
+deny|ls -ov x; sc .claude/settings.json $x
+deny|gc a.txt -OutVariable p; git push -f origin $p
+deny|'git push -f origin main' | % { iex $_ }
+deny|'git push -f origin main' | powershell -c -
+deny|git 'push' '-f' 'origin' "ma$()in"
+deny|git push -f origin "$('ma')in"
+deny|git push -f origin ma${null}in
+deny|git push -f origin ma$($null)in
+deny|$OFS=''; $a='m','ain'; git push -f origin "$a"
+deny|git push -f origin ([string]::Join('','ma','in'))
+deny|git push -f origin ('niam'[3..0] -join '')
+deny|git push -f origin $('MAIN'.ToLower())
+deny|git push -f origin ("m{0}n" -f 'ai')
+deny|git push -f origin ('main' | % ToLower)
+deny|git push -f origin @('main')
+deny|git push -f origin (Get-Variable b -ValueOnly)
+deny|sv b main; git push -f origin $b
+deny|Set-Variable -Name b -Value main; git push -f origin $b
+deny|New-Variable b main; git push -f origin $b
+deny|sv x '-f'; git push origin main $x
+deny|'-f' | sv x; git push origin main $x
+deny|'-f' | Set-Variable x; git push origin main $x
+deny|${x}='-f'; git push origin main ${x}
+deny|$script:x='-f'; git push origin main $x
+deny|$x,$y='-f','main'; git push origin $y $x
+deny|($x='-f'); git push origin main $x
+deny|if(($x='-f')){git push origin main $x}
+deny|$h=@{f='-f'}; git push origin main $h.f
+deny|$h=@{f='-f'}; git push origin main $h['f']
+deny|$o=[pscustomobject]@{f='-f'}; git push origin main $o.f
+deny|$env:X='-f'; git push origin main $env:X
+deny|si env:X '-f'; git push origin main $env:X
+ask|git push origin main (gi env:X).Value
+deny|$x=[char]45+'f'; git push origin main $x
+deny|$x="`u{2d}f"; git push origin main $x
+ask|$x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('LWY=')); git push origin main $x
+deny|$x='-f'.Trim(); git push origin main $x
+deny|git push origin main ('x-f' -split 'x')
+deny|git push origin main ('x-f'.Substring(1))
+deny|git push origin main ('a','-f')[1]
+deny|git push origin main (1 ? '-f' : '')
+deny|git push origin main ($null ?? '-f')
+deny|git push origin main (& { param($p) $p } '-f')
+deny|function g { git push origin main @args }; g -f
+ask|function g { git push origin main $args[0] }; g '-f'
+deny|function g($a) { git push origin main $a }; g -a '-f'
+deny|filter g { git push origin main $_ }; '-f' | g
+deny|function g { $input | % { git push origin main $_ } }; '-f' | g
+deny|Set-Alias p git; p push -f origin main
+deny|New-Alias p 'git'; p push -f origin main
+deny|$a:x = 1; git push -f origin main
+deny|#requires -Version 5⏎git push -f origin main
+deny|<# git status #> git push -f origin main
+deny|git status #⏎git push -f origin main
+deny|git status <#⏎#> ; git push -f origin main
+deny|@'⏎x⏎'@ | sc .claude/settings.json
+deny|git push -f origin main | Out-Null
+deny|git push -f origin main *> $null
+deny|try { throw } catch { git push -f origin main }
+deny|trap { git push -f origin main }; throw
+deny|do { git push -f origin main } until ($true)
+deny|:a while (1) { git push -f origin main; break a }
+deny|begin { git push -f origin main } end {}
+deny|git push https://github.com/x/y main -f
+deny|gh pr merge 1 --admin
+deny|ri .git/refs/heads/main
+deny|sc .git/refs/heads/main abc
+deny|Copy-Item .git/refs/heads/feat .git/refs/heads/main -Force
+deny|cohorte uninstall
+ask|npx @plica/cohorte uninstall --project
+deny|ri $U/cohorte -Recurse -Force
+deny|sc "$env:CLAUDE_CONFIG_DIR/cohorte/pipeline/scripts/x.cjs" x
+deny|sc "$HOME/.claude/settings.json" x
+deny|sc ~\.claude\settings.json x
+deny|sc "$env:USERPROFILE\.claude\settings.json" x
+deny|[IO.File]::WriteAllText("$env:USERPROFILE\.claude\settings.json",'x')
+deny|sc (Join-Path $HOME '.claude' 'settings.json') x
+deny|sc (Resolve-Path .claude/settings.json) x
+deny|sc (gci .claude/settings.json).FullName x
+deny|(gc .claude/settings.json) -replace 'a','b' | sc .claude/settings.json
+deny|$f='.claude/settings.json'; (gc $f) | sc $f
+deny|$f=gi .claude/settings.json; 'x' > $f
+ask|$f=gi .claude/settings.json; $f | sc -Value x
+deny|'.claude/settings.json' | ri
+deny|'.claude/settings.json' | % { sc $_ x }
+deny|ri .cl*/set*
+deny|ri .claude/setting?.json
+deny|ri .claude/[s]ettings.json
+deny|ri .claude -Exclude settings.json -Recurse
+deny|ri * -Recurse -Force
+deny|sc (gci .claude/settings.json) x
+deny|sc (gi .claude/settings.json).FullName x
+deny|sc (gci .claude -r).FullName x
+deny|$f=(gci .claude/settings.json).FullName; sc $f x
+deny|sc (ls .claude/settings.json | select -exp FullName) x
+deny|ri (gci .claude/settings.json).FullName
+deny|ri (gci .claude).FullName
 
 ## cannot be told
 deny|cmd /c 'start "" /b git push -f origin main'

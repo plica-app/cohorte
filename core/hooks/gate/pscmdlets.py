@@ -249,6 +249,8 @@ class PsCmdlets(object):
                 last = t.rsplit("/", 1)[-1]
                 p = PsText([t[:len(t) - len(last)] or "."])
                 mask, odd = (last if mask == "*" else mask), odd or mask != "*"
+            elif t is not None and not deep and t.rsplit("/", 1)[-1] not in ("", ".", ".."):
+                out.append(p)                   # (of a file, it gives the file)
             out.append(PsText([PsGap(files=PsFiles(p, mask, deep, odd, only))]))
             root = " ".join(self.wild_words(p, "literalpath" in b))
             texts.append("find %s%s%s" % (root, " -type " + only if only else "", " -name " + ps_quote(mask) if mask != "*" else "")
