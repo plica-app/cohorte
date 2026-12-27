@@ -403,7 +403,7 @@ try {
       writeFileSync(join(inn, "f.txt"), "two\n"); same("…edited: its content", plain(own, { "a repo": plain(inn) }, [".claude", "specs"]), own);
 
       const refuse = () => { const gd = g(my, "rev-parse", "--absolute-git-dir").stdout.trim(); g(my, "config", "filter.bad.clean", "false"); g(my, "config", "filter.bad.required", "true"); mkdirSync(join(gd, "info"), { recursive: true }); writeFileSync(join(gd, "info", "attributes"), "bad.txt filter=bad\n"); writeFileSync(join(my, "bad.txt"), "x\n"); };
-      for (const [what, breakIt, mend = () => {}] of [["with a file git cannot add", refuse, () => rmSync(join(my, "bad.txt"))], ["whose git folder is gone", () => writeFileSync(join(t, "plain", ".git"), "gitdir: ../nowhere\n")], ["with an empty .git folder", () => { rmSync(join(t, "plain", ".git")); mkdirSync(join(t, "plain", ".git")); }]]) {
+      for (const [what, breakIt, mend = () => {}] of [["with a file git cannot add", refuse, () => rmSync(join(my, "bad.txt"))], ["whose git folder is gone", () => { rmSync(join(t, "plain", ".git")); writeFileSync(join(t, "plain", ".git"), "gitdir: ../nowhere\n"); }], ["with an empty .git folder", () => { rmSync(join(t, "plain", ".git")); mkdirSync(join(t, "plain", ".git")); }]]) {
         breakIt(); check(`digest, a submodule ${what}: none`, L.treeDigest(t) === null && pyDigest(t) === "None", `js ${L.treeDigest(t)} py ${pyDigest(t)}`); mend();
       }
     }

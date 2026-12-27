@@ -339,6 +339,7 @@ describe('the digest and the checks are the pipeline\'s own', () => {
       const bare = path.join(t.wt, '..', 'bare'); git(t.wt, 'clone', '-q', t.wt, bare); expect(agree(bare)).toBe(clean);
       git(my, 'config', 'filter.bad.clean', 'false'); git(my, 'config', 'filter.bad.required', 'true'); write(path.join(path.dirname(index), 'info', 'attributes'), 'bad.txt filter=bad\n');
       write(path.join(my, 'bad.txt'), 'x\n'); expect(agree()).toBeNull(); fs.rmSync(path.join(my, 'bad.txt')); expect(agree()).not.toBeNull(); // a file git cannot add
+      fs.rmSync(path.join(my, '.git')); // hidden on Windows, where a hidden file cannot be written over
       write(path.join(my, '.git'), 'gitdir: ../nowhere\n'); expect(agree()).toBeNull();
     } finally { t.done(); }
   }, 180000);

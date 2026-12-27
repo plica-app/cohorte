@@ -1951,7 +1951,7 @@ console.log("gate.py — preflight phase gate");
     }
     r = run(dispatch("cohorte-review", p), { projectDir: p, env: { COHORTE_GATE_BUDGET_S: "0" } });
     check("…time budget exhausted ⇒ ask, never allow", r.decision === "ask" && /time budget/.test(r.reason || ""), r.reason);
-    writeFileSync(f(".git"), "gitdir: ../nowhere\n"); r = ask();
+    rmSync(f(".git")); writeFileSync(f(".git"), "gitdir: ../nowhere\n"); r = ask(); // (hidden on Windows: cannot be written over)
     check("…a submodule git fails on ⇒ no digest, ask", r.decision === "ask" && /could not be computed/.test(r.reason || ""), r.reason);
   }
 
