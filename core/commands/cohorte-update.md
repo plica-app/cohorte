@@ -63,7 +63,12 @@ before the top-up, so `<state>/profile.json` (the parsed machine block the agent
 describes the old profile; this second run regenerates it. Report what was reconciled; if nothing was
 missing, say so. This is why `/cohorte-setup` never needs re-running for a core upgrade.
 
-Five of the §Reconcile steps matter specifically here:
+Five of the §Reconcile steps matter specifically here, after the profile's own commands:
+
+- **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row. If it warns, there is no
+  bash here (Windows) and a command it names stops the next review or verify. If it is `ok` but names commands that
+  work through bash, they only stop on a Windows machine: say so, and change them if the team wants. Propose the line it gives for
+  each one, write them in `PIPELINE.md` once the developer agrees, then run `<sync>`.
 
 - **Design access** (§Reconcile step 4b, only if `design.enabled`): the stages read designs through one server
   of `.mcp.json` and nothing else. `<sync>` adds the entry; you move every design surface's tools from a
@@ -83,12 +88,12 @@ Five of the §Reconcile steps matter specifically here:
   from the template so the kanban + shared-vault config has a home. Never clobber an existing filled
   file. Report what was seeded.
 - **Kanban sync** (§Reconcile step 6): resolve this project's board with
-  `<core>/pipeline/scripts/kanban-move.sh --check` — it prints either the board path or the exact
+  `node <core>/pipeline/scripts/kanban-move.cjs --check` — it prints either the board path or the exact
   missing link. **Not linked** → offer to link/create a board (confirm the vault + `<folder>/Tasks.md`,
   write the `boards` entry, create the board file per `<core>/pipeline/schema/kanban.md`). **Linked** → verify the board file
   exists (recreate if the human confirms) and its columns match `kanban.columns` (repair drift). Either
   way, run the §Kanban **full sync/backfill** from `specs/*.md` — one
-  `kanban-move.sh auto <id> <stage>` per spec, `<stage>` from the status mapping — this is what adds
+  `node <core>/pipeline/scripts/kanban-move.cjs auto <id> <stage>` per spec, `<stage>` from the status mapping — this is what adds
   every already-developed feature to the board and repositions cards to match each spec's `status`.
   Report cards added / moved / already-correct. Skip silently if `kanban.enabled` is false and the
   human doesn't want to turn it on.
@@ -106,7 +111,8 @@ Five of the §Reconcile steps matter specifically here:
 - **Other repos using the global core:** their core is already fresh, but reconcile is per-repo — run
   `/cohorte-update` inside each (it will skip the already-done core update and just reconcile).
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,
-  `.mcp.json` if added) so teammates get them.
+  `.mcp.json` if added) so teammates get them. Say it first: everyone who works on this project updates their machine
+  (`npm i -g @plica/cohorte@latest && cohorte update`) before that commit reaches them — an older core cannot use it.
 - The kanban config is global and user-scoped
   (`<config>`) — never committed. The core update never touches it; only the
   reconcile above seeds the file and writes kanban board links (into that global file, not the repo).

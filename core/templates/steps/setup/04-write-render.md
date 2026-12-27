@@ -31,7 +31,7 @@
    written by `<sync>` itself), and the
    retrieval provider's MCP tools when wired (e.g. `mcp__serena`; the design server's read tools are
    written by `<sync>` itself). The pipeline's own rules — its
-   scripts (`Bash(<core>/pipeline/scripts/<name>.sh:*)` each, in both the `~` and the absolute form), `<sync>`, read-only git, `git switch`, `date` — are written by
+   scripts (`Bash(node <core>/pipeline/scripts/<name>.cjs:*)` each, in both the `~` and the absolute form), `<sync>`, read-only git, `git switch`, `date` — are written by
    `<sync>` (step 8; the ones that name a folder of this machine go to `.claude/settings.local.json`, which is not committed), never by hand: the gate asks before any edit of `settings.json`. Never allowlist anything matching
    a `gate.ask`/`gate.deny` pattern. Mention the human can widen it later with
    `/fewer-permission-prompts`) + the PostToolUse formatter hook (detected formatter). Do **not**

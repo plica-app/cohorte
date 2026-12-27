@@ -25,7 +25,7 @@ line** — those certify pipeline features. Requires `vcs.host: github` + `gh`; 
    — `-f` so a branch left by a crashed earlier run updates instead of failing, and the **base ref is
    fetched too** (the diff is against `origin/<baseRefName>`; a stale local base blames the PR for
    every commit it hasn't rebased onto). Every later step runs `-C` that worktree.
-3. **Mechanical checks inside the worktree — the commands directly, NEVER `preflight.sh`** (it stamps
+3. **Mechanical checks inside the worktree — the commands directly, NEVER `preflight.cjs`** (it stamps
    `<state>/preflight.ok` in the MAIN checkout on purpose; running it here would green pipeline
    dispatches of a tree nobody preflighted). Install first (`commands.install` — a bare `worktree add`
    has no dependencies) **with lifecycle scripts off** (`--ignore-scripts` for npm/pnpm/yarn/bun; no
@@ -40,7 +40,7 @@ line** — those certify pipeline features. Requires `vcs.host: github` + `gh`; 
    spec-shaped** (no spec to confirm, no small-diff fast path — an unknown author's diff always gets
    a full reviewer), with three substitutions: the diff is `git diff origin/<baseRefName>...HEAD`
    (**three-dot** — only the PR's own commits; a PR is commits, so the untracked-file problem
-   `feature-diff.sh` solves does not arise), staged diffs and file paths are **absolute paths into
+   `feature-diff.cjs` solves does not arise), staged diffs and file paths are **absolute paths into
    the worktree** (reviewers are stateless — they must not read the main checkout), and the
    dispatch's spec/contract slots read
    `spec: none (incoming PR — audit mode: PIPELINE.md conventions + quality/security/TDD only, skip spec conformance)` · `contract: none`.

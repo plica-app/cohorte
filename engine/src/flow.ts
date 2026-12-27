@@ -22,6 +22,7 @@
 import fs from 'fs';
 import path from 'path';
 import { registry, doctor, machineAllow, type Project } from './legacy';
+import { gateBeforeNodeScripts } from './oldgate';
 import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs, WORDS_MAX } from './runs';
 import { FeatureStore, type Before, type Feature } from './features';
@@ -58,6 +59,8 @@ import type { CheckpointCause,
 
 const { scanSpecs, checkTrust, trustWorktree } = doctor;
 const PR_POLL_MS = 60000;
+/** The longest `rest.message` (leadMessage). */
+const LEAD_MESSAGE = 8000;
 /**
  * What a ship run may do without asking once CP3 is approved — the person's typed consent for exactly these (COH-45):
  * push the feature's OWN branch (never force, never the default branch) and open its PR against the default branch.
@@ -145,7 +148,7 @@ export class Flow {
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
-    this.runs.settings = () => { const allow = machineAllow(path.join(this.globalDir, 'cohorte')); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
+    this.runs.settings = (cwd) => { const allow = machineAllow(path.join(this.globalDir, 'cohorte'), gateBeforeNodeScripts(cwd)); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
     this.features = new FeatureStore(path.join(o.dataDir, 'features'));
     this.settings = new SettingsStore(path.join(o.dataDir, 'settings'));
     this.prefs = new Preferences(path.join(o.dataDir, 'prefs'));
@@ -1529,7 +1532,7 @@ export class Flow {
     if (stage === 'ship') extra += '\n- The developer APPROVED shipping at CP3: that is the confirmation your §1 asks for — do not ask it again. Every OTHER question (ship anyway on open DoD items, not verified at runtime, the release level) still goes through AskUserQuestion.';
     if (stage === 'ship' && f.shipNote) extra += shipNoteBrief(f.shipNote);
     const cmd = stage === 'learn' ? 'cohorte-journal' : `cohorte-${stage}`; // the learn stage writes the journal
-    // $ARGUMENTS is the feature id ALONE: a command puts it into shell lines (`phase-clock.sh start $ARGUMENTS fix`), so
+    // $ARGUMENTS is the feature id ALONE: a command puts it into shell lines (`phase-clock.cjs start $ARGUMENTS fix`), so
     // free text there (a developer's correction, a reason) became words, parentheses and quotes of a command — which
     // waits on a permission and stops the run. The rest of `args` reaches the agent as data, in the context block.
     const [id, ...rest] = args.split(' ');
@@ -1548,7 +1551,7 @@ export class Flow {
     if (stage === 'verify') {
       try {
         const plan = this.verifyPlanOf(p, f);
-        if (plan.flags.length) extra += contextBlock(['The runtime plan of this ticket, computed by cohorte from the profile — pass these to verify-run.sh as they are (with the rest of §2):',
+        if (plan.flags.length) extra += contextBlock(['The runtime plan of this ticket, computed by cohorte from the profile — pass these to verify-run.cjs as they are (with the rest of §2):',
           ...plan.lines, `Flags: ${plan.flags.join(' ')}`]);
       } catch { /* a hint, never a reason not to verify */ }
     }
@@ -2430,7 +2433,7 @@ export class Flow {
     } catch { /* never a reason to stop */ }
   }
 
-  /** COH-52: the verify-run.sh flags of this ticket (dev server, port, log, e2e env, touched routes). */
+  /** COH-52: the verify-run.cjs flags of this ticket (dev server, port, log, e2e env, touched routes). */
   verifyPlanOf(p: Project, f: Feature) {
     const wt = f.worktree as string;
     const read = (rel: string): string => { try { return fs.readFileSync(path.join(wt, rel), 'utf8'); } catch { return ''; } };
@@ -2853,6 +2856,15 @@ export class Flow {
     const a = autonomyOf(f, this.human.entries(projectId, id), Date.now());
     a.permissions.deniedInBackground = this.deniedInBackground(projectId, id).length; // 1.5.4
     return a;
+  }
+  /** What the lead last said, for a host that shows the conversation: without its plan block, its end when it is long (the
+   *  question comes last). Null: nothing said, or no run to read. */
+  leadMessage(f: Feature): string | null {
+    const said = f.leadRunId ? this.runs.store?.lastWords(f.projectId, f.leadRunId) : null;
+    if (!said) return null;
+    const text = stripBlocks(said).replace(/```cohorte-plan[^\n]*\n[\s\S]*$/, '').trim(); // (a block cut before its end is one too)
+    if (text.length <= LEAD_MESSAGE) return text || null;
+    return `…${text.slice(1 - LEAD_MESSAGE).replace(/^[\uDC00-\uDFFF]/, '')}`;
   }
   /** 1.5.4: the commands the gate denied in a detached drive of this feature (none answered by a person). */
   deniedInBackground(projectId: string, id: string): { at: string; command: string; stage?: string }[] {

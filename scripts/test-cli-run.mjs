@@ -398,7 +398,7 @@ try {
     const nap = (ms) => new Promise((r) => setTimeout(r, ms));
     const dead = (p) => wait(() => !history.alive(p));
     // "installed": a copy of the package, which the test changes on disk while a process of it runs
-    const install = (name) => { const dir = join(home, name); for (const part of ["package.json", "bin", "lib", "schemas", join("engine", "dist")]) cpSync(join(root, part), join(dir, part), { recursive: true }); return dir; };
+    const install = (name) => { const dir = join(home, name); for (const part of ["package.json", "bin", "lib", "schemas", join("scripts", "lib"), join("engine", "dist")]) cpSync(join(root, part), join(dir, part), { recursive: true }); return dir; };
     const fast = { ...env, COHORTE_UPDATE_POLL_MS: "300" };
     const via = (dir, args) => { const r = spawnSync(process.execPath, [join(dir, "bin", "cli.js"), ...args, "--project", proj], { env: fast, input: "", encoding: "utf8", timeout: 120000 }); let json = null; try { json = JSON.parse(r.stdout); } catch { /* text */ } return { code: r.status, out: r.stdout, err: r.stderr, json }; };
     const bump = (dir, v) => { const f = join(dir, "package.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), version: v }, null, 2)); };

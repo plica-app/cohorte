@@ -169,20 +169,13 @@ def detached_deny(ctx, cmd):
         grants = json.loads(os.environ.get("COHORTE_ALLOWED") or "[]")
     except Exception:
         grants = []
-    parts = []
-    try:
-        parts = ctx.approvals().simple_commands(cmd) or []
-    except Exception:
-        parts = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
         m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
-    if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
-        return None
-    # a call that mixes a granted command with ones the gate allows by itself (`git commit -m x
-    # 2>&1 | tail -3`, `git add -A && git status`): each part is covered by one or the other
+    # each command of the call is granted or one the gate allows by itself (`git commit -m x
+    # 2>&1 | tail -3`, `git add -A && git status`)
     try:
         if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
             return None
@@ -374,7 +367,7 @@ def unattended_hint(mode, reason):
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
                    "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
     if "ship-check has not passed" in reason:
-        how.append("or run <core>/pipeline/scripts/ship-check.sh <id> (/cohorte-ship does it) so the "
+        how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "
                    "turns this check off")
     if "run time" in reason or "can't parse" in reason or "can't check" in reason:

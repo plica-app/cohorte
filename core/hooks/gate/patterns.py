@@ -8,7 +8,7 @@ words come first in order, and each of its flags is present by meaning (`-rf` = 
 
 import re
 
-from .runtime import warn
+from .runtime import fold, warn
 from .shell import (
     cmd_name, DYN, INTERP_RE, is_appended, is_assignment, is_flag_word, parse_command, ParseError, RESERVED_SKIP,
     static_word, strip_prefixes, Word,
@@ -481,7 +481,7 @@ def script_match(first):
     `apps/../ace` run the one the pattern names. When the pattern word has no separator it is
     compared with the last component of the command's word, letter case aside (a file system
     may ignore it); a pattern word with a separator stays compared as written."""
-    name = first.value.casefold()
+    name = fold(first.value)
     by_name = not first.dynamic and "/" not in first.value and "\\" not in first.value
 
     def base(v):
@@ -490,7 +490,7 @@ def script_match(first):
     def eq(p, w):
         if p.value == w.value:
             return True
-        return p is first and by_name and base(w.value).casefold() == name
+        return p is first and by_name and fold(base(w.value)) == name
 
     def could(w, p):
         if could_be(w, p):
@@ -502,7 +502,7 @@ def script_match(first):
             return False
         # one word, its folder alone unknown: it is the script, so the rest must follow it
         if DYN not in last:
-            return last.casefold() == name and "one"
+            return fold(last) == name and "one"
         lw = Word(last, last)
         return (could_be(lw, Word(name, name)) or could_be(lw, p)) and "one"
 

@@ -62,7 +62,7 @@ slug: it is the join key of the ticket, its card and every report). Follow `/coh
 doctrine (`<core>/../commands/cohorte-spec.md` is the installed copy; you already know its rules if you
 have run it): the **size budget** (≤ ~300 lines — propose a split into two tickets if it needs more),
 **§5 CONTRACT** precise enough that every surface builds with zero further questions, the
-**new-surface heads-up**, **migrations → `## Rollback`** (and `verify-run.sh rollback-check` before the
+**new-surface heads-up**, **migrations → `## Rollback`** (and `node <core>/pipeline/scripts/verify-run.cjs rollback-check` before the
 freeze — when the flow runs you, the engine runs that check again after your freeze and sends you back once to
 fill `## Rollback` if it fails; a check you skipped is never a reason to flag the spec), DoD lines tagged `· runtime: <check>` only where a running app proves them, `· pr-checks` where only the
 PR's CI does, `· post-merge` where only the deployed app does (never for something a stage can check here).

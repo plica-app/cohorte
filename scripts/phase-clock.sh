@@ -1,82 +1,10 @@
 #!/bin/sh
-#
-# phase-clock.sh — a phase's wall-clock start and its metrics line, as ONE plain command each.
-#
-#   phase-clock.sh start   <feature-id> <phase>
-#   phase-clock.sh metrics <feature-id> <phase> '<surfaces-json>'
-#   phase-clock.sh fingerprint ['<blocking item>' ...]
-#
-# `start` writes the current epoch to specs/reports/<feature-id>.<phase>.start (creating
-# specs/reports/) and prints it. `metrics` appends ONE line to the MAIN checkout's
-# .claude/pipeline-metrics.jsonl —
-#   {"ts":"<ISO>","feature":"<id>","phase":"<phase>","seconds":<now - start>,"surfaces":<json>}
-# — and prints it. No start file ⇒ `seconds` is null (an unknown duration, never a made-up 0).
-#
-# Why a script: the commands used to tell the lead to "note the epoch in the same Bash call"
-# and to build the metrics line with `$(dirname "$(git rev-parse …)")` and `$(($(date +%s)-…))`
-# inline. Compound calls like those trigger a permission prompt every time, and the epoch lived
-# in shared paths (/tmp/cohorte-start) that two worktrees overwrote for each other. The start
-# file lives under the feature's own specs/reports/, which is per checkout and gitignored.
-#
-# `fingerprint` prints verdict.json's `fingerprint`: the first 16 hex chars of sha256 over the items, sorted
-# bytewise, one per line — and an empty line for an empty list. /cohorte-review used to spell it as
-# `printf … | LC_ALL=C sort | sha256sum | cut -c1-16`: a compound call an unattended stage may not run
-# (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS).
-#
-# Exit codes: 0 ok · 2 usage (unknown mode, feature id not a slug, phase not a word,
-# surfaces not a JSON object).
-
-set -u
-
-usage='usage: phase-clock.sh start <feature-id> <phase>
-       phase-clock.sh metrics <feature-id> <phase> '"'"'<surfaces-json>'"'"'
-       phase-clock.sh fingerprint ['"'"'<blocking item>'"'"' ...]'
-
-mode="${1:-}"; feature="${2:-}"; phase="${3:-}"
-if [ "$mode" = fingerprint ]; then
-  shift
-  [ $# -gt 0 ] || { printf '\n'; exit 0; }
-  if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s\n' "$@" | LC_ALL=C sort | sha256sum | cut -c1-16
-  else
-    printf '%s\n' "$@" | LC_ALL=C sort | shasum -a 256 | cut -c1-16
-  fi
-  exit 0
-fi
-case "$mode" in start|metrics) ;; *) echo "$usage" >&2; exit 2 ;; esac
-case "$feature" in ''|*[!A-Za-z0-9._-]*) echo "phase-clock: feature id must be a slug: '$feature'" >&2; exit 2 ;; esac
-case "$phase" in ''|*[!a-z0-9-]*) echo "phase-clock: phase must be a lowercase word: '$phase'" >&2; exit 2 ;; esac
-
-start_file="specs/reports/$feature.$phase.start"
-
-if [ "$mode" = start ]; then
-  mkdir -p specs/reports
-  now=$(date +%s)
-  printf '%s\n' "$now" > "$start_file"
-  printf '%s\n' "$now"
-  exit 0
-fi
-
-surfaces="${4:-}"
-case "$surfaces" in
-  \{*\}) ;;
-  *) echo "phase-clock: surfaces must be a JSON object, e.g. '{\"backend\":\"ok\"}'" >&2; exit 2 ;;
-esac
-
-now=$(date +%s)
-seconds=null
-if [ -f "$start_file" ]; then
-  begin=$(tr -dc '0-9' < "$start_file")
-  [ -n "$begin" ] && seconds=$((now - begin))
-fi
-ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-# The MAIN checkout's state dir: metrics must accumulate across features, and a feature
-# worktree's .claude dies at teardown. git-common-dir resolves to the main .git from anywhere.
-common=$(git rev-parse --git-common-dir 2>/dev/null || echo .git)
-main=$(cd "$(dirname "$common")" && pwd)
-mkdir -p "$main/.claude"
-line=$(printf '{"ts":"%s","feature":"%s","phase":"%s","seconds":%s,"surfaces":%s}' \
-  "$ts" "$feature" "$phase" "$seconds" "$surfaces")
-printf '%s\n' "$line" >> "$main/.claude/pipeline-metrics.jsonl"
-printf '%s\n' "$line"
+# phase-clock.sh — DEPRECATED, kept for one version: runs phase-clock.cjs beside it, with the same arguments (macOS, Linux).
+# Agents rendered into a project while the scripts were shell, and a stage that was running while
+# cohorte was updated, still call this name. Write `node <core>/pipeline/scripts/phase-clock.cjs …` instead.
+f=$0
+while [ -h "$f" ]; do # called through a symlink: the .cjs is beside the file it leads to (readlink -f: not on an older macOS)
+  l=$(readlink "$f")
+  case $l in /*) f=$l ;; *) f=$(dirname -- "$f")/$l ;; esac
+done
+exec node "$(dirname -- "$f")/phase-clock.cjs" "$@"

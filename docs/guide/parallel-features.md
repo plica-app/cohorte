@@ -76,7 +76,7 @@ them current (COH-48):
   spec under `## Remediation`, which are a log: both are kept, the older first. Before any
   step the autopilot checks the tree: a merge in progress, an unmerged file or a conflict marker left in a file that
   merge conflicted on (a file that only quotes a conflict is not one) is never CP3 — one fix stage "resolve conflicts", then a CP2 `conflict` that lists the files. The gate refuses a
-  `git commit` with markers, and `ship-check.sh` a ship with any.
+  `git commit` with markers, and `ship-check.cjs` a ship with any.
 - **Your hooks have time**: a commit, a push or a merge cohorte runs itself goes through the project's own git hooks and
   may take 10 minutes. Past that it is stopped, and the message names the hook (a merge whose
   conflicts are resolved but whose commit a hook refuses says so at CP2, with the reason — never "left conflicts"); a push is checked on the remote before

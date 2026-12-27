@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/plica-app/cohorte/blob/main/schemas/ship-check.json",
-  "title": "<core>/pipeline/scripts/ship-check.sh <id> --json — every /cohorte-ship condition, checked from the files",
+  "title": "node <core>/pipeline/scripts/ship-check.cjs <id> --json — every /cohorte-ship condition, checked from the files",
   "type": "object",
   "properties": {
     "schema": {

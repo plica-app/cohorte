@@ -4,7 +4,7 @@
 // Either way the format is the same markdown note, so a person can open and edit it by hand (Obsidian or not),
 // and the agents only ever see its content inlined in their prompt — they never need to know where it lives.
 //
-// The board is moved through scripts/kanban-move.sh (its lock, its layout candidates) with the board path
+// The board is moved through scripts/kanban-move.cjs (its lock, its layout candidates) with the board path
 // resolved here, so a ticket card and a spec card are the same card: the `#<id>` tag is the ticket id, which is
 // also the feature id the pipeline commands move.
 
@@ -221,7 +221,7 @@ export class Tracker {
 
   /**
    * Moves the ticket's card to the column of its status. Never throws: the board is a mirror.
-   * Moves on one board run one after another IN THE ORDER they were asked: kanban-move.sh's lock serializes
+   * Moves on one board run one after another IN THE ORDER they were asked: kanban-move.cjs's lock serializes
    * writers but not their order, and two moves a few milliseconds apart (building, then checkpoint) would
    * otherwise land in either order.
    */
@@ -248,7 +248,7 @@ export class Tracker {
       // subfolder or with --project <path>, the card was not moved, or by another project's columns (audit
       // kanban-move-project-from-cwd).
       const project = this.info.projectName ? ['--project', this.info.projectName] : [];
-      const child = spawn('sh', [path.join(repo, 'scripts', 'kanban-move.sh'), this.info.board as string, t.id, stage, '--title', title, ...project], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [path.join(repo, 'scripts', 'kanban-move.cjs'), this.info.board as string, t.id, stage, '--title', title, ...project], { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
       child.stdout.on('data', (d: Buffer) => { out += d; });
       child.stderr.on('data', (d: Buffer) => { out += d; });

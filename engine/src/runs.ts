@@ -30,8 +30,9 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { spawn, type ChildProcess } from 'child_process';
-import type { RunStore } from './history';
+import { RESULT_TEXT, type RunStore } from './history';
 import { hameauEnv } from './hameau';
+import { promptFor } from './oldgate';
 import { alive } from './proc';
 import type { DecisionAdvice, PendingItem, PendingQuestion, RunEvent, RunMeta, RunResult, RunStatus, RunView } from '../shared/api';
 
@@ -177,8 +178,9 @@ export class Runs {
    *  denies what it would leave to the prompt, with a reason the agent can follow, and logs it under this folder. */
   detached: { denyDir: string } | null = null;
   /** Settings every run gets on its command line (JSON), over the project's files: the permission rules that name this
-   *  machine's cohorte core. They are in no committed file, and a worktree may not see the project's local one. */
-  settings: (() => string | null) | null = null;
+   *  machine's cohorte core. They are in no committed file, and a worktree may not see the project's local one. Asked
+   *  with the run's folder: what is allowed there depends on the gate it holds (oldgate.ts). */
+  settings: ((cwd: string) => string | null) | null = null;
   constructor({ bin, store, quietMs, stallMs }: { bin?: string; store?: RunStore; quietMs?: number; stallMs?: number } = {}) {
     this.bin = bin || process.env.COHORTE_CLAUDE_BIN || 'claude';
     this.quietMs = quietMs ?? QUIET_AFTER_RESULT_MS;
@@ -206,7 +208,7 @@ export class Runs {
     this.#spawn(run, null);
     this.runs.set(run.id, run);
     if (opts.echo) this.#push(run, { kind: 'reply', text: clip(opts.echo, 8000) });
-    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: opts.prompt || opts.command }] } });
+    this.#write(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: promptFor(opts.cwd, opts.prompt || opts.command) }] } });
     return run;
   }
 
@@ -221,7 +223,7 @@ export class Runs {
     // slot registry): Claude Code auto-accepts edits in an added directory under acceptEdits, so the gate keeps them to
     // the parts COHORTE_ADD_DIRS names. Never the machine-wide core, which every later run executes.
     for (const a of run.addDirs || []) args.push('--add-dir', a.dir);
-    const settings = this.settings?.();
+    const settings = this.settings?.(run.cwd);
     if (settings) args.push('--settings', settings);
     if (run.strictMcp) args.push('--strict-mcp-config');
     if (run.systemNote) args.push('--append-system-prompt', run.systemNote);
@@ -359,7 +361,7 @@ export class Runs {
     } else if (v.type === 'control_request') {
       this.#control(run, v);
     } else if (v.type === 'result') {
-      run.result = { ok: !v.is_error && v.subtype !== 'error_during_execution', text: clip(v.result, 4000), costUsd: v.total_cost_usd ?? null,
+      run.result = { ok: !v.is_error && v.subtype !== 'error_during_execution', text: clip(v.result, RESULT_TEXT), costUsd: v.total_cost_usd ?? null,
         durationMs: v.duration_ms ?? null, turns: v.num_turns ?? null };
       run.awaitingTurn = false;
       this.#push(run, { kind: 'result', ...run.result });

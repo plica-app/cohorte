@@ -9,10 +9,10 @@
 #   scripts/ci/check-package-files.sh --list <file>    # a list of paths, one per line (the tests)
 #
 # scripts/ is checked against what MAY ship, not against a list of what may not: the scripts the
-# commands run (*.sh), the two isolation templates and metrics/. A deny-list let every new
-# maintainer script into the package until someone remembered to add it — build-engine.mjs and
-# build-schemas.mjs shipped that way, and neither can work from an installed package (audit
-# PKG-BUILD-TOOLING-SHIPPED). engine/dist must be built first (`npm run build:engine`).
+# commands run (*.cjs, with the lib/ they share, and their deprecated *.sh wrappers), the two isolation
+# templates and metrics/. A deny-list let every new maintainer script into the package until someone
+# remembered to add it — build-engine.mjs and build-schemas.mjs shipped that way, and neither can work
+# from an installed package (audit PKG-BUILD-TOOLING-SHIPPED). engine/dist must be built first (`npm run build:engine`).
 #
 # Exit: 0 the tarball is as expected · 1 it is not (each reason on its own line) · 2 usage.
 
@@ -31,7 +31,8 @@ esac
 
 fails=0
 bad() { echo "::error::$1"; fails=$((fails + 1)); }
-need() { printf '%s\n' "$files" | grep -qxF "$1" || bad "the npm tarball lacks $1"; }
+# (no pipe into `grep -q`: it leaves at the first hit, and a printf still writing then fails the pipe under pipefail)
+need() { grep -qxF "$1" <<<"$files" || bad "the npm tarball lacks $1"; }
 deny() { # deny <extended regex> <why>
   local hit; hit=$(printf '%s\n' "$files" | grep -E "$1" | head -5 | tr '\n' ' ')
   [ -z "$hit" ] || bad "$2: $hit"
@@ -47,9 +48,11 @@ need core/hooks/gate.py
 deny '^core/hooks/gate/' "the npm tarball ships the gate's source modules — only the built core/hooks/gate.py ships"
 need lib/project.js; need lib/doctor.js; need bin/cli.js
 # scripts/: only what an installed package runs
-need scripts/ship-check.sh; need scripts/metrics/collect.mjs; need scripts/new-feature.sh.template
-other=$(printf '%s\n' "$files" | grep '^scripts/' | grep -vE '^scripts/[a-z-]+\.sh(\.template)?$|^scripts/metrics/' | tr '\n' ' ')
+for s in feature-diff journal-count kanban-move phase-clock preflight secret-scan ship-check verify-run; do need "scripts/$s.cjs"; done
+need scripts/lib/index.cjs; need scripts/metrics/collect.mjs; need scripts/new-feature.sh.template
+other=$(printf '%s\n' "$files" | grep '^scripts/' | grep -vE '^scripts/[a-z-]+\.(cjs|sh|sh\.template)$|^scripts/lib/[a-z-]+\.cjs$|^scripts/metrics/' | tr '\n' ' ')
 [ -z "$other" ] || bad "the npm tarball ships maintainer scripts (tests, builders, CI) — package.json \`files\` lists what ships from scripts/: $other"
+deny '^scripts/test-' "the npm tarball ships a test"
 deny '^scripts/(new|remove)-feature\.sh$' "the npm tarball ships this repository's own rendered isolation scripts — only the templates ship"
 
 if [ "$fails" -gt 0 ]; then echo "package contents: $fails problem(s)"; exit 1; fi

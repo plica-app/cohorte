@@ -121,7 +121,7 @@ checkbox). See [`profile/schema/dead-agents.md`](https://github.com/plica-app/co
 ## 4. `/cohorte-review` — audit the diff against the spec
 
 The review does not *run* the app (that is `/cohorte-verify`, next): the preflight gate (**typecheck + lint + tests via
-`preflight.sh`; red aborts with the raw failure, zero agents spawned**) is the mechanical proof,
+`preflight.cjs`; red aborts with the raw failure, zero agents spawned**) is the mechanical proof,
 and anything that needs the app up is `/cohorte-verify`'s, or yours by hand. Then:
 
 1. The lead computes the diff **once**: one `git diff --stat`, grouped by surface path, then a
@@ -196,7 +196,7 @@ See [`profile/schema/verify.md`](https://github.com/plica-app/cohorte/blob/main/
 Once the merge is confirmed, `/cohorte-ship` (or the flow's learn stage) runs `/cohorte-journal <id> merged`:
 each finding, red check, correction and contested decision becomes a journal entry with a stable
 **motif**, kept locally and in the committed `specs/_journal/`. From time to time, `/cohorte-learn` counts
-the motifs across features (`journal-count.sh`): a motif seen in two features, or one blocking entry, is
+the motifs across features (`journal-count.cjs`): a motif seen in two features, or one blocking entry, is
 a candidate rule; you ratify each one, and it lands in `PIPELINE.md` §Conventions and the re-rendered
 agents. A rule violated despite existing is flagged ineffective. `PRODUCT.md` follows each feature in
 its own diff: `/cohorte-build` folds the spec's §2 **Effect on the product** into it. With no map yet,
@@ -258,11 +258,11 @@ artifacts `cohorte sync` gitignores ([Installers](/reference/installers)).
 | `<contract.path>/<id>.<ext>` | the lead (`/cohorte-build`, `/cohorte-fix`) | implementers (read-only), reviewers |
 | `specs/reports/<id>.md` | `/cohorte-review` (gitignored buffer) | `/cohorte-fix` after a `/clear` |
 | `specs/reports/<id>.<surface>.diff` | `/cohorte-review` §1 | the per-surface reviewers |
-| `specs/reports/<id>.preflight.txt` | `preflight.sh` | you, on abort |
+| `specs/reports/<id>.preflight.txt` | `preflight.cjs` | you, on abort |
 | `specs/reports/<id>.verdict.json` | `/cohorte-review` §3, every run | you; an external driver — the only machine contract |
 | `specs/reports/<id>.fix.json` | `/cohorte-fix` §3, every run | the autopilot: `out_of_reach`, the items no stage can do (CP2 at once) |
 | `specs/reports/<id>.readiness.json` | `/cohorte-build` §1.6, every build | you on a `NOT-READY`; an external driver |
-| `specs/reports/<id>.verify.json` | `verify-run.sh` (`/cohorte-verify`), every run | `/cohorte-ship`'s runtime gate; you |
+| `specs/reports/<id>.verify.json` | `verify-run.cjs` (`/cohorte-verify`), every run | `/cohorte-ship`'s runtime gate; you |
 | `specs/reports/<id>.unproven.json` | `/cohorte-verify` §3, every run | the screen: why each criterion is not proven |
 | `specs/reports/<id>.build.json` | `/cohorte-build` §4, every batch | you; an external driver (dead implementers) |
 | `<state>/pipeline-metrics.jsonl` | `/cohorte-build` `/cohorte-review` `/cohorte-fix` (gitignored) | surface-split decisions (you read it; `cohorte metrics` reads Claude Code's transcripts instead) |

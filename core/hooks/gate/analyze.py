@@ -11,11 +11,12 @@ import os
 import re
 import shlex
 
-from .runtime import expand_home, home_dir
+from .runtime import as_disk, expand_home, home_dir
 from .shell import (
-    ASSIGN_RE, cmd_name, command_prefix, DYN, GIT_ENV_VARS, INTERP_RE, is_assignment, is_flag_word, parse_command,
-    ParseError, KNOWN_VARS, rebound_vars, RESERVED_HEADER, RESERVED_SKIP, SHELLS, static_env,
-    SCRIPT_INTERPS, static_basename, static_word, wildcard_word,
+    ASSIGN_RE, assigned_word, cmd_name, command_math, command_prefix, DYN, ENV_NAME_RE, GIT_ENV_VARS, INTERP_RE,
+    is_assignment, is_flag_word, MATH_NAME_RE, math_sets, math_text, MATH_VALUE_RE, parse_command, ParseError, KNOWN_VARS,
+    rebound_vars, RESERVED_HEADER, RESERVED_SKIP, seg_math, SHELLS, static_env, SCRIPT_INTERPS, static_basename, static_word,
+    VAR_NAME_RE, wildcard_word, zsh_ansi,
 )
 from .git import (
     config_write, GIT_BUILTINS, GIT_CONFIG_ENV_RE, GIT_SPECS, normalize_ref, parse_git, PUSH_CONFIG_RE, PUSH_DEFAULT_PLAIN,
@@ -46,7 +47,7 @@ ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set ex
 local readonly unset read pgrep pkill killall kill whereis""".split())
 # Commands that run what they are given, each followed in its own way (indirect.py).
 FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
-mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+mosh preflight.sh verify-run.sh kanban-move.sh preflight.cjs verify-run.cjs kanban-move.cjs npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
 rye pdm hatch bundle cross-env env-cmd dotenv""".split())
 # Names worth judging when they appear after a program the gate does not know (`arch git push`).
 GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
@@ -110,6 +111,7 @@ class Chain(object):
         self.refmap = {}              # branch the call created or moved -> the revision it was put on
         self.upstreams = set()        # branches a `git branch -u <remote>/<name>` of the call named:
         #                               where a push that follows its branch's upstream may land
+        self.ints = set()             # variables declared as numbers: their values are expressions
         self.appended = {}            # file on disk the call appended known text to -> that text
 
     def settle(self):
@@ -152,20 +154,27 @@ class State(object):
         self.argv = None              # the words of "$@" (None: not known)
         self.cond_cd = None           # a `cd` ran inside a branch or a loop this many blocks deep
         self.chain_cd = False         # a `cd` ran only if the command before it succeeded
+        self.exported = {}            # variables the call set for the programs it starts (`export A=1`):
+        #                               NAME -> its values, None for one the gate cannot read
+        self.allexport = False        # `set -a`: every assignment is an export
+        self.declared = False         # walking a command of the profile: its variables are declared
+        self.home_lost = False        # HOME was given another value: `~` is not the hook's
+        self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
+        #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport", "home_lost")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds), dict(self.exported))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
         self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
-        self.near, self.hints, self.fds = snap[7:]
+        self.near, self.hints, self.fds, self.exported = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -201,12 +210,18 @@ class State(object):
             s.aliases = dict(self.aliases)
             s.argv = self.argv
             s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
+            s.exported, s.allexport, s.front = dict(self.exported), self.allexport, dict(self.front)
+            s.declared, s.home_lost = self.declared, self.home_lost
         return s
 
     def assign(self, name, words, lost=False):
         """`name` is given the value of one of `words` (static words), or — `lost` — a value
         the gate cannot read. Every literal it was given in the call stays a candidate: a loop
         or a branch may run in an order the walk does not follow."""
+        if name == "HOME":
+            self.home_lost = True
+        if self.allexport or name in self.exported or name in os.environ:
+            self.export(name, None if lost else words)
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
         self.hints.discard(name)
@@ -219,7 +234,18 @@ class State(object):
             self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
+    def export(self, name, words):
+        """`name` reaches the programs the call starts from here on, with one of `words`."""
+        if words is None or any(w is None or w.dynamic for w in words):
+            self.exported[name] = None
+        elif self.exported.get(name, ()) is not None:
+            self.exported[name] = set(self.exported.get(name, ())) | {w.value for w in words}
+
+
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
+
+CROSS_ENV = ("cross-env", "cross-env-shell")
+
 
 class Inv(object):
     def __init__(self, name, args, seg):
@@ -245,17 +271,35 @@ class Feeder(object):
         self.text = seg.text
 
 
+RECALL_MAX = 3000       # commands
+MATH_WORK = 100000      # characters (and 100 for each text) of variables read as expressions, in one call
+
+
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
                HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
         self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
+        self.math_open = set()      # the variables' texts being read as expressions (math_word)…
+        self.math_work = 0          # …and what that took so far, over the whole call
+        self.recalled = 0           # commands read again for a call of a function or of an alias
 
     def analyze_text(self, text, state, depth):
         if depth > MAX_DEPTH:
             self.opaque("commands are nested too deep", text)
             return
+        plain = as_disk(text)
+        if plain != text:
+            # `preﬂight.cjs` is preflight.cjs on some disks and another file on others: both are judged
+            self.analyze_text(plain, state.copy(), depth)
+        other = zsh_ansi(text)
+        if other != text:
+            try:
+                parse_command(other)
+                self.analyze_text(other, state.copy(), depth)
+            except ParseError:
+                pass                        # (no `$'…'` of the shell, then: a `$` that ends a quoted text)
         blocked = rebound_vars(text, KNOWN_VARS)
         if blocked:
             # the text may assign one of them: its value is not the hook's
@@ -409,6 +453,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 seg.fed = group_feed[1]
             if seg.subshell:
                 state.sticky = True
+            maths, gives = seg_math(seg)
+            self.run_math(maths, state, depth)
+            self.take_gives(gives, state)
+            self.tilde_words(seg, state)
             self.walk_substs(seg, state, depth)
             inv = self.eval_segment(seg, prev, prev_inv, state, depth)
             invs.append(inv)
@@ -444,6 +492,92 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             state.cond_cd = None
             state.cwd_known = False
 
+    # -- arithmetic, and names computed at run time --------------------------------------
+    @staticmethod
+    def assign_named(name, state):
+        """`name` is given a value the gate cannot read; None: some variable is."""
+        if name is None:
+            state.exported["a variable named at run time"] = None
+        else:
+            state.assign(name, [], lost=True)
+
+    def assign_any(self, w, state):
+        """A builtin assigns the variable the run-time word `w` names."""
+        for k in self.known_words(w, state) or [None]:
+            self.assign_named(k.value.split("[", 1)[0] if k is not None else None, state)
+
+    def take_gives(self, gives, state):
+        """`${x:=lit}` gives `x` that text; any other value is one the gate cannot read."""
+        for n, text in gives:
+            if n is not None and not re.search(r"[$`\\'\"\x00]", text):
+                state.assign(n, [static_word(text)])
+            elif n is None or text == DYN or not os.environ.get(n) or n in state.exported:
+                self.assign_named(n, state)             # (one that has a value keeps it)
+
+    def run_math(self, texts, state, depth, seen=None):
+        """The expressions `texts` run: what they assign takes a value the gate cannot read. A
+        variable of the call named there is read the same way when its text is an expression,
+        and a command in such a text runs."""
+        seen = set() if seen is None else seen
+        for text in texts:
+            for g in self.math_given(text, state):
+                for name in sorted(math_sets(g), key=str):
+                    self.assign_named(name, state)
+                for n in sorted(set(MATH_NAME_RE.findall(g)) - seen):
+                    seen.add(n)
+                    for v, _ in sorted(state.vars.get(n) or ()):
+                        if VAR_NAME_RE.match(v) or MATH_VALUE_RE.search(v):
+                            self.math_word(v, state, depth, seen)
+
+    def math_given(self, text, state):
+        """The expression `text` with the values the call gave its `$NAME`s: one text for each
+        choice among them, the first 16."""
+        vals = {n: sorted(state.vars[n]) for n in set(re.findall(r"\$([A-Za-z_]\w*)", text)) if state.vars.get(n)}
+        many = 1
+        for n in vals:
+            many = min(many * len(vals[n]), 17)
+        if many > 16 or any(len(v) > 2000 for vs in vals.values() for v, _ in vs):
+            self.assign_named(None, state)      # (what the others assign is not known)
+            vals = {n: [(v[:2000], k) for v, k in vs] for n, vs in vals.items()}
+        out = []
+        for k in range(min(many, 16)):
+            pick = {}
+            for n in sorted(vals):
+                k, i = divmod(k, len(vals[n]))
+                pick[n] = vals[n][i][0]
+            out.append(re.sub(r"\$([A-Za-z_]\w*)", lambda m: pick.get(m.group(1), m.group()), text) if pick else text)
+        return out
+
+    def math_word(self, v, state, depth, seen=None):
+        """The text `v` is read as an expression. One that reads itself is read once, and all of
+        them together only up to MATH_WORK: a text of a few words can make a shell read millions."""
+        if v in self.math_open:
+            if any("$(" in o or "`" in o for o in self.math_open):
+                self.opaque("an expression runs commands that read it again", v)
+            return
+        self.math_work += len(v) + 100
+        if self.math_work > MATH_WORK:
+            self.assign_named(None, state)
+            self.opaque("too many expressions are read from variables", v)
+            return
+        self.math_open.add(v)
+        try:
+            if "$(" in v or "`" in v:
+                self.analyze_text(": $((%s))" % v, state.copy(), depth + 1)
+            self.run_math([math_text(v)], state, depth, seen)
+        finally:
+            self.math_open.discard(v)
+
+    @staticmethod
+    def tilde_words(seg, state):
+        """`~` once HOME has another value: a folder the gate does not know, like `$HOME`."""
+        if not state.home_lost and "HOME" not in state.front:
+            return
+        state.rebound.add("HOME")
+        for w in list(seg.words) + [r.target for r in seg.redirs]:
+            if re.match(r"^~(/|$)", w.raw) and w.value.startswith("~"):
+                w.value, w.raw, w.dynamic = DYN + w.value[1:], '"$HOME"' + w.raw[1:], True
+
     def assign_var(self, state, w, lost=False):
         """The assignment word `w` (`x=lit`, `x=$y/lit`, `x+=lit`, `x=(a b)`) gives its variable
         literal values the gate follows — or a value it cannot read."""
@@ -465,6 +599,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             t.raw = w.raw[m.end():]
             t.dynamic, t.split, t.glob = w.dynamic, w.split, w.glob
             vals = [t]
+        if state.home_lost and any(re.match(r"^~(/|$)", v.raw) for v in vals):
+            state.assign(name, [], lost=True)           # (`F=~/x`: of a home the gate does not know)
+            return
         words = []
         for v in vals:
             if v.dynamic:
@@ -475,6 +612,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 words += known
             else:
                 words.append(v)
+        if name in state.chain.ints:
+            for v in words:                             # `declare -i x; x='y=1'`
+                self.math_word(v.value, state, 1)
         if plus and w.elems is None:
             old = state.vars.get(name)
             if not old or name in KNOWN_VARS:
@@ -490,6 +630,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         if depth > MAX_DEPTH:
             self.opaque("functions call each other too deep", seg.text)
             return
+        if self.recalls(len(state.funcs[name]), seg):
+            return
         keep = {k: v for k, v in state.vars.items() if k.isdigit()}
         keep_argv = state.argv
         state.positionals(argv[1:])
@@ -498,6 +640,14 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             del state.vars[k]
         state.vars.update(keep)
         state.argv = keep_argv
+
+    def recalls(self, n, seg):
+        """Has the call run its functions and aliases more than the gate can follow? A few of them
+        that call each other make a shell run millions of commands."""
+        self.recalled += n
+        if self.recalled > RECALL_MAX:
+            self.opaque("functions or aliases call each other too many times", seg.text)
+        return self.recalled > RECALL_MAX
 
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
@@ -512,6 +662,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
+        front = state.front
+        try:
+            return self.eval_command(seg, prev, prev_inv, state, depth)
+        finally:
+            state.front = front
+
+    def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
         if state.argv is not None and any(ARGV_WORD_RE.match(w.raw) for w in words):
             # "$@" where its words are known (a function the text calls, after `set --`)
@@ -551,6 +708,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         pre = command_prefix(words)
         argv, assigns, prefixes = pre.argv, pre.assigns, pre.names
         seg_unknown = pre.relocated
+        front = [(n, pre.values.get(n)) for n in assigns] if argv or pre.env_s is not None or pre.shell is not None else []
+        crossed = next((k for k, w in enumerate(argv) if not w.dynamic and cmd_name(w.value) in CROSS_ENV), None)
+        if crossed is not None:
+            # `npx cross-env A=1 node …`: its own arguments, up to the command
+            for w in argv[crossed + 1:]:
+                m = ENV_NAME_RE.match((w.head if w.dynamic else w.value).split("=", 1)[0])
+                if m and "=" in w.value:
+                    front.append((m.group(0), assigned_word(w)))
+                elif not w.value.startswith("-"):
+                    break
+        if front and not state.declared and not self.ctx.approvals().in_profile(seg.text):
+            state.front = dict(state.front)
+            for n, w in front:
+                known = self.known_words(w, state) if w is not None else None
+                state.front[n] = None if known is None else {x.value for x in known}
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
@@ -619,15 +791,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             cmd = static_word(base)
         name = cmd_name(cmd.value)
         args = argv[1:]
-        for w in argv:
-            # `: ${x:=lit}` assigns too
-            for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}$`\\'\"]*)\}", w.raw):
-                state.assign(m.group(1), [static_word(m.group(2))])
+        for v in command_math(name, args):
+            self.math_word(v, state, depth)
         if not seg.noscan and cmd.value in state.funcs:
             self.call_function(cmd.value, argv, seg, state, depth)
             return None
         if not seg.noscan and not cmd.quoted and cmd.value in state.aliases:
             # an alias defined earlier in the text: the shell rewrites the command with it
+            if self.recalls(1 + len(state.aliases[cmd.value]) // 10, seg):
+                return None
             self.analyze_text(state.aliases[cmd.value] + " " + " ".join(a.raw for a in args),
                               state, depth + 1)
             return None
@@ -948,6 +1120,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             if pos and pos[0].value == "--" and not pos[0].dynamic:
                 pos = pos[1:]
             if not pos:
+                if state.home_lost:
+                    state.cwd_known = False
+                    return
                 target = home_dir()
             else:
                 w = pos[0]
@@ -987,6 +1162,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                     state.cwd_known = False
             return
         if name == "set":
+            for k, w in enumerate(args):
+                if w.dynamic or w.value == "--":
+                    break
+                on = w.value.startswith("-")
+                if re.match(r"^[-+][A-Za-z]*a", w.value) or (w.value == "allexport" and k and args[k - 1].value in ("-o", "+o")):
+                    state.allexport = on if w.value != "allexport" else args[k - 1].value == "-o"
             ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
             if ends:
                 state.positionals(args[ends[0] + 1:])
@@ -1001,14 +1182,32 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             self.take_values(inv, seg, state, depth)
             return
         if name in ("getopts", "unset"):
-            for a in args:            # the names they assign: a value the gate cannot read
-                if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
+            for a in args[1 if name == "getopts" else 0:]:      # the names they assign: a value the gate cannot read
+                if a.dynamic:
+                    self.assign_any(a, state)
+                elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
                     state.assign(a.value, [], lost=True)
             return
-        if name in ("export", "declare", "typeset", "readonly", "local"):
+        if name in ("export", "declare", "typeset", "readonly", "local", "integer", "float"):
+            if name in ("integer", "float") or any(re.match(r"^-[A-Za-z]*[iEF]", a.value) for a in args):
+                state.chain.ints.update(a.value.split("=", 1)[0].rstrip("+") for a in args if not a.dynamic)
             for a in args:
                 if ASSIGN_RE.match(a.raw):
                     self.assign_var(state, a)
+            if name == "export" or any(not a.dynamic and re.match(r"^-[A-Za-z]*x", a.value) for a in args):
+                for a in args:
+                    if a.dynamic and DYN in a.value.split("=", 1)[0]:
+                        state.exported["a variable named at run time"] = None
+                        continue
+                    n, eq, v = a.value.partition("=")
+                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?$", n):
+                        continue
+                    if not eq:
+                        held = state.vars.get(n)
+                        state.export(n, None if held is None else [static_word(t) for t, _ in held])
+                    else:
+                        known = None if n.endswith("+") else self.known_words(tail_word(a, len(n) + 1), state)
+                        state.export(n.rstrip("+"), known)
             for a in args:
                 # the name as the builtin reads it, quotes removed (`export "GIT_DIR=x"`,
                 # `export GIT_D\IR=x`); one computed at run time may be any of them

@@ -53,8 +53,8 @@ What it does, in order of authority:
    so is every Bash write form above plus touch/mkdir, archive extraction (`tar -C`, `unzip -d`,
    the current folder), a link to a file there (`ln`, `cp -l/-s`), a non-read-only git command
    in it (`git -C`, `--work-tree`, after `cd`) and `git clone/init/worktree add` into it; a
-   path or inline code that may name it at run time gets "ask". So are verify-run.sh's
-   `--out`/`<id>` outputs and kanban-move.sh's board there (the scripts refuse it too).
+   path or inline code that may name it at run time gets "ask". So are verify-run.cjs's
+   `--out`/`<id>` outputs and kanban-move.cjs's board there (the scripts refuse it too).
    `cohorte install`/`update`, run by the human, is how it changes.
    Inside a cohorte run (COHORTE_RUN_ID in the hook's environment, even empty): a state-changing
    `cohorte` verb, unsetting or overriding COHORTE_*, and pseudo-terminal helpers are denied
@@ -63,7 +63,7 @@ What it does, in order of authority:
    These are matched as tokens, not substrings (see "Matching").
 4b. Ship gate (shipgate.py): `git push` of a branch — or `gh pr create` for it — whose last path
    segment is the id of a spec past `draft` (`specs/<id>.md`, not `merged`/`abandoned`) needs a
-   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.sh <id>` for that branch, whose
+   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.cjs <id>` for that branch, whose
    digest equals the pushed commit's tree (`.claude` and `specs` left out); else "ask".
    `"ship_check": false` in gate-config.json turns it off.
 5. Preflight phase gate: a Task/Agent dispatch of a listed subagent needs a fresh
@@ -85,7 +85,7 @@ continuations, comments, heredocs (bodies are data unless fed to a shell), `$(�
 backticks, `<(…)`, subshells, `case` clauses, `[[ … ]]`, redirections, and the separators
 `; && || | |& &` and newline.
 Each simple command loses its prefixes (`VAR=val`, `env`, `command`, `builtin`, `exec`,
-`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is lowercased (`GIT`,
+`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is compared folded (`GIT`,
 `/usr/bin/git`, `\\git` and `"git"` are all `git`). A pattern is lexed the same way. It
 matches when its command name is equal and its positional words come, in order, at the
 start of the command's positional words. Each of its flags must be present in the command,
@@ -94,6 +94,16 @@ compared by meaning: `-rf` = `-r -f` = `-fr` = `--recursive --force`. For git, g
 options can be abbreviated. For `git push`, every force form listed above satisfies a `-f`
 or `--force` pattern. Package runners are looked through: `npx`/`pnpm exec`/`yarn`/
 `bunx`/`uv run`/`python -m`… `prisma migrate reset` matches `prisma migrate reset`.
+
+A name is compared as a disk may compare it: letter case and Unicode form aside (`preﬂight.cjs` is
+preflight.cjs on APFS), and cohorte's own scripts by which file they are, a link included. Only the
+exact name of one is approved.
+
+An expression assigns too: `$((HOME=1))`, `((PATH++))`, `${x:HOME=1}`, a subscript, `let`, `declare -i`,
+`printf -v`, `${x:=…}`, a variable whose own text is an expression. A variable it assigns has a value the
+gate does not know, and `~` is no longer the hook's home once HOME is one. None of this is approved: a call is
+approved only when each expansion in it is one of a short list that gives a text and does nothing else in bash
+and in zsh (shell.py parse_plain); any other leaves the call to Claude Code, and to a deny in a background run.
 
 `$HOME`, `${HOME}`, `~` and `$CLAUDE_CONFIG_DIR` (also `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`)
 are the user's own environment: they are expanded from the hook's environment before
@@ -148,7 +158,7 @@ asks, and it is a command of `.claude/profile.json` or covered by a permissions.
 Claude Code's permission would decide: a script about to run the command unprompted must treat
 it as an ask. Options are only read before the command (or before `--`).
 
-Pipeline scripts. `preflight.sh` and `verify-run.sh` execute the commands they are handed, and
+Pipeline scripts. `preflight.cjs` and `verify-run.cjs` execute the commands they are handed, and
 Claude Code approves the outer call through the allowlisted `<core>/pipeline/scripts/`. Each
 handed command is judged like any command (deny/ask rules, floor, self-protection) and, when
 nothing denies or asks, it may run unprompted only if it is exactly a command the project's

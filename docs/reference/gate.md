@@ -192,7 +192,7 @@ The default branch is the profile's (`default_branch` in `gate-config.json`), el
 
 ### A feature branch is pushed once ship-check passed
 
-`/cohorte-ship`'s conditions are checked by [`ship-check.sh`](scripts.md#ship-check),
+`/cohorte-ship`'s conditions are checked by [`ship-check.cjs`](scripts.md#ship-check),
 and the gate holds the result: a `git push` of a branch — or `gh pr create` for it (`--head`, else
 the current branch) — whose last path segment is the id of a spec (`specs/<id>.md`, status past
 `draft` and before `merged`/`abandoned`) needs the `.claude/ship.ok` stamp ship-check wrote for
@@ -308,7 +308,7 @@ These operations are covered:
   s.json && echo x > s.json`)
 - `git rm` (but not `git rm --cached`) and `git mv`, their pathspecs read as git reads them
   (`git rm '.claude/*.json'`, `:/`, `:(glob)…`)
-- `preflight.sh`'s report argument, which it truncates
+- `preflight.cjs`'s report argument, which it truncates
 
 Each command's options are read from a table the way the command reads them: clusters
 (`curl -sSLo f`), a value attached or after `=`, a long option shortened (`--in-pl`).
@@ -342,7 +342,7 @@ A program the gate does not know that is handed one of them as a file to write g
 `npm --prefix <core> install`. One that says it only reads is not asked about (`--check`,
 `--dry-run`, `--list-different`, `jsonlint`, `yamllint`, `ajv`).
 
-Reading them (`cat`, `jq`) is free. `preflight.sh` itself is allowed to write the stamp, but a
+Reading them (`cat`, `jq`) is free. `preflight.cjs` itself is allowed to write the stamp, but a
 direct `date +%s > .claude/preflight.ok` is not. A `Write`/`Edit`/`MultiEdit` aimed at one of
 these files gets **ask**, which becomes **deny** in unattended modes (see below). The hook is
 registered for those tools, so this affects `/cohorte-setup` and `/cohorte-update`
@@ -552,13 +552,14 @@ The gate follows indirection when the inner text is static:
   the command that prints it lists files the gate depends on (`find .claude -name '*.json' | while
   read f; do rm "$f"; done`, `for f in $(ls .claude/*.json)`), a write through that variable is
   asked; reading them, or copying them elsewhere (`cp "$f" "/tmp/bk/$f"`), is free
-- `preflight.sh`'s check commands, which it runs through `bash -o pipefail -c`, and `verify-run.sh`'s
-  `--dev` / `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below)
+- `preflight.cjs`'s check commands, and `verify-run.cjs`'s `--dev` /
+  `--ready` / `--check` / `--migrate` / `--migrate-down` commands (see below), however Node is started
+  (`node --no-warnings …/preflight.cjs`, `bun …`) and in the deprecated `.sh` form too
 
 ### Commands handed to pipeline scripts
 
-`cohorte sync` allowlists each `<core>/pipeline/scripts/*.sh` (one rule per script) in `.claude/settings.json`, so Claude Code
-approves a `preflight.sh …` or `verify-run.sh …` call without a prompt, and the commands those
+`cohorte sync` allowlists each `node <core>/pipeline/scripts/<name>.cjs` (one rule per script and spelling of its
+path) in `.claude/settings.local.json`, which is not committed, so Claude Code approves a `preflight.cjs …` or `verify-run.cjs …` call without a prompt, and the commands those
 scripts run get no prompt of their own. So each handed command is judged like any command (deny,
 ask, floor, self-protection) and then, when nothing denied or asked, it runs unprompted only if:
 
@@ -574,11 +575,29 @@ ask, floor, self-protection) and then, when nothing denied or asked, it runs unp
 
 Anything else gets **ask** for the outer call, naming the inner command — **deny** when nobody can
 answer (`bypassPermissions`, `dontAsk`). A handed command built at run time always gets ask.
-`verify-run.sh`'s own `--confirmed` flag changes none of this: the agent can set it.
+
+`verify-run.cjs --env NAME=value` is **denied** unless `verify.e2e_env` of `.claude/profile.json` declares that variable
+with that value (`{port}` and `{log}` may already be replaced): a variable can make a program run anything
+(`MAKEFLAGS=--eval=…`). A value built at run time gets ask.
+
+The same variable **in front of the call** reaches the same programs, so the rule is the same, for every script of
+`pipeline/scripts/`: `MAKEFLAGS=… node …/verify-run.cjs …` is an **ask** unless `verify.e2e_env` declares the variable with
+that value, and a **deny** when nobody can answer (`bypassPermissions`, `dontAsk`, a background run). That covers `env A=1`,
+`cross-env A=1`, `export A=1; …`, `set -a`, a file read with `source`, and `A=1 sh -c '…'` around the call. A command of the
+profile that holds its own variable is declared as it is. An `A=1; …` that is not exported does not reach the script.
+The variables that only say something about the output need no declaration when their value is a plain word: `CI`,
+`NO_COLOR`, `FORCE_COLOR`, `COLUMNS`, `TERM`, `TZ`, `LANG`, `LANGUAGE`, `LC_*` (`CI=1 node …/preflight.cjs …`).
+
+A script is known by its file, whatever name or link leads to it, and **allowed** without asking only under its exact name in
+`<core>/pipeline/scripts/`. No command is allowed without asking in a call that holds an expansion outside
+[the short list](#expansions-in-a-command-the-gate-allows), so none that gives a variable a value while it expands.
+
+`verify-run.cjs`'s own `--confirmed` flag changes none of this: the agent can set it. Its first argument must be
+`run`, `stop` or `rollback-check`: any other is a **deny**, and one built at run time an **ask**.
 
 Some run-time values are resolved first. `$HOME`, `${HOME}`, `~`, `$CLAUDE_CONFIG_DIR` and
 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` are the user's own environment, so they are expanded
-from the hook's environment: `"$HOME/.claude/cohorte/pipeline/scripts/kanban-move.sh"` is
+from the hook's environment: `node "$HOME/.claude/cohorte/pipeline/scripts/kanban-move.cjs"` is
 judged as that path. They stay run-time values as a bare command name (`$HOME`), and in a
 command that names the variable other than as an expansion, however it is spelled
 (`HOME=/tmp; …`, `HO\ME=…`, `for HOME in …`), or that uses a builtin able to assign a computed
@@ -593,6 +612,7 @@ be `node ace migration:fresh`, but `node "$S/smoke.mjs"` can't. An unquoted expa
 Some cases can't be judged statically:
 
 - a computed command name (`$x push`, `$DIR/tool` unquoted)
+- functions, aliases or variables read as expressions that call each other more than the gate follows
 - `… | base64 -d | sh`
 - `eval "$CMD"`
 - running or sourcing a file written earlier in the same command
@@ -653,8 +673,9 @@ must be one of:
 2. **A profile command** for test, lint, typecheck, build, format or generate (`commands.*` and
    each surface's `*_cmd`, quiet variants included), or a longer command it prefixes — never
    install or deploy (dev and migrate: see 10).
-3. **A pipeline script** of the core, `<core>/pipeline/scripts/*.sh`, by absolute or `~` path,
-   optionally behind `bash`.
+3. **A pipeline script** of the core, `node <core>/pipeline/scripts/<name>.cjs`, by absolute or `~` path, with
+   nothing between `node` and the script: `node -r ./x.cjs …`, `NODE_OPTIONS=… node …` and a look-alike in another
+   folder are not. (Its deprecated `.sh` wrapper too, optionally behind `bash`.)
 4. **A write under the temporary directory**: every redirection, `tee`, `cat > … <<'EOF'`,
    `mkdir`/`touch`/`rm` target resolves under `/tmp`, `$TMPDIR` or is `/dev/null`.
 5. **A tool-results spill kept as evidence** (1.5.1): `cp [-p] <spill> <dst>` where `<spill>` is a
@@ -699,10 +720,10 @@ must be one of:
 9. **What background stages were denied for** (1.5.6, COH-51):
    - a pipeline script of the core by its path **or its real path**, under any Claude config folder:
      `$CLAUDE_CONFIG_DIR`, `~/.claude`, and every other `~/.claude*` folder holding a `cohorte/` install — so
-     `~/.claude-perso/cohorte/pipeline/scripts/preflight.sh …` (often a symlink to `~/.claude/cohorte`) is allowed even
+     `node ~/.claude-perso/cohorte/pipeline/scripts/preflight.cjs …` (often a symlink to `~/.claude/cohorte`) is allowed even
      when the hook runs without `CLAUDE_CONFIG_DIR` in its environment;
    - a redirection, `rm` (never `-r`), `rmdir`, `touch` or `mkdir` whose targets lie under a checkout's
-     `specs/reports/` (the gitignored report buffer: `feature-diff.sh … > specs/reports/<id>.api.diff`, the closing's
+     `specs/reports/` (the gitignored report buffer: `feature-diff.cjs … > specs/reports/<id>.api.diff`, the closing's
      `rm -f specs/reports/<id>.verify/*`), never through `..`;
    - more read-only commands: `sed` that only prints (`sed -n '1,40p'`, `sed -n '/^## /p'` — never `-i`, `s`, `w`,
      `r`, `e`), `nl`, `which`, `lsof`; `git check-ignore`, `check-attr`, `for-each-ref`, `show-ref`, `name-rev`,
@@ -766,6 +787,32 @@ a gate `deny`/`ask`/`ask_on_default_branch` pattern or a `permissions.deny`/`ask
 Claude Code settings names. `--check` answers `gate: allow` for the same commands. `cohorte sync`
 (or `/cohorte-update`) copies the new gate into each project.
 
+### Expansions in a command the gate allows
+
+Since 1.13.0 a call is allowed without asking (by the list above, a `permissions.allow` rule the gate applies, or a run's
+grants) only when **every** expansion in it is one of these. They give a text and do nothing else, in bash and in zsh:
+
+- `$NAME`, `${NAME}`, `$1`, `$@`, `$#`, `$?`, `$$`, `$!`, `${#NAME}`; a subscript that is an integer, `@` or `*`;
+- `${NAME:-text}` (and `-`, `:+`, `+`, `:?`, `?`), `${NAME#text}`, `%`, `/`, `^`, `,`, and `${NAME:1:3}` with integers. The
+  text is plain characters, `$NAME` or `${NAME}`;
+- `$(…)` and backticks whose own commands are allowed;
+- `$((…))` made of integers and operators, `$?`, `$#`, `${#NAME}`, and a `$(…)` that can only print a number: it ends with
+  `wc -l` (or `-c`, `-w`, `-m`) of its input, `grep -c` in at most one file, `date +%s`, `git rev-list --count` or `echo 0`,
+  with or without `| tr -d ' '`;
+- `$'…'` with escapes both shells know; `~`, `{a,b}` and file-name patterns, with a zsh qualifier that runs nothing (`*(.)`).
+
+Some builtins read a word as an expression, or set a variable. `printf` is allowed with a literal format and no `-v` or
+`%n`, its `%d` with a number as above; `[`/`test` with `-eq` and the like between two such numbers, or with a text test on
+quoted words.
+
+A `\` at the end of a line goes on with the command only after a blank. Glued to something (`"$HOME\` and the rest on the
+next line) it can build an expansion the gate did not read: the call is not allowed.
+
+Anything else ends the approval of the whole call, not only of the command that holds it: a name in an expression
+(`$((n + 1))`, `((i++))`), `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `${x@Q}`, `${a[$i]}`, zsh flags (`${(f)x}`), `=(…)`, `<(…)`.
+The gate does not deny these: with a person there, Claude Code's own permissions decide; in a background run the call is
+refused. To count in a background run, print the numbers and let the agent add them.
+
 ### Detached drives (1.5.4)
 
 A detached drive (`--detach`, `cohorte run`) has nobody to answer a permission prompt, which used to stop the
@@ -809,7 +856,7 @@ naming the files. The commit is judged on what it records: the index; the work t
 `git add` / `git stage` comes earlier in the same call (`git add -A && git commit -m …`: the index is not yet the
 one that will be committed when the hook runs); the named files as they are in the work tree for `git commit -- <paths>`.
 A file counts when `git diff --check` flags both an opening `<<<<<<<` and a closing `>>>>>>>` line in it: a line of
-seven `=` alone is how a Markdown or reST title is underlined. `ship-check.sh` refuses a merge in progress, an
+seven `=` alone is how a Markdown or reST title is underlined. `ship-check.cjs` refuses a merge in progress, an
 unmerged file or a marker in a changed file (`conflicts`).
 
 ### Permission modes
@@ -860,7 +907,8 @@ cohorte-gate.py --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 ```
 
 It prints one line (`gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …`)
-and exits 0 / 1 / 2 / 3, so `&&` stops on anything but a clean allow. Allow means the gate
+and exits 0 / 1 / 2 / 3, so `&&` stops on anything but a clean allow. A gate that crashes exits 2 (before 1.13.0 it could
+exit 0 on a reason it could not print, so cohorte's scripts also read the word `gate: allow`). Allow means the gate
 approves the command: no rule denies or asks, and it is a command of `.claude/profile.json` or
 covered by a `permissions.allow` rule (see [Commands handed to pipeline scripts](#commands-handed-to-pipeline-scripts)),
 or the gate is inert there. Defer means no gate rule matched, so only Claude Code's own
@@ -941,7 +989,7 @@ agent that runs it directly.
 - **A double-quoted variable is trusted to be one ordinary word.** `rm "$(printf -- -rf)" x`
   or `git push origin "$REF"` with `REF=+main` are deliberate obfuscation. They are not
   treated as flags (the push still asks under `ask_on_default_branch`).
-- **The stamp can be faked.** `preflight.sh r.txt true` produces a valid stamp without
+- **The stamp can be faked.** `preflight.cjs r.txt true` produces a valid stamp without
   running a real check, and so does computing the digest by hand. The phase gate enforces
   ordering, not honesty.
 - **Surface ownership depends on the payload.** It works only when Claude Code includes
@@ -981,7 +1029,7 @@ The `preflight` block of `gate-config.json` makes the gate enforce **pipeline or
 just command safety. A `Task`/`Agent` dispatch of a listed `subagent_type` needs a fresh
 `.claude/preflight.ok` stamp. The default list is `["cohorte-review", "review"]`, and a
 namespaced `plugin:cohorte-review` also matches. The stamp is written by
-`<core>/pipeline/scripts/preflight.sh` only when typecheck + lint + tests are green.
+`node <core>/pipeline/scripts/preflight.cjs` only when typecheck + lint + tests are green.
 
 The stamp is `<epoch> <HEAD sha> <tree digest>`. It is accepted only when all of these hold:
 
@@ -989,11 +1037,12 @@ The stamp is `<epoch> <HEAD sha> <tree digest>`. It is accepted only when all of
   bare `date +%s` or a pre-2.0 `<epoch> <sha>` stamp is rejected.
 - its epoch is not in the future (more than 60 s ahead is rejected) and not older than
   `max_age_minutes` (default 30)
-- its digest equals the **dispatch checkout's own** content digest, at its toplevel or at
-  the dispatch cwd
+- its digest equals the **dispatch checkout's own** content digest: always the whole checkout, also
+  when the preflight or the dispatch ran in a subfolder
 
 The digest is the git tree id of the working tree, with `.claude/` and `specs/` excluded,
-computed in a throwaway index. Committing verified code keeps the stamp valid, and any real
+computed in a throwaway index. A file marked `assume-unchanged` or `skip-worktree` counts as it is on
+disk; one that a sparse checkout leaves out counts as unchanged. Committing verified code keeps the stamp valid, and any real
 edit (including a new untracked file) invalidates it. Because the digest is content-addressed
 and compared only against the dispatching checkout, a green stamp from one worktree can't
 green a review dispatched from another checkout with different content.
@@ -1004,9 +1053,10 @@ block skips the phase gate.
 
 ## `settings.json` permissions
 
-`cohorte sync` writes the pipeline's own allow rules into the repo's `.claude/settings.json` — each shipped
-`pipeline/scripts/*.sh`, read-only git and shell commands (`git status`, `cat`, `ls`, `grep`, `jq`…), `Read` of the
-core and of tool-results files, and the format commands. `/cohorte-setup` adds the rest:
+`cohorte sync` writes the pipeline's own allow rules. Into the repo's `.claude/settings.json`: read-only git and shell
+commands (`git status`, `cat`, `ls`, `grep`, `jq`…) and the format commands. Into `.claude/settings.local.json`, which is
+not committed, the ones that name a folder of this machine: each shipped script (`node <core>/pipeline/scripts/<name>.cjs`),
+`Read` of the core and of tool-results files. `/cohorte-setup` adds the rest to `settings.json`:
 
 - **`ask`/`deny` rules** mirroring the gate patterns. This is defense in depth: the hook
   catches the chained and obfuscated forms the rules miss, and the rules still apply if the

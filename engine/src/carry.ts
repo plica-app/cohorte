@@ -12,7 +12,8 @@
 //     checks — typecheck, lint, tests — answer that, without a model. Green: the certificate is renewed for the new
 //     base. Red: it falls, and the review starts over.
 //
-// The digest is the one scripts/feature-diff prints (`--base <sha> --digest`), computed here without a shell.
+// The digest is the one scripts/feature-diff prints (`--base <sha> --digest`), computed here without a shell. The index
+// it is read from is made as scripts/lib/git.cjs makes it: the two must stay the same.
 
 import crypto from 'crypto';
 import fs from 'fs';
@@ -26,12 +27,50 @@ export interface FeatureDiff extends Certificate { /** `diff --git` header → s
 const EXCLUDE = [':(exclude).claude', ':(exclude)specs'];
 const SHA = /^[0-9a-f]{40,64}$/;
 
+type Git = (args: string[], input?: Buffer) => Buffer | null;
+const NUL = Buffer.from([0]);
+/** With it on, git leaves out what changed outside the sparse folders, or fails. */
+const NO_SPARSE = ['-c', 'core.sparseCheckout=false'];
+
+/** Which of these names are on disk. A folder that is not there is asked for once. */
+function onDisk(top: string, names: Buffer[]): Buffer[] {
+  const at = (name: Buffer): boolean => { try { fs.lstatSync(Buffer.concat([Buffer.from(`${top}/`), name])); return true; } catch { return false; } };
+  const dirs = new Map<string, boolean>();
+  return names.filter((n) => {
+    const cut = n.lastIndexOf(0x2f);
+    if (cut === -1) return at(n);
+    const dir = n.toString('latin1', 0, cut);
+    if (!dirs.has(dir)) dirs.set(dir, at(n.subarray(0, cut)));
+    return !!dirs.get(dir) && at(n);
+  });
+}
+
+/**
+ * Takes assume-unchanged and skip-worktree off the entries of the throwaway index: git looks at those files again. In a
+ * sparse checkout a file that is not on disk keeps skip-worktree: it was left out, not deleted. False: git failed.
+ */
+function unhide(git: Git, top: string): boolean {
+  const listed = git([...NO_SPARSE, 'ls-files', '-v', '-z']);
+  if (!listed) return false;
+  const assumed: Buffer[] = []; let skipped: Buffer[] = [];
+  for (let i = 0, end = 0; i < listed.length; i = end + 1) { // `<tag> <name>`: a small letter is assume-unchanged, S skip-worktree
+    end = listed.indexOf(0, i); if (end === -1) end = listed.length;
+    const tag = listed[i];
+    if (tag >= 0x61) assumed.push(listed.subarray(i + 2, end));
+    if (tag === 0x53 || tag === 0x73) skipped.push(listed.subarray(i + 2, end));
+  }
+  if (skipped.length && git(['config', '--bool', 'core.sparseCheckout'])?.toString().trim() === 'true') skipped = onDisk(top, skipped);
+  for (const [flag, names] of [['--no-assume-unchanged', assumed], ['--no-skip-worktree', skipped]] as const)
+    if (names.length && git([...NO_SPARSE, 'update-index', '-z', flag, '--stdin'], Buffer.concat(names.flatMap((n) => [n, NUL]))) === null) return false;
+  return true;
+}
+
 /** Runs `fn` with a throwaway index holding the whole working tree (untracked files too, ignored ones never). */
-function withIndex<T>(wt: string, fn: (git: (args: string[]) => Buffer | null) => T | null): T | null {
+function withIndex<T>(wt: string, fn: (git: Git) => T | null): T | null {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-diff-'));
   const idx = path.join(dir, 'index');
-  const run = (args: string[], env = process.env): Buffer | null => {
-    const r = spawnSync('git', args, { cwd: wt, env, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
+  const run = (args: string[], env = process.env, input?: Buffer): Buffer | null => {
+    const r = spawnSync('git', args, { cwd: wt, env, input, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : null;
   };
   const env = { ...process.env, GIT_INDEX_FILE: idx };
@@ -39,15 +78,16 @@ function withIndex<T>(wt: string, fn: (git: (args: string[]) => Buffer | null) =
     const top = run(['rev-parse', '--show-toplevel'])?.toString('utf8').trim();
     const real = run(['rev-parse', '--path-format=absolute', '--git-path', 'index'])?.toString('utf8').trim();
     if (!top) return null;
-    const at = (args: string[]): Buffer | null => run(['-C', top, ...args], env);
+    const at: Git = (args, input) => run(['-C', top, ...args], env, input);
     if (real && fs.existsSync(real)) {
-      // aged: git trusts a cached stat only when it is older than the index file itself
+      // with the index's own mtime: git checks an entry written in the same second against it (rounded down: it hashes more)
+      const st = fs.statSync(real);
       fs.copyFileSync(real, idx);
-      const old = Date.now() / 1000 - 5;
-      fs.utimesSync(idx, old, old);
+      fs.utimesSync(idx, st.atime, new Date(Math.floor(st.mtimeMs)));
+      if (!unhide(at, top)) return null;
     } else if (at(['read-tree', 'HEAD']) === null) return null;
     // no `:(exclude)` here: naming a folder .gitignore ignores whole makes `git add` fail. The reads below leave both out
-    if (at(['add', '-A', '--', '.']) === null) return null;
+    if (at([...NO_SPARSE, 'add', '-A', '--', '.']) === null) return null;
     return fn(at);
   } catch { return null; } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ } }
 }

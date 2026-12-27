@@ -6,7 +6,7 @@ The pipeline improves itself in three steps, each with one owner:
    ticket. The flow runs it after a merge or an abandon (its `learn` stage); in a plain session `/cohorte-ship`
    §5 runs it once the merge is confirmed. It is idempotent: a feature that already has a journal file (local or
    archived) is not journaled twice.
-2. **Count** — `/cohorte-learn` runs `<core>/pipeline/scripts/journal-count.sh` over the whole journal. A motif
+2. **Count** — `/cohorte-learn` runs `node <core>/pipeline/scripts/journal-count.cjs` over the whole journal. A motif
    is a **candidate** when it spans **≥ 2 features**, or when one entry is **blocking**. A convention cited as
    violated despite existing is **ineffective**.
 3. **Ratify** — the human takes each proposal one by one. Only what they ratify becomes law.
@@ -43,7 +43,7 @@ entry is counted exactly once, and the shared history travels with the repo thro
 
 The suffix letter says the source: `R` review finding, `V` failing runtime check, `CI` red CI or preflight check,
 `H` correction asked by the human, `D` contested decision, `I` implementer trap. The **motif** is the counting
-key: list the motifs already used (`journal-count.sh specs/journal .claude/journal specs/_journal`) and reuse one rather than
+key: list the motifs already used (`node <core>/pipeline/scripts/journal-count.cjs specs/journal .claude/journal specs/_journal`) and reuse one rather than
 invent a synonym. **Never real data** — no names, contact details, customer data, credentials, tokens, URLs
 carrying secrets, transcript or session excerpts: the entry describes the shape, and it may end up committed.
 

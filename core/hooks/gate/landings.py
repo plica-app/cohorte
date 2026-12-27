@@ -84,7 +84,7 @@ class Landings(object):
                 t = w.value
             elif h in ("--transform", "--xform", "-s") and k + 1 < len(args):
                 t = args[k + 1].value
-            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t):
+            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t, re.I):
                 self.ask("`%s` renames what it unpacks into `.claude/`, the folder that holds files the "
                          "Cohorte gate depends on — confirm" % name)
                 return

@@ -48,7 +48,7 @@ reported (environment, tooling, a misleading convention). Skip LOW nits and anyt
 Typical yield: 0–8 entries. Zero is a fine outcome for a clean feature.
 
 Before writing, list the motifs already used — the local journal and the team's committed history:
-`<core>/pipeline/scripts/journal-count.sh <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` — **reuse a motif rather
+`node <core>/pipeline/scripts/journal-count.cjs <main>/specs/journal <main>/.claude/journal <main>/specs/_journal` — **reuse a motif rather
 than invent a synonym**: the motif is what the retro counts, across every developer's features.
 
 Write the entries with the Write tool to `specs/reports/$ARGUMENTS.journal.md` — in this checkout's report

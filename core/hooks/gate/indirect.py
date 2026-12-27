@@ -2,7 +2,7 @@
 
 `sh -c`, a script or heredoc fed to a shell, `eval`, `source`, inline interpreter code
 (`python -c`, `node -e`, …), xargs, find -exec, watch, su -c, trap, alias, ssh, npx -c, and
-the pipeline's own preflight.sh / verify-run.sh arguments. Static inner text is analyzed
+the pipeline's own preflight / verify-run arguments. Static inner text is analyzed
 again one level deeper; text built at run time goes to `opaque`.
 """
 
@@ -11,9 +11,11 @@ import re
 
 from .shell import (
     cmd_name, command_prefix, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS,
-    static_basename, static_word, wildcard_word,
+    harmless_assign, static_basename, static_word, wildcard_word,
 )
 from .findings import short
+from .runtime import expand_home
+from .context import SHIPPED_SCRIPTS
 
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
@@ -346,14 +348,11 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if name == "preflight.sh":
-            self.preflight_args(args, state, depth)
-            return
-        if name == "verify-run.sh":
-            self.verify_args(args, state, depth)
-            return
-        if name == "kanban-move.sh":
-            self.kanban_args(args, state)
+        word = inv.pre.argv[0] if inv.path and inv.pre is not None and inv.pre.argv else None
+        hit = self.script_name(word, state) if word is not None and not word.dynamic else name
+        if self.COHORTE_SCRIPT_RE.match(hit) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], hit, args, state)
+        if self.pipeline_script(hit, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -365,6 +364,7 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
+            state.exported["what `%s %s` sets" % (name, short(args[0].raw, 60) if args else "")] = None      # (any variable)
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
@@ -646,30 +646,139 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        if cmd_name(script.value) == "preflight.sh":
-            self.preflight_args(sargs, state, depth)
-        elif cmd_name(script.value) == "verify-run.sh":
-            self.verify_args(sargs, state, depth)
-        elif cmd_name(script.value) == "kanban-move.sh":
-            self.kanban_args(sargs, state)
+        hit = self.script_name(script, state)
+        self.front_vars(script, hit, sargs, state)
+        self.pipeline_script(hit, sargs, state, depth)
 
-    def preflight_args(self, args, state, depth):
-        """preflight.sh <report> "<cmd>"…: it truncates <report>, and runs each cmd via sh -c."""
+    # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
+    # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
+    PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
+    COHORTE_SCRIPT_RE = re.compile(r"^(%s)\.(cjs|sh)\Z" % "|".join(SHIPPED_SCRIPTS))
+
+    def script_name(self, w, state):
+        """The name of the script the word `w` runs: the name of cohorte's own when it is that file
+        under another spelling or a link, else the last part of the path."""
+        name = cmd_name(w.value)
+        if self.COHORTE_SCRIPT_RE.match(name):
+            return name
+        p = expand_home(w.value)
+        if not os.path.isabs(p) and state.cwd_known:
+            p = os.path.join(state.cwd, p)
+        return os.path.isabs(p) and self.ctx.shipped_script(p) or name
+
+    def front_vars(self, word, name, args, state):
+        """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
+        every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
+        its value — like --env — and the harmless ones (`CI=1`); anything else is a question."""
+        if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
+            return
+        ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
+        for var, values in sorted(dict(state.exported, **state.front).items()):
+            if values is not None and all(harmless_assign("%s=%s" % (var, v)) or
+                                          self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+                continue
+            said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
+            if " " in var:
+                said = var
+            # (nobody answers in a background run: refused there, with what to do instead)
+            (self.deny if os.environ.get("COHORTE_DETACHED") == "1" else self.ask)(
+                "%s would run with %s in its environment, which verify.e2e_env of the project's profile "
+                "(.claude/profile.json) does not declare with that value — a variable can make a program "
+                "run anything; take it out, or declare it in PIPELINE.md, then `cohorte sync`" % (name, said))
+
+    def cohorte_script(self, word, state):
+        """Is it in a cohorte core's folder (a script of the project may have the same name)? A path
+        the gate cannot tell may be."""
+        words = [word] if not word.dynamic else self.known_words(word, state)
+        for w in words or []:
+            p = expand_home(w.value)
+            if not os.path.isabs(p):
+                if not state.cwd_known:
+                    return True
+                p = os.path.join(state.cwd, p)
+            if self.ctx.shipped_script(p):
+                return True
+            d = os.path.dirname(os.path.normpath(p))
+            real = os.path.realpath(d)
+            for x in (d, real):
+                if re.search(r"/cohorte/pipeline/scripts$", x.replace("\\", "/"), re.I):
+                    return True
+            for core in self.ctx.core_dirs:
+                if os.path.normcase(os.path.realpath(os.path.join(core, "pipeline", "scripts"))) == os.path.normcase(real):
+                    return True
+        return not words
+
+    def pipeline_script(self, name, args, state, depth):
+        """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
+        runs what it is handed just the same). False when it is not one of them."""
+        m = self.PIPELINE_SCRIPT_RE.match(name or "")
+        if not m:
+            return False
+        if m.group(1) == "preflight":
+            self.preflight_args(name, args, state, depth)
+        elif m.group(1) == "verify-run":
+            self.verify_args(name, args, state, depth)
+        else:
+            self.kanban_args(name, args, state)
+        return True
+
+    def interp_pipeline(self, args, script, state, depth):
+        """`node <core>/pipeline/scripts/preflight.cjs <report> "<cmd>"…`: the words after the
+        script are its arguments. With an option before it that the tables misread (`node
+        --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
+        def names(w):
+            if not w.dynamic:
+                return [self.script_name(w, state)]
+            known = self.known_words(w, state)
+            if known is not None:
+                return [self.script_name(k, state) for k in known]
+            return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
+        options = bool(args) and args[0].value.startswith("-")
+        for k, w in enumerate(args):
+            if w is script or (options and script is not None):
+                hit = next((n for n in names(w) if self.COHORTE_SCRIPT_RE.match(n)), None)
+                if hit:
+                    self.front_vars(w, hit, args[k + 1:], state)
+                    self.pipeline_script(hit, args[k + 1:], state, depth)
+                    return
+            if w is script and not options:
+                return
+
+    def preflight_args(self, script, args, state, depth):
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd: without a shell
+        when it reads the line as bash would, else with `bash -c`. Judged as bash reads it."""
         if not args:
             return
-        self.check_path(args[0], state, "write", "preflight.sh's report argument")
+        self.check_path(args[0], state, "write", "%s's report argument" % script)
         for a in args[1:]:
-            self.handed_command("preflight.sh", a, a.raw if a.dynamic else a.value, state, depth)
+            self.handed_command(script, a, a.raw if a.dynamic else a.value, state, depth)
 
-    # verify-run.sh run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
-    # command it is handed runs through a shell, so judge each one here — the script also asks
+    # verify-run run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
+    # command it is handed is run, so judge each one here — the script also asks
     # the gate itself, but its `--confirmed` flag is the agent's to set, and a DENIED command must
     # stay denied, an unapproved one asked, whatever the flag says.
     VERIFY_CMD_FLAGS = {"--dev": False, "--ready": False, "--migrate": False,
                         "--migrate-down": False, "--check": True}
 
-    def verify_args(self, args, state, depth):
-        self.verify_outputs(args, state)
+    # What a caller may ask of it. Anything else (its own `__leader`, a mode of another version) is
+    # not: the call would be approved without a prompt on the strength of the script's name.
+    VERIFY_VERBS = ("run", "stop", "rollback-check", "-h", "--help")
+
+    def verify_args(self, script, args, state, depth):
+        verb = args[0] if args else None
+        if verb is not None and (verb.dynamic or verb.glob):
+            known = self.known_text(verb, state)
+            if known is None:
+                self.ask("%s is handed a first argument built at run time (`%s`), so the gate can't "
+                         "tell what it would do — confirm" % (script, short(verb.raw)))
+            verb = None if known is None else static_word(known)
+        if verb is not None and verb.value not in self.VERIFY_VERBS:
+            self.deny("%s takes `run`, `stop` or `rollback-check` — `%s` is not for a caller, and "
+                      "nothing would judge what it runs" % (script, short(verb.value)))
+            return
+        self.verify_outputs(script, args, state)
         k = 0
         while k < len(args):
             a = args[k]
@@ -677,8 +786,8 @@ class Indirection(object):
             if a.dynamic and a.split:
                 # an unquoted expansion may be any words — `--check "x=…"` included
                 if not self.raw_deny(a.raw):
-                    self.ask("verify-run.sh is handed arguments built at run time (`%s`), so the "
-                             "commands it would run can't be checked — confirm" % a.raw)
+                    self.ask("%s is handed arguments built at run time (`%s`), so the "
+                             "commands it would run can't be checked — confirm" % (script, a.raw))
                 k += 1
                 continue
             if flag in self.VERIFY_CMD_FLAGS and k + 1 < len(args):
@@ -686,14 +795,37 @@ class Indirection(object):
                 cmd = a.raw if a.dynamic else a.value
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
-                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
-                    self.handed_command("verify-run.sh", a, cmd, state, depth)
+                # (as the script tells a URL from a command: `--ready " http://x | cmd"` is one)
+                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd)):
+                    self.handed_command(script, a, cmd, state, depth)
+                k += 2
+                continue
+            if flag == "--env" and k + 1 < len(args):
+                self.verify_env(script, args[k + 1], args[1], state)
                 k += 2
                 continue
             k += 1
 
-    def verify_outputs(self, args, state):
-        """verify-run.sh writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
+    def verify_env(self, script, word, ident, state):
+        """--env NAME=value reaches the dev server and every check, and a variable can make a
+        program run anything (`MAKEFLAGS=--eval=$(shell …)`, `NODE_OPTIONS=--require …`): only what
+        the profile's verify.e2e_env declares, with its value."""
+        if word.dynamic:
+            known = self.known_text(word, state)
+            if known is None:
+                if not self.raw_deny(word.raw):
+                    self.ask("%s is handed a variable built at run time (`--env %s`), so the gate can't "
+                             "tell what it makes the programs run — confirm" % (script, short(word.raw)))
+                return
+            word = static_word(known)
+        if not self.ctx.approvals().env_declared(word.value, ident.value):
+            self.deny("%s is handed `--env %s`, which verify.e2e_env of the project's profile "
+                      "(.claude/profile.json) does not declare with that value — a variable can make a "
+                      "program run anything; declare it in PIPELINE.md, then `cohorte sync`"
+                      % (script, short(word.value)))
+
+    def verify_outputs(self, script, args, state):
+        """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
         deletes <out>/<id>.<phase>/pgids) — unprompted, so each is a write the gate judges.
         Relative to the checkout's top, which is the cwd in practice."""
         if not args or args[0].dynamic or args[0].value not in ("run", "stop"):
@@ -710,10 +842,10 @@ class Indirection(object):
                 k += 2
                 continue
             k += 1
-        via = "verify-run.sh's --out"
+        via = "%s's --out" % script
         if out.dynamic and self.known_text(out, state) is None:
-            self.ask("verify-run.sh would write its reports into `%s`, a folder computed at run "
-                     "time the gate can't check — confirm" % out.raw)
+            self.ask("%s would write its reports into `%s`, a folder computed at run "
+                     "time the gate can't check — confirm" % (script, out.raw))
             return
         if out.dynamic:
             out = static_word(self.known_text(out, state))
@@ -723,10 +855,10 @@ class Indirection(object):
             for p in (base + ".json", base + ".md", base):
                 self.check_path(static_word(p), state, "write", via)
 
-    def kanban_args(self, args, state):
-        """kanban-move.sh <board.md|auto> …: an explicit board is rewritten in place."""
+    def kanban_args(self, script, args, state):
+        """kanban-move <board.md|auto> …: an explicit board is rewritten in place."""
         if args and (args[0].dynamic or args[0].value not in ("auto", "--check")):
-            self.check_path(args[0], state, "write", "kanban-move.sh's board argument")
+            self.check_path(args[0], state, "write", "%s's board argument" % script)
 
     def handed_command(self, script, word, cmd, state, depth):
         """A command a pipeline script will execute. Claude Code approved only the script call
@@ -740,7 +872,11 @@ class Indirection(object):
             return
         if not cmd.strip():
             return
-        self.analyze_text(cmd, state.copy(), depth + 1)
+        inner = state.copy()
+        # (what reaches the script from outside was judged at its own call)
+        inner.exported, inner.front = {}, {}
+        inner.declared = self.ctx.approvals().in_profile(cmd)
+        self.analyze_text(cmd, inner, depth + 1)
         verdict = self.ctx.approvals().judge(cmd)
         if verdict == "allow":
             return
@@ -758,6 +894,8 @@ class Indirection(object):
         reviewed code (judge_script), and what the gate cannot read is unsure."""
         lang = lang_of(name)
         r = interp_args(name, args)
+        if lang == "js":
+            self.interp_pipeline(args, r.script, state, depth)
         for code in r.codes:
             if code.dynamic:
                 # (`python3 -c "$(curl …)"`, `node -e "$CODE"`) — unless every variable in it

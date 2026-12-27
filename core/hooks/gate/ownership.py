@@ -9,7 +9,7 @@ import fnmatch
 import json
 import os
 
-from .runtime import warn
+from .runtime import fold, warn
 from .config import git_top_and_common
 
 # ── surface ownership ────────────────────────────────────────────────────────
@@ -145,7 +145,8 @@ class Ownership(object):
                     best = c
         return best
 
-    def within(self, rel, real, base, entry):
+    def within(self, rel, real, base, entry, folded=False):
+        """`folded`: a pattern is compared as a disk that ignores case does (what must not be missed)."""
         if os.path.isabs(entry):
             e = os.path.realpath(entry)
             return real == e or real.startswith(e.rstrip(os.sep) + os.sep)
@@ -156,6 +157,8 @@ class Ownership(object):
         if e == ".":
             return True
         if GLOB_CHARS & set(e):
+            if folded:
+                rel, e = fold(rel), fold(e)
             parts = rel.split("/")
             return any(fnmatch.fnmatchcase("/".join(parts[:k]), e) for k in range(1, len(parts) + 1))
         e = "/".join(x for x in e.split("/") if x not in ("", "."))
@@ -177,7 +180,7 @@ class Ownership(object):
         if rel == "." or rel.startswith("../"):
             return None
         for c in self.contract:
-            if self.within(rel, real, base, c):
+            if self.within(rel, real, base, c, True):
                 return ("`%s` is the frozen contract (`contract.path` in PIPELINE.md), read-only for "
                         "surface agents — the lead authors it. If the contract is wrong, stop and say "
                         "so in your handoff instead of changing it" % rel)

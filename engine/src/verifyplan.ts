@@ -3,7 +3,7 @@
 //   local_env            the local dev env files (`apps/api/.dev.vars`…) a dev server and the e2e need: written from the
 //                        profile's template into each worktree, and into the main checkout when it has none — never
 //                        committed (`.git/info/exclude`), secrets generated (`{random}`), never a real one
-//   verify.dev_server    the dev server: its command, ready probe and first port (`{port}`): verify-run.sh takes the first
+//   verify.dev_server    the dev server: its command, ready probe and first port (`{port}`): verify-run.cjs takes the first
 //                        free port from there, per ticket, and keeps its log (`{log}`)
 //   verify.e2e_env       the variables the checks (the e2e) get, `{port}` and `{log}` substituted
 //   screenshots          the routes the diff touched (verify.surfaces.<key>.routes, a file pattern with `{route}`) and the
@@ -214,7 +214,7 @@ export interface VerifyPlan { lines: string[]; flags: string[]; screenshots: { n
 const offsetOf = (id: string): number => (parseInt(crypto.createHash('sha1').update(id).digest('hex').slice(0, 6), 16) % 50) * 2;
 
 /**
- * The verify-run.sh flags for this ticket, from the profile: the dev server with its `{port}` and log, the e2e and its
+ * The verify-run.cjs flags for this ticket, from the profile: the dev server with its `{port}` and log, the e2e and its
  * environment, the screenshots of the touched routes. Empty when the profile declares none of it (the agent builds
  * the call from the profile as before).
  */
@@ -228,7 +228,7 @@ export function verifyPlan(profile: Json, id: string, files: string[], brief: st
   if (dev && ready) {
     flags.push(`--dev ${q(dev)}`, `--ready ${q(ready)}`);
     if (port) flags.push(`--port-from ${port + offsetOf(id)}`);
-    lines.push(`The dev server: \`${dev}\`, ready at ${ready}${port ? ` — verify-run.sh gives this ticket the first free port from ${port + offsetOf(id)} as {port}` : ''}; its output is {log} (the run's dev.log).`);
+    lines.push(`The dev server: \`${dev}\`, ready at ${ready}${port ? ` — verify-run.cjs gives this ticket the first free port from ${port + offsetOf(id)} as {port}` : ''}; its output is {log} (the run's dev.log).`);
   }
   const e2e = str(profile?.commands?.e2e);
   if (e2e) {

@@ -12,7 +12,9 @@ on:
     paths:
       - 'profile/schema/preflight.md'
       - 'scripts/ci/check-scanner-recipes.sh'
-      - 'scripts/feature-diff.sh'
+      - 'scripts/secret-scan.cjs'
+      - 'scripts/feature-diff.cjs'
+      - 'scripts/lib/**'
       - '.github/workflows/scanners.yml'
   workflow_dispatch:
 

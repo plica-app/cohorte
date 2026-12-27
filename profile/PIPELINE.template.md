@@ -178,7 +178,7 @@ commands:
 
 # ── runtime verification (optional — /cohorte-verify) ───────────────────────
 # Runs the app between /cohorte-review and /cohorte-ship, through
-# pipeline/scripts/verify-run.sh. See `<core>/pipeline/schema/verify.md`.
+# pipeline/scripts/verify-run.cjs. See `<core>/pipeline/schema/verify.md`.
 verify:
   enabled: true                               # false ⇒ /cohorte-verify is a no-op and /cohorte-ship never asks
   db: local                                   # local = the dev DB is yours to migrate and roll back;
@@ -270,7 +270,7 @@ gate:
     - "git reset"
     - "docker compose"
   # Phase gate: review dispatches require a fresh `preflight.ok` stamp,
-  # written by pipeline/scripts/preflight.sh when typecheck+lint+tests are green —
+  # written by pipeline/scripts/preflight.cjs when typecheck+lint+tests are green —
   # gate.py "ask"s the dispatch when the stamp is missing, stale, or the code changed since.
   # The stamp is local: keep `preflight.ok` gitignored, never committed.
   preflight:

@@ -33,11 +33,11 @@ hand.
 
 **Kanban cards stopped moving — with no error anywhere.**
 Every caller chains the shipped scripts with `|| true`, so a missing
-`kanban-move.sh`/`preflight.sh` is a *silent* no-op. `/cohorte-check` check 1 is
+`kanban-move.cjs`/`preflight.cjs` is a *silent* no-op. `/cohorte-check` check 1 is
 the only thing that sees it; the fix is `cohorte update`.
 
 **Cards move for some stages and not others.**
-Run `kanban-move.sh --check` (or `/cohorte-check` check 7, Kanban): it prints the resolved board,
+Run `kanban-move.cjs --check` (or `/cohorte-check` check 7, Kanban): it prints the resolved board,
 or the exact link that is missing. Every stage
 calls the resolver and reports what it printed.
 
@@ -152,6 +152,25 @@ an interactive `claude` shows the first time — and a headless run never shows 
 the repo, or in a parent folder, and accept the dialog; `cohorte doctor` reports it as
 **Folder trust**. Hooks are not affected: the gate runs either way.
 
+**"preflight: not run — it needs a shell", or `cohorte doctor` warns on *Profile commands*.** A command of your
+profile uses something only a shell understands (`;`, `||`, `>`, an unquoted `*`…), and this machine has no bash to run
+it: Windows, where a Git Bash is never used, or a system without bash. The script refused it before running anything:
+your code is not at fault. (On macOS and Linux the same command runs through bash.) Write the
+line it prints instead in `PIPELINE.md`, then run `cohorte sync`. No line printed means the command holds logic: put
+it in a script of the project and call that (`npm run check`, `node scripts/check.mjs`). What a command may use is
+in [Shipped scripts](scripts.md#commands).
+
+**"this secret scan is written the old way".** `commands.security` still holds the long shell line cohorte used to
+document. The scan ran, through the script that replaced it; only this version does that. Replace the line with the
+one printed (`node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main`), then `cohorte sync`.
+
+**`cohorte sync` or `cohorte doctor` says my agents "still call the .sh scripts".** They were rendered before the
+pipeline's scripts became Node files. They work on macOS and Linux for this version, not on Windows, and not after
+it. Run `/cohorte-update` in Claude Code: it renders them again. Commit `.claude/agents/`.
+
+**Since an update, Claude Code asks before every `node …/pipeline/scripts/….cjs`.** The project still has the gate
+and the allow rules of the version before. Run `cohorte sync` in it (or `/cohorte-update`), and commit.
+
 **Something got past the gate.**
 The gate matches the project's patterns against parsed commands; a pattern list cannot anticipate
 every spelling of a destructive operation, and it is not a sandbox against a process that wants
@@ -209,9 +228,17 @@ by itself.
 **I updated cohorte while an epic was running.** Nothing to do: within about fifteen seconds (at once after your answer, when it is asking you something) the orchestrator hands the run to
 a process of the new version (its log says `cohorte was updated to X — the run goes on with it`), paused if it was
 paused; a detached drive finishes its stage and the next stage starts with the new version. A run started by a
-version before this one cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
-(`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. The screen (`cohorte`) keeps the code it
+version before 1.8.2 cannot do that: stop it (`cohorte run <epic> --cancel`) and start it again
+(`cohorte run <epic> --detach`) once — no ticket is lost, each goes on from where it rests. Run `/cohorte-update` in
+the project too, when it suits you ([why](installers.md#updating)). The screen (`cohorte`) keeps the code it
 opened with: quit and open it again.
+
+**"this checkout's gate is older than the installed cohorte".** You are on a branch, or in a worktree, whose committed
+gate dates from before 1.13.0. It cannot read the commands handed to `preflight.cjs`, so the preflight asks it about each
+one, and refuses those it does not allow. Run `cohorte sync` there and commit it, or take the default branch in.
+
+**`cohorte sync` says the project was synced with a newer cohorte.** A teammate updated the project before you updated
+your machine: `npm i -g @plica/cohorte@latest && cohorte update`, then go on. Nothing was written.
 
 **A verb exits 5 from a script or a Claude Code session.** It is a person's decision (CP0, ship, merge, abandon,
 take-over…): type it at a terminal. What a session may relay (CP1 approve, CP2 continue/correct, a reply to the

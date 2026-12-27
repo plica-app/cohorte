@@ -11,10 +11,10 @@
 //
 //   node scripts/test-install.mjs
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -204,6 +204,33 @@ console.log("install — a failure half-way is rolled back");
   check("once the obstacle is gone, the update completes", ok.status === 0 && !read(build).startsWith("edited"), ok.out);
   check("…and the edited copy was backed up first",
     walk(join(sb.g, "cohorte/backup")).some((f) => f.endsWith("cohorte-build.md") && read(f) === "edited\n"));
+}
+
+// ── D3. a script of the version before is running during the update ────────────
+if (!WIN) {
+  console.log("update — a shell script that is running keeps reading its own text");
+  const sb = sandbox();
+  cli(sb, "install");
+  const sh = join(sb.g, "cohorte/pipeline/scripts/preflight.sh");
+  const [started, go, done] = ["started", "go", "done"].map((n) => join(sb.home, n));
+  // (a shell goes back to its file after each command, at the place it had reached)
+  writeFileSync(sh, `#!/bin/bash\n: > '${started}'\nwhile [ ! -e '${go}' ]; do sleep 0.05; done\necho whole > '${done}'\nexit 7\n`);
+  chmodSync(sh, 0o755);
+  // a file reached through a link, and one whose mode its owner changed
+  const real = join(sb.home, "shared-build.md"); const linked = join(sb.g, "commands/cohorte-build.md");
+  writeFileSync(real, "edited\n"); rmSync(linked); symlinkSync(real, linked);
+  const kept = join(sb.g, "commands/cohorte-fix.md"); writeFileSync(kept, "edited\n"); chmodSync(kept, 0o660);
+  const running = spawn(sh, [], { stdio: "ignore" });
+  const code = new Promise((res) => running.once("exit", res));
+  for (let k = 0; k < 200 && !existsSync(started); k++) await new Promise((res) => setTimeout(res, 50));
+  const u = cli(sb, "update");
+  writeFileSync(go, "");
+  check("the running script ends as it was written, whatever the update put at its name",
+    u.status === 0 && await code === 7 && existsSync(done) && read(done) === "whole\n" && read(sh) === read(join(root, "scripts/preflight.sh")), `${await code} ${u.out}`);
+  check("…the new file is executable", (statSync(sh).mode & 0o777) === 0o755, (statSync(sh).mode & 0o777).toString(8));
+  check("…a link stays a link, and the file it leads to is updated", lstatSync(linked).isSymbolicLink() && read(real) !== "edited\n");
+  check("…a file keeps its mode", (statSync(kept).mode & 0o777) === 0o660 && read(kept) !== "edited\n", (statSync(kept).mode & 0o777).toString(8));
+  check("…and nothing is left beside them", !walk(sb.g).some((f) => f.endsWith(".tmp")));
 }
 
 // ── F. files retired between versions ─────────────────────────────────────────
@@ -477,6 +504,120 @@ console.log("doctor — folder trust (project allow rules are ignored under clau
   check("a trusted parent folder counts", parent.status === "ok" && /through/.test(parent.detail), JSON.stringify(parent));
 }
 
+// ── H1b. the pipeline's scripts, from a virgin install ───────────────────────
+// Every caller writes `node <core>/pipeline/scripts/<name>.cjs`. A module a script requires and the installer
+// forgets only shows on a machine where the package is not around: so each installed file is started from there.
+console.log("install — the pipeline's scripts run from the installed folder alone");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const dir = join(sb.g, "cohorte", "pipeline", "scripts");
+  const names = readdirSync(dir).filter((n) => n.endsWith(".cjs")).sort();
+  check("the eight scripts are installed", names.map((n) => n.slice(0, -4)).join()
+    === "feature-diff,journal-count,kanban-move,phase-clock,preflight,secret-scan,ship-check,verify-run", names.join());
+  const helpers = walk(join(dir, "lib")).filter((f) => f.endsWith(".cjs"));
+  const src = readdirSync(join(root, "scripts", "lib")).filter((n) => n.endsWith(".cjs"));
+  check("…with every helper of scripts/lib", helpers.length === src.length, `${helpers.length} of ${src.length}`);
+  // one process per file: a require that fails, or that reaches out of the install, is named
+  const probe = `const M=require("node:module"),fs=require("node:fs"),path=require("node:path");
+    const base=fs.realpathSync(process.argv[1])+path.sep;const orig=M._resolveFilename;const out=[];
+    M._resolveFilename=function(...a){const r=orig.apply(this,a);if(path.isAbsolute(r)&&!fs.realpathSync(r).startsWith(base))out.push(r);return r;};
+    const m=require(process.argv[2]);if(!m||!Object.keys(m).length)out.push("exports nothing");
+    if(out.length){console.error(out.join("\\n"));process.exit(1);}`;
+  for (const f of [...names.map((n) => join(dir, n)), ...helpers]) {
+    const r = spawnSync(process.execPath, ["-e", probe, join(sb.g, "cohorte"), f], { cwd: sb.home, encoding: "utf8" });
+    check(`${relative(dir, f).split("\\").join("/")} loads, from the install only`, r.status === 0, (r.stderr || "").slice(0, 400));
+  }
+  // the lazy requires: each script really runs, far enough to need its helpers
+  const { d, git } = gitRepo();
+  write(join(d, "a.txt"), "a\n");
+  git("add", "-A"); git("commit", "-q", "-m", "init");
+  const run = (name, ...a) => spawnSync(process.execPath, [join(dir, `${name}.cjs`), ...a], { cwd: d, encoding: "utf8",
+    env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } });
+  const outcome = (r) => `${r.status} ${r.stdout}${r.stderr}`.slice(0, 400);
+  const pre = run("preflight", "specs/reports/x.txt", "node --version");
+  check("preflight.cjs runs a command and stamps", pre.status === 0 && existsSync(join(d, ".claude/preflight.ok")), outcome(pre));
+  const fd = run("feature-diff", "--base", "HEAD", "--digest");
+  check("feature-diff.cjs prints a digest", fd.status === 0 && /^[0-9a-f]{16}$/.test(fd.stdout.trim()), outcome(fd));
+  const kb = run("kanban-move", "--check", "--project", "x");
+  check("kanban-move.cjs reads the machine config (the core's own yaml parser)", kb.status === 0 && /^kanban: /.test(kb.stdout), outcome(kb));
+  const pc = run("phase-clock", "start", "x", "fix");
+  check("phase-clock.cjs prints the epoch", pc.status === 0 && /^\d+$/.test(pc.stdout.trim()), outcome(pc));
+  const jc = run("journal-count", ".");
+  check("journal-count.cjs runs", jc.status === 0, outcome(jc));
+  const sc = run("ship-check", "x", "--json");
+  check("ship-check.cjs answers", sc.status === 1 && JSON.parse(sc.stdout).schema === "cohorte.ship-check/1", outcome(sc));
+  const vr = run("verify-run", "stop", "x");
+  check("verify-run.cjs answers", !/Cannot find module/.test(vr.stderr) && vr.status !== null, outcome(vr));
+  const ss = run("secret-scan", "gitleaks", "--default", "no-such-branch");
+  check("secret-scan.cjs without a base ⇒ exit 2, never a pass", ss.status === 2, outcome(ss));
+}
+
+// ── H1c. a project from before the Node scripts ──────────────────────────────
+console.log("sync and doctor — agents that still call the .sh scripts");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const agent = (ext, pre) => `---\nname: backend\n---\nRun ${pre}~/.claude/cohorte/pipeline/scripts/feature-diff.${ext} --default main --numstat\n`;
+  write(join(d, ".claude/agents/backend.md"), agent("sh", ""));
+  write(join(d, ".claude/agents/web.md"), agent("cjs", "node "));
+  const oldRule = "Bash(~/.claude/cohorte/pipeline/scripts/feature-diff.sh:*)";
+  write(join(d, ".claude/settings.json"), JSON.stringify({ permissions: { allow: [oldRule] } }));
+  const r = cli(sb, "sync", d);
+  check("sync names the agent, why, and /cohorte-update — and still succeeds",
+    r.status === 0 && /backend\.md still call the \.sh scripts/.test(r.out) && /\/cohorte-update/.test(r.out) && !/web\.md/.test(r.out), r.out);
+  const allow = JSON.parse(read(join(d, ".claude/settings.local.json"))).permissions.allow;
+  check("…the old allow rule is kept (with the machine's others), the new one is there", allow.includes(oldRule) && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs:*)"));
+  write(join(d, ".claude/agents/backend.md"), agent("cjs", "node "));
+  const again = cli(sb, "sync", d);
+  check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
+  write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\ncommands:\n  security:\n    - \"bash ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch | gitleaks stdin --redact\"\n    - \"node ~/.claude/cohorte/pipeline/scripts/secret-scann.cjs gitleaks\"\n```\n");
+  const cmds = cli(sb, "sync", d);
+  check("a command of the profile that calls one is named too, with the line to write",
+    cmds.status === 0 && cmds.out.includes("commands.security[0] to `node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch | gitleaks stdin --redact`"), cmds.out);
+  check("…and a script that does not exist", /commands\.security\[1\] calls secret-scann\.cjs, which cohorte does not ship/.test(cmds.out), cmds.out);
+}
+
+// ── H1d. sync — a project a teammate moved to a newer version ─────────────────
+console.log("sync — never puts an older gate in a project");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  cli(sb, "sync", d);
+  const next = pkg.version.replace(/^(\d+)\.(\d+).*/, (_, a, b) => `${a}.${Number(b) + 1}.0`);
+  write(join(d, ".claude/pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: next }));
+  write(join(d, ".claude/hooks/cohorte-gate.py"), "# the newer gate\n");
+  const before = treeHash(join(d, ".claude"));
+  for (const [how, r] of [["cohorte sync", cli(sb, "sync", d)],
+    ["project.js sync", (() => { const x = spawnSync(process.execPath, [join(sb.g, "cohorte/lib/project.js"), "sync", d], { encoding: "utf8", env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } }); return { status: x.status, out: x.stdout + x.stderr }; })()]]) {
+    check(`${how}: the project's pointer is newer ⇒ exit 1, nothing written, how to update`,
+      r.status === 1 && treeHash(join(d, ".claude")) === before && r.out.includes(next) && r.out.includes("npm i -g @plica/cohorte@latest && cohorte update"), r.out);
+  }
+  write(join(d, ".claude/pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "1.0.0" }));
+  check("…an older pointer is moved up, as before", cli(sb, "sync", d).status === 0 && JSON.parse(read(join(d, ".claude/pipeline.json"))).core_version === pkg.version);
+}
+
+// ── H1e. a config folder with a name of its own ───────────────────────────────
+console.log("uninstall --project — a config folder not named .claude, with a space");
+{
+  const home = scratch("cohorte-home-");
+  const sb = { home, g: join(home, "my cfg") };
+  cli(sb, "install");
+  const { d } = gitRepo();
+  const abs = join(sb.g, "cohorte/pipeline/scripts").split("\\").join("/");
+  // what 1.12.0 wrote there: two folders, two forms, seven scripts
+  const names = ["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "ship-check", "verify-run"];
+  const old = names.flatMap((n) => ["~/my cfg/cohorte/pipeline/scripts", abs].flatMap((p) => [`Bash(${p}/${n}.sh:*)`, `Bash(bash ${p}/${n}.sh:*)`]));
+  const mine = [`Bash(${abs}/my-own.sh:*)`, `Bash(bash ${abs}/preflight.sh --fast:*)`, `Bash(${abs}/preflight.sh r.txt)`, "Bash(~/other cfg/cohorte/pipeline/scripts/preflight.sh:*)", "Bash(make:*)"];
+  write(join(d, ".claude/settings.local.json"), JSON.stringify({ permissions: { allow: [...old, ...mine] } }));
+  cli(sb, "sync", d);
+  const u = cli(sb, "uninstall", "--project", d);
+  const kept = JSON.parse(read(join(d, ".claude/settings.local.json"))).permissions.allow;
+  check(`the ${old.length} rules of the .sh names leave with the others, a rule a person wrote stays`, u.status === 0 && JSON.stringify(kept) === JSON.stringify(mine), JSON.stringify(kept));
+}
+
 // ── H2. sync — a repo with its own hooks and rules ───────────────────────────
 console.log("sync — keeps a repo's own settings, adds the pipeline's");
 {
@@ -514,15 +655,18 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     && localOf().permissions.allow.slice(1).length > 10 && localOf().permissions.allow.slice(1).every(isPath), JSON.stringify(localOf()));
   check("…which git ignores", git("check-ignore", "-q", ".claude/settings.local.json").status === 0 && readFileSync(join(d, ".gitignore"), "utf8").includes(".claude/settings.local.json"));
   check("the repo's allow rules are kept, the pipeline scripts allowed, no duplicates",
-    allow.includes("Bash(git status:*)") && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/kanban-move.sh:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
+    allow.includes("Bash(git status:*)") && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/kanban-move.cjs:*)") && new Set(allow).size === allow.length, JSON.stringify(allow));
   check("sync writes the pipeline's own allow rules (no command has to Edit settings.json for them)",
     ["Bash(git switch:*)", "Bash(date:*)", "Bash(git rev-parse:*)"].every((r) => allow.includes(r)), JSON.stringify(allow));
   const READ_ONLY = ["Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(pwd)",
     "Bash(shasum:*)", "Bash(sha256sum:*)", "Bash(test:*)", "Bash(stat:*)", "Bash(diff:*)", "Bash(jq:*)", "Bash(command -v:*)"];
   check("sync allows the read-only shell commands (COH-34)", READ_ONLY.every((r) => allow.includes(r)), JSON.stringify(allow));
-  const absScript = `Bash(${join(sb.g, "cohorte/pipeline/scripts/phase-clock.sh").split("\\").join("/")}:*)`;
-  check("sync allows each core script by its absolute path too, bare and through bash (COH-35)",
-    allow.includes(absScript) && allow.includes(absScript.replace("Bash(", "Bash(bash ")) && allow.includes("Bash(~/.claude/cohorte/pipeline/scripts/phase-clock.sh:*)"), JSON.stringify(allow));
+  const absScript = `Bash(node ${join(sb.g, "cohorte/pipeline/scripts/phase-clock.cjs").split("\\").join("/")}:*)`;
+  check("sync allows each core script by its absolute path too (COH-35)",
+    allow.includes(absScript) && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/phase-clock.cjs:*)"), JSON.stringify(allow));
+  check("…every shipped script, and none of the deprecated .sh names",
+    ["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "secret-scan", "ship-check", "verify-run"]
+      .every((n) => allow.includes(`Bash(node ~/.claude/cohorte/pipeline/scripts/${n}.cjs:*)`)) && !allow.some((x) => /\.sh\b/.test(x) && !old.includes(x) && !own.includes(x)), JSON.stringify(allow));
   const cfgAbs = sb.g.split("\\").join("/");
   const spill = `Read(/${cfgAbs.startsWith("/") ? "" : "/"}${cfgAbs}/projects/**/tool-results/**)`;
   check("sync allows Reads of Claude Code's tool-results spill files, absolute and ~ forms (COH-36)",
@@ -647,7 +791,7 @@ console.log("install — the vault path is read back as typed");
     const text = read(join(sb.g, "cohorte.config.yaml"));
     const got = yaml.parse(text).obsidian.vault_path;
     check(`${what} (${typed})`, got === typed, `read back ${JSON.stringify(got)} from ${(text.match(/^.*cfg:vault_path.*$/m) || [""])[0]}`);
-    // scripts/kanban-move.sh copies what stands between the first quote and the next same one
+    // the kanban script copied what stands between the first quote and the next same one
     const line = (text.match(/vault_path:\s*(.*)$/m) || ["", ""])[1];
     if (!(typed.includes("'") && /[\\"]/.test(typed))) {
       check("…and the kanban script's reader gets the same", line.slice(1, line.indexOf(line[0], 1)) === typed, line);

@@ -31,7 +31,7 @@ not in the registry is read as it is, not added:
 | `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`) | `cohorte.ticket-list/1` |
 | `cohorte ticket show <id> --json` | `cohorte.ticket-show/1` |
 | `cohorte autopilot <id> --status --json` | `cohorte.autopilot-status/1` |
-| `<core>/pipeline/scripts/ship-check.sh <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
+| `node <core>/pipeline/scripts/ship-check.cjs <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
 | `cohorte watch [--all] [--interval MS] [--once] --json` | `cohorte.watch-event/1`, one per line (NDJSON) |
 
 `scripts/test-json.mjs` leaves a feature stranded mid-stage (what a restart would move to CP2), runs each of these,
@@ -81,6 +81,9 @@ Reply with `cohorte ticket ask --to <runId> --note "…" --detach --json`, in an
 `cohorte.flow-step/1` says where the flow rests: `rest.waiting` (`cp1`, `cp2`, `cp3`, `lead`, `question` — a detached drive's question,
 `framing` — a Claude Code session is the lead, `pr`, `lost` — the process driving it died, `elsewhere` — another
 process drives it (exit 4), `failed` (exit 1), `nothing`, a phase…), `rest.code` (the exit code), `rest.reason`, and `next` — the command to type next, or null.
+`rest.message` (only when `rest.waiting` is `lead`) is what the lead last said, for a tool that shows the conversation: its
+plan block removed, at most 8,000 characters — a longer one keeps its end, after `…`, since the question comes last. It is
+absent when the lead said nothing, or its run is no longer on disk. Every answer that carries `rest` has it; `ticket list` does not.
 `rest.answerAt: "terminal"` (also on the feature's `checkpoint`) marks a CP2 opened for a question or permission
 that only a terminal running the feature may answer (a security, irreversible, cost or ship question, a
 permission): continuing from a pipe or a page would only ask it again — show the person

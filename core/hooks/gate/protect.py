@@ -12,13 +12,13 @@ import glob
 import os
 import re
 
-from .runtime import expand_home, home_dir, run_git, warn
+from .runtime import as_disk, expand_home, fold, home_dir, run_git, warn
 from .shell import cmd_name, command_prefix, DYN, INTERP_RE, is_flag_word, SCRIPT_INTERPS, SHELLS, static_word
 from .config import git_top_and_common
 from .patterns import flag_names, READ_ONLY, runner_split
 from .options import OptSpec, read_options, tail_word
 from .git import GIT_SPECS
-from .context import CORE_TAIL_RE, CORE_TEXT_RE, fold, glob_norm, name_match, split_glob
+from .context import CORE_TAIL_RE, CORE_TEXT_RE, glob_norm, name_match, split_glob
 from .findings import short
 
 
@@ -121,7 +121,7 @@ VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
-                               r"cohorte-ui|CLAUDE_CONFIG_DIR")
+                               r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
 # The `cohorte` verbs an agent of a run may call: reads only. Everything else moves the company flow.
@@ -170,12 +170,12 @@ def cohorte_cli_args(inv, strict=False):
         script = [w for w in inv.args if not is_flag_word(w)]
         if not script:
             return None
-        v = script[0].value.replace("\\", "/")
+        v = fold(script[0].value.replace("\\", "/"))
         k = vals.index(script[0].value) if script[0].value in vals else 0
         if os.path.basename(v) == "cohorte":
             return vals[k + 1:]
         if v.endswith("bin/cli.js") or v.endswith("bin/flow.js"):
-            if not strict or "cohorte" in v.lower() or _package_is_cohorte(v):
+            if not strict or "cohorte" in v or _package_is_cohorte(script[0].value):
                 return vals[k + 1:]
         return None
     if name in RUNNERS or (name in DLX and vals[:1] in (["dlx"], ["exec"], ["x"])) or \
@@ -214,11 +214,12 @@ def suspicious(tail, raw):
     neither can `$DIR/cohorte/lib/project.js` be told from the machine-wide core."""
     if tail and (CORE_TAIL_RE.search(tail) or CORE_TEXT_RE.search(tail)):
         return True
-    base = os.path.basename(tail.rstrip("/")) if tail else ""
+    base = fold(os.path.basename(tail.rstrip("/"))) if tail else ""
     if tail and "/" in tail and base not in PROTECTED_BASENAMES and not tail.endswith("/"):
         return False
     # (the word as the shell reads it: `"$D/.claude"` ends with `.claude`, not with a quote)
-    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")))
+    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")) or
+                PROTECTED_HINT_RE.search(as_disk(tail or "")))
 
 
 class SelfProtection(object):
@@ -524,7 +525,7 @@ class SelfProtection(object):
         if not m:
             return False
         tail = m.group(1).rstrip("/")
-        low = tail.lower()
+        low = fold(tail)
         if low == "head" or re.match(r"^worktrees/[^/]+/head$", low):
             state.chain.lost = True
             state.chain.moved = True
@@ -1086,10 +1087,11 @@ class SelfProtection(object):
                 self.deny_sync(seg.text)
         elif inv.name in ("node", "nodejs", "bun"):
             vals = [w for w in inv.args if not is_flag_word(w)]
-            if vals and vals[0].value.replace("\\", "/").split("/")[-1] in ("project.js", "project") \
+            script = fold(vals[0].value.replace("\\", "/")) if vals else ""
+            if script.split("/")[-1] in ("project.js", "project") \
                     and any(not w.dynamic and w.value == "unsync" for w in vals[1:]):
                 verb = "node <core>/lib/project.js unsync"
-            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", vals[0].value.replace("\\", "/")) \
+            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", script) \
                     and any(w.dynamic or w.value == "sync" for w in vals[1:]):
                 self.deny_sync(seg.text)
         if verb:
@@ -1106,7 +1108,7 @@ class SelfProtection(object):
                   "cohorte run never does it for itself: go on without it, and say in your answer that the project "
                   "needs `cohorte sync`. The developer runs it" % short(text, 80))
 
-    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b")
+    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b", re.I)
     UNWIRE_TEXT_RE = re.compile(r"(^|\s)unsync(\s|$)|(^|\s)uninstall\s+(\S+\s+)*--project\b|\bunsync\s*\(")
 
     def unwire_text(self, text):

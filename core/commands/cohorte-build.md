@@ -18,7 +18,7 @@ builds itself. Say which mode you ran in your last line.
 > re-read if it's already in your context this session and unmodified since._
 >
 > **Kanban** (`<core>/pipeline/schema/kanban.md`): once §1 confirms the frozen spec, run
-> `<core>/pipeline/scripts/kanban-move.sh auto $ARGUMENTS building`. `auto` resolves the board from the config itself and
+> `node <core>/pipeline/scripts/kanban-move.cjs auto $ARGUMENTS building`. `auto` resolves the board from the config itself and
 > exits 0 with a `kanban: <reason>` line when there is none — so **never decide "no board is
 > configured" without running it**. That inference, not a missing board, is what used to freeze
 > cards mid-pipeline.
@@ -129,7 +129,7 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    contract decision ⇒ `NOT-READY`; merely narrows an implementation choice ⇒ `RESERVATIONS`.
    A **risk** the spec or the plan declares and leaves unsettled (security, cost, irreversible data) is a
    `RESERVATIONS` gap of its own, check `risk`.
-   **A skipped mechanical step is never a gap** — the lead not having run `verify-run.sh rollback-check`, a
+   **A skipped mechanical step is never a gap** — the lead not having run `verify-run.cjs rollback-check`, a
    command, a check: the engine runs the rollback check itself at the freeze, and anything else you can run in
    one Bash call, run it. Only what the *spec* leaves open is a gap.
 5. **Design gate** — a `uses_design` surface in scope with `design_files` still empty ⇒ `NOT-READY`
@@ -185,7 +185,7 @@ case: a bug fix corrects behaviour behind a shape that already exists, and re-au
 would put the contract file in the diff for nothing. Say you skipped it and why, in one line. A patch
 whose §5 **does** carry a delta is authored exactly as below, from the delta, against the existing
 file — never rewritten from scratch. (A patch needing *new* contract surface area never reaches here:
-`/cohorte-spec` Mode P routes it to Mode A.) When you skip, still run `<core>/pipeline/scripts/phase-clock.sh start $ARGUMENTS build` on its own —
+`/cohorte-spec` Mode P routes it to Mode A.) When you skip, still run `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS build` on its own —
 the skipped postcondition is where §4's wall-clock start comes from, and a build with no start
 writes a metrics line with no duration.
 
@@ -193,10 +193,10 @@ _Only if `contract.enabled`._ From §5 of the spec, write/update the feature's c
 `<contract.path>/$ARGUMENTS.<contract.ext>` in the profile's `mechanism` (e.g. Zod v4 schemas + inferred
 types for `shared-types-zod`). Export it from `contract.index` if set. This is the ONLY file the agents
 share; they import it read-only and must not edit it. If `contract.enabled` is false, the spec prose is
-the sync channel — say so and skip, but still run `<core>/pipeline/scripts/phase-clock.sh start $ARGUMENTS build` on
+the sync channel — say so and skip, but still run `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS build` on
 its own (same as the patch skip above). **Postcondition (if `contract.enabled`):** check with the Glob
 tool that `<contract.path>/$ARGUMENTS.<contract.ext>` exists — the stateless agents have nothing to
-build against otherwise — then run `<core>/pipeline/scripts/phase-clock.sh start $ARGUMENTS build`,
+build against otherwise — then run `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS build`,
 alone: it records §4's wall-clock start under `specs/reports/` (one plain command, no approval prompt).
 
 **`--readiness-only` stops here** — print the readiness verdict + contract path and point at a plain
@@ -216,7 +216,7 @@ tree. For each surface in `surfaces`:
 > `subagent_type: <surface.agent>` — "Implement the **<surface.key>** surface for feature `$ARGUMENTS`.
 > Read `.claude/profile.json` first (your surface's commands and flags). Spec: `specs/$ARGUMENTS.md`. Contract: `<contract.path>/$ARGUMENTS.<ext>`
 > (import read-only). Work test-first. Touch only `<surface.path>`. Create/modify files ONLY with Write/Edit, read with Read/Grep/Glob — Bash only runs the project's commands (the gate denies a shell write). Need the current state of your
-> tree? Compute it yourself: `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --patch -- <surface.path>`. Return the handoff in the
+> tree? Compute it yourself: `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --patch -- <surface.path>`. Return the handoff in the
 > format your agent instructions define. Design files: <the spec's `design_files` links — each carries its own file + frame, open them
 > read-only with your design tools first and say at once if one does not open, build mobile-first · or
 > `none` (non-design surface, or a fix loop whose open items are all non-visual)>. Open Remediation items for YOUR surface (self-contained — fix
@@ -302,7 +302,7 @@ same way — the call is answered for you or waits; never skip it.
 A dead surface (§3.5) prints `<key> · DEAD — unverified` and **the batch is never reported as ok**.
 Append **ONE line for the batch** to the **main checkout's** `<state>/pipeline-metrics.jsonl` (not
 the worktree's, which dies at teardown) with one plain command:
-`<core>/pipeline/scripts/phase-clock.sh metrics $ARGUMENTS build '{"<key>":"ok|error|dead",…}'` — it
+`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS build '{"<key>":"ok|error|dead",…}'` — it
 resolves the main checkout, computes the seconds from §2's start and writes
 `{"ts":"<ISO date>","feature":"$ARGUMENTS","phase":"build","seconds":<wall-clock>,"surfaces":{…}}`.
 — **write this line even when a surface died.** An incomplete batch is exactly the batch worth having

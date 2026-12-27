@@ -187,6 +187,21 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
     expect(allow.some((x) => x.includes(`${globalDir}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
     expect(allow).not.toContain('Bash(git status:*)'); // a portable rule is the project's, in its committed settings
     r.stop(run);
+    // a worktree whose gate is older than the Node scripts: allowed by the names that gate reads, never by the others
+    const old = path.join(dir, 'old-gate'); fs.rmSync(out);
+    fs.mkdirSync(path.join(old, '.claude', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(old, '.claude', 'hooks', 'cohorte-gate.py'), '# a gate from before\n');
+    const run2 = r.start({ projectId: 'p9', cwd: old, command: '/cohorte-build f1' });
+    expect(await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith(']'))).toBe(true);
+    const args2 = JSON.parse(fs.readFileSync(out, 'utf8')) as string[];
+    const allow2 = JSON.parse(args2[args2.indexOf('--settings') + 1]).permissions.allow as string[];
+    const at = `${globalDir}/cohorte/pipeline/scripts/ship-check`;
+    if (process.platform === 'win32') expect(allow2).toEqual(allow); // no .sh there
+    else {
+      for (const x of [`Bash(${at}.sh:*)`, `Bash(bash ${at}.sh:*)`, `Bash("${at}.sh":*)`]) expect(allow2).toContain(x);
+      expect(allow2.filter((x) => x.includes('.cjs'))).toEqual([]);
+    }
+    r.stop(run2);
   });
 });
 

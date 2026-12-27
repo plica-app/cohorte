@@ -527,7 +527,7 @@ console.log("review.js verdict contract");
     !/printf '\{/.test(prompts.preflight) && /One plain command per Bash call/.test(prompts.preflight), prompts.preflight.slice(0, 200));
 }
 {
-  // ZERO checks: the profile has no runnable command. preflight.sh would exit 2 ("no
+  // ZERO checks: the profile has no runnable command. preflight.cjs would exit 2 ("no
   // commands given") — that is cohorte's setup, not the code, and must not read as red.
   const NOCMD = { ...PROFILE, commands: { typecheck: "<detected>" } };
   let verdictPrompt = "";
@@ -553,6 +553,25 @@ for (const [name, pre] of [
     result.aborted === "pipeline-misconfigured" && !calls.some(c => c.startsWith("review:")), JSON.stringify(result));
 }
 {
+  const tail = "preflight: not run — npm run x\npreflight:   defer — …\npreflight: this checkout's gate is older than the installed cohorte, and does not allow the above.";
+  const { result } = await run("review.js", replier([["preflight", { pass: false, tail }], ...BASE_REVIEW]));
+  check("preflight refused under an older gate ⇒ pipeline-misconfigured, and `cohorte sync` is what to do",
+    result.aborted === "pipeline-misconfigured" && /gate of this checkout is older/.test(result.reason) && /cohorte sync/.test(result.next), JSON.stringify(result));
+  const shut = await run("review.js", replier([["preflight", { pass: false, tail: "preflight: this checkout's gate cannot be read (/p/.claude/hooks/cohorte-gate.py: EACCES), so…" }], ...BASE_REVIEW]));
+  check("…nor under a gate that cannot be read", shut.result.aborted === "pipeline-misconfigured" && /cannot be read/.test(shut.result.reason), JSON.stringify(shut.result));
+}
+{
+  // Green, but files changed while the checks ran: no stamp. One more run settles a formatter; twice is the profile's to change.
+  const tail = "preflight: files changed while the checks ran — no stamp: what was checked is not what is there now: src/a.ts";
+  const once = await run("review.js", (p, o) => replier([["preflight#again", { pass: true }], ["preflight", { pass: false, rc: 2, tail }], ...BASE_REVIEW])(p, o));
+  check("files changed while the checks ran ⇒ the preflight is run once more, then the review goes on",
+    once.calls.filter(c => c.startsWith("preflight")).join() === "preflight,preflight#again" && once.calls.some(c => c.startsWith("review:")) && !once.result.aborted
+      && once.prompts["preflight#again"] === once.prompts.preflight, JSON.stringify(once.calls));
+  const twice = await run("review.js", replier([["preflight", { pass: false, rc: 2, tail }], ...BASE_REVIEW]));
+  check("…twice ⇒ pipeline-misconfigured (no fix round), the files and what to change, zero reviewers, no third run",
+    twice.result.aborted === "pipeline-misconfigured" && /src\/a\.ts/.test(twice.result.failures) && /only checks/.test(twice.result.next) && twice.calls.filter(c => c.startsWith("preflight")).length === 2 && !twice.calls.some(c => c.startsWith("review:")), JSON.stringify(twice.result));
+}
+{
   // An empty diff reviewed NOTHING — it used to score SHIP (and an adds-only feature,
   // before untracked files were diffed, reached /cohorte-ship on it). Now an abort whose
   // degraded verdict.json overwrites any stale one.
@@ -570,27 +589,27 @@ for (const [name, pre] of [
   check("empty diff ⇒ zero reviewers", !calls.some(c => c.startsWith("review:")), calls.join(","));
 }
 {
-  // feature-diff.sh failing (no merge-base, script absent) is not an empty diff.
+  // feature-diff.cjs failing (no merge-base, script absent) is not an empty diff.
   const { result } = await run("review.js", replier([
     ["stage-diff", { error: "feature-diff: no merge-base between HEAD and main", surfaces: [] }], ...BASE_REVIEW,
   ]));
-  check("feature-diff.sh error ⇒ ABORTED/stage-diff, not empty-diff",
+  check("feature-diff.cjs error ⇒ ABORTED/stage-diff, not empty-diff",
     result.verdict === "ABORTED" && result.aborted === "stage-diff", JSON.stringify(result));
 }
 {
-  // Staging + self-diff go through feature-diff.sh — a bare `git diff` misses untracked files.
+  // Staging + self-diff go through feature-diff.cjs — a bare `git diff` misses untracked files.
   const { prompts } = await run("review.js", replier([
     ["review:", { verdict: "SHIP", findings: [] }], ...BASE_REVIEW,
   ]));
-  check("stage-diff uses feature-diff.sh, never a bare `git diff <base>`",
-    /feature-diff\.sh --default main --numstat/.test(prompts["stage-diff"]) && !/git diff main/.test(prompts["stage-diff"]),
+  check("stage-diff uses feature-diff.cjs, never a bare `git diff <base>`",
+    /feature-diff\.cjs --default main --numstat/.test(prompts["stage-diff"]) && !/git diff main/.test(prompts["stage-diff"]),
     prompts["stage-diff"].slice(0, 240));
-  check("the freshness stamp is computed by feature-diff.sh too",
-    /feature-diff\.sh --base \$BASE --digest/.test(prompts["stage-report"]), prompts["stage-report"].slice(-400));
+  check("the freshness stamp is computed by feature-diff.cjs too",
+    /feature-diff\.cjs --base \$BASE --digest/.test(prompts["stage-report"]), prompts["stage-report"].slice(-400));
 }
 {
   // commands.security: run by the same preflight, after the tests, behind a marker.
-  const PRE = "<core>/pipeline/scripts/preflight.sh specs/reports/feat-x.preflight.txt ";
+  const PRE = "node <core>/pipeline/scripts/preflight.cjs specs/reports/feat-x.preflight.txt ";
   const plain = await run("review.js", replier([["review:", { verdict: "SHIP", findings: [] }], ...BASE_REVIEW]));
   check("no commands.security ⇒ the preflight call is unchanged",
     plain.prompts.preflight.includes(PRE + '"tsc --noEmit" "lint -q" "test --dot"\n') &&
@@ -598,7 +617,8 @@ for (const [name, pre] of [
   check("no commands.security ⇒ reviewers get no preflight-report slot",
     !/preflight report/.test(plain.prompts["review:backend"]), plain.prompts["review:backend"].slice(-200));
 
-  const SECRET = 'P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep \'^+\' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"';
+  // a command with `$` and `'` in it, whatever it does: what matters is that the calling shell expands nothing
+  const SECRET = 'X="$HOME/r" node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default \'main\'';
   const AUDIT = "npm audit --omit=dev --audit-level=high";
   const withSec = { ...PROFILE, commands: { ...PROFILE.commands, security: [AUDIT, "<detected audit>", "", SECRET] } };
   const sec = await run("review.js", replier([
@@ -746,22 +766,18 @@ for (const [name, pre] of [
     JSON.stringify([deadVerify.result.verdict, deadVerify.result.blocking]));
 }
 
-// ── feature-diff.sh — the diff every review, self-diff and freshness stamp reads ──
-// A real throwaway repo, because the bug is git's behaviour, not ours: `git diff <ref>`
-// never shows untracked files, and feature work stays uncommitted until /cohorte-ship —
-// a feature that only ADDED files produced an empty review diff and scored SHIP. And a
-// diff against the default branch's TIP blames the feature for every file main gained.
-console.log("feature-diff.sh");
+// ── new-feature.sh / remove-feature.sh — the worktree templates, rendered and run in a throwaway repo ──
+// (feature-diff.cjs, which used to share this repo, has its own suite: test-feature-diff.mjs)
+console.log("new-feature.sh / remove-feature.sh");
 {
   const git = spawnSync("git", ["--version"], { encoding: "utf8" });
   const sh = spawnSync("sh", ["-c", "exit 0"], { encoding: "utf8" });
   if (process.platform === "win32" || git.status !== 0 || sh.status !== 0) {
-    console.log("  - skipped (needs POSIX sh + git; not run on Windows, like the kanban suite)");
+    console.log("  - skipped (the two templates are bash scripts, rendered into the project)");
   } else {
-    const FD = join(root, "scripts", "feature-diff.sh");
     // The repo sits one level down so new-feature.sh's sibling worktree (../demo-<id>) lands
     // inside the mkdtemp dir too — a leftover from a failed run can never collide.
-    const outer = mkdtempSync(join(tmpdir(), "cohorte-fd-"));
+    const outer = mkdtempSync(join(tmpdir(), "cohorte-nf-"));
     const dir = join(outer, "repo");
     mkdirSync(dir);
     // A clean environment: no inherited GIT_* (a hook or CI can export GIT_INDEX_FILE /
@@ -770,69 +786,16 @@ console.log("feature-diff.sh");
     Object.assign(env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
     const g = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a],
       { cwd: dir, env, encoding: "utf8" });
-    const fd = (...a) => spawnSync("sh", [FD, ...a], { cwd: dir, env, encoding: "utf8" });
     const put = (rel, body) => { mkdirSync(join(dir, rel, ".."), { recursive: true }); writeFileSync(join(dir, rel), body); };
     try {
       g("init", "-q", "-b", "main");
       put("apps/api/a.ts", "a\n"); put("README", "x\n"); put("specs/.keep", "");
       g("add", "-A"); g("commit", "-qm", "init");
-      g("switch", "-qc", "feat/x");
-      // main advances AFTER the branch point: its new file must not read as a deletion.
-      g("switch", "-q", "main"); put("mainonly.txt", "m\n"); g("add", "mainonly.txt");
-      g("commit", "-qm", "main2"); g("switch", "-q", "feat/x");
-
-      // An adds-only feature first: the case that used to produce an EMPTY diff.
-      put("apps/api/new.ts", "new\n"); put("apps/web/w.tsx", "w\n");
-      put("specs/feat-x.md", "spec\n"); put(".claude/preflight.ok", "1 2 3\n");
-      const snap = () => g("ls-files", "-s").stdout + "|" + g("status", "--porcelain").stdout;
-      const before = snap();
-      const num = fd("--default", "main", "--numstat");
-      const paths = num.stdout.trim().split("\n").map(l => l.split("\t")[2]).filter(Boolean);
-      check("adds-only feature ⇒ a NON-empty diff listing the new files",
-        num.status === 0 && paths.includes("apps/api/new.ts") && paths.includes("apps/web/w.tsx"),
-        JSON.stringify([num.status, num.stdout, num.stderr]));
-      check("base is the merge-base: main's new file is not a phantom deletion",
-        !paths.includes("mainonly.txt"), num.stdout);
-      check(".claude and specs never enter the diff",
-        !paths.some(p => p.startsWith(".claude") || p.startsWith("specs")), num.stdout);
-      const patch = fd("--default", "main", "--patch", "--", "apps/api");
-      check("a surface-scoped patch carries the untracked file's hunk",
-        patch.status === 0 && /\+\+\+ b\/apps\/api\/new\.ts/.test(patch.stdout) && !/apps\/web/.test(patch.stdout),
-        patch.stdout.slice(0, 200));
-      check("a surface path that does not exist yet ⇒ empty diff, exit 0 (not a failure)",
-        fd("--default", "main", "--numstat", "--", "apps/none").status === 0);
-
-      // A staged edit in the human's real index must survive the run, bit for bit.
-      put("apps/api/a.ts", "staged\n"); g("add", "apps/api/a.ts"); put("apps/api/a.ts", "staged then edited\n");
-      const before2 = snap();
-      const num2 = fd("--default", "main", "--numstat");
-      check("a modified tracked file is in the diff (working-tree content)",
-        /apps\/api\/a\.ts/.test(num2.stdout), num2.stdout);
-      check("the real index and the untracked set are untouched",
-        snap() === before2 && before !== before2, "index or status changed under feature-diff.sh");
-
-      const base = fd("--default", "main", "--base-only").stdout.trim();
-      const d1 = fd("--default", "main", "--digest").stdout.trim();
-      const d2 = fd("--base", base, "--digest").stdout.trim();
-      check("--digest is 16 hex and identical through --default and --base <merge-base>",
-        /^[0-9a-f]{16}$/.test(d1) && d1 === d2, `${d1} vs ${d2}`);
-      put("apps/api/another.ts", "x\n");
-      check("--digest moves when an untracked file appears (the freshness stamp sees new files)",
-        fd("--base", base, "--digest").stdout.trim() !== d1);
-      check("an unresolvable base ⇒ exit 3, never an empty 'clean' diff",
-        fd("--default", "no-such-branch", "--numstat").status === 3);
-      check("a usage error ⇒ exit 2", fd("--numstat").status === 2);
-
-      // A fleet worktree branches off origin/<default>, and the local default can lag it:
-      // the newer of the two merge-bases must win, or the remote's commits read as the feature's.
-      g("add", "-A"); g("commit", "-qm", "wip");
+      // the local default lags origin/<default>, as in a checkout nobody pulled
+      put("mainonly.txt", "m\n"); g("add", "mainonly.txt"); g("commit", "-qm", "main2");
       g("update-ref", "refs/remotes/origin/main", "main");
-      g("switch", "-qc", "feat/y", "origin/main");
-      g("branch", "-f", "main", "main~1");
+      g("switch", "-qc", "feat/y"); g("branch", "-f", "main", "main~1");
       put("apps/api/y.ts", "y\n");
-      const ny = fd("--default", "main", "--numstat");
-      check("local default behind origin/<default> ⇒ the remote merge-base wins (no phantom adds)",
-        ny.status === 0 && /apps\/api\/y\.ts/.test(ny.stdout) && !/mainonly\.txt/.test(ny.stdout), ny.stdout);
 
       // D3 — /cohorte-fleet provisions worktrees off origin/<default>, where the frozen (but
       // uncommitted) spec does not exist: the rendered new-feature.sh must carry it in.
@@ -871,68 +834,6 @@ console.log("feature-diff.sh");
       const rf = spawnSync("bash", [join(dir, "scripts", "remove-feature.sh"), "fleet-a", "--force"], { cwd: dir, env, encoding: "utf8" });
       check("remove-feature.sh refuses an unknown flag instead of ignoring it",
         rf.status === 1 && /unknown option "--force"/.test(rf.stderr), `${rf.status} ${rf.stderr}`);
-    } finally {
-      rmSync(outer, { recursive: true, force: true });
-    }
-  }
-}
-
-// ── phase-clock.sh — the phase's start epoch and metrics line, one plain command each ──
-// The start epoch used to live in shared /tmp paths two worktrees overwrote for each other,
-// and was noted "in the same Bash call" as other work (a permission prompt every time).
-console.log("phase-clock.sh");
-{
-  const git = spawnSync("git", ["--version"], { encoding: "utf8" });
-  if (process.platform === "win32" || git.status !== 0) {
-    console.log("  - skipped (needs POSIX sh + git)");
-  } else {
-    const PC = join(root, "scripts", "phase-clock.sh");
-    const outer = mkdtempSync(join(tmpdir(), "cohorte-pc-"));
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-    Object.assign(env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
-    const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, env, encoding: "utf8" });
-    const pc = (cwd, ...a) => spawnSync("sh", [PC, ...a], { cwd, env, encoding: "utf8" });
-    try {
-      const main = join(outer, "repo");
-      mkdirSync(main);
-      g(main, "init", "-q", "-b", "main");
-      writeFileSync(join(main, "README"), "x\n");
-      g(main, "add", "-A"); g(main, "commit", "-qm", "init");
-      const wt = join(outer, "wt");
-      g(main, "worktree", "add", "-q", "-b", "feat/x", wt);
-
-      const st = pc(wt, "start", "feat-x", "fix");
-      const startFile = join(wt, "specs", "reports", "feat-x.fix.start");
-      let startBody = "";
-      try { startBody = readFileSync(startFile, "utf8").trim(); } catch {}
-      check("start prints the epoch and writes it under the worktree's own specs/reports/",
-        st.status === 0 && /^\d+$/.test(st.stdout.trim()) && startBody === st.stdout.trim(), `${st.status} ${st.stdout} ${st.stderr}`);
-      const m = pc(wt, "metrics", "feat-x", "fix", '{"backend":"ok"}');
-      let sink = "";
-      try { sink = readFileSync(join(main, ".claude", "pipeline-metrics.jsonl"), "utf8"); } catch {}
-      let parsed = null;
-      try { parsed = JSON.parse(sink.trim().split("\n").pop()); } catch {}
-      check("metrics appends ONE valid JSON line to the MAIN checkout's .claude/pipeline-metrics.jsonl",
-        m.status === 0 && parsed && parsed.feature === "feat-x" && parsed.phase === "fix"
-          && Number.isInteger(parsed.seconds) && parsed.seconds >= 0 && parsed.surfaces.backend === "ok",
-        `${m.status} ${m.stderr} ${sink}`);
-      const none = pc(wt, "metrics", "feat-x", "review", '{"backend":"SHIP:0"}');
-      check("no start file ⇒ seconds null, not a made-up 0", none.status === 0 && /"seconds":null/.test(none.stdout), none.stdout);
-      // fingerprint (audit AUTOPILOT-NOTE-VS-COMPOUND-COMMANDS): /cohorte-review computed it with
-      // `printf … | sort | sha256sum | cut`, a compound call an unattended stage may not run. One plain
-      // command now, same bytes: sha256 over the sorted items, one per line, first 16 hex chars.
-      const { createHash } = await import("node:crypto");
-      const items = ["web|apps/web/b.tsx|z last", "backend|apps/api/a.ts|it's missing auth"];
-      const want = createHash("sha256").update([...items].sort().join("\n") + "\n").digest("hex").slice(0, 16);
-      const fp = pc(wt, "fingerprint", ...items);
-      check("fingerprint prints 16 hex chars of sha256 over the sorted items (same bytes as the old pipe)",
-        fp.status === 0 && fp.stdout.trim() === want, `${fp.status} ${fp.stdout} ${fp.stderr} want ${want}`);
-      check("fingerprint is the same whatever order the items come in",
-        pc(wt, "fingerprint", ...[...items].reverse()).stdout.trim() === want);
-      const fp0 = pc(wt, "fingerprint");
-      check("fingerprint of an empty list is the empty string", fp0.status === 0 && fp0.stdout.trim() === "", `${fp0.status} ${fp0.stdout}`);
-      check("a feature id that is not a slug ⇒ exit 2", pc(wt, "start", "../x", "fix").status === 2);
-      check("surfaces that are not a JSON object ⇒ exit 2", pc(wt, "metrics", "feat-x", "fix", "ok").status === 2);
     } finally {
       rmSync(outer, { recursive: true, force: true });
     }

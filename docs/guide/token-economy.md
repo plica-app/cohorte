@@ -8,7 +8,7 @@ habits that make them pay.
 ## The deterministic preflight — zero agents on red code
 
 `/cohorte-review` (and the workflow variants) starts with
-`pipeline/scripts/preflight.sh` — a plain shell script, **not an agent** — that runs the
+`pipeline/scripts/preflight.cjs` — a plain Node script, **not an agent** — that runs the
 profile's mechanical checks in order (typecheck → lint → tests, quiet variants), all output
 redirected to `specs/reports/<id>.preflight.txt`:
 

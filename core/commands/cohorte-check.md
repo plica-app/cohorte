@@ -18,15 +18,21 @@ fix only with the human's go-ahead (or hand them the command).
 1. **Core & pointer.** The machine-wide core exists (`<core>/pipeline/VERSION`) and its
    `<core>/manifest.json` too (absent ⇒ ⚠️ a copied-by-hand core; fix `cohorte update`).
    `<state>/pipeline.json` names a `core_version`; one lagging the VERSION file is ⚠️ ⇒ run `<sync>`
-   and commit the pointer. Compare against `npm view @plica/cohorte version` —
+   and commit the pointer; one newer than it is ⚠️ ⇒ `npm i -g @plica/cohorte@latest && cohorte update`, never
+   `<sync>` (it would commit an older gate). Compare against `npm view @plica/cohorte version` —
    behind ⇒ suggest `cohorte update`. Read `<core>/pipeline/CHANGELOG.md` for what they're missing.
    The router commands' step files are present — `<core>/templates/steps/setup/`
-   non-empty. **Shipped scripts present and executable** in `<core>/pipeline/scripts/`:
-   `kanban-move.sh`, `preflight.sh`, `feature-diff.sh`; the `new-feature.sh.template` and
-   `remove-feature.sh.template` sources must be readable — ❌ any missing one.
-   Kanban callers chain with `|| true`, so an absent `kanban-move.sh` is a **silent**
+   non-empty. **Shipped scripts present** in `<core>/pipeline/scripts/` (Node files, run as
+   `node <core>/pipeline/scripts/<name>.cjs`: no executable bit to look for):
+   `feature-diff.cjs`, `journal-count.cjs`, `kanban-move.cjs`, `phase-clock.cjs`, `preflight.cjs`,
+   `secret-scan.cjs`, `ship-check.cjs`, `verify-run.cjs` and the `lib/` folder they share; the
+   `new-feature.sh.template` and `remove-feature.sh.template` sources must be readable — ❌ any
+   missing one. The `<name>.sh` files beside them are deprecated wrappers: a rendered agent
+   (`<agents>/*.md`) that still calls one is ⚠️ ⇒ `/cohorte-update` renders it again
+   (`cohorte doctor` says it in the row *Surfaces ↔ agents*).
+   Kanban callers chain with `|| true`, so an absent `kanban-move.cjs` is a **silent**
    no-op (no card moves, no error anywhere) — this check is the only thing that sees it;
-   an absent `feature-diff.sh` stops every review and ship (they refuse to fall back to a
+   an absent `feature-diff.cjs` stops every review and ship (they refuse to fall back to a
    bare `git diff`, which misses untracked files).
 2. **Profile.** `PIPELINE.md` exists and its `yaml pipeline-profile` block parses.
    `<state>/profile.json` (the parsed block agents read instead of `PIPELINE.md`) is present and
@@ -85,7 +91,7 @@ fix only with the human's go-ahead (or hand them the command).
    branch behind main by N commits) — a worktree far behind main means its next review will diff
    against stale code ⇒ suggest rebasing it.
 7. **Kanban** (the board mirror — `<core>/pipeline/schema/kanban.md`). Run
-   `<core>/pipeline/scripts/kanban-move.sh --check` and report its one line verbatim: the resolved
+   `node <core>/pipeline/scripts/kanban-move.cjs --check` and report its one line verbatim: the resolved
    board path, or the exact link that is missing. A board mirror is optional, so "not configured" is
    ℹ️, never ❌ — but it must be **stated**, because the whole class of bug here is a card that
    quietly stopped moving while every command still reported success. Two states earn a ⚠️ with the
@@ -106,7 +112,7 @@ fix only with the human's go-ahead (or hand them the command).
    - **Phase-0 agent present:** `<fixed-agents>/cohorte-profile-reader.md` — the workflows abort without it.
    - **Workflows enabled in this session** — the `Workflow` tool is in your own toolset right now;
      absent ⇒ disabled for this session (a setting or an old client), conversational path.
-   - **Preflight wiring** (used by both paths): `<core>/pipeline/scripts/preflight.sh` executable and
+   - **Preflight wiring** (used by both paths): `<core>/pipeline/scripts/preflight.cjs` exists and
      `gate-config.json` carries the `preflight` block — mismatch ⇒ regenerate from the profile.
    End the check with ONE summary line, e.g.
    `workflows: available (opt-in — ask to "run the review workflow")` or

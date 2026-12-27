@@ -48,7 +48,7 @@ numbers `review.md` and `implementer.template.md` name verbatim — and simply h
 **`migrations` — `true` when the spec changes the database.** The third routed field. `/cohorte-spec`
 sets it when §4 adds or alters a migration (or the contract changes what is persisted); absent
 means `false`. It makes `## Rollback` mandatory — `/cohorte-ship` refuses the spec while
-`verify-run.sh rollback-check` calls it empty — and makes `/cohorte-verify` run the migration (and its
+`verify-run.cjs rollback-check` calls it empty — and makes `/cohorte-verify` run the migration (and its
 down-then-up) on the dev database. See `<core>/pipeline/schema/verify.md`.
 
 Corollaries worth knowing:

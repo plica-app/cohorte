@@ -55,5 +55,5 @@ Shared design, both scripts:
   what agents write (the project hook also guards the gate's own files on `Write|Edit|MultiEdit|NotebookEdit`). That is stated here rather than discovered.
 - **Permissions:** `/cohorte-setup` and `/cohorte-update` extend the generated `settings.json`
   `allow` list with what workflow agents need (the quiet commands, the shipped
-  `pipeline/scripts/*.sh`, read-only git incl. `git rev-parse`, and the retrieval provider's MCP
+  `pipeline/scripts/*.cjs`, read-only git incl. `git rev-parse`, and the retrieval provider's MCP
   tools) so a run never stalls mid-workflow on a permission prompt nobody is watching.

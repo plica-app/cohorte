@@ -31,14 +31,23 @@ const SUITE = [
   ["validate-core", ["scripts/validate-core.mjs"]],
   ["install", ["scripts/test-install.mjs"]],
   ["gate", ["scripts/test-gate.mjs"]],
-  ["ship-check", ["scripts/test-ship-check.mjs"], null, WIN && "POSIX shell"],
+  ["portable", ["scripts/test-portable.mjs"]],
+  ["profile-commands", ["scripts/test-profile-commands.mjs"]],
+  ["reader-fuzz", ["scripts/test-reader-fuzz.mjs"], null, WIN && "the reference is bash running POSIX programs, which Git Bash is not: it rewrites arguments for Windows programs"],
+  ["phase-clock", ["scripts/test-phase-clock.mjs"]],
+  ["feature-diff", ["scripts/test-feature-diff.mjs"]],
+  ["preflight", ["scripts/test-preflight.mjs"]],
+  ["secret-scan", ["scripts/test-secret-scan.mjs"]],
+  ["ship-check", ["scripts/test-ship-check.mjs"]],
+  ["sh-wrappers", ["scripts/test-sh-wrappers.mjs"], null, WIN && "the deprecated .sh wrappers are for macOS and Linux"],
+  ["ci-scripts", ["scripts/test-ci-scripts.mjs"], null, WIN && "scripts/ci/*.sh run on the Linux runners only"],
   ["lib", ["scripts/test-lib.mjs"]],
   ["workflows", ["scripts/test-workflows.mjs"]],
-  ["kanban", ["scripts/test-kanban.mjs"], null, WIN && "POSIX shell locks"],
-  ["journal-count", ["scripts/test-journal-count.mjs"], null, WIN && "POSIX shell"],
+  ["kanban-move", ["scripts/test-kanban-move.mjs"]],
+  ["journal-count", ["scripts/test-journal-count.mjs"]],
   ["metrics", ["scripts/test-metrics.mjs"]],
   ["e2e", ["scripts/test-e2e.mjs"]],
-  ["verify", ["scripts/test-verify.mjs"], null, WIN && "POSIX dev-server lifecycle"],
+  ["verify-run", ["scripts/test-verify-run.mjs"]],
   ["engine-unit", [join(engine, "node_modules", "vitest", "vitest.mjs"), "run"], engine],
   ["cli-flow", ["scripts/test-cli-flow.mjs"]],
   ["jira-provider", ["scripts/test-jira-provider.mjs"]],
@@ -165,7 +174,7 @@ for (const p of before.keys()) if (!after.has(p)) changed.push(`removed  ${p}`);
 
 // ── summary ───────────────────────────────────────────────────────────────────────────────────────────────
 console.log(`\n━━ summary ${"━".repeat(54)}`);
-for (const r of results) console.log(`  ${r.ok ? "✓" : "✗"} ${r.name.padEnd(14)} ${(r.ms / 1000).toFixed(1).padStart(6)}s${r.why ? `  ${r.why}` : ""}`);
+for (const r of results) console.log(`  ${r.ok ? "✓" : "✗"} ${r.name.padEnd(16)} ${(r.ms / 1000).toFixed(1).padStart(6)}s${r.why ? `  ${r.why}` : ""}`);
 if (changed.length) {
   console.error("  ✗ the real Claude/cohorte folders changed during the run:");
   for (const c of changed.slice(0, 20)) console.error(`      ${c}`);

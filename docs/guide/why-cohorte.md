@@ -88,7 +88,7 @@ verdict logic checks `unreviewed` **before** `blocking`, in that order, on purpo
 You dispatch a review. Four agents spin up, read the codebase, and report that it doesn't compile —
 something `tsc` would have told you for free in 800ms.
 
-**What Cohorte does instead:** a deterministic **preflight** — a shell script, not an agent — runs
+**What Cohorte does instead:** a deterministic **preflight** — a script, not an agent — runs
 typecheck → lint → tests first. Red ⇒ it stops there, **zero agents spawned**. Green ⇒ it stamps a
 digest the gate enforces as a phase gate. That is one mechanism among several: quiet command
 variants, diffs computed once and staged to disk, capped report schemas, conventions baked into

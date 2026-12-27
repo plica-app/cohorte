@@ -12,7 +12,7 @@ You are the **lead**. Ship feature **$ARGUMENTS**. This is the outward-facing ga
 >
 > **Kanban** (`<core>/pipeline/schema/kanban.md`) is mirrored in **explicit steps** below, not as an afterthought:
 > §1 moves the card → **Ship**; §4 moves it → **Shipped** and writes the PR number. Both are one
-> call to `<core>/pipeline/scripts/kanban-move.sh auto …`, which resolves the board from the config itself and exits 0 with a
+> call to `node <core>/pipeline/scripts/kanban-move.cjs auto …`, which resolves the board from the config itself and exits 0 with a
 > `kanban: <reason>` line when there is none. **Never decide "no board is configured" without running
 > it** — a ship session that inferred that, having opened neither the config nor `PIPELINE.md`, is
 > exactly how a merged feature's card stayed in "Ready to build". Do not skip §4's move either.
@@ -36,7 +36,7 @@ not github ⇒ ask the human what happened to the PR):
 ## 1. Pre-flight (confirm before doing anything irreversible)
 
 - **Run the ship check — code, not this prose, decides.** One call, from the feature's checkout:
-  `<core>/pipeline/scripts/ship-check.sh $ARGUMENTS --json` (`schema: cohorte.ship-check/1`). It reads
+  `node <core>/pipeline/scripts/ship-check.cjs $ARGUMENTS --json` (`schema: cohorte.ship-check/1`). It reads
   every condition below from the files and prints one `checks[]` entry per condition
   (`pass` · `fail` · `confirm` · `skip`):
   - **exit 1** ⇒ **refuse.** Relay each `missing[]` line verbatim, with its route (`/cohorte-fix`,
@@ -61,12 +61,12 @@ not github ⇒ ask the human what happened to the PR):
     `reviewed_digest`. A legacy spec — `verdict.json` is absent AND the spec carries no stamp AND
     predates the gate — fails the check: the human may still decide to ship it on their own word, and
     then they confirm the push the gate asks them about (an unattended run cannot ship it).
-  - **Freshness** — `<core>/pipeline/scripts/feature-diff.sh --base <reviewed_base> --digest` (untracked
+  - **Freshness** — `node <core>/pipeline/scripts/feature-diff.cjs --base <reviewed_base> --digest` (untracked
     files included, `specs/` + `.claude/` and the release note excluded) equals `reviewed_digest`;
     otherwise the verdict is **stale**: `/cohorte-review $ARGUMENTS`.
   - **Readiness and preflight** — `specs/reports/$ARGUMENTS.readiness.json` is `READY` or
     `RESERVATIONS`, and `.claude/preflight.ok` carries this tree's digest.
-  - **Migrations need a way back** — `<core>/pipeline/scripts/verify-run.sh rollback-check
+  - **Migrations need a way back** — `node <core>/pipeline/scripts/verify-run.cjs rollback-check
     specs/$ARGUMENTS.md` (`migrations: true` with an empty `## Rollback` ⇒ back to `/cohorte-spec`).
   - **Runtime gate** (`<core>/pipeline/schema/verify.md` §Ship), only when configured:
     `specs/reports/$ARGUMENTS.verify.json` `FAIL` ⇒ **refuse**, stale or not; a `PASS` whose `digest`
@@ -80,13 +80,13 @@ not github ⇒ ask the human what happened to the PR):
     prove** section lists them, and nobody is asked. An open item with no tag that plainly is one of those (it needs the
     PR's CI, or the deployed app) is asked about once, saying so — never retagged here.
   - **Branch** — HEAD is `<prefix>$ARGUMENTS` (below), never the default branch.
-- Show `git status` + `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --numstat`
+- Show `git status` + `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --numstat`
   (what ships, new files included); confirm the branch is `<prefix>$ARGUMENTS`, where `<prefix>`
   is `vcs.patch_branch_prefix` (falling back to `fix/` on a profile that predates the key) when the
   spec front-matter carries `kind: patch`, and `vcs.feature_branch_prefix` otherwise. Resolve it once
   here and pass the **literal** branch to §3's dispatch — the release agent must not re-derive it.
 - **Ask the human to confirm** they want to commit, push, and open the PR. Wait for yes.
-- After the yes: `<core>/pipeline/scripts/kanban-move.sh auto $ARGUMENTS ship`. Report what it
+- After the yes: `node <core>/pipeline/scripts/kanban-move.cjs auto $ARGUMENTS ship`. Report what it
   printed — `moved #…` or `kanban: <reason>` — never a guess about which happened.
 
 ## 2. Mark the spec shipped (BEFORE dispatch, so it ships in the same commit)
@@ -129,7 +129,7 @@ See `<core>/pipeline/schema/release-notes.md`.
 
 Spawn one agent (`subagent_type: cohorte-release`):
 "Release feature `$ARGUMENTS` on branch
-`<the branch §1 resolved>`. Before committing, run `<core>/pipeline/scripts/ship-check.sh $ARGUMENTS
+`<the branch §1 resolved>`. Before committing, run `node <core>/pipeline/scripts/ship-check.cjs $ARGUMENTS
 <the --confirmed list §1 used, if any>` and stop on a non-zero exit, relaying it (§2/§2b changed the
 tree, so the stamp is re-made here). Read `.claude/profile.json` `vcs` first. Spec: `specs/$ARGUMENTS.md` (already
 `status: shipped` — stage it). Write conventional commit(s), push (no force), open the PR (use `gh` if
@@ -150,7 +150,7 @@ Confirm `specs/$ARGUMENTS.md` was committed as `status: shipped` (part of the re
 watch, rather than letting the job go red.
 
 **Move the card to Shipped — required, and verify it actually moved.** Run
-`<core>/pipeline/scripts/kanban-move.sh auto $ARGUMENTS shipped --pr <num>`, which **appends the PR
+`node <core>/pipeline/scripts/kanban-move.cjs auto $ARGUMENTS shipped --pr <num>`, which **appends the PR
 number** so the line reads `- [ ] <title> #$ARGUMENTS — PR #<num>`. Take `<num>` from the PR URL
 (`…/pull/13` ⇒ `13`); **always pass it when a PR was created** (the `gh` path) — it is what a
 board reader turns into a PR link. If only a compare URL was emitted (no PR yet), drop `--pr`.

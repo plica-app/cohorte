@@ -64,7 +64,9 @@ const DEFS = {
     driver: nullable(obj({ pid: int, by: { enum: ["ui", "cli"] }, at: str }, ["pid", "by"])),
     questions: arr(obj({ runId: str, requestId: str, stage: str, at: str, questions: arr({ type: "object" }), answers: { type: ["object", "null"] } }, ["requestId", "stage", "questions"])),
   }, ["id", "projectId", "ticketId", "title", "phase", "checkpoint", "stages", "decisions", "createdAt", "updatedAt"]),
-  rest: obj({ code: { type: "integer", minimum: 0, maximum: 5 }, waiting: str, reason: str, answerAt: { enum: ["terminal"] } }, ["code", "waiting"]),
+  rest: obj({ code: { type: "integer", minimum: 0, maximum: 5 }, waiting: str, reason: str, answerAt: { enum: ["terminal"] },
+    /** only when `waiting` is `lead`: what the lead last said, at most 8,000 characters (the end of a longer one, after `…`) */
+    message: str }, ["code", "waiting"]),
   tracker: obj({ kind: { enum: ["obsidian", "local"] }, dir: str, board: strOrNull, reason: str }, ["kind", "dir"]),
   /** COH-38: how autonomous a ticket's run was — `cohorte run --status`. */
   autonomy: obj({
@@ -189,7 +191,7 @@ const SCHEMAS = {
     ["schema", "run"]),
   },
   "ship-check": {
-    title: "<core>/pipeline/scripts/ship-check.sh <id> --json — every /cohorte-ship condition, checked from the files",
+    title: "node <core>/pipeline/scripts/ship-check.cjs <id> --json — every /cohorte-ship condition, checked from the files",
     ...obj({ schema: tag("ship-check"), id: str, ok: bool, exit: { type: "integer", minimum: 0, maximum: 3 }, branch: strOrNull,
       checks: arr(obj({ name: str, status: { enum: ["pass", "fail", "confirm", "skip"] }, detail: str }, ["name", "status"])),
       missing: arr(str), stamp: { type: ["object", "null"] } }, ["schema", "id", "ok", "exit", "checks", "missing"]),

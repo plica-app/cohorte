@@ -1,4 +1,4 @@
-// What the engine calls clean is what the ship takes: every verdict is put through nextStep AND the real ship-check.sh,
+// What the engine calls clean is what the ship takes: every verdict is put through nextStep AND the real ship-check.cjs,
 // so that the two rules cannot drift apart (a full re-review's MEDIUM was "clean" here, and refused there).
 import fs from 'fs';
 import os from 'os';
@@ -11,7 +11,7 @@ import { DEFAULTS, POLICY } from './settings';
 import type { StageRecord } from '../shared/api';
 
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
-const CHECK = path.join(__dirname, '..', '..', 'scripts', 'ship-check.sh');
+const CHECK = path.join(__dirname, '..', '..', 'scripts', 'ship-check.cjs');
 type Threshold = 'critical' | 'high' | 'medium';
 const SHIP = { id: 'f', verdict: 'SHIP', blocking: 0, security: 0, unreviewed: [] as string[], severity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 } as Record<string, unknown> };
 const st = (stage: string, o: Partial<StageRecord> = {}): StageRecord => ({ stage, runId: `${stage}-${Math.random()}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: '', endedAt: '', ...o });
@@ -34,7 +34,7 @@ const said = new Map<string, boolean>();
 const shipTakes = (v: unknown): boolean => {
   const key = JSON.stringify(v);
   if (!said.has(key)) {
-    const r = spawnSync('sh', [CHECK, 'f', '--json'], { cwd: wt, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [CHECK, 'f', '--json'], { cwd: wt, encoding: 'utf8' });
     const line = (JSON.parse(r.stdout) as { checks: { name: string; status: string }[] }).checks.find((c) => c.name === 'verdict');
     if (!line) throw new Error(`ship-check has no verdict line: ${r.stdout}${r.stderr}`);
     said.set(key, line.status === 'pass');
@@ -60,7 +60,7 @@ const ROUNDS: Record<string, (t: Threshold) => StageRecord[]> = {
   'after a defer': () => [st('build'), st('review'), st('fix'), st('review', { parks: 'critical' })],
 };
 
-describe.skipIf(process.platform === 'win32')('a verdict nextStep calls clean is one ship-check takes — and the other way round', () => {
+describe('a verdict nextStep calls clean is one ship-check takes — and the other way round', () => {
   for (const [round, stages] of Object.entries(ROUNDS)) for (const t of ['critical', 'high', 'medium'] as const) {
     it(`${round}, threshold ${t}`, () => {
       for (const HIGH of [0, 1]) for (const MEDIUM of [0, 2]) for (const LOW of [0, 3]) for (const parkable of [true, false]) {

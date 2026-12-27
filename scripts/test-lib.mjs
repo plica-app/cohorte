@@ -8,7 +8,7 @@
 //   node scripts/test-lib.mjs
 
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, utimesSync, existsSync, chmodSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,6 +234,10 @@ console.log("doctor.js — the /cohorte-check port");
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("a lagging pointer is a warn fixed by cohorte sync",
     by(s.checks, "core").status === "warn" && /sync/.test(by(s.checks, "core").fix || ""), by(s.checks, "core").detail);
+  writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.10.0" }));
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("a pointer newer than the installed core ⇒ update the machine, never sync (it would commit an older gate)",
+    by(s.checks, "core").status === "warn" && by(s.checks, "core").fix === "npm i -g @plica/cohorte@latest && cohorte update" && /9\.10\.0/.test(by(s.checks, "core").detail), JSON.stringify(by(s.checks, "core")));
   writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.9.9" }));
 
   rmSync(join(d, ".claude", "agents", "backend.md"));
@@ -251,6 +255,69 @@ console.log("doctor.js — the /cohorte-check port");
     by(s.checks, "agents").status === "warn" && /orphan\b/.test(by(s.checks, "agents").detail)
       && !/cohorte-review/.test(by(s.checks, "agents").detail),
     by(s.checks, "agents").detail);
+
+  // an agent rendered before the pipeline's scripts became Node files
+  rmSync(join(d, ".claude", "agents", "orphan.md"));
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "Run ~/.claude/cohorte/pipeline/scripts/preflight.sh r.txt 'x'\n");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("an agent that still calls a .sh script ⇒ warn, named, /cohorte-update",
+    by(s.checks, "agents").status === "warn" && /backend\.md still call the \.sh/.test(by(s.checks, "agents").detail) && /cohorte-update/.test(by(s.checks, "agents").fix),
+    JSON.stringify(by(s.checks, "agents")));
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "Run node ~/.claude/cohorte/pipeline/scripts/preflight.cjs r.txt 'x', then bash scripts/preflight.sh\n");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  eq("…the node form, or the project's own script of that name, says nothing", by(s.checks, "agents").status, "ok");
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
+
+  // the profile's commands run without a shell: what will be refused is said here, with the line to write
+  const mdBefore = readFileSync(join(d, "PIPELINE.md"), "utf8");
+  const commandsRow = async (lines) => {
+    writeFileSync(join(d, "PIPELINE.md"), mdBefore.replace(/\nsurfaces:\n/, `\ncommands:\n${lines.map((l) => `  ${l}`).join("\n")}\nsurfaces:\n`));
+    return by((await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true })).checks, "commands");
+  };
+  eq("commands: no command in the profile ⇒ ok", by(s.checks, "commands").status, "ok");
+  let row = await commandsRow(['test: "npm test -- --silent 2>&1 | tail -40"', 'lint: "cd apps/api && npm run lint"']);
+  eq("commands: words, &&, a pipe, 2>&1 ⇒ ok", row.status, "ok");
+  const shellRow = () => commandsRow(['test: "npm test"', 'lint: "npm run lint; npm run typecheck"', 'build: "vite build > out.txt"']);
+  if (process.platform !== "win32") {
+    row = await shellRow();
+    check("commands: the ones that need a shell, with bash here ⇒ ok, said as information with the line for Windows",
+      row.status === "ok" && !row.fix && /^2 command\(s\) work here through bash, not on Windows: commands\.lint \(`;`\), commands\.build \(`>`\)/.test(row.detail) && /change {2}commands\.lint to `npm run lint && npm run typecheck`/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
+  }
+  const PATH = process.env.PATH; if (process.platform !== "win32") process.env.PATH = join(d, "no-such-folder"); // no bash
+  row = await shellRow(); process.env.PATH = PATH;
+  check("commands: …without bash (always, on Windows) ⇒ warn, each named with its reason",
+    row.status === "warn" && /^2 command\(s\) need a shell/.test(row.detail) && /commands\.lint \(`;`\)/.test(row.detail) && /commands\.build \(`>`\)/.test(row.detail) && !/commands\.test/.test(row.detail), JSON.stringify(row));
+  check("commands: …and the fix is the line to write, then cohorte sync", /commands\.lint to `npm run lint && npm run typecheck`/.test(row.fix), JSON.stringify(row));
+  check("commands: …one with no mechanical rewrite says what to do", /commands\.build: .*out\.txt/.test(row.fix) && /cohorte sync$/.test(row.fix), JSON.stringify(row));
+  const oldScan = `P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
+  row = await commandsRow(["security:", `  - ${JSON.stringify(oldScan)}`]);
+  check("commands: the old secret-scan recipe ⇒ warn: still run in this version, and the line that replaces it",
+    row.status === "warn" && /commands\.security\[0\] is the old secret-scan recipe/.test(row.detail) && !/need a shell/.test(row.detail)
+      && row.fix.includes("`node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main`"), JSON.stringify(row));
+  // the pipeline's own scripts by their old names: they run here, for this version only, and never on Windows
+  const at = "~/.claude/cohorte/pipeline/scripts";
+  row = await commandsRow([`test: ${JSON.stringify(`CI=1 bash ${at}/preflight.sh r.txt x`)}`, "security:", `  - ${JSON.stringify(`bash ${at}/feature-diff.sh --default main --patch | gitleaks stdin --redact`)}`,
+    `  - ${JSON.stringify(`bash "/Users/Jane Doe/.claude/cohorte/pipeline/scripts/feature-diff.sh" --default main`)}`]);
+  check("commands: a pipeline .sh in the profile ⇒ warn, each named, with the node line",
+    row.status === "warn" && /^commands\.test, commands\.security\[0\], commands\.security\[1\] call\(s\) the \.sh scripts/.test(row.detail)
+      && row.fix.includes(`commands.test to \`CI=1 node ${at}/preflight.cjs r.txt x\``) && row.fix.includes(`commands.security[0] to \`node ${at}/feature-diff.cjs --default main --patch | gitleaks stdin --redact\``)
+      && row.fix.includes("commands.security[1] to `node \"/Users/Jane Doe/.claude/cohorte/pipeline/scripts/feature-diff.cjs\" --default main`") && /cohorte sync$/.test(row.fix), JSON.stringify(row));
+  row = await commandsRow([`test: ${JSON.stringify(`${at}/journal-count.sh; echo done`)}`]);
+  check("commands: …one that needs a shell besides gets one line that settles both", row.status === "warn" && row.fix.includes(`commands.test to \`node ${at}/journal-count.cjs && echo done\``), JSON.stringify(row));
+  row = await commandsRow(["security:", `  - ${JSON.stringify(oldScan.replace("--redact --no-banner", "--redact"))}`]);
+  check("commands: …the documented recipe with a flag changed ⇒ secret-scan.cjs", row.status === "warn" && row.fix.includes(`\`node ${at}/secret-scan.cjs gitleaks --default main\``), JSON.stringify(row));
+  eq("…its folder in quotes, with a space", require(join(root, "lib/project.js")).nodeForm(oldScan.replace(`${at}/feature-diff.sh`, '"/Users/Jane Doe/.claude/cohorte/pipeline/scripts/feature-diff.sh"')),
+    'node "/Users/Jane Doe/.claude/cohorte/pipeline/scripts/secret-scan.cjs" gitleaks --default main');
+  row = await commandsRow([`test: ${JSON.stringify(`node ${at}/feature-dif.cjs --default main`)}`]);
+  check("commands: a pipeline script that does not exist ⇒ warn, named", row.status === "warn" && /commands\.test calls feature-dif\.cjs, which cohorte does not ship/.test(row.detail) && !!row.fix, JSON.stringify(row));
+  row = await commandsRow([`test: ${JSON.stringify(`node ${at}/feature-diff.cjs --default main`)}`, 'lint: "bash scripts/preflight.sh"', 'build: "node tools/pipeline/scripts/build.cjs"']);
+  eq("commands: the node form, and the project's own scripts ⇒ ok", row.status, "ok");
+  {
+    const { NODE_SCRIPTS } = require(join(root, "lib/project.js"));
+    eq("the scripts lib/project.js names are the ones that ship", NODE_SCRIPTS.join(" "),
+      readdirSync(join(root, "scripts")).filter((f) => f.endsWith(".cjs") && !f.startsWith("test-")).map((f) => f.slice(0, -4)).sort().join(" "));
+  }
+  writeFileSync(join(d, "PIPELINE.md"), mdBefore);
 
   // .claude/profile.json freshness: content decides, mtime only names the cause.
   const pjPath = join(d, ".claude", "profile.json");

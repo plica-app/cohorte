@@ -36,7 +36,7 @@ Every script follows the same skeleton:
   gate confirms are escalated to hard denies — nobody is there to answer a prompt.
 - **Permissions pre-widened.** `/cohorte-setup` / `/cohorte-update` extend the generated
   `settings.json` allow-list with what workflow agents need (quiet commands, the shipped
-  `pipeline/scripts/*.sh`, read-only git incl. `git rev-parse`, the retrieval MCP tools) so a
+  `pipeline/scripts/*.cjs`, read-only git incl. `git rev-parse`, the retrieval MCP tools) so a
   run never stalls on a permission prompt nobody is watching.
 
 ## `cohorte-review.js` — one review pass

@@ -2,9 +2,9 @@
 
 `git push` of a branch — and `gh pr create` for it — whose name ends in the id of a spec of the
 project (`specs/<id>.md`, status past `draft` and before `merged`/`abandoned`) needs a
-`.claude/ship.ok` stamp written by `<core>/pipeline/scripts/ship-check.sh <id>` for that id and
+`.claude/ship.ok` stamp written by `<core>/pipeline/scripts/ship-check.cjs <id>` for that id and
 branch, whose content digest equals the tree of the commit being pushed (`.claude` and `specs`
-left out, the digest preflight.sh computes). Otherwise the call gets "ask" — a person may still
+left out, the digest preflight.cjs computes). Otherwise the call gets "ask" — a person may still
 push work in progress for safekeeping; unattended, nobody can, and the push is denied.
 Off with `"ship_check": false` in gate-config.json. A branch with no spec is not concerned.
 """
@@ -28,8 +28,8 @@ GH_CREATE_WITH_ARG = {"-B", "--base", "-H", "--head", "-t", "--title", "-b", "--
 
 
 def commit_tree_digest(rev, cwd):
-    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.sh (and
-    preflight.sh) digest from the working tree, so a commit of exactly that content matches."""
+    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.cjs (and
+    preflight.cjs) digest from the working tree, so a commit of exactly that content matches."""
     tmp = tempfile.mkdtemp(prefix="cohorte-ship-")
     try:
         env = git_env({"GIT_INDEX_FILE": os.path.join(tmp, "index")})
@@ -266,5 +266,5 @@ class ShipGate(object):
                        "everything is committed)")
         if why:
             self.ask("%s of `%s` (spec `%s`, status `%s`): ship-check has not passed — %s. Run "
-                     "<core>/pipeline/scripts/ship-check.sh %s first (/cohorte-ship does), or "
+                     "node <core>/pipeline/scripts/ship-check.cjs %s first (/cohorte-ship does), or "
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))

@@ -9,14 +9,15 @@ runs the app. Rules: `<core>/pipeline/schema/verify.md`. Read it before §2's ca
 your context already.
 
 > **No kanban move.** The board has no verify column and the card stays in Review. This command
-> calls no `kanban-move.sh` on purpose.
+> calls no `kanban-move.cjs` on purpose.
 >
 > **The script does the process work.** Everything below goes through
-> `<core>/pipeline/scripts/verify-run.sh`:
+> `node <core>/pipeline/scripts/verify-run.cjs`:
 > - Never start, probe or kill a server yourself, and never run a migration outside it.
 > - Never touch git (no checkout, commit, push or merge).
 > - Never point an `.env` at another database.
-> - A server left behind is stopped with `verify-run.sh stop $ARGUMENTS`, not with `kill`.
+> - A server left behind is stopped with `node <core>/pipeline/scripts/verify-run.cjs stop $ARGUMENTS`,
+>   not with `kill`. Exit 1: something is still running and is not the script's to stop — tell the human which pid.
 
 ## 0. Configured?
 
@@ -41,7 +42,7 @@ so there is nothing to verify (and `/cohorte-ship` will not ask)" and stop.
   - `reviewed_base` present ⇒ pass it as `--digest-base`; `/cohorte-ship` compares that digest
     with `reviewed_digest`.
   - Absent ⇒ omit `--digest-base`, and say that ship will treat this run as unanchored.
-- Touched surfaces: `<core>/pipeline/scripts/feature-diff.sh --default <default_branch> --name-only`,
+- Touched surfaces: `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --name-only`,
   grouped by `surfaces[].path`. Only their `verify.surfaces.<key>` hints are used.
 - **In a feature worktree** (`git rev-parse --git-dir` ≠ `--git-common-dir`) with
   `isolation.enabled`, substitute the slot's ports into every URL, as described in
@@ -53,7 +54,7 @@ Build it from the profile and leave out each bracketed part whose input is `""` 
 in one Bash call with the **timeout at 600000 ms**:
 
 ```
-<core>/pipeline/scripts/verify-run.sh run $ARGUMENTS --digest-base <reviewed_base> \
+node <core>/pipeline/scripts/verify-run.cjs run $ARGUMENTS --digest-base <reviewed_base> \
   [--migrate "<commands.migrate>" [--migrate-optional] [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
      --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false> \
      --slots <isolation.registry, default .worktrees/slots.tsv>] \
@@ -95,7 +96,10 @@ never as a defect in the feature's code.
 Route on the exit code:
 - **4**: the gate would ask. The script printed the commands and started nothing. Show the human
   that list and ask once. On yes, re-run the identical call plus `--confirmed`. On no, stop.
-- **2**: usage. Fix the call. Never improvise the steps by hand.
+- **2**: nothing was started. Either the call is wrong (usage): fix it. Or a command of the profile
+  needs a shell and this machine has no bash (`not run — it needs a shell`; verify.json says FAIL): relay the command and the
+  rewrite the script printed, have the human change that line of `PIPELINE.md` and run `<sync>` — it
+  is no defect of the feature, so no `/cohorte-fix`. Or an `--env` is not in `verify.e2e_env`: pass only what the profile declares. Never improvise the steps by hand.
 - **0 / 1 / 3** (PASS / FAIL / SKIPPED): read `specs/reports/$ARGUMENTS.verify.json`. Keep only
   `verdict`, `reason` and each check's `name · status · note` in context. On a FAIL, `tail -40` the
   failing check's `log` and nothing else.
@@ -114,7 +118,7 @@ Go through the spec's `## 9. Acceptance criteria / DoD`, handling only the `- [ 
 - A `· runtime: rollback` line when the profile has **no** `commands.migrate_down` (nor
   `commands.rollback`) — a forward-only database such as D1 — is **N/A**, not an open item: append
   ` — N/A: forward-only database, no commands.migrate_down` to it and leave it unticked;
-  `ship-check.sh` reports it as `rollback-dod: skip` and never asks the human about it.
+  `ship-check.cjs` reports it as `rollback-dod: skip` and never asks the human about it.
 - Never tick an untagged line, never untick a line, and edit nothing else in the spec.
 
 Append to `specs/reports/$ARGUMENTS.verify.md`, under `## DoD`, one line per runtime item:

@@ -7,6 +7,78 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.13.0 — 2026-12-27
+
+- **In a team, everyone on a project updates before `/cohorte-update` is committed there.** The new gate and agents call
+  scripts that 1.12.0 does not have, and its `cohorte doctor` would advise a sync that commits the older gate. From this
+  version on, `cohorte sync` refuses to put an older gate over a newer one, and says how to update your machine.
+- **The scripts cohorte ships are Node files, on every OS.** `preflight`, `feature-diff`, `ship-check`, `verify-run`,
+  `kanban-move`, `phase-clock` and `journal-count` no longer need bash, nor Git Bash on Windows:
+  `node <core>/pipeline/scripts/<name>.cjs`.
+- **What still needs bash:** the two worktree scripts rendered into your project (`scripts/new-feature.sh`,
+  `scripts/remove-feature.sh`), and what starts them (`engine/src/ops.ts`): in a project that has them, `cohorte take` needs
+  a bash on Windows too. Without them it makes a plain worktree and needs none.
+- **Nothing here was tried on a real Windows machine.** The Windows job of cohorte's CI is what proves it.
+- **The `.sh` names stay for one version,** as wrappers of the Node files (macOS, Linux). `cohorte doctor` and `cohorte sync`
+  name the agents of your project that still call them; `/cohorte-update` renders them again. They also name the commands
+  of your profile that do, or that call a script that does not exist, with the line to write.
+- **An older branch keeps its rules.** Where the committed gate is from before this version, `preflight.cjs` asks it about
+  each command and refuses what it does not allow; a background run there is allowed the `.sh` names only.
+- **Updating while a review runs no longer changes the script under it,** and `cohorte uninstall --project` removes the
+  old `.sh` rules whatever your config folder is called.
+- **Your profile's commands run as before on macOS and Linux.** One written with words, quotes, variables and `&&` is
+  started without a shell; any other goes to bash. On Windows, or without bash, a pipe works too, and what is left is
+  refused before anything runs, with the line to write instead. `cohorte doctor` lists them (row *Profile commands*).
+- **`secret-scan.cjs`** replaces the documented shell line for gitleaks and trufflehog in `commands.security`. The old line,
+  word for word, still works in this version and says what to write.
+- **A red preflight says the exit status of the check,** and the signal when it was killed.
+- **`nohup` no longer keeps a script alive when the terminal closes:** Node resets the signal it ignores. Use `tmux`, or
+  `setsid` on Linux.
+- **A project whose `.gitignore` ignores `.claude/` as a whole gets its diff.** `feature-diff` ended with exit 3 there, and
+  the preflight stamped no digest, nor did the gate find one.
+- **An empty command of the profile is nothing to run:** skipped, and said, by the preflight and by verify.
+- **`verify-run --env` takes only what `verify.e2e_env` declares.** A variable in front of a cohorte script
+  (`MAKEFLAGS=… node …/verify-run.cjs`) follows the same rule: the gate asks you, and refuses it in a background run.
+- **`commands.dev_ready` over `https`:** on this machine any certificate is accepted. On another host it is verified
+  without the system's list of authorities: for one of your own, set `NODE_EXTRA_CA_CERTS`. A probe that is never ready
+  says what the app answered.
+- **A variable that only changes the output is let through in front of a cohorte script:** `CI=1`, `NO_COLOR=1`,
+  `FORCE_COLOR=0`, `LC_ALL=C` and the like, with a plain value.
+- **Security: the gate knows cohorte's scripts by their file, not by how their name is written.** On a Mac, a name spelled
+  another way that the disk reads as the same one was approved without its commands being judged. The files the gate
+  protects are compared the same way everywhere. Earlier versions have this problem too: update.
+- **Security: the gate approves a call by itself only when it knows what each of its expansions does, in bash and in zsh.**
+  Some forms of `${…}`, `$((…))`, `printf` and `[` run code or set a variable while the shell reads them, and a `\` at the end
+  of a line could hide one. Calls that held one were approved, in a session and in a background run. Earlier versions have
+  this problem too: update.
+- **So a few ordinary forms are no longer approved without asking:** arithmetic on a variable (`$((n + 1))`, `((i++))`),
+  `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `printf -v`. In a session Claude Code's own permissions decide; a background run
+  refuses the call. `$((1 + 2))` and `$(( $(wc -l < file) + 1 ))` still pass. The list is in `docs/reference/gate.md`.
+- **Security: `--check` never ends with 0 on a refusal.** A command with a byte that is no text made the gate crash while it
+  printed its answer, and `verify-run` and `cohorte ui` read that as an approval. Earlier versions have this problem too.
+- **A command whose functions, aliases or variables call each other without end is answered at once:** the gate asks, or
+  refuses it in a background run. It could run for minutes.
+- **`secret-scan.cjs` reads the text files git takes for binary** (a line of `.gitattributes`, a UTF-16 file): a secret there
+  passed as "no leaks found". What is not text, an image for one, is named in one line.
+- **`secret-scan.cjs` also scans what the feature adds under `specs/` and `.claude/`:** both are committed. What it cannot
+  read is named in one line: a git repository inside yours, a file git stores in another form (`filter=`), a changed file
+  git was told not to look at.
+- **`secret-scan.cjs trufflehog` no longer prints the secret it found** into the preflight report: it gives the kind and the line.
+  What trufflehog found and does not hold for live is counted in one line, and is no failure. An error in its log is one:
+  the scan may be incomplete.
+- **The preflight stamps the code it checked.** If files change while the checks run, it names them, exits 2 and stamps nothing;
+  a review runs it once more. A check that rewrites files at every run (a formatter without its `--check`) has to be
+  given its form that only checks, or what it generates put in `.gitignore`.
+- **The gate no longer misses an edit made after the preflight:** one of the same size in the second of a `git add`, one
+  outside the folder the preflight ran in, one in a file marked `assume-unchanged` or `skip-worktree`. If your project has
+  such marked files with local changes, or a sparse checkout with files outside it, run the preflight again after updating, and the
+  review of a feature that was already reviewed.
+- **Stopping a run of the checks stops all they started,** also a process that ignores the first signal after its parent ended.
+- **Windows: the arguments of a batch file (`npm.cmd`, `pnpm.cmd`) are judged together.** A double quote in one
+  and an `&` in another are refused, with what to do instead.
+- **`rest.message`: what the lead last said,** in every JSON answer that carries `rest`, when it waits for your reply;
+  `cohorte autopilot <id> --status` prints it.
+
 ## 1.12.0 — 2026-12-26
 
 - **The conversations with the product owner are published:** `cohorte ticket list --json` and `cohorte watch --json` say

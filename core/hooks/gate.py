@@ -59,8 +59,8 @@ What it does, in order of authority:
    so is every Bash write form above plus touch/mkdir, archive extraction (`tar -C`, `unzip -d`,
    the current folder), a link to a file there (`ln`, `cp -l/-s`), a non-read-only git command
    in it (`git -C`, `--work-tree`, after `cd`) and `git clone/init/worktree add` into it; a
-   path or inline code that may name it at run time gets "ask". So are verify-run.sh's
-   `--out`/`<id>` outputs and kanban-move.sh's board there (the scripts refuse it too).
+   path or inline code that may name it at run time gets "ask". So are verify-run.cjs's
+   `--out`/`<id>` outputs and kanban-move.cjs's board there (the scripts refuse it too).
    `cohorte install`/`update`, run by the human, is how it changes.
    Inside a cohorte run (COHORTE_RUN_ID in the hook's environment, even empty): a state-changing
    `cohorte` verb, unsetting or overriding COHORTE_*, and pseudo-terminal helpers are denied
@@ -69,7 +69,7 @@ What it does, in order of authority:
    These are matched as tokens, not substrings (see "Matching").
 4b. Ship gate (shipgate.py): `git push` of a branch — or `gh pr create` for it — whose last path
    segment is the id of a spec past `draft` (`specs/<id>.md`, not `merged`/`abandoned`) needs a
-   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.sh <id>` for that branch, whose
+   `.claude/ship.ok` written by `<core>/pipeline/scripts/ship-check.cjs <id>` for that branch, whose
    digest equals the pushed commit's tree (`.claude` and `specs` left out); else "ask".
    `"ship_check": false` in gate-config.json turns it off.
 5. Preflight phase gate: a Task/Agent dispatch of a listed subagent needs a fresh
@@ -91,7 +91,7 @@ continuations, comments, heredocs (bodies are data unless fed to a shell), `$(�
 backticks, `<(…)`, subshells, `case` clauses, `[[ … ]]`, redirections, and the separators
 `; && || | |& &` and newline.
 Each simple command loses its prefixes (`VAR=val`, `env`, `command`, `builtin`, `exec`,
-`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is lowercased (`GIT`,
+`nice`, `time`, `nohup`, `timeout`, `sudo`, …). Its basename is compared folded (`GIT`,
 `/usr/bin/git`, `\\git` and `"git"` are all `git`). A pattern is lexed the same way. It
 matches when its command name is equal and its positional words come, in order, at the
 start of the command's positional words. Each of its flags must be present in the command,
@@ -100,6 +100,16 @@ compared by meaning: `-rf` = `-r -f` = `-fr` = `--recursive --force`. For git, g
 options can be abbreviated. For `git push`, every force form listed above satisfies a `-f`
 or `--force` pattern. Package runners are looked through: `npx`/`pnpm exec`/`yarn`/
 `bunx`/`uv run`/`python -m`… `prisma migrate reset` matches `prisma migrate reset`.
+
+A name is compared as a disk may compare it: letter case and Unicode form aside (`preﬂight.cjs` is
+preflight.cjs on APFS), and cohorte's own scripts by which file they are, a link included. Only the
+exact name of one is approved.
+
+An expression assigns too: `$((HOME=1))`, `((PATH++))`, `${x:HOME=1}`, a subscript, `let`, `declare -i`,
+`printf -v`, `${x:=…}`, a variable whose own text is an expression. A variable it assigns has a value the
+gate does not know, and `~` is no longer the hook's home once HOME is one. None of this is approved: a call is
+approved only when each expansion in it is one of a short list that gives a text and does nothing else in bash
+and in zsh (shell.py parse_plain); any other leaves the call to Claude Code, and to a deny in a background run.
 
 `$HOME`, `${HOME}`, `~` and `$CLAUDE_CONFIG_DIR` (also `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`)
 are the user's own environment: they are expanded from the hook's environment before
@@ -154,7 +164,7 @@ asks, and it is a command of `.claude/profile.json` or covered by a permissions.
 Claude Code's permission would decide: a script about to run the command unprompted must treat
 it as an ask. Options are only read before the command (or before `--`).
 
-Pipeline scripts. `preflight.sh` and `verify-run.sh` execute the commands they are handed, and
+Pipeline scripts. `preflight.cjs` and `verify-run.cjs` execute the commands they are handed, and
 Claude Code approves the outer call through the allowlisted `<core>/pipeline/scripts/`. Each
 handed command is judged like any command (deny/ask rules, floor, self-protection) and, when
 nothing denies or asks, it may run unprompted only if it is exactly a command the project's
@@ -272,6 +282,22 @@ def warn(msg):
         pass
 
 
+# ── names as a disk compares them ────────────────────────────────────────────
+# APFS, HFS+ and NTFS ignore letter case; APFS also reads eleven other characters as ASCII letters
+# (`ﬂ` is `fl`, `ſ` is `s`), so a name is compared folded, never with .lower() or as text.
+def fold(name):
+    """A file name as a file system that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+DISK_ASCII = {ord(c): c.casefold() for c in "\u00df\u017f\u1e9e\u212a\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06"}
+
+
+def as_disk(text):
+    """`text` with the characters such a disk reads as ASCII letters written as those letters."""
+    return text if text.isascii() else text.translate(DISK_ASCII)
+
+
 # ── the home folder ──────────────────────────────────────────────────────────
 # `~` and $HOME mean what they mean to the shell that runs the agent's command: bash (Git Bash on
 # Windows) reads $HOME, while Python's expanduser reads USERPROFILE on Windows. So $HOME wins
@@ -309,7 +335,7 @@ class ParseError(Exception):
 
 
 class Word(object):
-    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems")
+    __slots__ = ("value", "raw", "dynamic", "glob", "quoted", "substs", "split", "alts", "elems", "maths", "gives")
 
     def __init__(self, value="", raw=""):
         self.value = value
@@ -321,6 +347,8 @@ class Word(object):
         self.split = False    # holds an unquoted run-time expansion (field splitting applies)
         self.alts = None      # the words an unquoted brace expansion makes of this one
         self.elems = None     # the element words of `name=( … )`
+        self.maths = []       # the arithmetic it runs (`$((…))`, `${x:…}`, a subscript): math_text
+        self.gives = []       # (variable, text) it gives a value (`${x:=…}`); None: one it computes
 
     @property
     def head(self):
@@ -366,7 +394,7 @@ def is_appended(w):
 # ── variables the gate resolves itself ────────────────────────────────────────
 # $HOME and $CLAUDE_CONFIG_DIR are the user's own environment, inherited alike by this hook and
 # by the agent's Bash tool: a command can't choose them without assigning them, so the lexer
-# expands them statically (`"$HOME/.claude/…/kanban-move.sh"` is that literal path). A text that
+# expands them statically (`"$HOME/.claude/…/kanban-move.cjs"` is that literal path). A text that
 # names one of them other than as `$NAME`/`${NAME}`/`${NAME-…}`/`${NAME:-…}` — even spelled
 # with quotes or escapes (`HO\ME=…`, `HO""ME=…`) — or that uses any builtin able to assign a
 # variable whose name the gate can't read (`export`, `declare`, `read`, `printf -v`, `eval`,
@@ -435,6 +463,8 @@ def rebound_vars(text, names):
 
 
 BRACE_HEAD_RE = re.compile(r"[!#]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(?:\[[^\]]*\])?")
+# (zsh's flags, `#`/`!` and its `^=~`, the name)
+BRACE_NAME_RE = re.compile(r"^(\([^)]*\))?([!#^=~+]*)([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])?")
 BRACE_VAR_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)(.*))?$", re.S)
 
 
@@ -531,6 +561,93 @@ def brace_expand(items):
     return [items]
 
 
+# ── arithmetic ────────────────────────────────────────────────────────────────
+# `$((…))`, `((…))`, `$[…]`, `${x:…}`, a subscript, `let` and the operands of a few builtins are
+# expressions, and an expression assigns: `NAME=`, `NAME+=`, `NAME++` — a variable named in it
+# too, when its own text is an expression. The lexer keeps each one as `math_text` leaves it.
+MATH_VAR_RE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+MATH_SET_RE = re.compile(r"(?<![\w$\x00])([\w$\x00]*) ?(?:(?:\*\*|<<|>>|&&|\|\||\^\^|[-+*/%&|^])=(?!=)|"
+                         r"(?<![=!<>])=(?!=)|\+\+|--)")
+MATH_STEP_RE = re.compile(r"(?:\+\+|--) ?([\w$\x00]+)")
+MATH_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+MATH_PAREN_RE = re.compile(r"\( ?([\w$\x00]+) ?\)")
+SUBSCRIPT_RE = re.compile(r"\[[^\[\]]*\]")
+SUBSCRIPT_MAX = 400         # characters read ahead for the `]` of a subscript
+VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# a value that is more than a number or a name when an expression reads it
+MATH_VALUE_RE = re.compile(r"[=\[$`]|\+\+|--")
+
+
+def closing(s, i, limit=None):
+    """The index of the bracket that closes the one at `s[i]`, or -1 (not before `limit`)."""
+    a = s[i]
+    b = {"(": ")", "{": "}", "[": "]"}[a]
+    d = 0
+    for j in range(i, len(s) if limit is None else min(len(s), limit)):
+        if s[j] == a:
+            d += 1
+        elif s[j] == b:
+            d -= 1
+            if not d:
+                return j
+    return -1
+
+
+def math_text(raw):
+    """An expression without its quotes and blanks; a variable is `$name`, any other expansion
+    (`$(…)`, `${…}`) is DYN: what runs in it is read on its own."""
+    out = []
+    open_ended = set()          # brackets no other one closes: not looked for twice
+    i, n = 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if c == "$":
+            m = MATH_VAR_RE.match(raw, i)
+            if m:
+                out.append("$" + (m.group(1) or m.group(2)))
+                i = m.end()
+                continue
+            b = raw[i + 1:i + 2]
+            if b in ("(", "{", "[") and b not in open_ended:
+                j = closing(raw, i + 1)
+                if j > 0:
+                    out.append(DYN)
+                    i = j + 1
+                    continue
+                open_ended.add(b)
+        elif c == "`":
+            j = raw.find("`", i + 1)
+            if j > 0:
+                out.append(DYN)
+                i = j + 1
+                continue
+        elif c in "\\'\"":
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return re.sub(r"\s+", " ", "".join(out))
+
+
+def math_sets(text):
+    """The variables an expression (math_text) assigns; None among them: one computed at run
+    time (`$n=1`)."""
+    out = set()
+    for _ in range(20):
+        for rx in (MATH_SET_RE, MATH_STEP_RE):
+            for m in rx.finditer(text):
+                if VAR_NAME_RE.match(m.group(1)):
+                    out.add(m.group(1))
+                elif "$" in m.group(1) or DYN in m.group(1):
+                    out.add(None)
+        # `a[i]=1` assigns `a`, and in zsh `(a) = 1` too
+        inner = re.sub(" +", " ", MATH_PAREN_RE.sub(r" \1 ", SUBSCRIPT_RE.sub("", text)))
+        if inner == text:
+            return out
+        text = inner
+    return out | {None}
+
+
 class Redir(object):
     __slots__ = ("op", "fd", "target")
 
@@ -539,15 +656,16 @@ class Redir(object):
 
 
 class Heredoc(object):
-    __slots__ = ("body", "quoted", "substs")
+    __slots__ = ("body", "quoted", "substs", "maths", "gives")
 
-    def __init__(self, body, quoted, substs):
-        self.body, self.quoted, self.substs = body, quoted, substs
+    def __init__(self, body, quoted, run):
+        self.body, self.quoted = body, quoted
+        self.substs, self.maths, self.gives = run.substs, run.maths, run.gives
 
 
 class Seg(object):
     __slots__ = ("words", "redirs", "sep", "heredocs", "subshell", "funcdef", "start", "end",
-                 "src", "noscan", "nres", "in_test", "group", "fed", "outer")
+                 "src", "noscan", "nres", "in_test", "group", "fed", "outer", "maths")
 
     def __init__(self, src, start, subshell):
         self.words = []
@@ -565,6 +683,7 @@ class Seg(object):
         self.group = ()         # the subshells `( … )` this command is in, outermost first (ids)
         self.fed = None         # (segment, invocation, known to the letter) of what its input is piped from
         self.outer = None       # the segment that closes the group or block around it and redirects its input
+        self.maths = []         # the `((…))` commands that ran just before it: math_text
 
     @property
     def text(self):
@@ -585,9 +704,25 @@ SIMPLE_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b"
               "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
+# an escape of `$'…'` that bash and zsh do not read alike: zsh drops the backslash of one it does not know
+ANSI_ODD_RE = re.compile(r"\\(?:[abeEfnrtv0-7\\'\"?]|x[0-9a-fA-F]|[uU][0-9a-fA-F]|(.))", re.S)
+ANSI_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
+
+
+def zsh_ansi(text):
+    """`text` with each `$'…'` written as zsh reads it (`$'\\-f'` is `-f`; bash keeps the backslash)."""
+    if "$'" not in text or "\\" not in text:
+        return text
+    return ANSI_SPAN_RE.sub(lambda m: "$'" + ANSI_ODD_RE.sub(
+        lambda e: e.group(1) if e.group(1) and e.group(1) not in "xuUCM" else e.group(), m.group()[2:]), text)
+
+
 def ansi_c(s):
     """The value of `$'…'`. A NUL (`\\0`, `\\x00`, `\\c@`) is kept as it is: bash cuts the word
-    there and zsh keeps it, so the word is not a literal either way."""
+    there and zsh keeps it, so the word is not a literal either way. The bytes of `\\xef\\xac\\x82`
+    are read together, as the UTF-8 character they spell."""
+    def byte(b):
+        return chr(b) if b < 0x80 else chr(0xDC00 + b)
     out = []
     i = 0
     n = len(s)
@@ -604,7 +739,7 @@ def ansi_c(s):
         elif d == "x":
             m = re.match(r"[0-9a-fA-F]{1,2}", s[i:])
             if m:
-                out.append(chr(int(m.group(), 16)))
+                out.append(byte(int(m.group(), 16)))
                 i += len(m.group())
             else:
                 out.append("\\x")
@@ -620,14 +755,16 @@ def ansi_c(s):
                 out.append("\\" + d)
         elif d in "01234567":
             m = re.match(r"[0-7]{1,3}", s[i - 1:])
-            out.append(chr(int(m.group(), 8) & 0xFF))
+            out.append(byte(int(m.group(), 8) & 0xFF))
             i += len(m.group()) - 1
         elif d == "c" and i < n:
             out.append(chr(ord(s[i]) & 0x1F))
             i += 1
         else:
             out.append("\\" + d)
-    return "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
+    text = "".join(out)     # a NUL stays: the caller makes the word non-literal (it is DYN)
+    return re.sub("[\udc80-\udcff]+", lambda m: m.group().encode("ascii", "surrogateescape")
+                  .decode("utf-8", "surrogateescape"), text)
 
 
 class Lexer(object):
@@ -635,7 +772,8 @@ class Lexer(object):
 
     def __init__(self, src, env=None, budget=None):
         self.s = src
-        self.budget = [0, 0] if budget is None else budget   # words and segments read so far
+        # words and segments read so far; is every expansion plain (PLAIN_BRACE_RE)?
+        self.budget = [0, 0, True] if budget is None else budget
         self.n = len(src)
         self.i = 0
         self.pending = []      # heredocs waiting for the end of the line
@@ -643,6 +781,12 @@ class Lexer(object):
         self.env = env or {}   # variables expanded statically (static_env)
         self.no_brace = False  # lexing one result of a brace expansion: it expands no further
         self.groups = [0]      # the last subshell id given (shared with nothing: one text)
+        self.maths = []        # the `((…))` read since the last command: the next one runs after them
+
+    def odd(self):
+        """An expansion was read that may do more than give a text: nothing in this call is approved
+        without asking (parse_plain)."""
+        self.budget[2] = False
 
     def peek(self, k=0):
         j = self.i + k
@@ -659,6 +803,7 @@ class Lexer(object):
             # `( … ) | cmd`, `( … ) && cmd`: the operator after a subshell joins its last command
             segs[-1].sep = sep
         if seg.words or seg.redirs:
+            seg.maths, self.maths = self.maths, []
             segs.append(seg)
             self.budget[1] += 1
             if self.budget[1] > MAX_SEGS:
@@ -679,6 +824,14 @@ class Lexer(object):
         seg.words.append(w)
 
     def parse_list(self, closer, subshell):
+        before = self.maths
+        self.maths = list(before)
+        try:
+            return self._parse_list(closer, subshell)
+        finally:
+            self.maths = before         # (what a subshell assigns stays in it)
+
+    def _parse_list(self, closer, subshell):
         segs = []
         seg = Seg(self.s, self.i, subshell)
         cases = []      # one entry per open `case … in`: True while a pattern is expected
@@ -792,6 +945,8 @@ class Lexer(object):
                         w = Word(DYN, "((")
                         w.dynamic = True
                         if self._scan_arith(w):
+                            self.odd()                  # (a command, not a word that is given a number)
+                            self.maths = self.maths + w.maths
                             if w.substs:
                                 # its command substitutions run: a segment of its own, headed
                                 # by a reserved word so that it is walked and never judged
@@ -817,6 +972,7 @@ class Lexer(object):
                     self.i += 2
                     if not self._scan_arith(w):
                         raise ParseError("unexpected `(`")
+                    self.odd()
                     seg.words.append(w)
                     continue
                 fwords = seg.words[1:] if (seg.words and not seg.words[0].quoted
@@ -836,6 +992,9 @@ class Lexer(object):
             if self.peek() in ("<", ">") and w.raw.isdigit():
                 self._redir(seg, w.raw)
                 continue
+            if self.peek() in ("<", ">") and re.match(r"^\{[A-Za-z_][A-Za-z0-9_]*\}\Z", w.raw):
+                w.gives.append((w.raw[1:-1], DYN))      # `{fd}> file` gives `fd` the descriptor's number
+                self.odd()
             for w in (w.alts if w.alts is not None else (w,)):
                 if (w.value == "{" and not w.quoted and not w.dynamic and len(seg.words) > seg.nres
                         and not seg.funcdef and not seg.in_test
@@ -885,7 +1044,7 @@ class Lexer(object):
             if self.i == start:
                 raise ParseError("unexpected `%s` in a `case` pattern" % c)
             words.append(w)
-        if not any(w.substs for w in words):
+        if not any(w.substs or w.maths or w.gives for w in words):
             return None
         m = Seg(self.s, seg.start, seg.subshell)
         m.words = [static_word("in")] + words
@@ -898,6 +1057,7 @@ class Lexer(object):
         start = self.i
         self.i += 2
         self.depth += 1
+        self.odd()
         inner = self.parse_list(")", False)
         self.depth -= 1
         w = Word(DYN, self.s[start:self.i])
@@ -925,6 +1085,8 @@ class Lexer(object):
             # it. One that holds `$` or a backtick is not followed (`<<$X` ends at a line `$X`).
             if DYN in target.value or "$" in target.raw or "`" in target.raw:
                 raise ParseError("a heredoc delimiter with `$` or a backtick")
+            if "\\\n" in target.raw:
+                raise ParseError("a line continuation in a heredoc's delimiter")
             quoted = target.quoted or any(ch in target.raw for ch in "'\"\\")
             self.pending.append((target.value, op == "<<-", quoted, seg))
             seg.redirs.append(Redir(op, fd, target))
@@ -946,19 +1108,26 @@ class Lexer(object):
                 j = self.s.find("\n", self.i)
                 line = self.s[self.i:] if j < 0 else self.s[self.i:j]
                 nxt = self.n if j < 0 else j + 1
+                # the shell joins continued lines before it looks for the delimiter
+                while not quoted and j >= 0 and (len(line) - len(line.rstrip("\\"))) % 2:
+                    j = self.s.find("\n", nxt)
+                    line = line[:-1] + (self.s[nxt:] if j < 0 else self.s[nxt:j])
+                    nxt = self.n if j < 0 else j + 1
                 cmp = line.lstrip("\t") if strip else line
                 if cmp == delim:
                     self.i = nxt
                     break
                 if self.depth and cmp.startswith(delim) and cmp[len(delim):].lstrip().startswith(")"):
+                    if not self.s.startswith(line, self.i):
+                        raise ParseError("a line continuation before a heredoc's delimiter")
                     # `EOF)` closing a $( … ) on the delimiter line — bash accepts it
                     self.i += len(line) - len(cmp) + len(delim)
                     break
                 lines.append(line)
                 self.i = nxt
             body = "\n".join(lines)
-            substs = [] if quoted else expansions_in(body, self.env, self.budget)
-            seg.heredocs.append(Heredoc(body, quoted, substs))
+            run = Word() if quoted else expansions_in(body, self.env, self.budget)
+            seg.heredocs.append(Heredoc(body, quoted, run))
 
     def _ext_glob(self, w, buf):
         """A pattern group glued to `?`, `*`, `+`, `@` or `!` (ksh/bash extglob, a zsh glob
@@ -978,6 +1147,8 @@ class Lexer(object):
         body = s[self.i + 1:j]
         if j >= self.n or body.startswith("+") or not EXT_GLOB_RE.match(body):
             raise ParseError("unexpected `(`")
+        if "|" not in body and re.search(r"[e+]", body):
+            self.odd()              # zsh may read qualifiers there, and `e.cmd.`, `+cmd` run a command
         # judged as `*`, which matches every name the group can match
         buf[-1] = "*"
         w.glob = True
@@ -991,6 +1162,8 @@ class Lexer(object):
         consumed and False is returned: the caller parses `( (…) … )` as commands."""
         s = self.s
         save = self.i
+        plain = self.budget[2]
+        cuts = []               # (start, end, the lists it runs) of each expansion
         t = Word()
         d = 2
         try:
@@ -1009,11 +1182,10 @@ class Lexer(object):
                     self.i += 1
                     self._read_dq(t, [], '"')
                     continue
-                if c == "$":
-                    self._read_dollar(t, [], True)
-                    continue
-                if c == "`":
-                    self._read_backtick(t, [], True)
+                if c in "$`":
+                    at, k = self.i, len(t.substs)
+                    (self._read_dollar if c == "$" else self._read_backtick)(t, [], True)
+                    cuts.append((at, self.i, t.substs[k:]))
                     continue
                 self.i += 1
                 if c == "(":
@@ -1023,13 +1195,62 @@ class Lexer(object):
                     if d == 1:
                         if self.peek() == ")":
                             self.i += 1
-                            w.substs.extend(t.substs)
+                            self._runs(w, t)
+                            w.maths.append(math_text(s[save:self.i - 2]))
+                            if not plain_math(s, save, self.i - 2, cuts):
+                                self.odd()
                             return True
                         break
         except ParseError:
             pass                    # not arithmetic as far as it can be read
         self.i = save
+        self.budget[2] = plain
         return False
+
+    @staticmethod
+    def _runs(w, t):
+        """What the expansions of `t`, a part of the word `w`, run and assign."""
+        w.substs.extend(t.substs)
+        w.maths.extend(t.maths)
+        w.gives.extend(t.gives)
+
+    def _subscript(self, w, at, to=""):
+        """The subscript that opens at `at` is an expression — `to`: when what follows its `]`
+        matches (`a[…]=`)."""
+        j = closing(self.s, at, at + SUBSCRIPT_MAX)
+        if j < 0:
+            if self.n > at + SUBSCRIPT_MAX:
+                w.gives.append((None, ""))  # (too far to look)
+                self.odd()
+        elif re.match(to, self.s[j + 1:j + 3]):
+            w.maths.append(math_text(self.s[at + 1:j]))
+            if to or not PLAIN_SUBSCRIPT_RE.match(self.s[at:j + 1]):
+                self.odd()
+
+    def _brace_sets(self, w, body):
+        """What `${body}` itself assigns: `${x:=…}`, zsh's `${x::=…}`, and the expressions of a
+        substring (`${x:…}`), of a subscript and of zsh's flags."""
+        m = BRACE_NAME_RE.match(body)
+        flags, name, rest = m.group(1) or "", m.group(3), body[m.end():]
+        if flags:
+            w.maths.append(math_text(flags[1:-1]))
+        if name is None:                    # `${${x}[…]}`, `${"$(cmd)":…}`
+            rest = rest.lstrip('"')
+            if rest[:2] in ("${", "$("):
+                rest = rest[closing(rest, 1) + 1:].lstrip('"')
+        if rest.startswith("["):
+            j = closing(rest, 0)
+            w.maths.append(math_text(rest[1:j]))
+            rest = rest[j + 1:] if j > 0 else ""
+        if "e" in re.sub(r":[^:]*:", "", flags) or rest.startswith("@P"):
+            w.gives.append((None, ""))      # (its value is expanded once more: it may be any text)
+        eq = re.match(r":{0,2}=", rest)
+        if eq and (name or m.group(2)):
+            # (`${!n:=…}`, `${(P)n:=…}`: the variable `n` names)
+            other = "P" in flags or m.group(2) == "!"
+            w.gives.append((None if other else name, DYN if eq.group() == "::=" else rest[eq.end():]))
+        elif rest.startswith(":") and rest[1:2] not in ("-", "+", "?"):
+            w.maths.append(math_text(rest[1:]))
 
     def _scan_array(self, w):
         """self.i is on the `(` of `name=( … )`: read the element words up to the `)`, and add
@@ -1058,7 +1279,9 @@ class Lexer(object):
                 el = self.read_word()
                 if self.i == at:
                     raise ParseError("unexpected `%s` in an array" % c)
-            w.substs.extend(el.substs)
+                if c == "[":
+                    self._subscript(w, at, r"\+?=")
+            self._runs(w, el)
             if w.elems is not None:
                 w.elems.extend(el.alts if el.alts is not None else (el,))
 
@@ -1082,7 +1305,10 @@ class Lexer(object):
             if ch == "}":
                 body = s[start:self.i]
                 self.i += 1
-                w.substs.extend(t.substs)
+                self._runs(w, t)
+                self._brace_sets(w, body)
+                if not PLAIN_BRACE_RE.match(body):
+                    self.odd()
                 return body
             if ch == "'" and sq:
                 k = s.find("'", self.i + 1)
@@ -1101,7 +1327,7 @@ class Lexer(object):
                 self._read_backtick(t, [], True)
                 continue
             if ch in "<>" and self.peek(1) == "(" and not in_dq:
-                t.substs.extend(self._procsub().substs)
+                self._runs(t, self._procsub())
                 continue
             self.i += 1
         raise ParseError("unterminated ${…}")
@@ -1114,6 +1340,8 @@ class Lexer(object):
         start = self.i
         buf = []
         s = self.s
+        if s.startswith("~[", start):
+            self.odd()                      # zsh asks a function of the user's for that folder
         plain_end = -1      # index just after the last unquoted ordinary character
         marks = []          # (offset in the raw word, B_OPEN|B_CLOSE|B_COMMA): unquoted `{` `}` `,`
         while self.i < self.n:
@@ -1124,6 +1352,7 @@ class Lexer(object):
                 if c == "(" and buf and buf[-1].endswith("=") and plain_end == self.i:
                     if self.i - start == 1:
                         # zsh `=(cmd)`: the command runs, the word is a temporary file's name
+                        self.odd()
                         self.i += 1
                         self.depth += 1
                         w.substs.append(self.parse_list(")", False))
@@ -1179,6 +1408,8 @@ class Lexer(object):
                 continue
             if c in "*?[":
                 w.glob = True
+                if c == "[" and VAR_NAME_RE.match(s[start:self.i]):
+                    self._subscript(w, self.i, r"\+?=")
             elif c in BRACE_CHARS:
                 marks.append((self.i - start, BRACE_CHARS.index(c)))
             buf.append(c)
@@ -1226,7 +1457,7 @@ class Lexer(object):
             any_words = Word(DYN, w.raw)
             any_words.dynamic = True
             any_words.split = True
-            any_words.substs = w.substs
+            any_words.substs, any_words.maths, any_words.gives = w.substs, w.maths, w.gives
             return [any_words]
         return out
 
@@ -1265,6 +1496,8 @@ class Lexer(object):
     def _read_dollar(self, w, buf, in_dq):
         s = self.s
         nx = self.peek(1)
+        if CUT_DOLLAR_RE.match(s, self.i):      # `$\<newline>(cmd)`: the shell reads `$(cmd)`
+            raise ParseError("a line continuation inside an expansion")
         if nx == "(":
             self.i += 3
             if self.peek(-1) != "(" or not self._scan_arith(w):
@@ -1296,6 +1529,8 @@ class Lexer(object):
             if j >= self.n:
                 raise ParseError("unterminated $'…'")
             val = ansi_c(s[self.i + 2:j])
+            if any(m.group(1) for m in ANSI_ODD_RE.finditer(s, self.i + 2, j)):
+                self.odd()
             if DYN in val:
                 w.dynamic = True        # a NUL: not a literal word (see ansi_c)
             buf.append(val)
@@ -1316,6 +1551,10 @@ class Lexer(object):
                     j += 1
             name = s[self.i + 1:j]
             self.i = j
+            if not name.isascii():
+                self.odd()                  # (a name in zsh, text in bash)
+            if s[j:j + 1] == "[":
+                self._subscript(w, j)       # (zsh reads one without braces)
             if self.env.get(name) or (name in self.env and in_dq):
                 # (unquoted and empty, the word may vanish: left a run-time expansion)
                 buf.append(self.env[name] or "")
@@ -1326,10 +1565,17 @@ class Lexer(object):
             return
         if nx and nx in "@*#?$!-":
             self.i += 2
+            if self.peek() == "[" or (nx == "#" and re.match(r"(?:[@*#?$!-]|\w+)\[", s[self.i:self.i + SUBSCRIPT_MAX])):
+                self.odd()                  # zsh: a subscript, of `$#name` and `$#?` too
             buf.append(DYN)
             w.dynamic = True
             w.split = w.split or not in_dq or nx == "@"     # `"$@"` is several words
             return
+        if nx == "[":
+            self._subscript(w, self.i + 1)  # `$[…]`, the old spelling of `$((…))`
+            self.odd()
+        elif nx and nx in "~=^+:":
+            self.odd()                      # zsh: `$~x` reads the value as a pattern, `$=x`, `$^x`, `$+x`
         buf.append("$")
         self.i += 1
 
@@ -1379,16 +1625,22 @@ class Lexer(object):
 
 
 def expansions_in(text, env=None, budget=None):
-    """Command substitutions inside an unquoted heredoc body (they run when it expands)."""
-    if "$(" not in text and "`" not in text:
-        return []
-    lx = Lexer(text, env, budget)
+    """What an unquoted heredoc body runs and assigns when it expands, as a word that holds it."""
     w = Word()
-    lx._read_dq(w, [], None)        # a ParseError goes up: what can't be read is not ignored
-    return w.substs
+    budget = [0, 0, True] if budget is None else budget
+    runs = "$(" in text or "`" in text
+    if runs or "$" in text:
+        try:
+            Lexer(text, env, budget)._read_dq(w, [], None)
+        except ParseError:
+            if runs:
+                raise               # what can't be read is not ignored
+            w.gives.append((None, ""))
+            budget[2] = False
+    return w
 
 
-def parse_command(text, env=None):
+def parse_command(text, env=None, budget=None):
     """The segments of `text`. A NUL can't reach a shell in an argument; a CRLF line end (and
     a carriage return that ends the text) is read as a line end — any other carriage return is
     an ordinary word character, as in bash and zsh. Only ParseError leaves the lexer."""
@@ -1396,9 +1648,120 @@ def parse_command(text, env=None):
     if text.endswith("\r"):
         text = text[:-1]
     try:
-        return Lexer(text, env).parse()
+        return Lexer(text, env, budget).parse()
     except RuntimeError:            # RecursionError: nested deeper than the interpreter's stack
         raise ParseError("nested too deep")
+
+
+# ── the expansions an approval may rest on ────────────────────────────────────
+# A call is approved without asking only when each of its expansions is one of these, which give a
+# text and do nothing else in bash and in zsh: `$NAME`, `$1`, `$?`…; `${NAME}`, `${#NAME}`, `${NAME[1]}`,
+# `${NAME[@]}`; a default, an alternative, an error text, a removed or replaced pattern written in
+# plain characters, `$NAME` and `${NAME}`; `${NAME:0:7}` in digits; `$(…)`, judged like the call; and
+# `$((…))` over digits, `$?`, `$#`, `${#NAME}` and a `$(…)` that prints a number — no name: a variable's
+# text is evaluated there. The lexer marks a call that holds any other one (Lexer.odd): what is not
+# listed is not approved. A form is added here with what it does in both shells, never one refused.
+_REF = r"\$[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_\[])|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+_LIT = r"[A-Za-z0-9_./@%+,:=~*? -]"
+_WORD = r"(?:%s|%s)*" % (_LIT, _REF)
+_PAT = r"(?:%s|[\[\]!^\"]|%s)*" % (_LIT, _REF)
+_SUB = r"\[(?:-?[0-9]+|[@*])\]"
+PLAIN_SUBSCRIPT_RE = re.compile(_SUB + r"\Z")
+PLAIN_BRACE_RE = re.compile(
+    r"(?:[#?$!]|#?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:%s)?|"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:%s)?"
+    r"(?::?[-+?](?:%s|\"%s\"|'%s*')|(?:##?|%%%%?|//?[#%%]?)%s|:(?: ?-?[0-9]+)?(?::-?[0-9]+)?|\^\^?|,,?))\Z"
+    % (_SUB, _SUB, _WORD, _WORD, _LIT, _PAT))
+PLAIN_NUMBER_RE = re.compile(r"\$(?:[?#$]|\{(?:[?#$]|#[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?)\})\Z")
+PLAIN_MATH_RE = re.compile(r"[\s0-9()+\-*/%&|^~?:,<>!=]*\Z")
+
+
+# A line continuation is removed before the shell reads its tokens: after a blank it only goes on with the
+# command; glued to something it can make one (`<\<newline>(cmd)`, `*\<newline>(e:'cmd':)`, `&\<newline>&`).
+GLUED_LINE_RE = re.compile(r"(?<![ \t])\\\n")
+CUT_DOLLAR_RE = re.compile(r"\$[@*#?$!-]?\\\n")
+
+
+def parse_plain(text):
+    """(the segments of `text`, whether every expansion in it is plain)."""
+    budget = [0, 0, True]
+    segs = parse_command(text, None, budget)
+    return segs, budget[2] and not GLUED_LINE_RE.search(text)
+
+
+def plain_math(s, start, end, cuts):
+    """Is the expression `s[start:end]` made of digits, operators and numbers alone? `cuts`: its
+    expansions."""
+    out, at = [], start
+    for a, b, substs in cuts:
+        text = s[a:b]
+        if not (PLAIN_NUMBER_RE.match(text) or text.startswith("$((")      # (that one is judged on its own)
+                or (text[:2] == "$(" or text[:1] == "`") and len(substs) == 1 and prints_number(substs[0])):
+            return False
+        out += [s[at:a], "0"]
+        at = b
+    return bool(PLAIN_MATH_RE.match("".join(out) + s[at:end]))
+
+
+def prints_number(segs):
+    """Does the command list print integers and nothing else — each of its pipelines ends with
+    `wc -l` (one count, of its input), `grep -c`, `date +%s`, `git rev-list --count` or `echo 0`?"""
+    fed = None                  # does what the pipe brings hold integers only?
+    for s in segs:
+        num = number_seg(s, fed)
+        if s.sep in ("|", "|&"):
+            fed = num and s.sep == "|"
+        elif not num or s.sep == "&":
+            return False
+        else:
+            fed = None
+    return bool(segs) and segs[-1].sep not in ("|", "|&")
+
+
+GIT_COUNT_OPTS = {"--count", "--all", "--no-merges", "--merges", "--first-parent"}
+
+
+def number_seg(s, fed):
+    if s.subshell or s.funcdef or s.maths or any(w.dynamic or w.glob for w in s.words):
+        return False
+    for r in s.redirs:
+        if not (r.op == "<" and r.fd is None
+                or r.op == ">" and r.fd == "2" and r.target.value == "/dev/null" and not r.target.dynamic):
+            return False
+    v = [w.value for w in s.words]
+    name, args = v[0] if v else "", v[1:]
+    if name == "echo":
+        return len(args) == 1 and args[0].isdigit()
+    if name == "wc":
+        return len(args) == 1 and args[0] in ("-l", "-c", "-w", "-m")
+    if name == "date":
+        return len(args) == 1 and re.match(r"\+(?:%[YmdHMSsju]|[0-9])+\Z", args[0]) is not None
+    if name == "grep":
+        k = 0
+        while k < len(args) and re.match(r"-[ciEFvwx]+\Z", args[k]):
+            k += 1
+        rest = args[k:]
+        return any("c" in a for a in args[:k]) and 1 <= len(rest) <= 2 and not any(a.startswith("-") for a in rest)
+    if name == "tr":
+        return bool(fed) and len(args) == 2 and args[0] == "-d"
+    if name == "git":
+        if args[:1] == ["-C"]:
+            args = args[2:]
+        opts = [a for a in args[1:] if a.startswith("-")]
+        return args[:1] == ["rev-list"] and "--count" in opts and set(opts) <= GIT_COUNT_OPTS
+    return False
+
+
+def number_word(w):
+    """Is the word one integer, written out or printed by an expansion?"""
+    if not w.dynamic:
+        return re.match(r"-?[0-9]+\Z", w.value) is not None
+    raw = w.raw[1:-1] if len(w.raw) > 1 and w.raw[0] == w.raw[-1] == '"' else w.raw
+    if w.value != DYN:
+        return False
+    if PLAIN_NUMBER_RE.match(raw) or raw.startswith("$(("):
+        return True
+    return (raw.startswith("$(") or raw.startswith("`")) and len(w.substs) == 1 and prints_number(w.substs[0])
 
 
 # ── command normalisation ────────────────────────────────────────────────────
@@ -1414,7 +1777,7 @@ SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 
 
 def cmd_name(v):
-    b = v.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    b = fold(v.replace("\\", "/").rsplit("/", 1)[-1])
     if b.endswith(".exe"):
         b = b[:-4]
     return b
@@ -1436,6 +1799,140 @@ def assigned_word(w):
     t.split = w.split
     t.glob = w.glob
     return t
+
+
+# Variables that say something about the output and nothing else: no program, code or file is chosen by one
+HARMLESS_VAR_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
+HARMLESS_VALUE_RE = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.,:@+/-]*)?$")
+
+
+def harmless_assign(text):
+    """Is `NAME=value` one of them with a plain value (`CI=1`, `LC_ALL=en_US.UTF-8`) — not a path?"""
+    val = text.partition("=")[2]
+    return bool(HARMLESS_VAR_RE.match(text) and HARMLESS_VALUE_RE.match(val)) and ".." not in val
+
+
+MATH_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
+# The builtins that take a variable's name, and those that declare one
+NAMING = {"read", "unset", "getopts", "mapfile", "readarray", "export", "declare", "typeset", "local", "readonly",
+          "integer", "float"}
+PRINTF_CONV_RE = re.compile(r"%(?:%|[-+ #0']*(\*|\d+)?(?:\.(\*|\d+)?)?[hlLjzt]*([A-Za-z(]))")
+
+
+def seg_math(seg):
+    """(the expressions a command's words run, math_text; the (variable, text) pairs they set) —
+    the `((…))` just before it included."""
+    maths, gives = list(seg.maths), []
+    for p in list(seg.words) + [r.target for r in seg.redirs] + seg.heredocs:
+        maths += p.maths
+        gives += p.gives
+    return maths, gives
+
+
+def printf_parts(args):
+    """(the word that names the variable of `printf -v`, or None; the format; the operands)."""
+    var, a = None, list(args)
+    if a and not a[0].dynamic and a[0].value.startswith("-v"):
+        var, a = (a[1:2] or [None])[0] if a[0].value == "-v" else static_word(a[0].value[2:]), \
+            a[2 if a[0].value == "-v" else 1:]
+    if a and a[0].value == "--":
+        a = a[1:]
+    return var, a[0] if a else None, a[1:]
+
+
+def command_math(name, args):
+    """The words of the builtin `name` it reads as expressions: `let`, `declare -i`, a number for
+    `test` or `printf`, the subscript of a variable it is given — in bash or in zsh."""
+    vals = [w.value for w in args]
+    out, named = [], []
+    if name == "let":
+        out = vals
+    elif name in ("test", "[", "[["):
+        for k, v in enumerate(vals):
+            if v in MATH_TESTS:
+                out += vals[max(k - 1, 0):k] + vals[k + 1:k + 2]
+            elif v == "-t":
+                out += vals[k + 1:k + 2]
+            elif v == "-v":
+                named += vals[k + 1:k + 2]
+    elif name == "printf":
+        var, fmt, rest = printf_parts(args)
+        named = [var.value] if var is not None else []
+        rest = [w.value for w in rest]
+        if fmt is not None and (fmt.dynamic or re.search(r"%\d+\$", fmt.value)):
+            out = rest
+        elif fmt is not None:
+            number = []
+            for m in PRINTF_CONV_RE.finditer(fmt.value):
+                if m.group(3):
+                    number += [True] * (m.group(1), m.group(2)).count("*") + [m.group(3) in "diouxXeEfFgGaA("]
+            out = [v for k, v in enumerate(rest) if number and number[k % len(number)]]
+    elif name in NAMING:
+        named = vals
+        if name in ("integer", "float") or any(re.match(r"^-[A-Za-z]*[iEF]", v) for v in vals):
+            out = [v.partition("=")[2] for v in vals if "=" in v]
+    for v in named:
+        k = v.find("[")
+        if k > 0 and VAR_NAME_RE.match(v[:k]):
+            out.append(v[k + 1:closing(v, k)])
+    return out
+
+
+PRINTF_PLAIN_RE = re.compile(r"(?:[^%]|%(?:%|[-+ #0']*[0-9]*(?:\.[0-9]*)?(?:hh?|ll?|[jzt])?[sbcqdiouxXeEfFgGaA]))*\Z", re.S)
+PRINTF_ONE_RE = re.compile(r"%[-+ #0'0-9.hljzt]*([A-Za-z])")
+TEST_UNARY = {"-" + flag for flag in "nzfdesrwxLhpSbcgkuGON"}
+TEST_BINARY = {"=", "==", "!=", "<", ">", "=~", "-nt", "-ot", "-ef"}
+
+
+def plain_builtin(name, args):
+    """Does the builtin `name` only read its words? Some evaluate one as an expression (`[ x -eq 1 ]`,
+    `printf %d x`, `test -v 'a[…]'`), or give a variable a value (`printf -v`, `%n`): approved are the
+    forms written out below. True for any other command."""
+    if name == "printf":
+        a = args[1:] if args and args[0].value == "--" and not args[0].dynamic else args
+        if not a or a[0].dynamic or a[0].glob or (a is args and a[0].value.startswith("-")):
+            return False
+        fmt = a[0].value
+        # (the format is read again for the operands left over; an unquoted expansion may be several)
+        takes = [c not in "sbcq" for c in PRINTF_ONE_RE.findall(fmt.replace("%%", ""))]
+        return PRINTF_PLAIN_RE.match(fmt) is not None and (not any(takes) or all(
+            number_word(w) or not (takes[k % len(takes)] or w.split or w.glob or w.alts) for k, w in enumerate(a[1:])))
+    if name in ("test", "[", "[["):
+        return plain_test(name, args)
+    if name in NAMING:
+        return name in ("export", "readonly", "declare", "typeset", "local") and not any(
+            w.elems is not None or not re.match(r"(?:-[gprx]+|[A-Za-z_][A-Za-z0-9_]*(?:=.*)?)\Z", w.raw, re.S) for w in args)
+    return name != "let"
+
+
+def plain_test(name, args):
+    a = list(args)
+    if name != "test":
+        a = a[:-1]                      # its `]`
+    if name != "[[" and any(w.glob or (w.dynamic and w.split and not number_word(w)) for w in a):
+        return False                    # (several words, an operator among them)
+    joins = {"&&", "||", "(", ")"} if name == "[[" else {"-a", "-o"}
+    parts = [[]]
+    for w in a:
+        if not w.dynamic and not w.quoted and w.value in joins:
+            parts.append([])
+        else:
+            parts[-1].append(w)
+    if name != "[[" and len(parts) > 1 and any(w.dynamic for w in a):
+        return False                    # (`-a` may be an operand there)
+    for p in parts:
+        while p and p[0].value == "!" and not p[0].dynamic:
+            p = p[1:]
+        ops = [None if w.dynamic else w.value for w in p]
+        if len(p) <= 1 or len(p) == 2 and ops[0] in TEST_UNARY or len(p) == 3 and ops[1] in TEST_BINARY:
+            continue
+        if len(p) == 2 and (ops[0] == "-t" and number_word(p[1])
+                            or ops[0] == "-v" and VAR_NAME_RE.match(p[1].value)):
+            continue
+        if len(p) == 3 and ops[1] in MATH_TESTS and number_word(p[0]) and number_word(p[2]):
+            continue
+        return False
+    return True
 
 
 def is_flag_word(w):
@@ -2152,7 +2649,7 @@ def normalize_ref(name, dwim=False):
     `refs/heads/*` or `refs/*` gives the pattern its branches match), None for another ref.
     `dwim`: where git looks the name up among existing refs (a push destination, a revision),
     `heads/main` is refs/heads/main too."""
-    low = name.lower()                     # (`Refs/Heads/main` is the same ref file on a volume
+    low = fold(name)                       # (`Refs/Heads/main` is the same ref file on a volume
     #                                        that ignores case)
     if low.startswith("refs/heads/"):
         return name[len("refs/heads/"):]
@@ -2447,7 +2944,8 @@ class Ownership(object):
                     best = c
         return best
 
-    def within(self, rel, real, base, entry):
+    def within(self, rel, real, base, entry, folded=False):
+        """`folded`: a pattern is compared as a disk that ignores case does (what must not be missed)."""
         if os.path.isabs(entry):
             e = os.path.realpath(entry)
             return real == e or real.startswith(e.rstrip(os.sep) + os.sep)
@@ -2458,6 +2956,8 @@ class Ownership(object):
         if e == ".":
             return True
         if GLOB_CHARS & set(e):
+            if folded:
+                rel, e = fold(rel), fold(e)
             parts = rel.split("/")
             return any(fnmatch.fnmatchcase("/".join(parts[:k]), e) for k in range(1, len(parts) + 1))
         e = "/".join(x for x in e.split("/") if x not in ("", "."))
@@ -2479,7 +2979,7 @@ class Ownership(object):
         if rel == "." or rel.startswith("../"):
             return None
         for c in self.contract:
-            if self.within(rel, real, base, c):
+            if self.within(rel, real, base, c, True):
                 return ("`%s` is the frozen contract (`contract.path` in PIPELINE.md), read-only for "
                         "surface agents — the lead authors it. If the contract is wrong, stop and say "
                         "so in your handoff instead of changing it" % rel)
@@ -2968,7 +3468,7 @@ def script_match(first):
     `apps/../ace` run the one the pattern names. When the pattern word has no separator it is
     compared with the last component of the command's word, letter case aside (a file system
     may ignore it); a pattern word with a separator stays compared as written."""
-    name = first.value.casefold()
+    name = fold(first.value)
     by_name = not first.dynamic and "/" not in first.value and "\\" not in first.value
 
     def base(v):
@@ -2977,7 +3477,7 @@ def script_match(first):
     def eq(p, w):
         if p.value == w.value:
             return True
-        return p is first and by_name and base(w.value).casefold() == name
+        return p is first and by_name and fold(base(w.value)) == name
 
     def could(w, p):
         if could_be(w, p):
@@ -2989,7 +3489,7 @@ def script_match(first):
             return False
         # one word, its folder alone unknown: it is the script, so the rest must follow it
         if DYN not in last:
-            return last.casefold() == name and "one"
+            return fold(last) == name and "one"
         lw = Word(last, last)
         return (could_be(lw, Word(name, name)) or could_be(lw, p)) and "one"
 
@@ -3150,6 +3650,10 @@ def norm_cmd(s):
     return PORT_ARG_RE.sub(lambda m: m.group(1) + "<port>", PORT_RE.sub("<port>", s))
 
 
+def norm_lines(s):
+    return "\n".join(norm_cmd(x) for x in s.strip().splitlines())
+
+
 def profile_commands(prof):
     """Every command string `.claude/profile.json` declares: `commands.*` (a string, or a list
     like `commands.security`), each surface's `*_cmd`, and `verify.surfaces.<key>.smoke`."""
@@ -3176,7 +3680,7 @@ def profile_commands(prof):
     ver = prof.get("verify")
     ds = ver.get("dev_server") if isinstance(ver, dict) else None
     if isinstance(ds, dict):
-        # COH-52: the dev server verify-run.sh starts, and its ready probe when it is a command
+        # COH-52: the dev server verify-run.cjs starts, and its ready probe when it is a command
         add(ds.get("command"))
         r = ds.get("ready")
         if isinstance(r, str) and not re.match(r"^https?://", r.strip()):
@@ -3186,6 +3690,21 @@ def profile_commands(prof):
         for v in vs.values():
             if isinstance(v, dict):
                 add(v.get("smoke"))
+    return out
+
+
+def e2e_env(prof):
+    """{name: value as text} — what verify.e2e_env declares, spelled as verify-run.cjs spells it."""
+    ver = prof.get("verify") if isinstance(prof, dict) else None
+    env = ver.get("e2e_env") if isinstance(ver, dict) else None
+    out = {}
+    for k, v in (env.items() if isinstance(env, dict) else ()):
+        if isinstance(v, bool):
+            v = "true" if v else "false"
+        elif isinstance(v, (int, float)):
+            v = str(int(v) if isinstance(v, float) and v.is_integer() else v)
+        if isinstance(v, str):
+            out[k] = v
     return out
 
 
@@ -3208,11 +3727,15 @@ def rule_matches(content, text):
 class Approvals(object):
     def __init__(self, roots):
         self.profile = set()
+        self.lines = set()         # the profile's commands of several lines, each line normalized
+        self.env = []              # what each profile's verify.e2e_env declares
         self.rules = {"allow": [], "ask": [], "deny": []}
         for r in roots:
             p = os.path.join(r, ".claude", "profile.json")
             prof = self._load(p)
+            self.env.append(e2e_env(prof))
             for c in profile_commands(prof):
+                self.lines.add(norm_lines(c))
                 self.profile.add(norm_cmd(c))
                 self.profile.add(norm_cmd(c + QUIET_SUFFIX))
         self.profile.add(norm_cmd(SECURITY_MARKER))
@@ -3247,19 +3770,21 @@ class Approvals(object):
     @staticmethod
     def simple_commands(text):
         """[(text, plain)] for each simple command, where plain = no substitution, subshell,
-        heredoc, function or file redirection (only those can be approved by an allow rule);
+        heredoc, function or file redirection, and no expansion of the whole text that may do
+        more than give a text (shell.py parse_plain): only those can be approved by an allow rule.
         None when the text can't be parsed."""
         try:
-            segs = parse_command(text)
+            segs, plain_text = parse_plain(text)
         except ParseError:
             return None
         out = []
         for seg in segs:
             if not seg.words:
                 continue
-            plain = not (seg.subshell or seg.funcdef or seg.heredocs
-                         or any(w.substs for w in seg.words)
-                         or any(r.target.substs for r in seg.redirs))
+            plain = plain_text and plain_builtin(seg.words[0].value, seg.words[1:]) and not (
+                seg.subshell or seg.funcdef or seg.heredocs
+                or any(w.substs for w in seg.words)
+                or any(r.target.substs for r in seg.redirs))
             for r in seg.redirs:
                 if r.target.dynamic:
                     plain = False
@@ -3268,6 +3793,27 @@ class Approvals(object):
                     plain = False
             out.append((" ".join(w.raw for w in seg.words), plain))
         return out
+
+    def env_declared(self, given, ident):
+        """Is `NAME=value` in a profile's verify.e2e_env: the value as written there, or with
+        {port} and {log} (the dev server's log of run `ident`) already substituted?"""
+        name, eq, value = given.partition("=")
+        for env in self.env:
+            want = env.get(name) if eq else None
+            if want is None:
+                continue
+            if value == want:
+                return True
+            rx = "".join(r"\d{1,5}" if t == "{port}"
+                         else r"(?:[^\n]*/)?" + re.escape(ident) + r"\.verify/dev\.log" if t == "{log}"
+                         else re.escape(t) for t in re.split(r"(\{port\}|\{log\})", want))
+            if re.match("^(?:" + rx + r")\Z", value) and ".." not in value.split("/"):
+                return True
+        return False
+
+    def in_profile(self, cmd):
+        """Is `cmd` one of the profile's own commands, word for word?"""
+        return norm_cmd(cmd) in self.profile and ("\n" not in cmd.strip() or norm_lines(cmd) in self.lines)
 
     def judge(self, cmd):
         """("deny"|"ask", why) for a settings deny/ask rule, "allow" when approved, else None."""
@@ -3279,7 +3825,8 @@ class Approvals(object):
                             and rule_matches(content, text):
                         return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
                                       "settings" % (text, rule, kind))
-        if norm_cmd(cmd) in self.profile:
+        # (a line break ends a command: `make\nclean` is not the profile's `make clean`)
+        if self.in_profile(cmd):
             return "allow"
         if parts and all(plain and any(rule_matches(c, t) for _, c in self.rules["allow"])
                          for t, plain in parts):
@@ -3291,18 +3838,16 @@ class Approvals(object):
 # ── context ──────────────────────────────────────────────────────────────────
 # Text that spells the machine-wide install (`~/.claude/cohorte/lib/project.js`, `…/.claude/
 # commands/cohorte-ship.md`) — in inline code, or anywhere in a path computed at run time.
-CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TEXT_RE = re.compile(r"\.claude[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 # The static tail of a run-time path right after its variable part (`$CFG/cohorte/lib/x.js`,
 # `$D/workflows/cohorte-review.js`): the variable may be the config folder.
-CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)")
+CORE_TAIL_RE = re.compile(r"^[/\\](cohorte(-ui)?([/\\]|$)|(commands|agents|workflows)[/\\]cohorte-)", re.I)
 
 
 GLOB_META = "*?["
-
-
-def fold(name):
-    """A file name as a file system that ignores case and Unicode form compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+# Every script cohorte ships in <core>/pipeline/scripts/
+SHIPPED_SCRIPTS = ("preflight", "verify-run", "kanban-move", "feature-diff", "ship-check", "phase-clock", "journal-count",
+                   "secret-scan")
 
 
 def glob_norm(pat):
@@ -3464,6 +4009,7 @@ class Ctx(object):
         self._approvals = None
         self._stats = {}
         self._idents = {}
+        self._scripts = None
         self._build_protected()
 
     # -- which file a path names (R9) ---------------------------------------------------
@@ -3615,6 +4161,20 @@ class Ctx(object):
                 return True
         return False
 
+    def shipped_script(self, p):
+        """The name of the script of a cohorte core that the absolute path `p` is — by any spelling,
+        or a link under another name; else None."""
+        if self._scripts is None:
+            self._scripts = {}
+            for d in self.core_dirs:
+                for n in SHIPPED_SCRIPTS:
+                    for f in (n + ".cjs", n + ".sh"):
+                        sid = self._stat_id(os.path.join(d, "pipeline", "scripts", f))
+                        if sid:
+                            self._scripts[sid] = f
+        sid = self._stat_id(os.path.normpath(p))
+        return self._scripts.get(sid) if sid else None
+
     def core_below(self, p):
         """Does the directory `p` (absolute) hold part of the machine-wide install?"""
         return self.ident(p) in self._core_above or self.ident(os.path.realpath(p)) in self._core_above
@@ -3649,9 +4209,9 @@ class Ctx(object):
         """Does a piece of inline code name the machine-wide install?"""
         if CORE_TEXT_RE.search(text):
             return True
-        t = os.path.normcase(text)     # Windows: case-insensitive, either slash
-        return any(d in t for d in self.core_dirs) or \
-            any(os.path.dirname(g) + os.sep + "cohorte-" in t for g in self.core_globs)
+        t = fold(os.path.normcase(text))     # (Windows: either slash)
+        return any(fold(d) in t for d in self.core_dirs) or \
+            any(fold(os.path.dirname(g) + os.sep + "cohorte-") in t for g in self.core_globs)
 
     # git state, cached
     def git_at(self, place, args):
@@ -3715,9 +4275,9 @@ class Ctx(object):
     def is_default(self, branch):
         """Is `branch` (a name, or a refspec pattern) the default branch? Case is ignored: on
         a case-insensitive file system `MAIN` is the ref file `main`."""
-        b = branch.casefold()
-        return any(fnmatch.fnmatchcase(d.casefold(), b) if any(c in b for c in "*?[")
-                   else d.casefold() == b for d in self.defaults())
+        b = fold(branch)
+        return any(fnmatch.fnmatchcase(fold(d), b) if any(c in b for c in "*?[")
+                   else fold(d) == b for d in self.defaults())
 
     def git_alias(self, sub, cwd):
         key = (sub, cwd)
@@ -4186,7 +4746,7 @@ VAR_USE_RE = re.compile(r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
 
 PROTECTED_HINT_RE = re.compile(r"(^|/)\.claude(/|$)|gate-config\.json|preflight\.ok|ship\.ok|"
                                r"settings(\.local)?\.json|cohorte-gate\.py|pipeline\.json|"
-                               r"cohorte-ui|CLAUDE_CONFIG_DIR")
+                               r"cohorte-ui|CLAUDE_CONFIG_DIR", re.I)
 
 # -- inside a cohorte run (COHORTE_RUN_ID in the hook's environment: the hook is a child of the run) --------------
 # The `cohorte` verbs an agent of a run may call: reads only. Everything else moves the company flow.
@@ -4235,12 +4795,12 @@ def cohorte_cli_args(inv, strict=False):
         script = [w for w in inv.args if not is_flag_word(w)]
         if not script:
             return None
-        v = script[0].value.replace("\\", "/")
+        v = fold(script[0].value.replace("\\", "/"))
         k = vals.index(script[0].value) if script[0].value in vals else 0
         if os.path.basename(v) == "cohorte":
             return vals[k + 1:]
         if v.endswith("bin/cli.js") or v.endswith("bin/flow.js"):
-            if not strict or "cohorte" in v.lower() or _package_is_cohorte(v):
+            if not strict or "cohorte" in v or _package_is_cohorte(script[0].value):
                 return vals[k + 1:]
         return None
     if name in RUNNERS or (name in DLX and vals[:1] in (["dlx"], ["exec"], ["x"])) or \
@@ -4279,11 +4839,12 @@ def suspicious(tail, raw):
     neither can `$DIR/cohorte/lib/project.js` be told from the machine-wide core."""
     if tail and (CORE_TAIL_RE.search(tail) or CORE_TEXT_RE.search(tail)):
         return True
-    base = os.path.basename(tail.rstrip("/")) if tail else ""
+    base = fold(os.path.basename(tail.rstrip("/"))) if tail else ""
     if tail and "/" in tail and base not in PROTECTED_BASENAMES and not tail.endswith("/"):
         return False
     # (the word as the shell reads it: `"$D/.claude"` ends with `.claude`, not with a quote)
-    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")))
+    return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")) or
+                PROTECTED_HINT_RE.search(as_disk(tail or "")))
 
 
 class SelfProtection(object):
@@ -4589,7 +5150,7 @@ class SelfProtection(object):
         if not m:
             return False
         tail = m.group(1).rstrip("/")
-        low = tail.lower()
+        low = fold(tail)
         if low == "head" or re.match(r"^worktrees/[^/]+/head$", low):
             state.chain.lost = True
             state.chain.moved = True
@@ -5151,10 +5712,11 @@ class SelfProtection(object):
                 self.deny_sync(seg.text)
         elif inv.name in ("node", "nodejs", "bun"):
             vals = [w for w in inv.args if not is_flag_word(w)]
-            if vals and vals[0].value.replace("\\", "/").split("/")[-1] in ("project.js", "project") \
+            script = fold(vals[0].value.replace("\\", "/")) if vals else ""
+            if script.split("/")[-1] in ("project.js", "project") \
                     and any(not w.dynamic and w.value == "unsync" for w in vals[1:]):
                 verb = "node <core>/lib/project.js unsync"
-            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", vals[0].value.replace("\\", "/")) \
+            elif in_run() and vals and re.search(r"(^|/)lib/project(\.js)?$|^project(\.js)?$", script) \
                     and any(w.dynamic or w.value == "sync" for w in vals[1:]):
                 self.deny_sync(seg.text)
         if verb:
@@ -5171,7 +5733,7 @@ class SelfProtection(object):
                   "cohorte run never does it for itself: go on without it, and say in your answer that the project "
                   "needs `cohorte sync`. The developer runs it" % short(text, 80))
 
-    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b")
+    SYNC_TEXT_RE = re.compile(r"\blib[/\\]+project(\.js)?\b[^\n]*\bsync\b", re.I)
     UNWIRE_TEXT_RE = re.compile(r"(^|\s)unsync(\s|$)|(^|\s)uninstall\s+(\S+\s+)*--project\b|\bunsync\s*\(")
 
     def unwire_text(self, text):
@@ -5877,14 +6439,11 @@ class Indirection(object):
             else:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             return
-        if name == "preflight.sh":
-            self.preflight_args(args, state, depth)
-            return
-        if name == "verify-run.sh":
-            self.verify_args(args, state, depth)
-            return
-        if name == "kanban-move.sh":
-            self.kanban_args(args, state)
+        word = inv.pre.argv[0] if inv.path and inv.pre is not None and inv.pre.argv else None
+        hit = self.script_name(word, state) if word is not None and not word.dynamic else name
+        if self.COHORTE_SCRIPT_RE.match(hit) and inv.pre is not None and inv.pre.argv:
+            self.front_vars(inv.pre.argv[0], hit, args, state)
+        if self.pipeline_script(hit, args, state, depth):
             return
         if name == "eval":
             if args and not args[0].dynamic and args[0].value == "--":
@@ -5896,6 +6455,7 @@ class Indirection(object):
                 self.analyze_text(text, state, depth + 1)
             return
         if name in ("source", "."):
+            state.exported["what `%s %s` sets" % (name, short(args[0].raw, 60) if args else "")] = None      # (any variable)
             if args and args[0].value in STDIN_FILES:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, state, depth)
             elif args and not self.fd_script(name, "sh", args[0], seg, state, depth):
@@ -6177,30 +6737,139 @@ class Indirection(object):
                 self.judge_script(k, state, depth, "sh", "`%s %s`" % (name, k.value))
             script = known[0]
         self.judge_script(script, state, depth, "sh", "`%s %s`" % (name, script.value))
-        if cmd_name(script.value) == "preflight.sh":
-            self.preflight_args(sargs, state, depth)
-        elif cmd_name(script.value) == "verify-run.sh":
-            self.verify_args(sargs, state, depth)
-        elif cmd_name(script.value) == "kanban-move.sh":
-            self.kanban_args(sargs, state)
+        hit = self.script_name(script, state)
+        self.front_vars(script, hit, sargs, state)
+        self.pipeline_script(hit, sargs, state, depth)
 
-    def preflight_args(self, args, state, depth):
-        """preflight.sh <report> "<cmd>"…: it truncates <report>, and runs each cmd via sh -c."""
+    # The pipeline scripts whose arguments the gate reads: commands they run, files they write.
+    # Run as `node …/<name>.cjs`; `<name>.sh` is the wrapper kept for one version, same arguments.
+    PIPELINE_SCRIPT_RE = re.compile(r"^(preflight|verify-run|kanban-move)\.(cjs|sh)$")
+
+    # Every script cohorte ships: the settings `cohorte sync` writes approve them by name.
+    COHORTE_SCRIPT_RE = re.compile(r"^(%s)\.(cjs|sh)\Z" % "|".join(SHIPPED_SCRIPTS))
+
+    def script_name(self, w, state):
+        """The name of the script the word `w` runs: the name of cohorte's own when it is that file
+        under another spelling or a link, else the last part of the path."""
+        name = cmd_name(w.value)
+        if self.COHORTE_SCRIPT_RE.match(name):
+            return name
+        p = expand_home(w.value)
+        if not os.path.isabs(p) and state.cwd_known:
+            p = os.path.join(state.cwd, p)
+        return os.path.isabs(p) and self.ctx.shipped_script(p) or name
+
+    def front_vars(self, word, name, args, state):
+        """`MAKEFLAGS=… node …/verify-run.cjs …`: a variable set for one of cohorte's scripts reaches
+        every program it runs, and can make one run anything. Only what verify.e2e_env declares, with
+        its value — like --env — and the harmless ones (`CI=1`); anything else is a question."""
+        if state.declared or not self.COHORTE_SCRIPT_RE.match(name or "") or not self.cohorte_script(word, state):
+            return
+        ident = args[1].value if name.startswith("verify-run.") and len(args) > 1 and not args[1].dynamic else ""
+        for var, values in sorted(dict(state.exported, **state.front).items()):
+            if values is not None and all(harmless_assign("%s=%s" % (var, v)) or
+                                          self.ctx.approvals().env_declared("%s=%s" % (var, v), ident) for v in values):
+                continue
+            said = "`%s`" % var if values is None else "`%s=%s`" % (var, short(sorted(values)[0], 60))
+            if " " in var:
+                said = var
+            # (nobody answers in a background run: refused there, with what to do instead)
+            (self.deny if os.environ.get("COHORTE_DETACHED") == "1" else self.ask)(
+                "%s would run with %s in its environment, which verify.e2e_env of the project's profile "
+                "(.claude/profile.json) does not declare with that value — a variable can make a program "
+                "run anything; take it out, or declare it in PIPELINE.md, then `cohorte sync`" % (name, said))
+
+    def cohorte_script(self, word, state):
+        """Is it in a cohorte core's folder (a script of the project may have the same name)? A path
+        the gate cannot tell may be."""
+        words = [word] if not word.dynamic else self.known_words(word, state)
+        for w in words or []:
+            p = expand_home(w.value)
+            if not os.path.isabs(p):
+                if not state.cwd_known:
+                    return True
+                p = os.path.join(state.cwd, p)
+            if self.ctx.shipped_script(p):
+                return True
+            d = os.path.dirname(os.path.normpath(p))
+            real = os.path.realpath(d)
+            for x in (d, real):
+                if re.search(r"/cohorte/pipeline/scripts$", x.replace("\\", "/"), re.I):
+                    return True
+            for core in self.ctx.core_dirs:
+                if os.path.normcase(os.path.realpath(os.path.join(core, "pipeline", "scripts"))) == os.path.normcase(real):
+                    return True
+        return not words
+
+    def pipeline_script(self, name, args, state, depth):
+        """Judge the arguments of the pipeline script `name`, whichever folder it is in (a copy
+        runs what it is handed just the same). False when it is not one of them."""
+        m = self.PIPELINE_SCRIPT_RE.match(name or "")
+        if not m:
+            return False
+        if m.group(1) == "preflight":
+            self.preflight_args(name, args, state, depth)
+        elif m.group(1) == "verify-run":
+            self.verify_args(name, args, state, depth)
+        else:
+            self.kanban_args(name, args, state)
+        return True
+
+    def interp_pipeline(self, args, script, state, depth):
+        """`node <core>/pipeline/scripts/preflight.cjs <report> "<cmd>"…`: the words after the
+        script are its arguments. With an option before it that the tables misread (`node
+        --stack-size 2000 preflight.cjs …`), the first word that names one is taken."""
+        def names(w):
+            if not w.dynamic:
+                return [self.script_name(w, state)]
+            known = self.known_words(w, state)
+            if known is not None:
+                return [self.script_name(k, state) for k in known]
+            return [cmd_name(static_basename(w) or "")]     # (`node "$CORE/preflight.cjs" …`)
+        options = bool(args) and args[0].value.startswith("-")
+        for k, w in enumerate(args):
+            if w is script or (options and script is not None):
+                hit = next((n for n in names(w) if self.COHORTE_SCRIPT_RE.match(n)), None)
+                if hit:
+                    self.front_vars(w, hit, args[k + 1:], state)
+                    self.pipeline_script(hit, args[k + 1:], state, depth)
+                    return
+            if w is script and not options:
+                return
+
+    def preflight_args(self, script, args, state, depth):
+        """preflight <report> "<cmd>"…: it truncates <report>, and runs each cmd: without a shell
+        when it reads the line as bash would, else with `bash -c`. Judged as bash reads it."""
         if not args:
             return
-        self.check_path(args[0], state, "write", "preflight.sh's report argument")
+        self.check_path(args[0], state, "write", "%s's report argument" % script)
         for a in args[1:]:
-            self.handed_command("preflight.sh", a, a.raw if a.dynamic else a.value, state, depth)
+            self.handed_command(script, a, a.raw if a.dynamic else a.value, state, depth)
 
-    # verify-run.sh run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
-    # command it is handed runs through a shell, so judge each one here — the script also asks
+    # verify-run run <id> --dev "<cmd>" --check "<name>=<cmd>" --migrate "<cmd>" …: every
+    # command it is handed is run, so judge each one here — the script also asks
     # the gate itself, but its `--confirmed` flag is the agent's to set, and a DENIED command must
     # stay denied, an unapproved one asked, whatever the flag says.
     VERIFY_CMD_FLAGS = {"--dev": False, "--ready": False, "--migrate": False,
                         "--migrate-down": False, "--check": True}
 
-    def verify_args(self, args, state, depth):
-        self.verify_outputs(args, state)
+    # What a caller may ask of it. Anything else (its own `__leader`, a mode of another version) is
+    # not: the call would be approved without a prompt on the strength of the script's name.
+    VERIFY_VERBS = ("run", "stop", "rollback-check", "-h", "--help")
+
+    def verify_args(self, script, args, state, depth):
+        verb = args[0] if args else None
+        if verb is not None and (verb.dynamic or verb.glob):
+            known = self.known_text(verb, state)
+            if known is None:
+                self.ask("%s is handed a first argument built at run time (`%s`), so the gate can't "
+                         "tell what it would do — confirm" % (script, short(verb.raw)))
+            verb = None if known is None else static_word(known)
+        if verb is not None and verb.value not in self.VERIFY_VERBS:
+            self.deny("%s takes `run`, `stop` or `rollback-check` — `%s` is not for a caller, and "
+                      "nothing would judge what it runs" % (script, short(verb.value)))
+            return
+        self.verify_outputs(script, args, state)
         k = 0
         while k < len(args):
             a = args[k]
@@ -6208,8 +6877,8 @@ class Indirection(object):
             if a.dynamic and a.split:
                 # an unquoted expansion may be any words — `--check "x=…"` included
                 if not self.raw_deny(a.raw):
-                    self.ask("verify-run.sh is handed arguments built at run time (`%s`), so the "
-                             "commands it would run can't be checked — confirm" % a.raw)
+                    self.ask("%s is handed arguments built at run time (`%s`), so the "
+                             "commands it would run can't be checked — confirm" % (script, a.raw))
                 k += 1
                 continue
             if flag in self.VERIFY_CMD_FLAGS and k + 1 < len(args):
@@ -6217,14 +6886,37 @@ class Indirection(object):
                 cmd = a.raw if a.dynamic else a.value
                 if self.VERIFY_CMD_FLAGS[flag] and "=" in cmd:
                     cmd = cmd.split("=", 1)[1]          # --check "<name>=<cmd>"
-                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd.strip())):
-                    self.handed_command("verify-run.sh", a, cmd, state, depth)
+                # (as the script tells a URL from a command: `--ready " http://x | cmd"` is one)
+                if not (flag == "--ready" and not a.dynamic and re.match(r"^https?://", cmd)):
+                    self.handed_command(script, a, cmd, state, depth)
+                k += 2
+                continue
+            if flag == "--env" and k + 1 < len(args):
+                self.verify_env(script, args[k + 1], args[1], state)
                 k += 2
                 continue
             k += 1
 
-    def verify_outputs(self, args, state):
-        """verify-run.sh writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
+    def verify_env(self, script, word, ident, state):
+        """--env NAME=value reaches the dev server and every check, and a variable can make a
+        program run anything (`MAKEFLAGS=--eval=$(shell …)`, `NODE_OPTIONS=--require …`): only what
+        the profile's verify.e2e_env declares, with its value."""
+        if word.dynamic:
+            known = self.known_text(word, state)
+            if known is None:
+                if not self.raw_deny(word.raw):
+                    self.ask("%s is handed a variable built at run time (`--env %s`), so the gate can't "
+                             "tell what it makes the programs run — confirm" % (script, short(word.raw)))
+                return
+            word = static_word(known)
+        if not self.ctx.approvals().env_declared(word.value, ident.value):
+            self.deny("%s is handed `--env %s`, which verify.e2e_env of the project's profile "
+                      "(.claude/profile.json) does not declare with that value — a variable can make a "
+                      "program run anything; declare it in PIPELINE.md, then `cohorte sync`"
+                      % (script, short(word.value)))
+
+    def verify_outputs(self, script, args, state):
+        """verify-run writes <out>/<id>.<phase>.json, .md and <out>/<id>.<phase>/ (`stop`
         deletes <out>/<id>.<phase>/pgids) — unprompted, so each is a write the gate judges.
         Relative to the checkout's top, which is the cwd in practice."""
         if not args or args[0].dynamic or args[0].value not in ("run", "stop"):
@@ -6241,10 +6933,10 @@ class Indirection(object):
                 k += 2
                 continue
             k += 1
-        via = "verify-run.sh's --out"
+        via = "%s's --out" % script
         if out.dynamic and self.known_text(out, state) is None:
-            self.ask("verify-run.sh would write its reports into `%s`, a folder computed at run "
-                     "time the gate can't check — confirm" % out.raw)
+            self.ask("%s would write its reports into `%s`, a folder computed at run "
+                     "time the gate can't check — confirm" % (script, out.raw))
             return
         if out.dynamic:
             out = static_word(self.known_text(out, state))
@@ -6254,10 +6946,10 @@ class Indirection(object):
             for p in (base + ".json", base + ".md", base):
                 self.check_path(static_word(p), state, "write", via)
 
-    def kanban_args(self, args, state):
-        """kanban-move.sh <board.md|auto> …: an explicit board is rewritten in place."""
+    def kanban_args(self, script, args, state):
+        """kanban-move <board.md|auto> …: an explicit board is rewritten in place."""
         if args and (args[0].dynamic or args[0].value not in ("auto", "--check")):
-            self.check_path(args[0], state, "write", "kanban-move.sh's board argument")
+            self.check_path(args[0], state, "write", "%s's board argument" % script)
 
     def handed_command(self, script, word, cmd, state, depth):
         """A command a pipeline script will execute. Claude Code approved only the script call
@@ -6271,7 +6963,11 @@ class Indirection(object):
             return
         if not cmd.strip():
             return
-        self.analyze_text(cmd, state.copy(), depth + 1)
+        inner = state.copy()
+        # (what reaches the script from outside was judged at its own call)
+        inner.exported, inner.front = {}, {}
+        inner.declared = self.ctx.approvals().in_profile(cmd)
+        self.analyze_text(cmd, inner, depth + 1)
         verdict = self.ctx.approvals().judge(cmd)
         if verdict == "allow":
             return
@@ -6289,6 +6985,8 @@ class Indirection(object):
         reviewed code (judge_script), and what the gate cannot read is unsure."""
         lang = lang_of(name)
         r = interp_args(name, args)
+        if lang == "js":
+            self.interp_pipeline(args, r.script, state, depth)
         for code in r.codes:
             if code.dynamic:
                 # (`python3 -c "$(curl …)"`, `node -e "$CODE"`) — unless every variable in it
@@ -6580,7 +7278,6 @@ MAPFILE_SPEC = OptSpec("d= n= O= s= u= C= c= t", abbrev=False)
 FEED_LINES_MAX = 500         # lines whose values are followed one by one
 FD_PATH_RE = re.compile(r"^/(?:dev|proc/self)/fd/(\d+)$")
 ARRAY_REF_RE = re.compile(r'^"?\$\{([A-Za-z_]\w*)(?:\[[@*]\])?\}"?$|^"?\$([A-Za-z_]\w*)"?$')
-VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Programs in the middle of a pipeline that hand on the lines they get, or some of them
 PASS_ON = {"sort", "uniq", "head", "tail", "cat", "tee", "tac", "nl", "sed", "awk", "tr", "cut", "xargs"}
 GREPS = {"grep", "egrep", "fgrep", "rg"}
@@ -6759,10 +7456,14 @@ class Feeds(object):
         name, args = inv.name, inv.args
         if name == "printf":
             k = 1 if args and not args[0].dynamic and args[0].value == "-v" else 0
-            var = args[1].value if k and len(args) > 1 else (
-                args[0].value[2:] if args and not args[0].dynamic and args[0].value.startswith("-v") else "")
-            base = var.split("[", 1)[0]
-            if not var or not VAR_NAME_RE.match(base):
+            var = printf_parts(args)[0]
+            if var is None:
+                return
+            if var.dynamic:
+                self.assign_any(var, state)
+                return
+            base = var.value.split("[", 1)[0]
+            if not VAR_NAME_RE.match(base):
                 return
             p = PlainInv(seg, args[k + 1:])
             p.name = "printf"
@@ -6773,6 +7474,9 @@ class Feeds(object):
                 state.hints.add(base)
             return
         o = read_options(args, READ_SPEC if name == "read" else MAPFILE_SPEC)
+        for w in o.positionals:
+            if w.dynamic:
+                self.assign_any(w, state)
         names = [w.value.split("?", 1)[0] for w in o.positionals if not w.dynamic]
         names = [n for n in names if VAR_NAME_RE.match(n)]
         array = name != "read" or o.has("-A")
@@ -8058,7 +8762,7 @@ SHEBANG_RE = re.compile(r"^#!\s*(\S+)(?:[ \t]+(\S+))?")
 
 def lang_of_interp(name):
     """The language a script interpreter reads: sh, py, js, pl — or None."""
-    n = os.path.basename(name).lower()
+    n = fold(os.path.basename(name))
     if n.endswith(".exe"):
         n = n[:-4]
     if n in SHELLS and n != "fish":
@@ -8293,8 +8997,8 @@ GH_CREATE_WITH_ARG = {"-B", "--base", "-H", "--head", "-t", "--title", "-b", "--
 
 
 def commit_tree_digest(rev, cwd):
-    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.sh (and
-    preflight.sh) digest from the working tree, so a commit of exactly that content matches."""
+    """The tree of commit `rev` with `.claude` and `specs` left out — what ship-check.cjs (and
+    preflight.cjs) digest from the working tree, so a commit of exactly that content matches."""
     tmp = tempfile.mkdtemp(prefix="cohorte-ship-")
     try:
         env = git_env({"GIT_INDEX_FILE": os.path.join(tmp, "index")})
@@ -8531,7 +9235,7 @@ class ShipGate(object):
                        "everything is committed)")
         if why:
             self.ask("%s of `%s` (spec `%s`, status `%s`): ship-check has not passed — %s. Run "
-                     "<core>/pipeline/scripts/ship-check.sh %s first (/cohorte-ship does), or "
+                     "node <core>/pipeline/scripts/ship-check.cjs %s first (/cohorte-ship does), or "
                      "confirm a work-in-progress push" % (via, branch, sid, status or "none", why, sid))
 
 
@@ -9071,7 +9775,7 @@ class Landings(object):
                 t = w.value
             elif h in ("--transform", "--xform", "-s") and k + 1 < len(args):
                 t = args[k + 1].value
-            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t):
+            if t and re.search(r"\.claude(/+(hooks/*)?)?([^\w/-]|$|/*settings|/*gate|/*profile|/*pipeline)", t, re.I):
                 self.ask("`%s` renames what it unpacks into `.claude/`, the folder that holds files the "
                          "Cohorte gate depends on — confirm" % name)
                 return
@@ -9137,7 +9841,7 @@ ARGS_ARE_DATA = READ_ONLY | set("""git gh glab cohorte man help type hash set ex
 local readonly unset read pgrep pkill killall kill whereis""".split())
 # Commands that run what they are given, each followed in its own way (indirect.py).
 FOLLOWED = SHELLS | SCRIPT_INTERPS | set("""eval source . xargs find watch su runuser trap alias ssh
-mosh preflight.sh verify-run.sh kanban-move.sh npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
+mosh preflight.sh verify-run.sh kanban-move.sh preflight.cjs verify-run.cjs kanban-move.cjs npx bunx pnpx uvx npm pnpm yarn bun uv poetry pipenv
 rye pdm hatch bundle cross-env env-cmd dotenv""".split())
 # Names worth judging when they appear after a program the gate does not know (`arch git push`).
 GUARDED = SHELLS | WRITERS | SCRIPT_INTERPS | set("""git gh glab cohorte eval exec command env sudo
@@ -9201,6 +9905,7 @@ class Chain(object):
         self.refmap = {}              # branch the call created or moved -> the revision it was put on
         self.upstreams = set()        # branches a `git branch -u <remote>/<name>` of the call named:
         #                               where a push that follows its branch's upstream may land
+        self.ints = set()             # variables declared as numbers: their values are expressions
         self.appended = {}            # file on disk the call appended known text to -> that text
 
     def settle(self):
@@ -9243,20 +9948,27 @@ class State(object):
         self.argv = None              # the words of "$@" (None: not known)
         self.cond_cd = None           # a `cd` ran inside a branch or a loop this many blocks deep
         self.chain_cd = False         # a `cd` ran only if the command before it succeeded
+        self.exported = {}            # variables the call set for the programs it starts (`export A=1`):
+        #                               NAME -> its values, None for one the gate cannot read
+        self.allexport = False        # `set -a`: every assignment is an export
+        self.declared = False         # walking a command of the profile: its variables are declared
+        self.home_lost = False        # HOME was given another value: `~` is not the hook's
+        self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
+        #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport", "home_lost")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
         return (tuple(getattr(self, k) for k in self.LOCAL), dict(self.git_aliases), dict(self.env),
                 set(self.rebound), {k: (None if v is None else set(v)) for k, v in self.vars.items()},
-                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds))
+                dict(self.funcs), dict(self.aliases), dict(self.near), set(self.hints), dict(self.fds), dict(self.exported))
 
     def restore(self, snap):
         for k, v in zip(self.LOCAL, snap[0]):
             setattr(self, k, v)
         self.git_aliases, self.env, self.rebound, self.vars, self.funcs, self.aliases = snap[1:7]
-        self.near, self.hints, self.fds = snap[7:]
+        self.near, self.hints, self.fds, self.exported = snap[7:]
 
     def positionals(self, words, first=1):
         """`$1`, `$2`, … are `words` (None: unknown)."""
@@ -9292,12 +10004,18 @@ class State(object):
             s.aliases = dict(self.aliases)
             s.argv = self.argv
             s.near, s.hints, s.fds = dict(self.near), set(self.hints), dict(self.fds)
+            s.exported, s.allexport, s.front = dict(self.exported), self.allexport, dict(self.front)
+            s.declared, s.home_lost = self.declared, self.home_lost
         return s
 
     def assign(self, name, words, lost=False):
         """`name` is given the value of one of `words` (static words), or — `lost` — a value
         the gate cannot read. Every literal it was given in the call stays a candidate: a loop
         or a branch may run in an order the walk does not follow."""
+        if name == "HOME":
+            self.home_lost = True
+        if self.allexport or name in self.exported or name in os.environ:
+            self.export(name, None if lost else words)
         if name in KNOWN_VARS:
             return                    # (those are the lexer's, see rebound_vars)
         self.hints.discard(name)
@@ -9310,7 +10028,18 @@ class State(object):
             self.near[name] = self.near.get(name, set()) | {(w.value, bool(w.glob)) for w in words}
 
 
+    def export(self, name, words):
+        """`name` reaches the programs the call starts from here on, with one of `words`."""
+        if words is None or any(w is None or w.dynamic for w in words):
+            self.exported[name] = None
+        elif self.exported.get(name, ()) is not None:
+            self.exported[name] = set(self.exported.get(name, ())) | {w.value for w in words}
+
+
 STATIC_VAR_ALONE_RE = re.compile(r'^"?\$\{?(HOME|CLAUDE_CONFIG_DIR)\b[^/]*"?$')
+
+CROSS_ENV = ("cross-env", "cross-env-shell")
+
 
 class Inv(object):
     def __init__(self, name, args, seg):
@@ -9336,17 +10065,35 @@ class Feeder(object):
         self.text = seg.text
 
 
+RECALL_MAX = 3000       # commands
+MATH_WORK = 100000      # characters (and 100 for each text) of variables read as expressions, in one call
+
+
 class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, StartupFiles, Preloads, Executors,
                HostApi, Landings, SelfProtection, RuleChecks, Findings):
     def __init__(self, ctx):
         self.ctx = ctx
         self.findings = []
         self.lit_mode = False       # judging a string of code that starts no process (indirect.py)
+        self.math_open = set()      # the variables' texts being read as expressions (math_word)…
+        self.math_work = 0          # …and what that took so far, over the whole call
+        self.recalled = 0           # commands read again for a call of a function or of an alias
 
     def analyze_text(self, text, state, depth):
         if depth > MAX_DEPTH:
             self.opaque("commands are nested too deep", text)
             return
+        plain = as_disk(text)
+        if plain != text:
+            # `preﬂight.cjs` is preflight.cjs on some disks and another file on others: both are judged
+            self.analyze_text(plain, state.copy(), depth)
+        other = zsh_ansi(text)
+        if other != text:
+            try:
+                parse_command(other)
+                self.analyze_text(other, state.copy(), depth)
+            except ParseError:
+                pass                        # (no `$'…'` of the shell, then: a `$` that ends a quoted text)
         blocked = rebound_vars(text, KNOWN_VARS)
         if blocked:
             # the text may assign one of them: its value is not the hook's
@@ -9500,6 +10247,10 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 seg.fed = group_feed[1]
             if seg.subshell:
                 state.sticky = True
+            maths, gives = seg_math(seg)
+            self.run_math(maths, state, depth)
+            self.take_gives(gives, state)
+            self.tilde_words(seg, state)
             self.walk_substs(seg, state, depth)
             inv = self.eval_segment(seg, prev, prev_inv, state, depth)
             invs.append(inv)
@@ -9535,6 +10286,92 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             state.cond_cd = None
             state.cwd_known = False
 
+    # -- arithmetic, and names computed at run time --------------------------------------
+    @staticmethod
+    def assign_named(name, state):
+        """`name` is given a value the gate cannot read; None: some variable is."""
+        if name is None:
+            state.exported["a variable named at run time"] = None
+        else:
+            state.assign(name, [], lost=True)
+
+    def assign_any(self, w, state):
+        """A builtin assigns the variable the run-time word `w` names."""
+        for k in self.known_words(w, state) or [None]:
+            self.assign_named(k.value.split("[", 1)[0] if k is not None else None, state)
+
+    def take_gives(self, gives, state):
+        """`${x:=lit}` gives `x` that text; any other value is one the gate cannot read."""
+        for n, text in gives:
+            if n is not None and not re.search(r"[$`\\'\"\x00]", text):
+                state.assign(n, [static_word(text)])
+            elif n is None or text == DYN or not os.environ.get(n) or n in state.exported:
+                self.assign_named(n, state)             # (one that has a value keeps it)
+
+    def run_math(self, texts, state, depth, seen=None):
+        """The expressions `texts` run: what they assign takes a value the gate cannot read. A
+        variable of the call named there is read the same way when its text is an expression,
+        and a command in such a text runs."""
+        seen = set() if seen is None else seen
+        for text in texts:
+            for g in self.math_given(text, state):
+                for name in sorted(math_sets(g), key=str):
+                    self.assign_named(name, state)
+                for n in sorted(set(MATH_NAME_RE.findall(g)) - seen):
+                    seen.add(n)
+                    for v, _ in sorted(state.vars.get(n) or ()):
+                        if VAR_NAME_RE.match(v) or MATH_VALUE_RE.search(v):
+                            self.math_word(v, state, depth, seen)
+
+    def math_given(self, text, state):
+        """The expression `text` with the values the call gave its `$NAME`s: one text for each
+        choice among them, the first 16."""
+        vals = {n: sorted(state.vars[n]) for n in set(re.findall(r"\$([A-Za-z_]\w*)", text)) if state.vars.get(n)}
+        many = 1
+        for n in vals:
+            many = min(many * len(vals[n]), 17)
+        if many > 16 or any(len(v) > 2000 for vs in vals.values() for v, _ in vs):
+            self.assign_named(None, state)      # (what the others assign is not known)
+            vals = {n: [(v[:2000], k) for v, k in vs] for n, vs in vals.items()}
+        out = []
+        for k in range(min(many, 16)):
+            pick = {}
+            for n in sorted(vals):
+                k, i = divmod(k, len(vals[n]))
+                pick[n] = vals[n][i][0]
+            out.append(re.sub(r"\$([A-Za-z_]\w*)", lambda m: pick.get(m.group(1), m.group()), text) if pick else text)
+        return out
+
+    def math_word(self, v, state, depth, seen=None):
+        """The text `v` is read as an expression. One that reads itself is read once, and all of
+        them together only up to MATH_WORK: a text of a few words can make a shell read millions."""
+        if v in self.math_open:
+            if any("$(" in o or "`" in o for o in self.math_open):
+                self.opaque("an expression runs commands that read it again", v)
+            return
+        self.math_work += len(v) + 100
+        if self.math_work > MATH_WORK:
+            self.assign_named(None, state)
+            self.opaque("too many expressions are read from variables", v)
+            return
+        self.math_open.add(v)
+        try:
+            if "$(" in v or "`" in v:
+                self.analyze_text(": $((%s))" % v, state.copy(), depth + 1)
+            self.run_math([math_text(v)], state, depth, seen)
+        finally:
+            self.math_open.discard(v)
+
+    @staticmethod
+    def tilde_words(seg, state):
+        """`~` once HOME has another value: a folder the gate does not know, like `$HOME`."""
+        if not state.home_lost and "HOME" not in state.front:
+            return
+        state.rebound.add("HOME")
+        for w in list(seg.words) + [r.target for r in seg.redirs]:
+            if re.match(r"^~(/|$)", w.raw) and w.value.startswith("~"):
+                w.value, w.raw, w.dynamic = DYN + w.value[1:], '"$HOME"' + w.raw[1:], True
+
     def assign_var(self, state, w, lost=False):
         """The assignment word `w` (`x=lit`, `x=$y/lit`, `x+=lit`, `x=(a b)`) gives its variable
         literal values the gate follows — or a value it cannot read."""
@@ -9556,6 +10393,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             t.raw = w.raw[m.end():]
             t.dynamic, t.split, t.glob = w.dynamic, w.split, w.glob
             vals = [t]
+        if state.home_lost and any(re.match(r"^~(/|$)", v.raw) for v in vals):
+            state.assign(name, [], lost=True)           # (`F=~/x`: of a home the gate does not know)
+            return
         words = []
         for v in vals:
             if v.dynamic:
@@ -9566,6 +10406,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                 words += known
             else:
                 words.append(v)
+        if name in state.chain.ints:
+            for v in words:                             # `declare -i x; x='y=1'`
+                self.math_word(v.value, state, 1)
         if plus and w.elems is None:
             old = state.vars.get(name)
             if not old or name in KNOWN_VARS:
@@ -9581,6 +10424,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         if depth > MAX_DEPTH:
             self.opaque("functions call each other too deep", seg.text)
             return
+        if self.recalls(len(state.funcs[name]), seg):
+            return
         keep = {k: v for k, v in state.vars.items() if k.isdigit()}
         keep_argv = state.argv
         state.positionals(argv[1:])
@@ -9589,6 +10434,14 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             del state.vars[k]
         state.vars.update(keep)
         state.argv = keep_argv
+
+    def recalls(self, n, seg):
+        """Has the call run its functions and aliases more than the gate can follow? A few of them
+        that call each other make a shell run millions of commands."""
+        self.recalled += n
+        if self.recalled > RECALL_MAX:
+            self.opaque("functions or aliases call each other too many times", seg.text)
+        return self.recalled > RECALL_MAX
 
     def walk_substs(self, seg, state, depth):
         words = list(seg.words) + [r.target for r in seg.redirs]
@@ -9603,6 +10456,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
 
     # -- one simple command ----------------------------------------------------
     def eval_segment(self, seg, prev, prev_inv, state, depth):
+        front = state.front
+        try:
+            return self.eval_command(seg, prev, prev_inv, state, depth)
+        finally:
+            state.front = front
+
+    def eval_command(self, seg, prev, prev_inv, state, depth):
         words = list(seg.words)
         if state.argv is not None and any(ARGV_WORD_RE.match(w.raw) for w in words):
             # "$@" where its words are known (a function the text calls, after `set --`)
@@ -9642,6 +10502,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
         pre = command_prefix(words)
         argv, assigns, prefixes = pre.argv, pre.assigns, pre.names
         seg_unknown = pre.relocated
+        front = [(n, pre.values.get(n)) for n in assigns] if argv or pre.env_s is not None or pre.shell is not None else []
+        crossed = next((k for k, w in enumerate(argv) if not w.dynamic and cmd_name(w.value) in CROSS_ENV), None)
+        if crossed is not None:
+            # `npx cross-env A=1 node …`: its own arguments, up to the command
+            for w in argv[crossed + 1:]:
+                m = ENV_NAME_RE.match((w.head if w.dynamic else w.value).split("=", 1)[0])
+                if m and "=" in w.value:
+                    front.append((m.group(0), assigned_word(w)))
+                elif not w.value.startswith("-"):
+                    break
+        if front and not state.declared and not self.ctx.approvals().in_profile(seg.text):
+            state.front = dict(state.front)
+            for n, w in front:
+                known = self.known_words(w, state) if w is not None else None
+                state.front[n] = None if known is None else {x.value for x in known}
         if GIT_ENV_VARS.intersection(assigns):
             state.sticky = True
             seg_unknown = True
@@ -9710,15 +10585,15 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             cmd = static_word(base)
         name = cmd_name(cmd.value)
         args = argv[1:]
-        for w in argv:
-            # `: ${x:=lit}` assigns too
-            for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}$`\\'\"]*)\}", w.raw):
-                state.assign(m.group(1), [static_word(m.group(2))])
+        for v in command_math(name, args):
+            self.math_word(v, state, depth)
         if not seg.noscan and cmd.value in state.funcs:
             self.call_function(cmd.value, argv, seg, state, depth)
             return None
         if not seg.noscan and not cmd.quoted and cmd.value in state.aliases:
             # an alias defined earlier in the text: the shell rewrites the command with it
+            if self.recalls(1 + len(state.aliases[cmd.value]) // 10, seg):
+                return None
             self.analyze_text(state.aliases[cmd.value] + " " + " ".join(a.raw for a in args),
                               state, depth + 1)
             return None
@@ -10039,6 +10914,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             if pos and pos[0].value == "--" and not pos[0].dynamic:
                 pos = pos[1:]
             if not pos:
+                if state.home_lost:
+                    state.cwd_known = False
+                    return
                 target = home_dir()
             else:
                 w = pos[0]
@@ -10078,6 +10956,12 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                     state.cwd_known = False
             return
         if name == "set":
+            for k, w in enumerate(args):
+                if w.dynamic or w.value == "--":
+                    break
+                on = w.value.startswith("-")
+                if re.match(r"^[-+][A-Za-z]*a", w.value) or (w.value == "allexport" and k and args[k - 1].value in ("-o", "+o")):
+                    state.allexport = on if w.value != "allexport" else args[k - 1].value == "-o"
             ends = [k for k, w in enumerate(args) if not w.dynamic and w.value == "--"]
             if ends:
                 state.positionals(args[ends[0] + 1:])
@@ -10092,14 +10976,32 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             self.take_values(inv, seg, state, depth)
             return
         if name in ("getopts", "unset"):
-            for a in args:            # the names they assign: a value the gate cannot read
-                if not a.dynamic and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
+            for a in args[1 if name == "getopts" else 0:]:      # the names they assign: a value the gate cannot read
+                if a.dynamic:
+                    self.assign_any(a, state)
+                elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a.value):
                     state.assign(a.value, [], lost=True)
             return
-        if name in ("export", "declare", "typeset", "readonly", "local"):
+        if name in ("export", "declare", "typeset", "readonly", "local", "integer", "float"):
+            if name in ("integer", "float") or any(re.match(r"^-[A-Za-z]*[iEF]", a.value) for a in args):
+                state.chain.ints.update(a.value.split("=", 1)[0].rstrip("+") for a in args if not a.dynamic)
             for a in args:
                 if ASSIGN_RE.match(a.raw):
                     self.assign_var(state, a)
+            if name == "export" or any(not a.dynamic and re.match(r"^-[A-Za-z]*x", a.value) for a in args):
+                for a in args:
+                    if a.dynamic and DYN in a.value.split("=", 1)[0]:
+                        state.exported["a variable named at run time"] = None
+                        continue
+                    n, eq, v = a.value.partition("=")
+                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?$", n):
+                        continue
+                    if not eq:
+                        held = state.vars.get(n)
+                        state.export(n, None if held is None else [static_word(t) for t, _ in held])
+                    else:
+                        known = None if n.endswith("+") else self.known_words(tail_word(a, len(n) + 1), state)
+                        state.export(n.rstrip("+"), known)
             for a in args:
                 # the name as the builtin reads it, quotes removed (`export "GIT_DIR=x"`,
                 # `export GIT_D\IR=x`); one computed at run time may be any of them
@@ -10465,7 +11367,6 @@ SQLITE_BAD_RE = re.compile(r"\b(writefile|edit|load_extension|readfile|fsdir|zip
                            r"insert|update|delete|replace\s+into|create|drop|alter|vacuum|fts\w*_tokenizer)\b", re.I)
 TMP_WRITERS = {"tee", "mkdir", "touch", "rm", "rmdir"}
 RM_RECURSIVE = re.compile(r"^(-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dir)$")
-SAFE_ASSIGN_RE = re.compile(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)=")
 DUP_RE = re.compile(r"^(\d+|-)$")
 TMPDIR_RAW_RE = re.compile(r"""^["']?(?:\$TMPDIR|\$\{TMPDIR\})(?:/[^$`'"\\]*)?["']?$""")
 PROFILE_KEYS = {"test", "test_quiet", "lint", "lint_quiet", "typecheck", "build", "format",
@@ -10527,7 +11428,6 @@ class SafeCommands(object):
         self._inside = {}
         self.cwd = ctx.cwd0        # where the chain stands: a `cd` inside the project moves it…
         self.cwd_known = True      # …any other one loses it (only reads and temp writes go on)
-        self.assigned = set()      # variables the command itself sets (`printf -v NAME`)
         self.exact = []            # 1.6.1: profile commands allowed as written, nothing appended
         self.e2e = []              # (command, {VAR: its template in verify.e2e_env})
         for r in ctx.roots:
@@ -10770,11 +11670,11 @@ class SafeCommands(object):
             if n == p or n == norm_cmd(p + QUIET_SUFFIX):
                 return self._settings_ok(cmd) and "a command of the project's profile"
         try:
-            segs = parse_command(cmd)
-            if not segs or not any(s.words for s in segs):
+            segs, plain = parse_plain(cmd)
+            if not plain or not any(s.words for s in segs):
                 return None
             self.scripts = []
-            self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+            self.cwd, self.cwd_known = self.ctx.cwd0, True
             self.segs(segs)
         except (ParseError, NotSafe):
             return None
@@ -10788,21 +11688,26 @@ class SafeCommands(object):
         """Whether every simple command of `cmd` is either one `granted(text)` accepts (a grant
         of the run, COHORTE_ALLOWED) or one that is safe on its own, judged where the chain
         stands (`cd src && git add -A`). A granted command is taken as the grant takes it, its
-        words only; any other part is judged whole, redirections included. Never an allow by
-        itself: the caller only stops refusing the call."""
+        words only, but what its `$(…)` run is judged; any other part is judged whole,
+        redirections included. Never an allow by itself: the caller only stops refusing the call."""
         try:
-            segs = parse_command(cmd)
+            segs, plain = parse_plain(cmd)
         except ParseError:
             return False
+        if not plain:
+            return False
         self.scripts = []
-        self.cwd, self.cwd_known, self.assigned = self.ctx.cwd0, True, set()
+        self.cwd, self.cwd_known = self.ctx.cwd0, True
         n = 0
         for seg in segs:
-            if seg.words:
-                n += 1
-                if granted(" ".join(w.raw for w in seg.words)):
-                    continue
             try:
+                if seg.words:
+                    n += 1
+                    if granted(" ".join(w.raw for w in seg.words)):
+                        self.substs(seg)
+                        if not plain_builtin(seg.words[0].value, seg.words[1:]):
+                            return False
+                        continue
                 self.seg(seg)
             except (ParseError, NotSafe):
                 return False
@@ -10826,22 +11731,16 @@ class SafeCommands(object):
     def seg(self, seg):
         if seg.subshell or seg.funcdef or seg.sep == "&":
             raise NotSafe()
-        for h in seg.heredocs:
-            for sub in h.substs:
-                self.apart(sub)
-        for w in seg.words:
-            if w.raw.startswith("<(") or w.raw.startswith(">("):
-                raise NotSafe()
-            for sub in w.substs:
-                self.apart(sub)
+        self.substs(seg)
         words = list(seg.words)
         here = self.cwd_known
         if words and here and self.e2e_seg(words):
             self.gate_patterns(words)
             self.redirs(seg)
             return
+        words = (self.declared_front(words) if here else None) or words
         while words and ASSIGN_RE.match(words[0].raw):
-            if not SAFE_ASSIGN_RE.match(words[0].raw):
+            if not HARMLESS_VAR_RE.match(words[0].raw):
                 raise NotSafe()
             words.pop(0)
         if not words:
@@ -10863,8 +11762,6 @@ class SafeCommands(object):
         name = head.value
         if name in ("cd", "pushd", "popd"):
             return self.chdir(name, words[1:])
-        if name == "printf" and len(words) > 2 and words[1].value == "-v":
-            self.assigned.add(words[2].value)
         if name in C_SHELLS and len(words) > 1 and words[1].value == "-c":
             return self.shell_c(words[1:])
         if "/" in name or "\\" in name:
@@ -10874,6 +11771,8 @@ class SafeCommands(object):
                 raise NotSafe()
             name = b
         args = words[1:]
+        if not plain_builtin(name, args):
+            raise NotSafe()
         if name in STRICT_ARGS and name not in TMP_WRITERS:
             after_dd = False
             for w in args:
@@ -10971,6 +11870,12 @@ class SafeCommands(object):
                     return False
         return False
 
+    def substs(self, seg):
+        """What the expansions of the command run is judged like the call."""
+        for w in seg.words + [r.target for r in seg.redirs] + seg.heredocs:
+            for sub in w.substs:
+                self.apart(sub)
+
     def apart(self, segs):
         """A substitution runs in its own shell: what it does to the directory stays there."""
         keep = (self.cwd, self.cwd_known)
@@ -10989,7 +11894,8 @@ class SafeCommands(object):
         if name == "cd" and len(vals) == 1 and vals[0].dynamic and self.cwd_known:
             target = self.known_dir(vals[0])
         elif name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
-                and vals[0].value not in ("-", ""):
+                and re.match(r"(?:~(?:/|\Z)|[^-+=~])", vals[0].value):
+            # (`cd -`, zsh's `cd +1`, `cd ~2`, `cd ~name`: a folder of the stack, or of someone)
             p = expand_home(vals[0].value)
             if not (os.path.isabs(p) or p.startswith("/")):
                 p = os.path.join(self.cwd, p) if self.cwd_known and self.cwd else None
@@ -11025,11 +11931,10 @@ class SafeCommands(object):
             return None
         target = None
         if var in ("$PWD", "${PWD}"):
-            if "PWD" not in self.assigned:
-                target = self.cwd
+            target = self.cwd
         elif var in ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"):
             env = os.environ.get("CLAUDE_PROJECT_DIR") or ""
-            if "CLAUDE_PROJECT_DIR" not in self.assigned and env and os.path.isabs(env) \
+            if env and os.path.isabs(env) \
                     and os.path.isdir(env) and self.inside(self.cwd) \
                     and not (parts and os.path.lexists(os.sep + parts[0])):
                 target = os.path.normpath(env)
@@ -11050,8 +11955,7 @@ class SafeCommands(object):
         --max-warnings 0`): none may send the command to another folder or hand it another file
         to run (RETARGET_OPTS), none may name a file the gate depends on, and every path among
         them — a word or the value of `--opt=value` — stays inside the project or the
-        temporary directory. A word computed at run time is accepted as before, unless the
-        command itself set the variable.
+        temporary directory. A word computed at run time is accepted as before.
 
         `script`: the command is a package script run (`npm test`, `pnpm run lint`). After a
         literal `--` (`passed`: the profile command already holds one) its words are no longer the package manager's: they go to the tool the
@@ -11063,8 +11967,6 @@ class SafeCommands(object):
         such entry — nothing can be read, run or written under it."""
         for w in words:
             if w.dynamic:
-                if any(re.search(r"\$\{?%s(?![A-Za-z0-9_])" % re.escape(n), w.raw) for n in self.assigned):
-                    return False
                 continue
             v = w.value
             if script and v == "--":
@@ -11250,15 +12152,12 @@ class SafeCommands(object):
     def redirs(self, seg):
         for r in seg.redirs:
             if r.op in ("<", "<<", "<<-", "<<<"):
-                if r.target.substs:
-                    for sub in r.target.substs:
-                        self.segs(sub)
                 continue
             if r.op in (">&", "<&") and DUP_RE.match(r.target.value) and not r.target.dynamic:
                 continue
             if r.op in WRITE_OPS or r.op in (">&", "<&"):
                 # COH-51: or into the project's report buffer (specs/reports/, gitignored): a
-                # pipeline script's diff kept as evidence (`feature-diff.sh … > specs/reports/x.diff`)
+                # pipeline script's diff kept as evidence (`feature-diff.cjs … > specs/reports/x.diff`)
                 if not self.is_tmp(r.target) and not self.reports_target(r.target):
                     raise NotSafe()
                 continue
@@ -11431,14 +12330,39 @@ class SafeCommands(object):
                 return True
         return False
 
+    def declared_front(self, words):
+        """The words of a cohorte script's call without the variables in front of it, when the
+        profile's verify.e2e_env declares each one with its value, or it is a harmless one
+        (indirect.py front_vars)."""
+        i = 1 if words and words[0].value == "env" and not words[0].dynamic else 0
+        given = []
+        while i < len(words) and ASSIGN_RE.match(words[i].raw):
+            if words[i].dynamic or words[i].glob:
+                return None
+            given.append(words[i].value)
+            i += 1
+        rest = words[i:]
+        if not given or not rest or not self.core_script(rest):
+            return None
+        ident = ""
+        for k, w in enumerate(rest[:2]):
+            if cmd_name(w.value).startswith("verify-run.") and len(rest) > k + 2 and not rest[k + 2].dynamic:
+                ident = rest[k + 2].value
+        return rest if all(harmless_assign(g) or self.ctx.approvals().env_declared(g, ident) for g in given) else None
+
     def core_script(self, words):
-        i = 0
-        if words[0].value in ("bash", "sh") and len(words) > 1:
+        # `node <script>.cjs`, or its `.sh` wrapper of one version, alone or behind sh/bash: nothing
+        # between the two (`node -r x …` loads code of the caller's choosing), and nothing else in
+        # front (`NODE_OPTIONS=…` is no safe assignment)
+        i, ext = 0, ".sh"
+        if words[0].value in ("bash", "sh", "node") and len(words) > 1:
             if words[1].value.startswith("-"):
                 return False
-            i = 1
+            i, ext = 1, ".cjs" if words[0].value == "node" else ".sh"
         w = words[i]
-        if w.dynamic or w.glob or not w.value.endswith(".sh"):
+        # (its name to the letter: on a disk that reads `ﬂ` as `fl`, nothing else says what `preﬂight.cjs` is)
+        if w.dynamic or w.glob or not w.value.endswith(ext) or \
+                not Indirection.COHORTE_SCRIPT_RE.match(re.split(r"[/\\]", w.value)[-1]):
             return False
         p = expand_home(w.value)
         if not os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -11674,8 +12598,8 @@ class SafeCommands(object):
             raise NotSafe()
         script = args[1].value
         self.scripts.append(script)
-        inner = parse_command(script)
-        if not inner or not any(s.words for s in inner):
+        inner, plain = parse_plain(script)
+        if not plain or not any(s.words for s in inner):
             raise NotSafe()
         self.apart(inner)
 
@@ -11684,35 +12608,104 @@ class SafeCommands(object):
 # ── preflight phase gate ─────────────────────────────────────────────────────
 HEX_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 DIGEST_EXCLUDES = (".claude", "specs")
+# with it on, git leaves out what changed outside the sparse folders, or fails
+NO_SPARSE = ["-c", "core.sparseCheckout=false"]
 
 
-def tree_digest(cwd, excludes):
-    """The digest preflight.sh stamps: the git tree id of the working tree at `cwd`, built in
-    a throwaway index seeded from the real one (backdated so same-second edits are
-    re-hashed), with `excludes` dropped. Must stay identical to preflight.sh.
+def _git_bytes(args, top, env, data=None, timeout=10.0):
+    """git's stdout as bytes (a file name is bytes, never decoded here), None on failure."""
+    left = remaining()
+    if left <= 0.05:
+        raise TimedOut()
+    try:
+        p = subprocess.run(["git"] + args, cwd=top, env=env, input=data if data is not None else b"",
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=min(timeout, left))
+    except subprocess.TimeoutExpired:
+        raise TimedOut()
+    except Exception:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _on_disk(top, names):
+    """Which of these names are on disk. A folder that is not there is asked for once."""
+    root = os.fsencode(top)
+    dirs = {}
+    out = []
+    for n in names:
+        d = os.path.dirname(n)
+        if d not in dirs:
+            dirs[d] = not d or os.path.lexists(os.path.join(root, d))
+        if dirs[d] and os.path.lexists(os.path.join(root, n)):
+            out.append(n)
+    return out
+
+
+def _unhide(top, env):
+    """Take assume-unchanged and skip-worktree off the entries of the throwaway index, so that git
+    looks at those files again. In a sparse checkout a file that is not on disk keeps
+    skip-worktree: it was left out, not deleted (lib/git.cjs unhide). False when git fails."""
+    listed = _git_bytes(NO_SPARSE + ["ls-files", "-v", "-z"], top, env)
+    if listed is None:
+        return False
+    assumed, skipped = [], []
+    for row in listed.split(b"\0"):           # `<tag> <name>`: a small letter is assume-unchanged, S skip-worktree
+        if row[:1].islower():
+            assumed.append(row[2:])
+        if row[:1] in (b"S", b"s"):
+            skipped.append(row[2:])
+    if skipped and (_git_bytes(["config", "--bool", "core.sparseCheckout"], top, env) or b"").strip() == b"true":
+        skipped = _on_disk(top, skipped)
+    for flag, names in (("--no-assume-unchanged", assumed), ("--no-skip-worktree", skipped)):
+        if names and _git_bytes(NO_SPARSE + ["update-index", "-z", flag, "--stdin"], top, env,
+                                b"".join(n + b"\0" for n in names)) is None:
+            return False
+    return True
+
+
+def tree_digest(top, excludes):
+    """The digest preflight.cjs stamps: the git tree id of the working tree of the whole checkout
+    `top`, built in a throwaway index seeded from the real one, with `excludes` dropped. Must
+    stay identical to lib/git.cjs treeDigest.
     Returns the tree id, None on failure; raises TimedOut when the budget is spent."""
     tmp = None
     try:
-        r = run_git(["rev-parse", "--absolute-git-dir"], cwd, raise_timeout=True)
+        r = run_git(["rev-parse", "--absolute-git-dir"], top, raise_timeout=True)
         if not r or r[0] != 0:
             return None
         real_index = os.path.join(r[1].strip(), "index")
         fd, tmp = tempfile.mkstemp(prefix="cohorte-idx-")
         os.close(fd)
+        env = git_env({"GIT_INDEX_FILE": tmp})
         if os.path.exists(real_index):
+            # with the index's own mtime: git checks an entry written in the same second against it, so
+            # the copy trusts exactly the entries the real index would
+            st = os.stat(real_index)
             shutil.copyfile(real_index, tmp)
-            old = time.time() - 5
-            os.utime(tmp, (old, old))
+            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns // 1000000 * 1000000))
+            if not _unhide(top, env):
+                return None
         else:
             os.unlink(tmp)
-        env = git_env({"GIT_INDEX_FILE": tmp})
         run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
-                cwd, timeout=10, env=env, raise_timeout=True)
-        add = run_git(["add", "-A", "--", "."] + [":(exclude)%s" % e for e in excludes],
-                      cwd, timeout=30, env=env, raise_timeout=True)
-        if not add or add[0] != 0:
-            return None
-        out = run_git(["write-tree"], cwd, timeout=10, env=env, raise_timeout=True)
+                top, timeout=10, env=env, raise_timeout=True)
+
+        def add(names):
+            r = run_git(NO_SPARSE + ["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
+                        top, timeout=30, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        def ignored(e):
+            r = run_git(["check-ignore", "-q", "--no-index", "--", e], top, env=env, raise_timeout=True)
+            return bool(r) and r[0] == 0
+
+        # git ends with 1 when told to leave out a path .gitignore already ignores as a whole (`.claude/`):
+        # such a path needs no telling (lib/git.cjs addAll)
+        if not add(excludes):
+            named = [e for e in excludes if not ignored(e)]
+            if len(named) == len(excludes) or not add(named):
+                return None
+        out = run_git(["write-tree"], top, timeout=10, env=env, raise_timeout=True)
         if not out or out[0] != 0:
             return None
         return out[1].strip() or None
@@ -11727,28 +12720,19 @@ def tree_digest(cwd, excludes):
 class Dispatch(object):
     def __init__(self, ctx):
         self.ctx = ctx
-        self._digests = None
+        self._digest = None
 
-    def current_digests(self, cwd, top):
-        """Digests of the dispatch checkout: at its toplevel and at cwd (preflight.sh digests
-        relative to its pwd)."""
-        if self._digests is None:
-            out = set()
-            dirs = [top] + ([cwd] if cwd and cwd != top else [])
-            variants = [DIGEST_EXCLUDES]
+    def current_digest(self, top):
+        """The digest of the dispatch checkout, always the whole of it, wherever in it the dispatch
+        comes from: "" when it cannot be computed, "timeout" when the budget is spent."""
+        if self._digest is None:
             try:
-                for d in dirs:
-                    for ex in variants:
-                        dg = tree_digest(d, ex)
-                        if dg:
-                            out.add(dg)
+                self._digest = tree_digest(top, DIGEST_EXCLUDES) or ""
             except TimedOut:
-                self._digests = "timeout"
-                return self._digests
-            self._digests = out
-        return self._digests
+                self._digest = "timeout"
+        return self._digest
 
-    def check_stamp(self, path, cwd, top, max_age):
+    def check_stamp(self, path, top, max_age):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 raw = fh.read(4096)
@@ -11779,12 +12763,12 @@ class Dispatch(object):
         digest = fields[2].lower()
         if digest == "none" or not HEX_RE.match(digest):
             return "the preflight stamp has no valid content digest"
-        current = self.current_digests(cwd, top)
+        current = self.current_digest(top)
         if current == "timeout":
             return "the code digest could not be computed within the gate's time budget"
         if not current:
             return "the current code digest could not be computed"
-        if digest not in current:
+        if digest != current:
             return ("the code changed since the preflight ran (or the stamp was made for "
                     "another checkout)")
         return None
@@ -11823,12 +12807,12 @@ class Dispatch(object):
         else:
             why = None
             for p in cands:
-                r = self.check_stamp(p, cwd, top, pf["max_age_minutes"])
+                r = self.check_stamp(p, top, pf["max_age_minutes"])
                 if r is None:
                     return None
                 why = why or r
         return ("ask", "Phase gate: dispatching `%s`, but %s. Run the deterministic pre-flight "
-                "first (<core>/pipeline/scripts/preflight.sh — typecheck + lint + tests, from this "
+                "first (node <core>/pipeline/scripts/preflight.cjs — typecheck + lint + tests, from this "
                 "checkout) so agents never review red code, or confirm to dispatch anyway "
                 "(PIPELINE.md gate.preflight)." % (sub, why))
 
@@ -11983,20 +12967,13 @@ def detached_deny(ctx, cmd):
         grants = json.loads(os.environ.get("COHORTE_ALLOWED") or "[]")
     except Exception:
         grants = []
-    parts = []
-    try:
-        parts = ctx.approvals().simple_commands(cmd) or []
-    except Exception:
-        parts = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
         m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
-    if parts and contents and all(any(rule_matches(c, t) for c in contents) for t, _ in parts):
-        return None
-    # a call that mixes a granted command with ones the gate allows by itself (`git commit -m x
-    # 2>&1 | tail -3`, `git add -A && git status`): each part is covered by one or the other
+    # each command of the call is granted or one the gate allows by itself (`git commit -m x
+    # 2>&1 | tail -3`, `git add -A && git status`)
     try:
         if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
             return None
@@ -12188,7 +13165,7 @@ def unattended_hint(mode, reason):
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
                    "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
     if "ship-check has not passed" in reason:
-        how.append("or run <core>/pipeline/scripts/ship-check.sh <id> (/cohorte-ship does it) so the "
+        how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "
                    "turns this check off")
     if "run time" in reason or "can't parse" in reason or "can't check" in reason:
@@ -12320,10 +13297,11 @@ def approval(payload):
 
 
 def _utf8_streams():
-    """Claude Code reads hook output as UTF-8; Windows consoles default to a code page."""
+    """Claude Code reads hook output as UTF-8; Windows consoles default to a code page. A byte
+    that is no UTF-8 (a lone surrogate in a reason) is written escaped, never a crash."""
     for s in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(encoding="utf-8")
+            s.reconfigure(encoding="utf-8", errors="backslashreplace")
         except Exception:
             pass
 
@@ -12350,6 +13328,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as e:   # last resort: a crash must not read as "allow"
+        if sys.argv[1:2] in (["--check"], ["--check-dispatch"]):
+            os._exit(2)          # (read by its exit code: 0 would be "allow")
         try:
             emit("deny", "Cohorte gate crashed (%s: %s) — refused for safety." % (type(e).__name__, e))
         except Exception:

@@ -24,7 +24,7 @@ kanban:
 
 Because the key is the profile `name`, **renaming a project unlinks its board**: the old key no
 longer matches and the lookup legitimately finds nothing. `/cohorte-update` detects the
-orphaned entry and offers to re-key it; `kanban-move.sh --check` tells you where you stand.
+orphaned entry and offers to re-key it; `kanban-move.cjs --check` tells you where you stand.
 
 Wired for you by `/cohorte-setup` (opt-in question) or `/cohorte-update` — including creating
 the board file with the right front-matter, one heading per column, and the plugin settings
@@ -93,7 +93,7 @@ Commands move cards through the shipped script — the whole operation happens o
 context (find, dedupe, sub-notes carried along, settings block preserved):
 
 ```sh
-<core>/pipeline/scripts/kanban-move.sh auto <id> <stage> [--pr <num>] [--title <title>]
+node <core>/pipeline/scripts/kanban-move.cjs auto <id> <stage> [--pr <num>] [--title <title>]
 ```
 
 It creates the card in the target column when none exists, keeps the first and drops duplicates.
@@ -106,7 +106,7 @@ to decide for themselves that there is no board: that inference, in a fresh phas
 never opened the config, is what used to strand cards mid-pipeline while every stage still reported
 success.
 
-`kanban-move.sh --check` does the resolution alone — the quickest answer to "is this project's board
+`kanban-move.cjs --check` does the resolution alone — the quickest answer to "is this project's board
 actually wired?". Every call site chains `|| true`, so a missing script is still silent;
 `/cohorte-check` is what catches a half-copied core.
 

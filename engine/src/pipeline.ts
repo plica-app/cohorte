@@ -24,7 +24,7 @@ export function reportsOf(root: string, id: string): Record<'readiness' | 'build
 }
 
 /**
- * Why ship-check.sh would refuse this review verdict, in its terms — null when it would take it. The same conditions as
+ * Why ship-check.cjs would refuse this review verdict, in its terms — null when it would take it. The same conditions as
  * its `verdict` check, which decides at the ship: shipverdict.test.ts runs both on the same files. No verdict: null.
  */
 export function verdictRefusal(v: Json, id: string): string | null {

@@ -36,6 +36,10 @@ Ask ONLY what you couldn't confidently detect. Batch related questions. Cover:
   `/cohorte-review` pre-flight actually run (`<core>/pipeline/schema/output-discipline.md`). If the human declines or
   the runner has no such flag, leave `""` — consumers then run the plain command.
   Never store a quiet variant that pipes into `tail`/`head` without `set -o pipefail;` in front.
+- **Write every profile command so that it needs no shell**: it then works on Windows too (`<core>/pipeline/schema/preflight.md` §What a
+  command may use): words, quotes, `KEY=value` prefixes, `$NAME`, `&&`, `|`, `2>&1`. A detected
+  command that uses anything else (`;`, `||`, `>`, `$( )`, an unquoted `*`) is proposed in a form
+  that does not, or as a script of the project (`npm run x`, `node scripts/x.mjs`).
 - **Security scans** (only if Phase 1 found an auditor or a secret scanner). Propose the detected
   commands from `<core>/pipeline/schema/preflight.md` §Security scans as one multi-select. Fill
   in `--default <default_branch>`. If `CLAUDE_CONFIG_DIR` is set, use its literal value in place
