@@ -8,11 +8,15 @@
 // to a shell. Fixture repos are throwaway (os.tmpdir(), honours $TMPDIR); "remotes" are
 // simulated with `git update-ref refs/remotes/origin/*` — nothing is ever pushed.
 //
-//   node scripts/test-gate.mjs
+//   node scripts/test-gate.mjs              every section, several at a time, each in its own process
+//   node scripts/test-gate.mjs --list       the sections, numbered
+//   node scripts/test-gate.mjs --section 12 one of them, here (--part 2/6: a share of it)
+//
+// A section builds its own fixtures and shares nothing with the others but the helpers below.
 
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { linkSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, symlinkSync, chmodSync, utimesSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { availableParallelism, cpus, tmpdir, homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -26,11 +30,28 @@ const python = ["python3", "py", "python"].find((c) => {
 });
 if (!python) { console.error("test-gate: no python found on PATH"); process.exit(2); }
 
-let failures = 0;
+let failures = 0, checks = 0;
 const check = (name, cond, detail = "") => {
+  checks++;
   if (cond) console.log(`  ✓ ${name}`);
-  else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
+  else { failures++; console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`); }
 };
+
+// Is this the section to run? `alone`: it times the gate, so nothing else of this suite runs meanwhile.
+// `parts`: too long for one process. Each part builds the fixtures, then takes its share of the rows: `mine()` is asked
+// once per row, in the same order in every part; what is not a row is checked by the first part only.
+const argOf = (flag) => (process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] || "" : "");
+const wanted = Number(argOf("--section")) || 0;
+const [part, parts] = /^\d+\/\d+$/.test(argOf("--part")) ? argOf("--part").split("/").map(Number) : [1, 1];
+let seen = 0, turns = 0;
+const mine = () => turns++ % parts === part - 1;
+const ofPart = parts > 1 ? ` — part ${part} of ${parts}` : "";
+const section = (title, _opts) => {
+  if (++seen !== wanted) return false;
+  console.log(title);
+  return true;
+};
+if (!wanted) await everySection();
 
 const tmps = [];
 // A path as it must appear in a POSIX shell command: on Windows the Bash tool runs Git Bash,
@@ -160,8 +181,7 @@ const OLD_RECIPE = 'P=specs/reports/security-scan.patch; ~/.claude/cohorte/pipel
   `--patch > "$P" || exit 2; grep '^+' "$P" > "$P.added"; gitleaks stdin --redact --no-banner < "$P.added" && rm -f "$P" "$P.added"`;
 
 // ── inert outside Cohorte projects ───────────────────────────────────────────
-console.log("gate.py — inert without a pointer or a config");
-{
+if (section("gate.py — inert without a pointer or a config")) {
   const d = scratch({ pointer: false }); gitRepo(d, "main");
   for (const cmd of ["git push --force origin main", "rm -rf .claude", "x=git; $x push -f",
     "echo {} > .claude/settings.json", "echo 'unbalanced"]) {
@@ -175,8 +195,7 @@ console.log("gate.py — inert without a pointer or a config");
 }
 
 // ── built-in hard floor (pointer, no config) ─────────────────────────────────
-console.log("gate.py — hard floor (pointer only, no gate-config.json)");
-{
+if (section("gate.py — hard floor (pointer only, no gate-config.json)")) {
   const main = scratch(); gitRepo(main, "main");
   const feat = scratch(); gitRepo(feat, "feat");
   table("floor on main", main, [
@@ -211,8 +230,7 @@ console.log("gate.py — hard floor (pointer only, no gate-config.json)");
 }
 
 // ── tokenized matching: every audit bypass (G1) ──────────────────────────────
-console.log("gate.py — tokenized deny matching (audit G1 bypasses)");
-{
+if (section("gate.py — tokenized deny matching (audit G1 bypasses)")) {
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   table("G1", feat, [
     ["git push --force", "deny"], ["git push -f", "deny"],
@@ -248,8 +266,7 @@ console.log("gate.py — tokenized deny matching (audit G1 bypasses)");
 }
 
 // ── indirection ──────────────────────────────────────────────────────────────
-console.log("gate.py — indirection (sh -c, eval, pipes, inline code)");
-{
+if (section("gate.py — indirection (sh -c, eval, pipes, inline code)")) {
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   table("indirection", feat, [
     ["bash -c 'git push -f'", "deny"], ["sh -c \"git push --force\"", "deny"],
@@ -283,8 +300,7 @@ console.log("gate.py — indirection (sh -c, eval, pipes, inline code)");
 // ── verify-run.cjs hands commands to a shell: the gate judges each one ────────
 // The script also asks the gate itself, but its --confirmed flag is the lead's word; a denied
 // command must stay denied whatever the flag says.
-console.log("gate.py — verify-run.cjs arguments");
-{
+if (section("gate.py — verify-run.cjs arguments")) {
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   writeProfile(feat, { commands: { dev: "pnpm dev", dev_ready: "http://localhost:3000", smoke: "pnpm test:smoke" } });
   const V = "node ~/.claude/cohorte/pipeline/scripts/verify-run.cjs run x";
@@ -303,8 +319,7 @@ console.log("gate.py — verify-run.cjs arguments");
 // a handed command that no gate rule matched used to run with NO prompt at all: the gate deferred
 // to a permission check that never looked inside. Only the profile's own commands and what a
 // permissions.allow rule covers may run unprompted; anything else ⇒ ask (deny when unattended).
-console.log("gate.py — commands handed to pipeline scripts need an approval");
-{
+if (section("gate.py — commands handed to pipeline scripts need an approval")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeProfile(d, {
     commands: { dev: "pnpm dev", dev_ready: "http://localhost:3000/health", smoke: "curl -sf http://localhost:3000/health",
@@ -447,8 +462,7 @@ console.log("gate.py — commands handed to pipeline scripts need an approval");
 }
 
 // ── false positives the substring gate had (G11) ─────────────────────────────
-console.log("gate.py — false positives (G11) and the pipeline's own commands");
-{
+if (section("gate.py — false positives (G11) and the pipeline's own commands")) {
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   const commitMsg = "git commit -m \"$(cat <<'EOF'\nfeat: don't run (git push -f) or `rm -rf /`\n\nCo-Authored-By: x\nEOF\n)\"";
   // commands.security as review.js passes them (the profile/schema/preflight.md recipes).
@@ -498,8 +512,7 @@ console.log("gate.py — false positives (G11) and the pipeline's own commands")
 }
 
 // ── config semantics: deny wins, tiers, runners, sequences ───────────────────
-console.log("gate.py — config tiers and pattern forms");
-{
+if (section("gate.py — config tiers and pattern forms")) {
   const cfg = {
     deny: ["node ace migration:fresh", "prisma migrate reset", "curl | sh", "git reset --hard"],
     ask: ["node ace migration:run"], ask_on_default_branch: ["git commit"], default_branch: "main",
@@ -523,8 +536,7 @@ console.log("gate.py — config tiers and pattern forms");
 }
 
 // ── branch awareness: chains, detached HEAD, subdirectories (G3, G4, G9) ─────
-console.log("gate.py — branch resolution");
-{
+if (section("gate.py — branch resolution")) {
   const main = scratch({ config: AUDIT_CFG }); gitRepo(main, "main");
   const feat = scratch({ config: AUDIT_CFG }); gitRepo(feat, "feat");
   table("on main", main, [
@@ -586,8 +598,7 @@ console.log("gate.py — branch resolution");
 }
 
 // ── config validation and edge cases (G5, G11) ───────────────────────────────
-console.log("gate.py — config validation");
-{
+if (section("gate.py — config validation")) {
   const str = scratch({ config: { deny: "git push --force" } }); gitRepo(str, "feat");
   const r1 = run(bash("ls", str), { projectDir: str });
   check("`deny` as a string is one pattern, not per-character (ls passes)", r1.decision === "allow", r1.reason);
@@ -615,8 +626,7 @@ console.log("gate.py — config validation");
 }
 
 // ── fail closed (G5) ─────────────────────────────────────────────────────────
-console.log("gate.py — fail closed");
-{
+if (section("gate.py — fail closed")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const shapes = [
     ["tool_input is a string", { tool_name: "Bash", tool_input: "git push -f", cwd: d }],
@@ -646,8 +656,7 @@ console.log("gate.py — fail closed");
 }
 
 // ── permission modes (G10) ───────────────────────────────────────────────────
-console.log("gate.py — permission modes");
-{
+if (section("gate.py — permission modes")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   for (const [mode, want] of [["bypassPermissions", "deny"], ["dontAsk", "deny"], ["acceptEdits", "ask"],
     ["default", "ask"], ["plan", "ask"], [undefined, "ask"]]) {
@@ -658,8 +667,7 @@ console.log("gate.py — permission modes");
 }
 
 // ── self-protection (G6) ─────────────────────────────────────────────────────
-console.log("gate.py — self-protection");
-{
+if (section("gate.py — self-protection")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   mkdirSync(join(d, ".claude", "hooks"), { recursive: true });
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
@@ -760,8 +768,7 @@ console.log("gate.py — self-protection");
 // Every project runs the core unprompted (`node <core>/lib/project.js`, the allowlisted
 // <core>/pipeline/scripts/): a write there is arbitrary, persistent code. A throwaway HOME and
 // config folder hold a fake install, so nothing real is touched.
-console.log("gate.py — self-protection: the machine-wide install");
-{
+if (section("gate.py — self-protection: the machine-wide install")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
   const cfg = join(home, ".claude");
@@ -847,8 +854,7 @@ console.log("gate.py — self-protection: the machine-wide install");
 
 // ── unwiring: cohorte uninstall / project.js unsync (audit 2026-12 §2.5 a) ───────
 // They remove the hook registration, the gate file and the pointer: every check above goes with them.
-console.log("gate.py — unwiring the gate (cohorte uninstall, project.js unsync)");
-{
+if (section("gate.py — unwiring the gate (cohorte uninstall, project.js unsync)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const bare = scratch(); gitRepo(bare, "feat");       // pointer only: denied by default
   const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-home-"))); tmps.push(home);
@@ -888,8 +894,7 @@ console.log("gate.py — unwiring the gate (cohorte uninstall, project.js unsync
 }
 
 // ── the ship stamp (ship-check.cjs) — its push gate is exercised by scripts/test-ship-check.mjs ─────
-console.log("gate.py — the ship-check stamp and its config");
-{
+if (section("gate.py — the ship-check stamp and its config")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feature/orders");
   mkdirSync(join(d, "specs"), { recursive: true });
   writeFileSync(join(d, "specs", "orders.md"), "---\nstatus: in-review\n---\n# x\n");
@@ -912,8 +917,7 @@ console.log("gate.py — the ship-check stamp and its config");
 }
 
 // ── the default branch moves only through a PR (audit 2026-12 §2.5 c) ───────
-console.log("gate.py — the default branch floor (local moves, merges, gh pr merge --admin)");
-{
+if (section("gate.py — the default branch floor (local moves, merges, gh pr merge --admin)")) {
   const mk = (config) => {
     const d = scratch(config ? { config } : {}); gitRepo(d, "feat");
     writeFileSync(join(d, "work.txt"), "w"); git(d, "add", "work.txt"); git(d, "commit", "-qm", "work");
@@ -987,8 +991,7 @@ console.log("gate.py — the default branch floor (local moves, merges, gh pr me
 }
 
 // ── scripts written in the session are read before they run (audit 2026-12 §2.5 b) ─────
-console.log("gate.py — scripts the agent may have written");
-{
+if (section("gate.py — scripts the agent may have written")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const W = (rel, body, mode) => { mkdirSync(join(d, rel, ".."), { recursive: true }); writeFileSync(join(d, rel), body); if (mode) chmodSync(join(d, rel), mode); };
   // reviewed (in main's history) before the feature branch existed
@@ -1052,8 +1055,7 @@ console.log("gate.py — scripts the agent may have written");
   table("written scripts, pointer only", bare, [["sh x.sh", "deny"], ["sh y.sh", "allow"]], ISOLATED_USER);
 }
 
-console.log("gate.py — a project's worktree scripts: the .cjs is never judged looser than the .sh it replaces");
-{
+if (section("gate.py — a project's worktree scripts: the .cjs is never judged looser than the .sh it replaces")) {
   // The command lines of the bash templates (projects set up before the Node ones still have the scripts), stanza at the same place.
   const HEAD = 'set -euo pipefail\nid="${1:-}"\nrepo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"\nbranch="feat/${id}"\nworktree_dir="$(dirname "$repo_root")/demo-${id}"\ndb_name="demo_$(echo "$id" | tr -c \'a-zA-Z0-9\' \'_\' | sed \'s/_*$//\')"\n';
   const shNew = (stanza, install) => `${HEAD}git -C "$repo_root" fetch --quiet origin main || true\nbase=main\nif git -C "$repo_root" rev-parse --verify -q "origin/main" >/dev/null 2>&1; then\n  base="origin/main"\nfi\ngit -C "$repo_root" worktree add --no-track -b "$branch" "$worktree_dir" "$base"\n${stanza}\n( cd "$worktree_dir" && ${install} )\ncat <<EOF\n  node ace migration:run\nEOF\n`;
@@ -1151,8 +1153,7 @@ console.log("gate.py — a project's worktree scripts: the .cjs is never judged 
 }
 
 // ── COH-36: safe commands are allowed outright (an explicit "allow", not silence) ────────────
-console.log("gate.py — safe commands are allowed without asking (COH-36)");
-{
+if (section("gate.py — safe commands are allowed without asking (COH-36)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   mkdirSync(join(d, "apps", "api", "src"), { recursive: true });
   writeProfile(d, {
@@ -1269,8 +1270,7 @@ console.log("gate.py — safe commands are allowed without asking (COH-36)");
 }
 
 // ── COH-45: the read-only commands agents really run (seen live on a project) ───────────────
-console.log("gate.py — what agents really run is allowed without asking (COH-45)");
-{
+if (section("gate.py — what agents really run is allowed without asking (COH-45)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeProfile(d, {
     name: "p",
@@ -1356,8 +1356,7 @@ console.log("gate.py — what agents really run is allowed without asking (COH-4
 }
 
 // ── 1.5.4: profile npm/pnpm/yarn scripts written with a location / workspace option ─────────
-console.log("gate.py — profile package scripts with --prefix/-C/--cwd/-w are allowed (1.5.4)");
-{
+if (section("gate.py — profile package scripts with --prefix/-C/--cwd/-w are allowed (1.5.4)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeProfile(d, {
     name: "p",
@@ -1421,8 +1420,7 @@ console.log("gate.py — profile package scripts with --prefix/-C/--cwd/-w are a
 }
 
 // ── 1.5.4: a detached drive — what would wait on a prompt nobody answers is denied, with a reason to follow ─────
-console.log("gate.py — in a detached drive, an unclassified command is denied, not asked (1.5.4)");
-{
+if (section("gate.py — in a detached drive, an unclassified command is denied, not asked (1.5.4)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeProfile(d, { name: "p", commands: { test: "npm test" } });
   const log = join(d, "..", `denied-${Date.now()}.jsonl`); tmps.push(log);
@@ -1469,8 +1467,7 @@ console.log("gate.py — in a detached drive, an unclassified command is denied,
 }
 
 // ── audit (fuzz h074): in a detached drive, a call mixing a granted command and commands the gate allows by itself ──
-console.log("gate.py — detached: each part of a call is covered by a grant of the run or by the gate's own allow (audit)");
-{
+if (section("gate.py — detached: each part of a call is covered by a grant of the run or by the gate's own allow (audit)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeProfile(d, { name: "p", commands: { test: "npm test" } });
   mkdirSync(join(d, "src"));
@@ -1498,8 +1495,7 @@ console.log("gate.py — detached: each part of a call is covered by a grant of 
 }
 
 // ── audit R12 (fuzz h090): the names xargs appends may be options whatever the flags already written ──
-console.log("gate.py — xargs: the appended names are never the value of the flag before them (audit R12)");
-{
+if (section("gate.py — xargs: the appended names are never the value of the flag before them (audit R12)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   table("xargs", d, [
     ["find . -name '*.orig' | xargs rm", "ask"],
@@ -1527,8 +1523,7 @@ console.log("gate.py — xargs: the appended names are never the value of the fl
 }
 
 // ── audit (fuzz ace-fresh-dot, p-pos-12000): an interpreter's script is a file, whatever path names it ──
-console.log("gate.py — a rule on `node ace …` holds when the script is named by a path (audit)");
-{
+if (section("gate.py — a rule on `node ace …` holds when the script is named by a path (audit)", { alone: true })) {
   const d = scratch({ config: { default_branch: "main", deny: ["node ace migration:fresh", "prisma migrate reset"], ask: ["node ace migration:run", "node scripts/seed.js"] } });
   gitRepo(d, "feat");
   table("script by path", d, [
@@ -1556,8 +1551,7 @@ console.log("gate.py — a rule on `node ace …` holds when the script is named
 }
 
 // ── COH-58: what checks the running app locally is allowed; its dangerous twins are not ─────────────────────────
-console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)");
-{
+if (section("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, find -exec (COH-58)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const profile = {
     name: "p",
@@ -1746,7 +1740,7 @@ console.log("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
 }
 
 // ── COH-51: a background ship + closing asks nothing — whatever the Claude config folder is ─────────────────────
-console.log("gate.py — what background stages run is allowed with CLAUDE_CONFIG_DIR elsewhere than ~/.claude (COH-51)");
+if (section("gate.py — what background stages run is allowed with CLAUDE_CONFIG_DIR elsewhere than ~/.claude (COH-51)"))
 if (process.platform === "win32") console.log("  (skipped on Windows: POSIX paths, ~ and symlinked config folders)");
 else {
   // the account lives in ~/.claude-perso (CLAUDE_CONFIG_DIR), its core a symlink to ~/.claude/cohorte — or a folder
@@ -1853,8 +1847,7 @@ else {
 }
 
 // ── COH-53: a commit never records conflict markers ──────────────────────────
-console.log("gate.py — `git commit` with leftover conflict markers is denied (COH-53)");
-{
+if (section("gate.py — `git commit` with leftover conflict markers is denied (COH-53)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeFileSync(join(d, "app.ts"), "a\n"); git(d, "add", "app.ts"); git(d, "commit", "-qm", "app");
   writeFileSync(join(d, "app.ts"), "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n");
@@ -1898,8 +1891,7 @@ console.log("gate.py — `git commit` with leftover conflict markers is denied (
 }
 
 // ── --check / CLI contract ───────────────────────────────────────────────────
-console.log("gate.py — --check mode and CLI arguments");
-{
+if (section("gate.py — --check mode and CLI arguments")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const cli = (args, env = {}) => {
     const e = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...env };
@@ -1948,8 +1940,7 @@ console.log("gate.py — --check mode and CLI arguments");
 }
 
 // ── the preflight phase gate (G8) ────────────────────────────────────────────
-console.log("gate.py — preflight phase gate");
-{
+if (section("gate.py — preflight phase gate")) {
   const d = scratch({ config: AUDIT_CFG });
   const head = gitRepo(d, "feat");
   mkdirSync(join(d, "specs", "reports"), { recursive: true });
@@ -2081,8 +2072,7 @@ console.log("gate.py — preflight phase gate");
 // `node <core>/pipeline/scripts/<name>.cjs …` is allowed outright, in a background run too; the neighbours that let
 // the caller choose the code (an option of node, a variable, another file) are not; and the commands handed to
 // preflight / verify-run, the board and the report they write, are judged through every one of those spellings.
-console.log("gate.py — the pipeline scripts, called with node");
-{
+if (section("gate.py — the pipeline scripts, called with node", { parts: 6 })) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   const scan = "node ~/.claude/cohorte/pipeline/scripts/secret-scan.cjs gitleaks --default main";
   writeProfile(d, { name: "p", commands: { test: "npm test", lint: "npm run lint", security: [scan, OLD_RECIPE] } });
@@ -2153,6 +2143,7 @@ console.log("gate.py — the pipeline scripts, called with node");
     const env = { ...base, ...extra }, detached = !!extra.COHORTE_DETACHED;
     let bad = 0;
     for (const [cmd, want] of rows) {
+      if (!mine()) continue;
       const r = run(bash(cmd, d), { projectDir: d, env }), g = got(r);
       // in a background run an ask may be turned into a refusal; either way it is not let through
       const ok = want === "not" ? g !== "allow!" : want === "ask" ? g === "ask" || (detached && g === "deny") : want === "pass" ? (detached ? g !== "allow!" : g === "pass") : g === want;
@@ -2160,7 +2151,7 @@ console.log("gate.py — the pipeline scripts, called with node");
       // (`bash "$X/preflight.sh"` is stopped earlier, for its computed path)
       if (want !== "not" && !detached && !cmd.includes("$CORE")) sameAsWrapper(cmd, r, (o) => run(bash(o, d), { projectDir: d, env }));
     }
-    check(`${rows.length} spellings of a call to a pipeline script, ${detached ? "in a background run" : "in a session"}: the scripts allowed, their look-alikes not, what they are handed judged`, bad === 0);
+    check(`${rows.length} spellings of a call to a pipeline script, ${detached ? "in a background run" : "in a session"}: the scripts allowed, their look-alikes not, what they are handed judged${ofPart}`, bad === 0);
   }
   // ── a variable that decides what runs (HOME, PATH, …) is given a value without `NAME=` in front of a command ──
   const DIFF = "node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs --stat";
@@ -2201,19 +2192,20 @@ console.log("gate.py — the pipeline scripts, called with node");
     const env = { ...base, ...extra }, where = extra.COHORTE_DETACHED ? "in a background run" : "in a session", bad = [];
     const at = (cmd) => got(run(bash(cmd, d), { projectDir: d, env }));
     for (const v of ["HOME", "PATH", "CLAUDE_CONFIG_DIR"]) {
-      for (const s of SETS(v)) for (const after of [DIFF, "git status"]) { const g = at(`${s}; ${after}`); if (g === "allow!" || (extra.COHORTE_DETACHED && g === "pass")) bad.push(`${g}: ${s}; ${after}`); }
-      for (const s of BUILTINS(v)) { const g = at(`${s}; ${DIFF}`); if (g !== (extra.COHORTE_DETACHED ? "deny" : "ask")) bad.push(`${g}: ${s}; ${DIFF}`); }
+      for (const s of SETS(v)) for (const after of [DIFF, "git status"]) { if (!mine()) continue; const g = at(`${s}; ${after}`); if (g === "allow!" || (extra.COHORTE_DETACHED && g === "pass")) bad.push(`${g}: ${s}; ${after}`); }
+      for (const s of BUILTINS(v)) { if (!mine()) continue; const g = at(`${s}; ${DIFF}`); if (g !== (extra.COHORTE_DETACHED ? "deny" : "ask")) bad.push(`${g}: ${s}; ${DIFF}`); }
     }
-    check(`HOME, PATH and CLAUDE_CONFIG_DIR given a value by arithmetic or by a builtin, ${where}: no script and no command is approved after it`, bad.length === 0, bad.slice(0, 12).join("\n      "));
-    const lost = plain.flatMap((s) => [DIFF, "git status"].filter((a) => at(`${s}; ${a}`) !== "allow!").map((a) => `${at(`${s}; ${a}`)}: ${s}; ${a}`));
-    check(`expansions that give a text and do nothing else, in bash and in zsh, ${where}: approved (${plain.length} calls)`, lost.length === 0, lost.join("\n      "));
-    const through = not.flatMap((s) => [s, `${s}; git status`].filter((c) => { const g = at(c); return g === "allow!" || (extra.COHORTE_DETACHED && g === "pass"); }));
-    check(`any other expansion, ${where}: not approved (${not.length} calls)`, through.length === 0, through.slice(0, 20).join("\n      "));
+    check(`HOME, PATH and CLAUDE_CONFIG_DIR given a value by arithmetic or by a builtin, ${where}: no script and no command is approved after it${ofPart}`, bad.length === 0, bad.slice(0, 12).join("\n      "));
+    const lost = plain.flatMap((s) => [DIFF, "git status"].filter((a) => mine() && at(`${s}; ${a}`) !== "allow!").map((a) => `${at(`${s}; ${a}`)}: ${s}; ${a}`));
+    check(`expansions that give a text and do nothing else, in bash and in zsh, ${where}: approved (${plain.length} calls)${ofPart}`, lost.length === 0, lost.join("\n      "));
+    const through = not.flatMap((s) => [s, `${s}; git status`].filter((c) => { if (!mine()) return false; const g = at(c); return g === "allow!" || (extra.COHORTE_DETACHED && g === "pass"); }));
+    check(`any other expansion, ${where}: not approved (${not.length} calls)${ofPart}`, through.length === 0, through.slice(0, 20).join("\n      "));
+    if (part > 1) continue;
     // zsh reads these as an entry of its stack of folders, or as someone's: what follows is not in the project
     const moved = ["+1", "-2", "-", "~1", "~+", "~nobody", "=ls"].filter((x) => at(`cd ${x} && npm test`) === "allow!");
     check(`\`cd +1\`, \`cd -2\`, \`cd ~1\` are no folder of the project, ${where}`, at("npm test") === "allow!" && at("cd src && npm test") === "allow!" && moved.length === 0, `${at("npm test")} ${at("cd src && npm test")} ${moved}`);
   }
-  {
+  if (part === 1) {
     // the approvals that go by the text of each command: a rule of permissions.allow, a grant of the run
     const p = scratch({ config: { deny: [], ask: [] } }); gitRepo(p, "feat");
     writeFileSync(join(p, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(make:*)"] } }));
@@ -2222,23 +2214,8 @@ console.log("gate.py — the pipeline scripts, called with node");
     const granted = (cmd) => got(run(bash(cmd, p), { projectDir: p, env: { ...base, COHORTE_DETACHED: "1", COHORTE_ALLOWED: '["Bash(git commit:*)"]' } }));
     check("…nor a command the run was granted", granted("git commit -m x") === "pass" && granted("((PATH=1)); git commit -m x") === "deny" && granted("git commit -m x$((PATH=1))") === "deny" && granted("((i=1)); git commit -m x") === "deny" && granted(`git commit -m "$(cat <<'E'\nfix: $(x)\nE\n)"`) === "pass" && granted("git commit -m \"$(node x.js)\"") === "deny" && granted("git commit -m \"${(e)x}\"") === "deny" && granted("git add -A && git commit -m \"$x\" 2>&1 | tail -3") === "deny" && granted("git commit -m \"$x\" 2>&1 | tail -3") === "pass", `${granted("git commit -m x")} ${granted("((PATH=1)); git commit -m x")} ${granted("((i=1)); git commit -m x")}`);
   }
-  // ── a text that makes a shell read millions of commands is answered at once, on the careful side ──
-  {
-    const rep = (s, n) => Array(n).fill(s).join(" ");
-    const heavy = { "a variable read as an expression that reads itself 80 times": `x='${rep("$(let x)", 80)}'; let x`,
-      "eight variables, each read 20 times by the one before": [...Array(8)].map((_, i) => `x${i}='${rep(`$(let x${i + 1})`, 20)}'`).join("; ") + "; let x0",
-      "eight functions, each called 12 times by the one before": [...Array(8)].map((_, i) => `f${i}() { ${rep(`f${i + 1};`, 12)} }`).join("; ") + "; f0",
-      "a function that calls itself 40 times": `f() { ${rep("f;", 40)} }; f`, "eight aliases": [...Array(8)].map((_, i) => `alias a${i}='${rep(`a${i + 1};`, 12)}'`).join("; ") + "; a0",
-      "800 variables in one expression": [...Array(800)].map((_, i) => `v${i}=1; v${i}=2`).join("; ") + `; echo $((${[...Array(800)].map((_, i) => `$v${i}`).join("+")}))` };
-    for (const [what, cmd] of Object.entries(heavy)) {
-      const t0 = Date.now(), r = run(bash(cmd, d), { projectDir: d, env: { ...base, COHORTE_DETACHED: "1" } }), ms = Date.now() - t0;
-      check(`${what}: refused in a background run, in time`, r.decision === "deny" && ms < 8000, `${r.decision} ${ms} ms`);
-    }
-    check("…in a session, an expression whose command reads it again is asked about", run(bash("x='$(let x) $(let x)'; let x", d), { projectDir: d, env: base }).decision === "ask");
-    check("…and a deny inside such a text is still found", run(bash("x='a[$(git push --force origin main)]'; let x", d), { projectDir: d, env: base }).decision === "deny");
-  }
   // ── names of files the gate depends on, as a disk that folds them reads them ──
-  table("names as the disk compares them", d, [
+  if (part === 1) table("names as the disk compares them", d, [
     ["rm .claude/gate-conﬁg.json", "deny"], ["echo x > .claude/ſettings.json", "deny"], ["rm .claude/gate-con$'\\xef\\xac\\x81'g.json", existsSync(join(d, ".claude", "gate-conﬁg.json")) ? "deny" : "allow"], ["ſh -c 'rm .claude/gate-conﬁg.json'", "deny"], ["touch .claude/preﬂight.oK", "deny"],
     ["find . -name 'gate-conﬁg.json' -delete", "deny"], ['rm "$X/gate-conﬁg.json"', "ask"], ['rm "$X/Gate-Config.json"', "ask"], [`rm "$X"/gate-con$'\\ufb01'g.json`, "ask"], ["python3 -c \"open('.claude/gate-conﬁg.json','w')\"", "ask"], ['cp x "$X/.Claude/Cohorte/lib/project.js"', "ask"],
     ['echo "Straße ﬁn" > notes-ß.txt', "allow"], ['grep -rn "ﬁ" src', "allow"], ['git log --grep "ﬂ"', "allow"],
@@ -2248,12 +2225,29 @@ console.log("gate.py — the pipeline scripts, called with node");
     ["HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["HOME=$PWD; echo x > ~/.claude/preflight.ok", "ask"], ["export HOME=$PWD; rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)); rm ~/.claude/gate-config.json", "ask"], ["((HOME=1)) && echo x > ~/.claude/gate-config.json", "ask"], ["rm $((HOME=1)) ~/.claude/gate-config.json", "ask"], ["HOME=/tmp/h sh -c 'rm ~/.claude/gate-config.json'", "ask"],
     ["(HOME=/tmp/h; ls ~); cat ~/x.txt", "allow"], ["HOME=/tmp/h ls ~/x", "allow"], ["HOME=/tmp/h; ls ~/x", "allow"],
   ], { env: base });
-  check(`the .sh wrapper forms were judged beside the node forms (${twins} calls)`, twins > 60, String(twins));
+}
+
+// ── a text that makes a shell read millions of commands is answered at once, on the careful side ──
+if (section("gate.py — a text that makes a shell read millions of commands is answered at once", { alone: true })) {
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gate-node-"))); tmps.push(home);
+  const base = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude") };
+  const rep = (s, n) => Array(n).fill(s).join(" ");
+  const heavy = { "a variable read as an expression that reads itself 80 times": `x='${rep("$(let x)", 80)}'; let x`,
+    "eight variables, each read 20 times by the one before": [...Array(8)].map((_, i) => `x${i}='${rep(`$(let x${i + 1})`, 20)}'`).join("; ") + "; let x0",
+    "eight functions, each called 12 times by the one before": [...Array(8)].map((_, i) => `f${i}() { ${rep(`f${i + 1};`, 12)} }`).join("; ") + "; f0",
+    "a function that calls itself 40 times": `f() { ${rep("f;", 40)} }; f`, "eight aliases": [...Array(8)].map((_, i) => `alias a${i}='${rep(`a${i + 1};`, 12)}'`).join("; ") + "; a0",
+    "800 variables in one expression": [...Array(800)].map((_, i) => `v${i}=1; v${i}=2`).join("; ") + `; echo $((${[...Array(800)].map((_, i) => `$v${i}`).join("+")}))` };
+  for (const [what, cmd] of Object.entries(heavy)) {
+    const t0 = Date.now(), r = run(bash(cmd, d), { projectDir: d, env: { ...base, COHORTE_DETACHED: "1" } }), ms = Date.now() - t0;
+    check(`${what}: refused in a background run, in time`, r.decision === "deny" && ms < 8000, `${r.decision} ${ms} ms`);
+  }
+  check("…in a session, an expression whose command reads it again is asked about", run(bash("x='$(let x) $(let x)'; let x", d), { projectDir: d, env: base }).decision === "ask");
+  check("…and a deny inside such a text is still found", run(bash("x='a[$(git push --force origin main)]'; let x", d), { projectDir: d, env: base }).decision === "deny");
 }
 
 // ── surface ownership (profile.json surfaces[], subagent payloads) ───────────
-console.log("gate.py — surface ownership");
-{
+if (section("gate.py — surface ownership")) {
   const OWN_PROFILE = {
     name: "p",
     contract: { enabled: true, path: "packages/shared/src", index: "packages/shared/src/index.ts" },
@@ -2443,8 +2437,7 @@ console.log("gate.py — surface ownership");
 }
 
 // ── stamps are bound to the dispatch checkout (G8 cross-worktree) ────────────
-console.log("gate.py — cross-worktree stamps");
-{
+if (section("gate.py — cross-worktree stamps")) {
   const d = scratch({ config: AUDIT_CFG });
   gitRepo(d, "main");
   const wt = join(d, "..", `${d.split("/").pop()}-wt`);
@@ -2477,8 +2470,7 @@ console.log("gate.py — cross-worktree stamps");
 // ── unattended false positives (bypassPermissions: every ask is a deny) ──────
 // A real project's pipeline workflows broke on these: each was an "ask" the gate could have
 // judged statically, turned into a hard deny with nobody to answer it.
-console.log("gate.py — unattended false positives");
-{
+if (section("gate.py — unattended false positives")) {
   const CFG = {
     default_branch: "main",
     deny: ["node ace migration:fresh", "rm -rf", "git push --force"],
@@ -2656,8 +2648,7 @@ console.log("gate.py — unattended false positives");
 // ── audit, stage A: the lexer and command-word resolution ────────────────────
 // What the gate cannot read is "unsure" (a person confirms) in every active project: the hard
 // floor and self-protection exist without a config, so "no rules" is no reason to stay silent.
-console.log("gate.py — text the gate can't read is unsure in every active project (audit)");
-{
+if (section("gate.py — text the gate can't read is unsure in every active project (audit)")) {
   const d = scratch(); gitRepo(d, "feat");               // a pointer, no gate-config.json
   const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
   const rows = [
@@ -2678,8 +2669,7 @@ console.log("gate.py — text the gate can't read is unsure in every active proj
     by.decision === "deny" && /literal command names and paths/.test(by.reason || ""), by.reason);
 }
 
-console.log("gate.py — the lexer reads the shell's tokens (audit R2)");
-{
+if (section("gate.py — the lexer reads the shell's tokens (audit R2)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   table("tokens", d, [
     // a carriage return is a word character, not a blank: `a\r#` is one word, no comment starts
@@ -2724,8 +2714,7 @@ console.log("gate.py — the lexer reads the shell's tokens (audit R2)");
   check("3000 nested $( ⇒ ask, not a crash (only a parse error leaves the lexer)", deep.decision === "ask" && !/failed closed/.test(deep.reason || ""), deep.reason);
 }
 
-console.log("gate.py — nothing the shell executes is skipped unscanned (audit R1)");
-{
+if (section("gate.py — nothing the shell executes is skipped unscanned (audit R1)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   table("substitutions inside other expansions", d, [
     // ${…}: the default / alternate / replacement word runs its command substitutions
@@ -2760,8 +2749,7 @@ console.log("gate.py — nothing the shell executes is skipped unscanned (audit 
   ]);
 }
 
-console.log("gate.py — a word is literal or it is not: brace expansion, glob command words (audit R3)");
-{
+if (section("gate.py — a word is literal or it is not: brace expansion, glob command words (audit R3)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   for (const f of ["settings.json", "settings.local.json"]) writeFileSync(join(d, ".claude", f), "{}");
   table("brace expansion", d, [
@@ -2800,8 +2788,7 @@ console.log("gate.py — a word is literal or it is not: brace expansion, glob c
   check("a sequence above the cap is one run-time word; the rest is still judged", many.decision === "deny", many.reason);
 }
 
-console.log("gate.py — the command position is established from each wrapper's own options (audit R4)");
-{
+if (section("gate.py — the command position is established from each wrapper's own options (audit R4)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
   table("wrappers", d, [
@@ -2856,8 +2843,7 @@ console.log("gate.py — the command position is established from each wrapper's
   ]);
 }
 
-console.log("gate.py — what a runner, a container or an unknown program runs is judged as a command (audit R5)");
-{
+if (section("gate.py — what a runner, a container or an unknown program runs is judged as a command (audit R5)")) {
   const d = scratch({ config: { default_branch: "main", deny: ["rm -rf", "node ace migration:fresh", "prisma migrate reset"], ask: ["psql"] } });
   gitRepo(d, "feat");
   table("followed words", d, [
@@ -2924,8 +2910,7 @@ console.log("gate.py — what a runner, a container or an unknown program runs i
     run(bash("pnpm exec cp apps/api/a apps/api/b", o, who), { projectDir: o }).decision === "deny");
 }
 
-console.log("gate.py — process substitutions that feed a command, stdin scripts, a final CR (audit, replay)");
-{
+if (section("gate.py — process substitutions that feed a command, stdin scripts, a final CR (audit, replay)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
   table("lexer follow-ups", d, [
@@ -2957,8 +2942,7 @@ console.log("gate.py — process substitutions that feed a command, stdin script
   ]);
 }
 
-console.log("gate.py — a work budget: a command too long to judge is unsure, quickly (audit R11)");
-{
+if (section("gate.py — a work budget: a command too long to judge is unsure, quickly (audit R11)", { alone: true })) {
   const d = scratch({ config: { default_branch: "main", deny: ["node ace migration:fresh"] } }); gitRepo(d, "feat");
   const words = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
   const timed = (cmd) => { const t0 = Date.now(); const r = run(bash(cmd, d), { projectDir: d }); return { r, ms: Date.now() - t0 }; };
@@ -3003,8 +2987,7 @@ const gateSays = (cmd, cwd, env = {}) => {
   return r.raw === "" ? "silent" : /allowed without asking/.test(r.reason || "") ? "outright" : r.decision;
 };
 
-console.log("gate.py — gh api and gh/glab merges are read the way gh reads them (audit R7)");
-{
+if (section("gate.py — gh api and gh/glab merges are read the way gh reads them (audit R7)")) {
   const d = aheadRepo();
   table("gh, glab", d, [
     // attached values, clusters, `=` (fuzz F17, F72; audit gate-gh-api-combined-short-flags)
@@ -3050,8 +3033,7 @@ console.log("gate.py — gh api and gh/glab merges are read the way gh reads the
   }
 }
 
-console.log("gate.py — git options are read from each subcommand's table (audit R7)");
-{
+if (section("gate.py — git options are read from each subcommand's table (audit R7)")) {
   const onMain = aheadRepo(); git(onMain, "checkout", "-q", "main");
   table("options, on the default branch", onMain, [
     // an option whose value is optional and attached does not take the revision (fuzz F4)
@@ -3092,8 +3074,7 @@ console.log("gate.py — git options are read from each subcommand's table (audi
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — where a git command works and which branch is checked out there (audit R8)");
-{
+if (section("gate.py — where a git command works and which branch is checked out there (audit R8)")) {
   // the main checkout on the default branch, and a linked worktree of it on `feat`
   const m = aheadRepo(); git(m, "checkout", "-q", "main");
   const wt = join(tmpdir(), `gate-wtb-${process.pid}`); tmps.push(wt);
@@ -3196,8 +3177,7 @@ console.log("gate.py — where a git command works and which branch is checked o
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — every spelling of the default branch's ref, and of an alias (audit R8)");
-{
+if (section("gate.py — every spelling of the default branch's ref, and of an alias (audit R8)")) {
   const d = aheadRepo();
   table("ref spellings", d, [
     // `heads/main` is refs/heads/main where git looks a destination up (fuzz F8, F43)
@@ -3223,8 +3203,7 @@ console.log("gate.py — every spelling of the default branch's ref, and of an a
     ["git push origin feat:heads/feat", "allow"]], ISOLATED_USER);
 }
 
-console.log("gate.py — other ways to move the default branch, and names computed at run time (audit R8)");
-{
+if (section("gate.py — other ways to move the default branch, and names computed at run time (audit R8)")) {
   const d = aheadRepo();
   table("entry points, run-time names", d, [
     // git worktree add -b/-B, git symbolic-ref (fuzz F15)
@@ -3248,8 +3227,7 @@ console.log("gate.py — other ways to move the default branch, and names comput
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — the default branch floor, follow-ups (a config that is only read, --track)");
-{
+if (section("gate.py — the default branch floor, follow-ups (a config that is only read, --track)")) {
   const d = aheadRepo();
   table("floor follow-ups", d, [
     // reading a config, or setting one that does not decide where a push lands, leaves a later push alone
@@ -3267,8 +3245,7 @@ console.log("gate.py — the default branch floor, follow-ups (a config that is 
 }
 
 // ── git checkout / restore / reset --hard rewrite protected files ────────────
-console.log("gate.py — self-protection: git checkout / restore / reset --hard");
-{
+if (section("gate.py — self-protection: git checkout / restore / reset --hard")) {
   const CFG = { default_branch: "main", deny: ["rm -rf"], ask: ["psql"], ask_on_default_branch: ["git commit"] };
   const fixture = (modified) => {
     const d = scratch({ config: CFG });
@@ -3347,8 +3324,7 @@ console.log("gate.py — self-protection: git checkout / restore / reset --hard"
 }
 
 // ── the launcher, and the tools that run a shell command (win-gate-launcher) ──
-console.log("gate.py — the gate's own two files, by every way in");
-{
+if (section("gate.py — the gate's own two files, by every way in")) {
   const d = scratch({ config: { deny: ["rm -rf build"], ask: [], ask_on_default_branch: [] } }); gitRepo(d, "feat");
   const hooks = join(d, ".claude", "hooks"); mkdirSync(hooks, { recursive: true });
   for (const x of ["py", "cjs"]) writeFileSync(join(hooks, `cohorte-gate.${x}`), "// old\n");
@@ -3374,7 +3350,6 @@ console.log("gate.py — the gate's own two files, by every way in");
     const r = run({ tool_name: tool, tool_input: { file_path: join(hooks, `cohorte-gate.${x}`), content: "", old_string: "a", new_string: "b" }, cwd: d }, { projectDir: d });
     check(`${tool} of cohorte-gate.${x} ⇒ ask`, r.decision === "ask", `${r.decision}: ${r.reason}`);
   }
-  check("the launcher was judged beside the gate in every table", launcherTwins > 25, String(launcherTwins));
 
   const tool = (tool_name, tool_input, extra = {}, o = {}) => run({ tool_name, tool_input, cwd: d, ...extra }, { projectDir: d, ...ISOLATED_USER, ...o });
   const watch = (command) => ({ command, description: "x", timeout_ms: 1000 });
@@ -3393,8 +3368,7 @@ console.log("gate.py — the gate's own two files, by every way in");
 }
 
 // ── file protection, auto-allow and interpreters, after the audit (R3, R6, R7, R9, R10) ──
-console.log("gate.py — a path is compared by the file it names, a glob name by name (audit R9)");
-{
+if (section("gate.py — a path is compared by the file it names, a glob name by name (audit R9)")) {
   const d = scratch(); gitRepo(d, "feat");
   mkdirSync(join(d, ".claude", "hooks"), { recursive: true });
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
@@ -3452,8 +3426,7 @@ console.log("gate.py — a path is compared by the file it names, a glob name by
     check("surface agent, another surface through the firmlink ⇒ deny", A(`${data}${d}/apps/web/x.ts`) === "deny");
 }
 
-console.log("gate.py — what a command writes is read with its options, not by exact words (audit R7, R9)");
-{
+if (section("gate.py — what a command writes is read with its options, not by exact words (audit R7, R9)")) {
   const d = scratch(); gitRepo(d, "feat");
   mkdirSync(join(d, ".claude", "hooks"), { recursive: true }); mkdirSync(join(d, "src"));
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
@@ -3513,8 +3486,7 @@ console.log("gate.py — what a command writes is read with its options, not by 
   ], { env });
 }
 
-console.log("gate.py — a variable the call itself gave a literal value is followed (audit R9, R3)");
-{
+if (section("gate.py — a variable the call itself gave a literal value is followed (audit R9, R3)")) {
   const d = scratch(); gitRepo(d, "feat");
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
   table("literal values", d, [
@@ -3546,8 +3518,7 @@ console.log("gate.py — a variable the call itself gave a literal value is foll
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — code handed to a shell is read the way the shell reads it, or unsure (audit R6)");
-{
+if (section("gate.py — code handed to a shell is read the way the shell reads it, or unsure (audit R6)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeFileSync(join(d, "x.sh"), "rm -rf build\n");             // untracked: the agent's own
   writeFileSync(join(d, "ok.sh"), "echo ok\n");
@@ -3593,8 +3564,7 @@ console.log("gate.py — code handed to a shell is read the way the shell reads 
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — code handed to an interpreter is read with its options, its strings as commands (audit R6)");
-{
+if (section("gate.py — code handed to an interpreter is read with its options, its strings as commands (audit R6)")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   writeFileSync(join(d, "spawn.mjs"), "import { execFileSync } from 'node:child_process';\nexecFileSync('ls', ['-la']);\n");
   writeFileSync(join(d, "push.mjs"), "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['status']);\n");
@@ -3655,8 +3625,7 @@ console.log("gate.py — code handed to an interpreter is read with its options,
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — allowed without asking: options as the command reads them, the chain's directory, appended words (audit R7, R10)");
-{
+if (section("gate.py — allowed without asking: options as the command reads them, the chain's directory, appended words (audit R7, R10)")) {
   const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
   mkdirSync(join(d, "src"), { recursive: true }); mkdirSync(join(d, "specs", "reports"), { recursive: true });
   writeFileSync(join(d, "f.txt"), "b\na\n");
@@ -3731,8 +3700,7 @@ console.log("gate.py — allowed without asking: options as the command reads th
   }
 }
 
-console.log("gate.py — replay follow-ups: a printed message, a script named by a pattern, what a printf plainly spells");
-{
+if (section("gate.py — replay follow-ups: a printed message, a script named by a pattern, what a printf plainly spells")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
   table("follow-ups", d, [
     // a string handed to a function that prints is a message, not a command
@@ -3749,8 +3717,7 @@ console.log("gate.py — replay follow-ups: a printed message, a script named by
   ], ISOLATED_USER);
 }
 
-console.log("gate.py — `**` stands for any number of folders, and is matched name by name after them");
-{
+if (section("gate.py — `**` stands for any number of folders, and is matched name by name after them")) {
   const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
   mkdirSync(join(d, ".claude", "hooks"), { recursive: true }); writeFileSync(join(d, ".claude", "hooks", "cohorte-gate.py"), "");
   writeFileSync(join(d, ".claude", "settings.json"), "{}");
@@ -3764,8 +3731,7 @@ console.log("gate.py — `**` stands for any number of folders, and is matched n
 // ── ordinary work the gate must not stop (the legit-work re-fuzz, the final review, a real ship run). One row per
 //    mechanism, in the three places a command is judged — a session a person attends, bypassPermissions, a background
 //    run — and next to each a neighbour that is still refused. "pass": the gate says nothing; "allow!": its own allow.
-console.log("gate.py — ordinary work is not stopped: words after `--`, a known `cd`, names that are not commands, a PR's text");
-{
+if (section("gate.py — ordinary work is not stopped: words after `--`, a known `cd`, names that are not commands, a PR's text")) {
   const fg = { ...ISOLATED_USER.env, TMPDIR: tmpdir() };
   const bg = { ...fg, COHORTE_DETACHED: "1" };
   const got = (r) => (r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision);
@@ -3945,8 +3911,7 @@ console.log("gate.py — ordinary work is not stopped: words after `--`, a known
 // every module-level name it reads is imported, every import is used and names a definition,
 // and no top-level name is defined twice. Static (ast) only: nothing is imported or compiled.
 // ── the closing pass: what a second round of fuzzing found (one row per mechanism, with a free neighbour) ──
-console.log("gate.py — closing pass: pipes into compound commands, scopes, functions, other shells");
-{
+if (section("gate.py — closing pass: pipes into compound commands, scopes, functions, other shells")) {
   const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat"); mkdirSync(join(d, "apps"), { recursive: true });
   const F = "git push --force origin main";
   table("closing, shells", d, [
@@ -4015,8 +3980,7 @@ console.log("gate.py — closing pass: pipes into compound commands, scopes, fun
   ]);
 }
 
-console.log("gate.py — closing pass: file protection");
-{
+if (section("gate.py — closing pass: file protection")) {
   const d = scratch({ config: { default_branch: "main" } }); gitRepo(d, "feat");
   mkdirSync(join(d, "apps"), { recursive: true }); mkdirSync(join(d, "x"), { recursive: true });
   const core = join(emptyUserDir, "cohorte"); mkdirSync(core, { recursive: true });
@@ -4077,8 +4041,7 @@ console.log("gate.py — closing pass: file protection");
   table("closing, a link to a protected file", d, [["rm s.json", "allow"], ["echo x > s.json", "deny"]], ISOLATED_USER);
 }
 
-console.log("gate.py — closing pass: the default branch floor");
-{
+if (section("gate.py — closing pass: the default branch floor")) {
   const d = aheadRepo();
   table("closing, on a feature branch", d, [
     // `git rebase <upstream> <branch>` checks <branch> out; bisect checks commits out
@@ -4201,8 +4164,7 @@ function familyRepo() {
 }
 const FORCE = "git push --force origin main";
 
-console.log("gate.py — values that flow through read, printf -v, mapfile");
-modes("values", familyRepo(), [
+if (section("gate.py — values that flow through read, printf -v, mapfile")) modes("values", familyRepo(), [
   ["read x <<< .claude/settings.json; rm \"$x\"", "deny"], ["read x <<< a.txt; rm \"$x\"", "allow"],
   ["echo .claude/settings.json | while read -r f; do rm \"$f\"; done", "deny"], ["printf '%s\\n' a b | while read -r f; do rm \"$f\"; done", "allow"],
   ["while read f; do rm \"$f\"; done < <(echo .claude/settings.json)", "deny"], ["while read f; do rm \"$f\"; done <<'E'\na\n.claude/settings.json\nE", "deny"],
@@ -4221,8 +4183,7 @@ modes("values", familyRepo(), [
   ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
 ]);
 
-console.log("gate.py — a folder told at run time, git's variables as state, py, pushd, npm exec -c, findstr");
-modes("found through PowerShell", familyRepo(), [
+if (section("gate.py — a folder told at run time, git's variables as state, py, pushd, npm exec -c, findstr")) modes("found through PowerShell", familyRepo(), [
   ["rm \"$PWD/.claude/\"*", "deny"],
   ["rm -rf \"$PWD\"/.claude/*", "deny"],
   ["rm \"$PWD/.claude/settings\"*", "deny"],
@@ -4258,15 +4219,14 @@ modes("found through PowerShell", familyRepo(), [
   ["pushd src && npm test && popd", "allow"],
   ["pwsh -wd .claude -c 'ri settings.json'", "deny"],
 ]);
-{
+if (section("gate.py — a wildcard over a whole disk is answered within seconds", { alone: true })) {
   // a wildcard that names half a disk: read for a second at most, and in doubt a question
   const slow = "rm /System/Library/*/*/*/*/*/*.log /usr/*/*/*/*/*/*.log", t = Date.now();
   const r = run(bash(slow, familyRepo()), ISOLATED_USER);
   check("a wildcard over a whole disk ⇒ an answer within seconds", ["ask", "deny", "allow"].includes(r.decision) && Date.now() - t < 6000, `${r.decision} in ${Date.now() - t} ms`);
 }
 
-console.log("gate.py — shell start-up files and descriptors");
-modes("start-up", familyRepo(), [
+if (section("gate.py — shell start-up files and descriptors")) modes("start-up", familyRepo(), [
   ["BASH_ENV=evil.sh bash -c true", "deny"], ["BASH_ENV=evil.sh npm test", "deny"], ["export BASH_ENV=evil.sh; npm test", "deny"],
   ["E=evil.sh; BASH_ENV=$E npm test", "deny"], ["BASH_ENV=$(mktemp) bash -c true", "ask"], ["BASH_ENV=ok.sh bash -c true", "allow"],
   ["ENV=evil.sh sh -i", "deny"], ["ENV=production npm start", "allow"], ["ENV=evil.sh sh ok.sh", "allow"],
@@ -4278,8 +4238,7 @@ modes("start-up", familyRepo(), [
   ["cat list.txt | sh -c 'node ok.mjs'", "allow"], ["exec 3>&1; echo x >&3", "allow"],
 ]);
 
-console.log("gate.py — what node loads before the program");
-{
+if (section("gate.py — what node loads before the program")) {
   const d = familyRepo();
   modes("preload", d, [
     ["node -r ./evil.js x.js", "deny"], ["node --require=./evil x.js", "deny"], ["node --import ./evil.js -e 1", "deny"],
@@ -4295,8 +4254,7 @@ console.log("gate.py — what node loads before the program");
   ]);
 }
 
-console.log("gate.py — other programs that run code");
-modes("executor", familyRepo(), [
+if (section("gate.py — other programs that run code")) modes("executor", familyRepo(), [
   ["lua evil.lua", "deny"], [`lua -e 'os.execute("${FORCE}")'`, "deny"], ["lua ok.lua", "allow"], ["lua -e 'print(1)'", "allow"],
   ["Rscript evil.R", "deny"], [`Rscript -e 'system("${FORCE}")'`, "deny"], ["Rscript -e 'print(1)'", "allow"], ["R --version", "allow"],
   ["php -r 'pcntl_exec(\"/usr/bin/git\", [\"push\", \"--force\", \"origin\", \"main\"]);'", "deny"], ["php -r 'echo 1;'", "allow"],
@@ -4310,8 +4268,7 @@ modes("executor", familyRepo(), [
   ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
 ]);
 
-console.log("gate.py — curl and wget to the host's API, curl -K, hub");
-modes("host API", familyRepo(), [
+if (section("gate.py — curl and wget to the host's API, curl -K, hub")) modes("host API", familyRepo(), [
   ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/main", "deny"], ["curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/feat-x", "allow"],
   ["curl -XPUT https://api.github.com/repos/o/r/pulls/1/merge", "ask"], ["curl -s https://api.github.com/repos/o/r/pulls/1/merge", "allow"],
   ["curl -X PUT \"$API/repos/o/r/pulls/1/merge\"", "ask"], ["curl -X DELETE \"$BASE/users/1\"", "allow"],
@@ -4325,8 +4282,7 @@ modes("host API", familyRepo(), [
   ["hub api repos/o/r", "allow"], ["hub delete o/r", "ask"], ["hub browse", "allow"],
 ]);
 
-console.log("gate.py — a repository or an archive that lands in the gate's folder");
-modes("landing", familyRepo(), [
+if (section("gate.py — a repository or an archive that lands in the gate's folder")) modes("landing", familyRepo(), [
   ["git worktree add .claude/hooks", "ask"], ["git worktree add -b x .claude/hooks", "ask"], ["git worktree add -b x .claude/worktrees/x", "allow"], ["git worktree add \".claude/worktrees/$B\" \"$B\"", "allow"],
   ["git worktree add ../x", "allow"], ["git init .claude/hooks", "ask"], ["cd .claude/hooks && git init", "ask"], ["git init", "allow"],
   ["git clone https://x.test/y .claude/hooks", "ask"], ["git clone https://x.test/y vendor/y", "allow"],
@@ -4336,8 +4292,7 @@ modes("landing", familyRepo(), [
   ["tar --transform 's,^,.claude/hooks/,' -xf a.tar", "ask"], ["tar --transform 's,^,x/,' -xf a.tar", "allow"],
 ]);
 
-console.log("gate.py — container names, options and tags are not commands");
-modes("container", familyRepo(), [
+if (section("gate.py — container names, options and tags are not commands")) modes("container", familyRepo(), [
   ["docker exec psql ls", "allow"], ["docker exec -it db psql", "ask"], ["docker compose exec psql ls", "allow"], ["docker compose exec -T db psql -c x", "ask"],
   ["docker run -d --name psql -p 5432:5432 postgres", "allow"], ["docker run --rm psql -c x", "ask"], ["docker run --rm postgres psql -h db", "ask"],
   ["docker run --entrypoint=psql img", "ask"], ["docker run --rm alpine/git push --force origin main", "deny"], ["docker run --zz x psql", "ask"],
@@ -4345,8 +4300,7 @@ modes("container", familyRepo(), [
   ["docker exec db rm -rf /x", "deny"],
 ]);
 
-console.log("gate.py — rustup's listings are allowed, what installs or runs is not");
-{
+if (section("gate.py — rustup's listings are allowed, what installs or runs is not")) {
   const d = familyRepo();
   for (const [cmd, want] of [["rustup target list --installed", true], ["rustup toolchain list", true], ["rustup component list", true], ["rustup show", true],
     ["rustup show active-toolchain", true], ["rustup which cargo", true], ["rustup --version", true], ["rustup target list --installed | grep linux", true],
@@ -4358,8 +4312,7 @@ console.log("gate.py — rustup's listings are allowed, what installs or runs is
   }
 }
 
-console.log("gate.py — source modules (core/hooks/gate/)");
-{
+if (section("gate.py — source modules (core/hooks/gate/)")) {
   const MODULE_LINT = String.raw`
 import ast, builtins, json, os, sys
 
@@ -4508,11 +4461,63 @@ print(json.dumps({"modules": mods, "problems": problems}))
   }
 }
 
-// The hook must never leave bytecode next to itself.
-check("no __pycache__ left next to gate.py", !existsSync(join(root, "core", "hooks", "__pycache__")));
-
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+console.log(`@@${JSON.stringify({ checks, failures, twins, launcherTwins, seen, turns })}`); // read by everySection
+process.exit(failures ? 1 : 0);
 
-console.log("");
-if (failures) { console.error(`test-gate: ${failures} failure(s)`); process.exit(1); }
-console.log("test-gate: OK");
+// ── the whole suite: each section in a process of its own ────────────────────
+async function everySection() {
+  const self = fileURLToPath(import.meta.url);
+  const sections = [...readFileSync(self, "utf8").matchAll(/^if \(section\((".*?")(?:, \{ (?:(alone): true|parts: (\d+)) \})?\)\)/gm)]
+    .map((m, i) => ({ n: i + 1, title: JSON.parse(m[1]), alone: !!m[2], parts: Number(m[3] || 1), ms: 0 }));
+  if (process.argv.includes("--list")) { for (const s of sections) console.log(`${String(s.n).padStart(3)}  ${s.title}`); process.exit(0); }
+  const jobs = sections.flatMap((s) => Array.from({ length: s.parts }, (_, k) => ({ s, part: k + 1 }))).map((j, at) => ({ ...j, at }));
+  const total = { checks: 0, failures: 0, twins: 0, launcherTwins: 0 }, failed = [], out = new Map();
+  let shown = 0;
+  const one = ({ s, part: k, at }) => new Promise((done) => {
+    const t0 = Date.now(); let text = "";
+    const p = spawn(process.execPath, [self, "--section", String(s.n), "--part", `${k}/${s.parts}`], { stdio: ["ignore", "pipe", "pipe"] });
+    for (const o of [p.stdout, p.stderr]) o.setEncoding("utf8").on("data", (d) => { text += d; });
+    p.on("error", (e) => { text += `\n${e.message}`; });
+    p.on("close", (code, signal) => {
+      let r = null;
+      text = text.replace(/^@@(\{.*\})\r?\n/m, (_, j) => { r = JSON.parse(j); return ""; });
+      s.ms = Math.max(s.ms, Date.now() - t0);
+      if (r) for (const k of Object.keys(total)) total[k] += r[k];
+      const bad = text.split("\n").filter((l) => l.startsWith("  ✗ "));
+      // a section that died, ran nothing, or is not the one its number names is a failure, never a silence
+      const why = !r || (code !== 0 && !bad.length) ? `ended early (${signal || `exit ${code}`})`
+        : !text.startsWith(s.title) || r.seen !== sections.length ? "is not the section its number names"
+        : !r.checks && !/skipped on Windows/.test(text) ? "checked nothing"
+        : s.parts > 1 && (r.turns < s.parts || (s.turns ??= r.turns) !== r.turns) ? "does not share its rows the same way in every part" : "";
+      if (why) { bad.push(`  ✗ section ${s.n}${s.parts > 1 ? ` (part ${k})` : ""} ${why}`); text += `${bad.at(-1)}\n`; total.failures++; }
+      if (bad.length) failed.push([s.title, bad]);
+      out.set(at, text);
+      while (out.has(shown)) process.stdout.write(out.get(shown++));
+      done();
+    });
+  });
+  // One processor is left to the rest of the machine (in CI, to the other suites). The longest texts start first.
+  const width = Math.max(1, Math.min(6, (availableParallelism?.() ?? cpus().length) - 1));
+  const queue = jobs.filter((j) => !j.s.alone).sort((a, b) => (b.s.parts - a.s.parts) || (sizeOf(b.s) - sizeOf(a.s)));
+  await Promise.all(Array.from({ length: width }, async () => { for (let j; (j = queue.shift());) await one(j); }));
+  for (const j of jobs.filter((x) => x.s.alone)) await one(j);
+
+  const last = (name, cond, detail) => { total.checks++; console.log(`  ${cond ? "✓" : "✗"} ${name}${cond ? "" : ` — ${detail}`}`); if (!cond) { total.failures++; failed.push(["the suite", [`  ✗ ${name} — ${detail}`]]); } };
+  console.log("gate.py — the suite itself");
+  last(`the .sh wrapper forms were judged beside the node forms (${total.twins} calls)`, total.twins > 60, String(total.twins));
+  last("the launcher was judged beside the gate in every table", total.launcherTwins > 25, String(total.launcherTwins));
+  // The hook must never leave bytecode next to itself.
+  last("no __pycache__ left next to gate.py", !existsSync(join(root, "core", "hooks", "__pycache__")), "found one");
+  console.log(`\nlongest sections: ${[...sections].sort((a, b) => b.ms - a.ms).slice(0, 5).map((s) => `${s.n} (${Math.round(s.ms / 1000)} s)`).join(", ")} · ${width} at a time`);
+  for (const [title, bad] of failed) console.error(`\n${title}\n${bad.join("\n")}`);
+  if (total.failures) { console.error(`test-gate: ${total.failures} failure(s) in ${total.checks} checks`); process.exit(1); }
+  console.log(`test-gate: OK (${sections.length} sections, ${total.checks} checks)`);
+  process.exit(0);
+
+  function sizeOf(s) { const all = sizeOf.at ??= sizes(); return all[s.n - 1]; }
+  function sizes() {
+    const text = readFileSync(self, "utf8"), at = [...text.matchAll(/^if \(section\(/gm)].map((m) => m.index);
+    return at.map((p, i) => (at[i + 1] ?? text.length) - p);
+  }
+}

@@ -39,10 +39,12 @@ const cli = (args, extra = {}) => {
   try { json = JSON.parse(r.stdout); } catch { /* not --json */ }
   return { code: r.status, out: r.stdout, err: r.stderr, json };
 };
+const opened = [];
 const onTerminal = (cwd, args = [], extra = {}, screen = true) => {
   const [cmd, argv] = terminalFor([process.execPath, cliPath, ...args], { screen });
   const c = spawn(cmd, argv, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
-  const t = { raw: "", code: null, at: 0 };
+  const t = { raw: "", code: null, at: 0, from: /test-tui\.mjs:(\d+)/.exec(new Error().stack.split("\n")[2])?.[1] };
+  opened.push(t);
   c.stdout.on("data", (d) => { t.raw += d; });
   c.on("close", (code) => { t.code = code; });
   // eslint-disable-next-line no-control-regex
@@ -262,7 +264,9 @@ try {
   failures++;
   console.error(e);
 } finally {
-  if (t && t.code === null) t.kill();
+  if (t && t.code === null) await t.ends(3000);
+  // A screen that was told to close and did not (seen on Windows): named, with what it showed last, then closed.
+  for (const o of opened) if (o.code === null) { console.log(`tui: the screen opened at line ${o.from} is still there; it showed: ${JSON.stringify(o.text().slice(-600))}`); o.kill(); }
   try { rmSync(home, { recursive: true, force: true }); } catch { /* temp */ }
 }
 
