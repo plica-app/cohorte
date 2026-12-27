@@ -335,6 +335,8 @@ describe('the digest and the checks are the pipeline\'s own', () => {
       write(path.join(t.wt, 'a repo', 'f.txt'), 'one\n'); git(path.join(t.wt, 'a repo'), 'init', '-q'); git(path.join(t.wt, 'a repo'), 'add', '-A'); git(path.join(t.wt, 'a repo'), ...who, 'commit', '-qm', 'x'); moved();
       write(path.join(t.wt, 'a repo', 'f.txt'), 'two\n'); moved();
       const bare = path.join(t.wt, '..', 'bare'); git(t.wt, 'clone', '-q', t.wt, bare); expect(agree(bare)).toBe(clean);
+      git(my, 'config', 'filter.bad.clean', 'false'); git(my, 'config', 'filter.bad.required', 'true'); write(path.join(path.dirname(index), 'info', 'attributes'), 'bad.txt filter=bad\n');
+      write(path.join(my, 'bad.txt'), 'x\n'); expect(agree()).toBeNull(); fs.rmSync(path.join(my, 'bad.txt')); expect(agree()).not.toBeNull(); // a file git cannot add
       write(path.join(my, '.git'), 'gitdir: ../nowhere\n'); expect(agree()).toBeNull();
     } finally { t.done(); }
   }, 180000);
