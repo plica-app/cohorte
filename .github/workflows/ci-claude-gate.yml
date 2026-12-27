@@ -59,6 +59,8 @@ jobs:
         run: |
           Get-Command node, git, python3, python, py -All -ErrorAction SilentlyContinue | Format-Table Name, Source
           exit 0
+      - name: What starts the gate, by itself
+        run: node scripts/test-all.mjs --only gate-launcher
       - name: The gate, asked by Claude Code
         env:
           COHORTE_CONTRACT_SHELLS: ${{ matrix.shells }}

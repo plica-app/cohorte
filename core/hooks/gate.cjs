@@ -93,7 +93,7 @@ function candidates(gate, env) {
     if (seen.has(foldCase(file))) return false;
     seen.add(foldCase(file));
     try { if (!fs.statSync(file).isFile()) return false; } catch (e) { if (!WIN || e.code === 'ENOENT') return false; } // (an alias of the Store may refuse stat)
-    return !isStoreStub(file) && !off.some((d) => inside(realOr(path.dirname(file)), d));
+    return !isStoreStub(file) && !off.some((d) => inside(realOr(path.dirname(file)), d) || inside(realOr(file), d)); // where it is, and what a link there leads to
   });
 }
 

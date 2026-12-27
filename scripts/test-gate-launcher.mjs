@@ -24,7 +24,8 @@ const check = (name, cond, detail = "") => {
 };
 // The search for a Cohorte project goes up to the root of the disk. Windows' temp folder is below the home folder, whose
 // ~/.claude is the developer's: a scratch folder elsewhere, and without one the checks that search upwards are skipped.
-const belowHome = (d) => { const to = relative(realpathSync(userInfo().homedir), realpathSync(d)); return !to.startsWith("..") && !isAbsolute(to); };
+// (.native: the temp folder may be written with an 8.3 name, RUNNER~1.)
+const belowHome = (d) => { const to = relative(realpathSync.native(userInfo().homedir), realpathSync.native(d)); return !to.startsWith("..") && !isAbsolute(to); };
 const bases = [tmpdir(), process.env.RUNNER_TEMP].filter((d) => d && existsSync(d));
 const base = bases.find((d) => !belowHome(d));
 const outer = realpathSync(mkdtempSync(join(base || bases[0], "gate launcher é "))); // a space and an accent, as home folders have
@@ -123,6 +124,11 @@ sys.exit(0)
   const link = join(outer, `link${++n}`); symlinkSync(venv, link, "junction");
   r = hook(d, DENY, { path: [link] });
   check("…by a link from elsewhere too", refused(r, /never used/) && !existsSync(wrote), show(r));
+  if (!WIN) {
+    const linked = fresh("linked"); symlinkSync(join(venv, "python3"), join(linked, "python3"));
+    r = hook(d, DENY, { path: [linked, pyDir] });
+    check("…nor through a link to the program itself", r.decision === "deny" && !/not checked/.test(r.reason) && !existsSync(wrote), show(r));
+  }
   r = hook(d, DENY, { path: [".venv/bin", ".", "", ...(WIN ? [] : ["node_modules/.bin"])] });
   check("…nor by a relative PATH entry", refused(r, /no Python/) && !existsSync(wrote), show(r));
 
