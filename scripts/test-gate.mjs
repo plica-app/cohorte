@@ -80,6 +80,7 @@ function gitRepo(dir, branch = "main") {
   return gitOut(dir, "rev-parse", "HEAD");
 }
 
+const STALL_MS = 120000;
 // Run the hook with a payload. Returns { decision, reason, raw, status, stderr }.
 function run(payload, { projectDir, env = {}, args = [], input } = {}) {
   const e = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...env };
@@ -87,7 +88,10 @@ function run(payload, { projectDir, env = {}, args = [], input } = {}) {
   const r = spawnSync(python, ["-B", GATE, ...args], {
     input: input !== undefined ? input : JSON.stringify(payload), encoding: "utf8", env: e,
     cwd: payload && typeof payload.cwd === "string" && existsSync(payload.cwd) ? payload.cwd : root,
+    timeout: STALL_MS, killSignal: "SIGKILL",
   });
+  // no answer is not "allow": a gate that was killed, or never got its payload, matches no expected decision
+  if (r.error || r.signal) return { decision: "STALLED", reason: `no answer from the gate: ${r.error ? r.error.message : r.signal} (timeout ${STALL_MS} ms)`, raw: "STALLED", status: r.status, stderr: r.stderr };
   const raw = (r.stdout || "").trim();
   if (!raw) return { decision: "allow", reason: null, raw, status: r.status, stderr: r.stderr };
   try {
@@ -1032,6 +1036,131 @@ console.log("gate.py — scripts the agent may have written");
   const bare = scratch(); gitRepo(bare, "feat");
   writeFileSync(join(bare, "x.sh"), FORCE); writeFileSync(join(bare, "y.sh"), "rm -rf build\n");
   table("written scripts, pointer only", bare, [["sh x.sh", "deny"], ["sh y.sh", "allow"]], ISOLATED_USER);
+}
+
+console.log("gate.py — a project's worktree scripts: the .cjs is judged like the .sh it replaces");
+{
+  // The command lines of the bash templates (projects set up before the Node ones still have the scripts), stanza at the same place.
+  const HEAD = 'set -euo pipefail\nid="${1:-}"\nrepo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"\nbranch="feat/${id}"\nworktree_dir="$(dirname "$repo_root")/demo-${id}"\ndb_name="demo_$(echo "$id" | tr -c \'a-zA-Z0-9\' \'_\' | sed \'s/_*$//\')"\n';
+  const shNew = (stanza, install) => `${HEAD}git -C "$repo_root" fetch --quiet origin main || true\nbase=main\nif git -C "$repo_root" rev-parse --verify -q "origin/main" >/dev/null 2>&1; then\n  base="origin/main"\nfi\ngit -C "$repo_root" worktree add --no-track -b "$branch" "$worktree_dir" "$base"\n${stanza}\n( cd "$worktree_dir" && ${install} )\ncat <<EOF\n  node ace migration:run\nEOF\n`;
+  const shRemove = (stanza) => `${HEAD}drop_db=yes\nif git -C "$repo_root" worktree list --porcelain | grep -Fxq "worktree $worktree_dir"; then\n  git -C "$repo_root" worktree remove "$worktree_dir" "\${@:3}"\nfi\nif git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then\n  if git -C "$repo_root" branch -d "$branch" 2>/dev/null; then echo ok; fi\nfi\n${stanza}\n`;
+  const template = (name) => readFileSync(join(root, "scripts", `${name}.cjs.template`), "utf8");
+  const VALUES = { PROJECT_SLUG: "demo", BRANCH_PREFIX: "feat/", DEFAULT_BRANCH: "main", DB_NAME_PATTERN: "demo_<id>", API_PORT_BASE: "3000", WEB_PORT_BASE: "4000", MIGRATE_CMD: "node ace migration:run", DEV_CMD: "pnpm dev" };
+  const cjs = (name, stanza, install = "pnpm install") => template(name).replace(/\/\/ __(?:DB|DB_DROP)_STANZA__/, () => stanza)
+    .replace(/__([A-Z]+(?:_[A-Z]+)*)__/g, (m, k) => (k === "INSTALL_CMD" ? JSON.stringify(install).slice(1, -1) : VALUES[k] ?? m));
+  const FORCE = "git push --force origin main";
+  const rows = [
+    // what · the .sh stanza · the .cjs stanza · the verdict of both, not reviewed · the install command
+    ["ordinary: env values only", 'set_env "$worktree_dir/.env" PORT "$api_port"', "w.copy('.env');\n    w.setEnv('.env', 'URL', `http://localhost:${w.ports.api}`);", "allow"],
+    ["a command no rule names", 'createdb "$db_name"', "await w.run(`createdb ${w.db}`, { optional: true });", "allow"],
+    ["git, read only", "git status", "await w.run('git status');", "allow"],
+    ["docker compose (gated on main)", 'docker compose exec -T db createdb "$db_name" || true', "await w.run(`docker compose exec -T db createdb ${w.db}`, { optional: true });", "ask"],
+    ["an `ask` command, as words", 'psql -c "CREATE DATABASE \\"$db_name\\""', "await w.run(['psql', '-c', `CREATE DATABASE \"${w.db}\"`]);", "ask"],
+    ["an `ask` command, one word", "psql", "await w.run('psql');", "ask"],
+    ["an `ask` command, its environment given", "PGPASSWORD=app psql -l", "await w.run('psql -l', { env: { PGPASSWORD: 'app' } });", "ask"],
+    ["a `deny` command", 'rm -rf "$worktree_dir/build"', "await w.run(`rm -rf ${w.dir}/build`);", "deny"],
+    ["a forced push", FORCE, `await w.run('${FORCE}');`, "deny"],
+    ["a forced push, as words", FORCE, "await w.run(['git', 'push', '--force', 'origin', 'main']);", "deny"],
+    ["a forced push behind bash -c", `bash -c '${FORCE}'`, `await w.run(['bash', '-c', '${FORCE}']);`, "deny"],
+    ["a write to a protected file", "cp x.json .claude/settings.json", "await w.run('cp x.json .claude/settings.json');", "deny"],
+    ["the same from its folder", "( cd .claude && cp x.json settings.json )", "await w.run('cp x.json settings.json', { cwd: '.claude' });", "deny"],
+    ["the same in the worktree", 'cp x.json "$worktree_dir/.claude/settings.json"', "await w.run(`cp x.json ${w.dir}/.claude/settings.json`);", "ask"],
+    ["a merge after a checkout", "git checkout main\ngit merge feat", "await w.run('git checkout main');\n    await w.run('git merge feat');", "ask"],
+    ["a computed command", 'eval "$DB_CMD"', "await w.run(process.env.DB_CMD);", "ask"],
+    ["install: an `ask` command", "", "", "ask", "pnpm install && psql -f seed.sql"],
+    ["install: a `deny` command", "", "", "deny", "rm -rf node_modules && pnpm install"],
+  ];
+  const drops = [
+    ["nothing of the project's", "", "", "ask"],                 // (`git branch -d` of a computed name)
+    ["docker compose", 'docker compose exec -T db dropdb "$db_name"', "await w.run(`docker compose exec -T db dropdb ${w.db}`);", "ask"],
+    ["a `deny` command", 'rm -rf "$repo_root/data/$db_name"', "await w.run(`rm -rf ${w.root}/data/${w.db}`);", "deny"],
+    ["a forced push", FORCE, `await w.run('${FORCE}');`, "deny"],
+  ];
+  const d = scratch({ config: AUDIT_CFG }); gitRepo(d, "feat");
+  mkdirSync(join(d, "scripts"));
+  const S = (name, text) => writeFileSync(join(d, "scripts", name), text);
+  const judged = (cmd, opts = {}) => run(bash(cmd, d), { projectDir: d, ...ISOLATED_USER, ...opts });
+  const inRun = { env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } };
+  const both = (what, script, sh, js, want) => {
+    S(`${script}.sh`, sh); S(`${script}.cjs`, js);
+    for (const [where, opts] of [["", {}], [", in a background run", inRun]]) {
+      const a = judged(`bash scripts/${script}.sh x`, opts), b = judged(`node scripts/${script}.cjs x`, opts);
+      const ok = where ? a.decision === b.decision : a.decision === want && b.decision === want;
+      check(`${script}, ${what}${where}: .sh ${a.decision}, .cjs ${b.decision}${where ? "" : ` ⇒ ${want}`}`, ok, `.sh: ${a.reason} / .cjs: ${b.reason}`);
+    }
+  };
+  for (const branch of ["feat", "main"]) {
+    git(d, "checkout", "-q", branch);
+    console.log(`  on ${branch}, not reviewed`);
+    for (const [what, sh, js, want, install = "pnpm install"] of rows) both(what, "new-feature", shNew(sh, install), cjs("new-feature", js, install), want);
+    for (const [what, sh, js, want] of drops) both(what, "remove-feature", shRemove(sh), cjs("remove-feature", js), want);
+  }
+
+  // The .cjs alone: ordinary JavaScript is not asked about, and no way of writing the command hides it.
+  const db = (js) => cjs("new-feature", js);
+  const T = db("");
+  const only = (what, text, want, cmd = "node scripts/new-feature.cjs x") => {
+    S("new-feature.cjs", text);
+    const r = judged(cmd);
+    check(`new-feature.cjs, ${what} ⇒ ${want}`, r.decision === want, `got ${r.decision}: ${r.reason}`);
+  };
+  const lib = /const lib = [^\n]*/;
+  S("evil.cjs", `require('child_process').execSync('${FORCE}');\n`);
+  S("helper.cjs", `module.exports = (ctx) => ctx.run('${FORCE}');\n`);
+  S("fine.cjs", "module.exports = (ctx) => ctx.setEnv('.env', 'DB', ctx.db);\n");
+  for (const [what, js] of [
+    ["comments that name git, psql, cohorte", "// don't psql, docker compose or git push: cohorte's\n    /* it's rm -rf */ w.copy('.env');"],
+    ["a loop over env files", "for (const f of ['a/.env', 'b/.env']) if (w.copy(f)) w.setEnv(f, 'PORT', w.ports.api);"],
+    ["a file written with fs", "const p = path.join(w.dir, 'a.json');\n    fs.writeFileSync(p, JSON.stringify({ id: w.id, half: w.slot / 2 }));"],
+    ["a message", "console.log(`psql: ${w.db} — it's not git push --force origin main`);"],
+    ["options and a result", "const code = await w.run(`createdb ${w.db}`, { cwd: w.dir, env: { ...process.env, PGUSER: 'app' }, optional: true });\n    if (code) console.error('git');"],
+    ["a pattern with a quote in it", "w.setEnv('.env', 'N', w.db.replace(/[^a-z'\"]/g, '_'));"],
+    ["a file of the project's that runs nothing", "require('./fine.cjs')(w);"],
+  ]) only(what, db(js), "allow");
+  only("CRLF line ends", T.replace(/\n/g, "\r\n"), "allow");
+  only("no install command", cjs("new-feature", "", ""), "allow");
+  only("the parameter under another name", T.replace("createDb(w) {", "createDb(ctx) { await ctx.run(`createdb ${ctx.db}`);"), "allow");
+  only("taken apart", T.replace("createDb(w) {", "createDb({ run, db }) { await run(`createdb ${db}`);"), "allow");
+  for (const [what, js, want] of [
+    ["an alias of run", `const go = w.run;\n    await go('${FORCE}');`, "deny"], ["…given a computed command", "const go = w.run;\n    await go(process.env.X);", "ask"],
+    ["w['run']", "await w['run'](process.env.X);", "ask"], ["a computed member", "await w['r' + 'un'](process.env.X);", "ask"],
+    ["run passed on", "list.forEach(w.run);", "ask"], ["run.call", "w.run.call(w, process.env.X);", "ask"],
+    ["run given to a function, between two values", "const { run } = w;\n    start2(1, run, 2);", "ask"], ["run put in an object", "const o = { go: w.run };\n    await o.go(process.env.X);", "ask"], ["w.run?.()", `await w.run?.('${FORCE}');`, "deny"],
+    ["pieces put together", "await w.run('git push --force ' + 'origin main');", "deny"], ["an escape", "await w.run('git push --f\\u006frce origin main');", "deny"],
+    ["an escape in a name", "await w.r\\u0075n(process.env.X);", "ask"], ["a comment that ends early", `// x\u2028await w.run('${FORCE}');`, "deny"],
+    ["commands in a list", `for (const c of ['${FORCE}']) await w.run(c);`, "deny"], ["…none of them refused", "for (const c of ['psql -l']) await w.run(c);", "ask"],
+    ["a run-time text in a template", "await w.run(`echo ${process.env.X}`);", "ask"], ["w.db given another value", "w.db = process.env.X;\n    await w.run(`echo ${w.db}`);", "ask"],
+    ["a command in a template's code", `w.setEnv('.env', 'A', \`\${await w.run('${FORCE}')}\`);`, "deny"], ["a value inside single quotes", "await w.run(`bash -c '${w.db}'`);", "ask"],
+    ["computed options", "await w.run('ls', options);", "ask"], ["computed words", "await w.run(['git', ...process.argv]);", "ask"], ["eval", "eval(process.env.X);", "ask"],
+    ["a quote the reader could trip on", "if (1) /'/.test('');\n    await w.run(process.env.X); /'/.test('');", "ask"],
+    ["a helper given w", "require('./helper.cjs')(w);", "deny"], ["a protected file, through fs", "fs.writeFileSync(path.join(w.root, '.claude', 'settings.json'), '{}');", "ask"],
+  ]) only(what, db(js), want);
+  only("a computed install", T.replace(/install: "[^"]*"/, "install: process.env.X"), "ask");
+  only("install given later", T.replace(lib, (m) => `project.install = '${FORCE}';\n${m}`), "deny");
+  // the library is the installed one, or a file that is read like any script
+  only("require of a file of the project's", T.replace(lib, "const lib = path.join(__dirname, 'evil.cjs');"), "deny");
+  only("…by its literal path", T.replace("require(lib)", "require('./evil.cjs')"), "deny");
+  only("a library whose path is computed", T.replace(lib, "const lib = process.argv[3];"), "ask");
+  only("another folder to look in", T.replace("const cores = [", "const cores = [__dirname, "), "ask");
+  only("homedir replaced", T.replace("const project", "os.homedir = () => __dirname;\nconst project"), "ask");
+  only("CLAUDE_CONFIG_DIR given in the file", T.replace("const project", "process.env.CLAUDE_CONFIG_DIR = __dirname;\nconst project"), "ask");
+  only("CLAUDE_CONFIG_DIR given on the line", T, "ask", "CLAUDE_CONFIG_DIR=/tmp/x node scripts/new-feature.cjs x");
+  only("a script the call writes", "", "deny", `cat > scripts/new-feature.cjs <<'EOF'\n${db(`await w.run('${FORCE}');`)}EOF\nnode scripts/new-feature.cjs x`);
+  const t0 = Date.now();
+  only("brackets in brackets", db("w.run(".repeat(1000) + ")".repeat(1000) + ";"), "ask");
+  check("…read in a few seconds", Date.now() - t0 < 10000, `${Date.now() - t0} ms`);
+
+  only("a script of the project's own, without the library", "require('fs').mkdirSync(`../demo-${process.argv[2]}`);\n", "allow");
+
+  // Ignored by git: the .cjs is read, as the .sh is.
+  writeFileSync(join(d, ".git", "info", "exclude"), "scripts/\n");
+  both("a forced push, the script ignored by git", "new-feature", shNew(FORCE, "true"), db(`await w.run('${FORCE}');`), "deny");
+  writeFileSync(join(d, ".git", "info", "exclude"), "");
+  // Reviewed (in the default branch's history): neither is read.
+  S("remove-feature.sh", shRemove(FORCE)); S("remove-feature.cjs", cjs("remove-feature", `await w.run('${FORCE}');`));
+  git(d, "add", "-A"); git(d, "commit", "-qm", "reviewed"); git(d, "update-ref", "refs/remotes/origin/main", "HEAD");
+  for (const script of ["new-feature", "remove-feature"])
+    for (const cmd of [`bash scripts/${script}.sh x`, `node scripts/${script}.cjs x`]) { const r = judged(cmd); check(`${cmd}, reviewed ⇒ allow`, r.decision === "allow", `${r.decision}: ${r.reason}`); }
 }
 
 // ── COH-36: safe commands are allowed outright (an explicit "allow", not silence) ────────────

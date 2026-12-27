@@ -177,7 +177,9 @@ checkout, untracked or different from the merge-base of HEAD and the default bra
 the feature branch counts); outside any checkout, modified in the last 12 hours. A shell script is
 judged like a command; other languages like inline code (string literals of code that starts
 processes are judged as commands, and such code naming git/gh/cohorte or a gated command gets
-"ask"). Reviewed scripts, git-ignored dependency folders (node_modules/, .venv/, …), system
+"ask"). A project's scripts/new-feature.cjs and remove-feature.cjs, which hand their commands to
+cohorte's library, are judged on those commands like the shell scripts they replaced; one they
+compute, or a library loaded from anywhere but the install, is unsure. Reviewed scripts, git-ignored dependency folders (node_modules/, .venv/, …), system
 folders and the machine-wide install are not read.
 
 This is a strong guard against agent mistakes on the common forms, not a sandbox. Reviewed
