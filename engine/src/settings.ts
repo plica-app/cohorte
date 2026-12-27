@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Autonomy, ModelRole, ProjectSettings } from '../shared/api';
 import { MODEL } from './runs';
+import { rename } from './system';
 
 /**
  * Routing defaults. The strongest model where judgment is the product (talking to the business, framing with the
@@ -61,7 +62,7 @@ export class SettingsStore {
     fs.mkdirSync(this.dir, { recursive: true });
     const f = this.file(projectId);
     fs.writeFileSync(`${f}.tmp`, JSON.stringify(next, null, 2));
-    fs.renameSync(`${f}.tmp`, f);
+    rename(`${f}.tmp`, f);
     return next;
   }
 }

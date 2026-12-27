@@ -2,12 +2,15 @@
 // (test-flow.mjs drives them through the HTTP server, test-cli-flow.mjs through the CLI verbs).
 //
 // The fake claude reads which command it was given from the `<command-name>` the flow puts first in every prompt,
-// and writes the reports the real commands would write. Nothing here talks to a model. Shebang scripts: POSIX only.
+// and writes the reports the real commands would write. Nothing here talks to a model.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { delimiter, join } from "node:path";
+
+const { standIn } = createRequire(import.meta.url)("./stand-in.cjs");
 
 const write = (p, s) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, s); };
 const git = (cwd, ...a) => spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8" });
@@ -56,11 +59,11 @@ const locked = (fn) => {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { /* taken over */ } }
 };
 const read = () => { let s = {}; for (let i = 0; i < 50; i += 1) { try { s = JSON.parse(fs.readFileSync(st, "utf8")); break; } catch { nap(5); } } s.prs = s.prs || {}; return s; };
-const save = (s) => { fs.writeFileSync(st + ".tmp", JSON.stringify(s)); fs.renameSync(st + ".tmp", st); };
+// (Windows refuses a rename over a file somebody is reading at that moment)
+const save = (s) => { fs.writeFileSync(st + ".tmp", JSON.stringify(s)); for (let i = 0; ; i += 1) { try { fs.renameSync(st + ".tmp", st); return; } catch (e) { if (i > 40) throw e; nap(10); } } };
 const prOf = (s, head) => { if (!s.prs[head]) { s.prs[head] = { number: 7 + Object.keys(s.prs).length, state: "OPEN" }; s.dirty = true; } return s.prs[head]; };
 `;
-write(join(bin, "gh"), `#!/usr/bin/env node
-const fs = require("fs"); const st = ${JSON.stringify(ghState)};
+standIn(bin, "gh", `const fs = require("fs"); const st = ${JSON.stringify(ghState)};
 const a = process.argv.slice(2);
 if (a[0] === "--version") { console.log("gh version 9.9.9"); process.exit(0); }
 ${ghLib}
@@ -101,22 +104,17 @@ if (a[0] === "pr" && a[1] === "merge") {
 }
 process.exit(1);
 `);
-chmodSync(join(bin, "gh"), 0o755);
 // ---- fake hameau: records each declaration, then fails slowly — the flow must neither wait for it nor care ----
 const hameauLog = join(home, "hameau-calls.jsonl");
-write(join(bin, "hameau"), `#!/usr/bin/env node
-require("fs").appendFileSync(${JSON.stringify(hameauLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+standIn(bin, "hameau", `require("fs").appendFileSync(${JSON.stringify(hameauLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 setTimeout(() => process.exit(1), 1500);
 `);
-chmodSync(join(bin, "hameau"), 0o755);
-process.env.PATH = `${bin}:${process.env.PATH}`;
+process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 process.env.COHORTE_HAMEAU = "1"; // the runner turns it off for the other suites (no test talks to a real daemon)
 
 // ---- fake claude ----
 const log = join(home, "claude-calls.jsonl");
-const fake = join(home, "fake-claude.js");
-writeFileSync(fake, `#!/usr/bin/env node
-const fs = require("fs"), path = require("path");
+const fake = standIn(join(home, "claude-bin"), "claude", `const fs = require("fs"), path = require("path");
 const argv = process.argv.slice(2);
 const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
@@ -294,7 +292,6 @@ rl.on("line", (line) => {
 });
 rl.on("close", () => { if (!outlives) process.exit(0); });
 `);
-chmodSync(fake, 0o755);
 process.env.COHORTE_CLAUDE_BIN = fake;
   // the fake forge, from the test's side: `gh.set("feature/x", { state: "MERGED" })`, `{ checks: [...] }`, `{ refuse: "…" }`
   // (null removes a key) — the PR is created if nobody asked for it yet; `gh.pr(branch)`, `gh.read()` look at it

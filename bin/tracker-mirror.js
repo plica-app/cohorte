@@ -10,13 +10,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const { renameOver, readShared } = require('../scripts/lib/files.cjs');
 
 /** What the tracker can tell apart (the statuses the agent sheet has a transition for). */
 const shown = (status) => (['framing', 'building', 'checkpoint'].includes(status) ? 'building' : status);
 
 const fileOf = (eng, p, id) => path.join(eng.dataDir, 'tracker-mirror', p.id, `${id}.json`);
-function read(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
-function write(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v)); fs.renameSync(tmp, f); }
+function read(f) { try { return JSON.parse(readShared(f)); } catch { return null; } }
+function write(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v)); renameOver(tmp, f); }
 
 function remoteOf(flow, p) {
   try {

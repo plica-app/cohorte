@@ -46,6 +46,7 @@ import { HumanLog, type HumanEntry, type HumanKind } from './humanlog';
 import { alive, isSelf, self } from './proc';
 import * as gitinfo from './gitinfo';
 import * as ops from './ops';
+import { rename } from './system';
 import { declaresMigrations, rollbackCheckFile, substantiveReservations } from './reservations';
 import { leaveOpen, leftOpenLines, newItems, outOfReachOf } from './outofreach';
 import { classedLines, classedText, classify, stillClassed } from './classed';
@@ -206,7 +207,7 @@ export class Flow {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ action, at: now(), by: this.by }));
-    fs.renameSync(tmp, file);
+    rename(tmp, file);
     return true;
   }
   clearControl(projectId: string, id: string): boolean {
@@ -668,7 +669,7 @@ export class Flow {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     const tmp = `${f}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(t, null, 2));
-    fs.renameSync(tmp, f);
+    rename(tmp, f);
   }
   /** A need, in the developer's words: the PO's first turn. */
   askPO(projectId: string, text: unknown): Run {
@@ -2550,7 +2551,7 @@ export class Flow {
         const spec = fs.statSync(path.join(f.worktree, 'specs', `${f.id}.md`)).mtimeMs;
         if (spec <= fs.statSync(file).mtimeMs) return false;
       }
-      fs.renameSync(file, path.join(dir, `${f.id}.readiness.stale.json`));
+      rename(file, path.join(dir, `${f.id}.readiness.stale.json`));
       return true;
     } catch { return false; }
   }
@@ -2566,7 +2567,7 @@ export class Flow {
   static staleReview(f: Feature): void {
     if (!f.worktree) return;
     const v = path.join(f.worktree, 'specs', 'reports', `${f.id}.verdict.json`);
-    try { if (fs.existsSync(v)) fs.renameSync(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verdict.stale.json`)); } catch { /* best effort */ }
+    try { if (fs.existsSync(v)) rename(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verdict.stale.json`)); } catch { /* best effort */ }
   }
 
   /** The ref of the default branch a conflict is against (origin/<default>, else <default>). */
@@ -2583,7 +2584,7 @@ export class Flow {
   static staleVerify(f: Feature): void {
     if (!f.worktree) return;
     const v = path.join(f.worktree, 'specs', 'reports', `${f.id}.verify.json`);
-    try { if (fs.existsSync(v)) fs.renameSync(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verify.stale.json`)); } catch { /* best effort */ }
+    try { if (fs.existsSync(v)) rename(v, path.join(f.worktree, 'specs', 'reports', `${f.id}.verify.stale.json`)); } catch { /* best effort */ }
   }
 
   /**

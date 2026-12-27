@@ -14,6 +14,8 @@ import { featureDiff } from './carry';
 import { conflictState, finishMerge, migrationParser, renumberMigrations, reserveMigration, syncWithDefault, mergeJournal, mergeRemediation, commitWork, pushBranch, GIT_BOUNDS } from './basesync';
 import type { StageRecord } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const write = (f: string, s: string): void => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 const iso = (): string => new Date().toISOString();
@@ -355,7 +357,7 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
     const r = repos();
     const { project, flow } = flowFor(r.proj, r.base);
     const GH = process.env.COHORTE_GH_BIN;
-    process.env.COHORTE_GH_BIN = 'true'; // `gh pr merge` stands for itself: the test is whether it is run
+    process.env.COHORTE_GH_BIN = 'true'; // (a program of Git for Windows too) `gh pr merge` stands for itself: the test is whether it is run
     try {
       const wt = pr(r, flow, project.id, 'u', 'migrations/0002_u.sql', 'create table u(x int);\n');
       // the forge refuses pushes to feature branches (a hook, an expired token); main still moves
@@ -409,10 +411,10 @@ describe('COH-62 — a PR behind the default branch is never merged as it is', (
 
   // Audit T02-merge-failure-path: a `gh pr merge` the forge refuses. The stand-in gh keeps its arguments, says what the
   // test gives it and exits 1; the job's end reaches the flow as in a host (engine.ts wires jobs.onChange).
-  describe.skipIf(process.platform === 'win32')('audit T02-merge-failure-path — a merge the forge refuses', () => {
+  describe('audit T02-merge-failure-path — a merge the forge refuses', () => {
     const refusing = (base: string, says: string): { args: () => string[]; restore: () => void } => {
-      const gh = path.join(base, 'gh-refuses'); const argsFile = path.join(base, 'gh-args');
-      fs.writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\necho '${says}' >&2\nexit 1\n`, { mode: 0o755 });
+      const argsFile = path.join(base, 'gh-args');
+      const gh = standIn(path.join(base, 'bin'), 'gh-refuses', `require('fs').writeFileSync(${JSON.stringify(argsFile)}, process.argv.slice(2).join('\\n') + '\\n'); console.error(${JSON.stringify(says)}); process.exitCode = 1;`);
       const GH = process.env.COHORTE_GH_BIN;
       process.env.COHORTE_GH_BIN = gh;
       return { args: () => fs.readFileSync(argsFile, 'utf8').trim().split('\n'), restore: () => { if (GH === undefined) delete process.env.COHORTE_GH_BIN; else process.env.COHORTE_GH_BIN = GH; } };
@@ -824,7 +826,7 @@ describe('COH-50 — parallel tickets never ship two migrations with one number'
   });
 });
 
-describe.skipIf(process.platform === 'win32')('the project\'s hooks have the time they need, and are named when they take more', () => {
+describe('the project\'s hooks have the time they need, and are named when they take more', () => {
   const hook = (proj: string, name: string, body: string): void => { const f = path.join(proj, '.git', 'hooks', name); write(f, `#!/bin/sh\n${body}\n`); fs.chmodSync(f, 0o755); };
   const bounded = (b: Partial<typeof GIT_BOUNDS>, run: () => void): void => { const was = { ...GIT_BOUNDS }; Object.assign(GIT_BOUNDS, b); try { run(); } finally { Object.assign(GIT_BOUNDS, was); } };
   const onOrigin = (r: ReturnType<typeof repos>, b: string): string => spawnSync('git', ['-C', r.origin, 'rev-parse', '-q', '--verify', `refs/heads/${b}`], { encoding: 'utf8' }).stdout.trim();

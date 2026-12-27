@@ -16,6 +16,7 @@ import crypto from 'crypto';
 import type { Classed, Raised } from './classed';
 import type { OutOfReach } from './outofreach';
 import type { Checkpoint, DecisionRecord, FeaturePhase, FeatureView } from '../shared/api';
+import { readState, rename } from './system';
 
 const SAFE = /^[A-Za-z0-9._-]+$/;
 export type Feature = FeatureView & {
@@ -95,7 +96,7 @@ export class FeatureStore {
     const st = stamp(f);
     if (hit && (st === null || st === this.stamps.get(key))) return hit;
     try {
-      const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const v = JSON.parse(readState(f));
       if (v.v !== 1 || v.id !== id) return hit || null;
       this.stamps.set(key, st);
       if (!hit) { this.cache.set(key, v); return v; }
@@ -126,7 +127,7 @@ export class FeatureStore {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(f, null, 1));
-      fs.renameSync(tmp, file);
+      rename(tmp, file);
       this.stamps.set(`${f.projectId}/${f.id}`, stamp(file));
     } catch (e) {
       // The record is the flow's state: a transition that cannot be written must not look as if it happened.

@@ -152,7 +152,7 @@ describe('COH-38 — autonomy measured', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('COH-37 — CP2 on a security BLOCK takes no continue', () => {
+describe('COH-37 — CP2 on a security BLOCK takes no continue', () => {
   it('refuses continue (named, so `cohorte run` never loops on it), and defer outside a review that is not converging', () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-cp2-'));
     const globalDir = path.join(base, 'claude'); const proj = path.join(base, 'proj');

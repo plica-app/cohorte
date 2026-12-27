@@ -18,9 +18,10 @@
 
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
 import type { Autonomy, DecisionAdvice, DecisionSource, PendingQuestion, Plan } from '../shared/api';
 import { fenced } from './mdfence';
+import { startClaude } from './claude';
+import { endProgram } from './system';
 
 export const CATEGORIES = ['reversible', 'visible', 'behavior', 'contract', 'cost', 'security', 'irreversible'] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -259,8 +260,8 @@ export class Decider {
         '--no-session-persistence', '--system-prompt', 'You are a careful decider. You reply with exactly one JSON object and nothing else.'];
       let out = '';
       let child;
-      try { child = spawn(this.bin, args, { cwd, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, COHORTE_DECIDER: '1' } }); } catch { resolve(parseVote('', options)); return; }
-      const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 120000);
+      try { child = startClaude(this.bin, args, { cwd, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, COHORTE_DECIDER: '1' } }); } catch { resolve(parseVote('', options)); return; }
+      const timer = setTimeout(() => { endProgram(child); }, 120000);
       child.stdout.on('data', (d: Buffer) => { out += d; });
       child.on('error', () => { clearTimeout(timer); resolve(parseVote('', options)); });
       child.on('close', (code) => {

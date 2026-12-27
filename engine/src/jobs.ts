@@ -3,11 +3,13 @@
 // A job is one command in one folder, in its own process group so that stopping it stops the whole tree. Output is
 // kept in a bounded ring buffer. Nothing here accepts a command from a caller: callers pass the project's own
 // isolation script or fixed git/gh invocations, after the project's gate had its say.
+// Windows has no process group and no signal to ask with: there a stop ends the whole tree at once, no grace period.
 
 import crypto from 'crypto';
-import { spawn, type ChildProcess } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import type { JobStatus } from '../shared/api';
 import { listed, startedBy, stillThere, type Listed } from './proc';
+import { WIN, endProgram, spawn, winEndTree } from './system';
 
 const MAX_LINES = 2000;
 const MAX_LINE = 4000;
@@ -19,23 +21,30 @@ const isUp = (pid: number): boolean => { try { process.kill(pid, 0); return true
 /** Not reaped yet: its pid is still its own. */
 const running = (child: ChildProcess | null): child is ChildProcess & { pid: number } => !!child && !!child.pid && child.exitCode === null && !child.signalCode;
 
+/** Windows: the job's tree — or, the job itself ended (its output still held open), what it left behind. */
+function winStop(job: Job): void {
+  if (running(job.child)) endProgram(job.child);
+  else if (job.child?.pid) winEndTree(job.child.pid, Math.round(Date.parse(job.startedAt) / 1000));
+}
 /**
  * A SIGTERM goes to the job's group: a job that starts groups of its own (preflight's checks) stops them itself.
  * → what was under the job at that moment, each with its start time: once the job has ended, nothing else says what it left.
  */
-function askTree(child: ChildProcess | null): Listed[] {
+function askTree(job: Job): Listed[] {
+  if (WIN) { winStop(job); return []; }
+  const child = job.child;
   if (!running(child)) return [];
-  if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ } return []; }
   const tree = startedBy([child.pid], listed());
   send(-child.pid, 'SIGTERM');
   return tree;
 }
 /**
  * A SIGKILL leaves the job no chance to stop its own groups, so it goes to those and to every descendant too: what is
- * under the job at this moment, and what is left of `before` (askTree) — the same processes, never only the same pids.
+ * under the job at this moment, and what is left of `job.left` (askTree) — the same processes, never only the same pids.
  */
-function killTree(child: ChildProcess | null, before: Listed[] = []): void {
-  if (process.platform === 'win32') { askTree(child); return; }
+function killTree(job: Job): void {
+  if (WIN) { winStop(job); return; }
+  const child = job.child; const before = job.left;
   const up = running(child) ? child.pid : null;
   if (up !== null) send(-up, 'SIGSTOP'); // it starts nothing more while its tree is read
   const now = listed();
@@ -49,7 +58,7 @@ function killTree(child: ChildProcess | null, before: Listed[] = []): void {
 
 export interface JobStartOpts {
   projectId: string; kind: string; label: string; cwd: string; tag?: string | null;
-  command?: string; file?: string; args?: string[]; display?: string; env?: NodeJS.ProcessEnv;
+  file: string; args?: string[]; display?: string; env?: NodeJS.ProcessEnv;
 }
 export interface Job {
   id: string; projectId: string; kind: string; label: string; cwd: string; tag: string | null; command: string;
@@ -69,12 +78,12 @@ export class Jobs {
   jobs = new Map<string, Job>();
   onChange: (job: Job) => void = () => {};
 
-  // opts: { projectId, kind, label, cwd, command (shell string) | file+args (+ display: what to show), tag, env }
+  // opts: { projectId, kind, label, cwd, file+args (+ display: what to show), tag, env }
   start(opts: JobStartOpts): Job {
     const id = crypto.randomBytes(4).toString('hex');
     const job: Job = {
       id, projectId: opts.projectId, kind: opts.kind, label: opts.label, cwd: opts.cwd, tag: opts.tag || null,
-      command: opts.display || opts.command || [opts.file, ...(opts.args || [])].join(' '),
+      command: opts.display || [opts.file, ...(opts.args || [])].join(' '),
       status: 'starting', pid: null, startedAt: new Date().toISOString(), endedAt: null, exitCode: null,
       lines: [], dropped: 0, stopping: false, child: null, left: [], gone: null,
     };
@@ -87,15 +96,17 @@ export class Jobs {
       if (job.lines.length > MAX_LINES) { const cut = job.lines.length - MAX_LINES; job.lines.splice(0, cut); job.dropped += cut; }
       changed();
     };
-    const child = opts.command
-      ? spawn(opts.command, { shell: true, cwd: opts.cwd, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(opts.env || {}) } })
-      : spawn(opts.file as string, opts.args || [], { cwd: opts.cwd, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(opts.env || {}) } });
+    const failed = (e: Error): void => { push(`[cohorte] could not start: ${e.message}`); job.status = 'failed'; job.endedAt = new Date().toISOString(); changed(); };
+    this.jobs.set(id, job);
+    let child: ChildProcess;
+    try { child = spawn(opts.file, opts.args || [], { cwd: opts.cwd, detached: !WIN, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(opts.env || {}) } }); }
+    catch (e) { setImmediate(() => failed(e as Error)); return job; } // (Windows: an argument it cannot pass) said once the caller has the job
     job.child = child;
     job.pid = child.pid || null;
     job.status = 'running';
     child.stdout?.on('data', push);
     child.stderr?.on('data', push);
-    child.on('error', (e: Error) => { push(`[cohorte] could not start: ${e.message}`); job.status = 'failed'; job.endedAt = new Date().toISOString(); changed(); });
+    child.on('error', failed);
     child.on('close', (code, signal) => {
       job.exitCode = code;
       job.endedAt = new Date().toISOString();
@@ -103,7 +114,6 @@ export class Jobs {
       if (signal && !job.stopping) push(`[cohorte] killed by ${signal}`);
       changed();
     });
-    this.jobs.set(id, job);
     return job;
   }
 
@@ -117,7 +127,7 @@ export class Jobs {
     if (!this.isLive(job)) return false;
     if (job.gone) return true; // asked already
     job.stopping = true;
-    job.left = askTree(job.child);
+    job.left = askTree(job);
     job.gone = this.finish(job);
     return true;
   }
@@ -126,7 +136,7 @@ export class Jobs {
   private async finish(job: Job): Promise<void> {
     const end = Date.now() + KILL_GRACE_MS;
     while (running(job.child) || job.left.some((p) => isUp(p.pid)) || (job.child?.pid && isUp(-job.child.pid))) {
-      if (Date.now() >= end) { killTree(job.child, job.left); break; }
+      if (Date.now() >= end) { killTree(job); break; }
       await new Promise((r) => setTimeout(r, 100));
     }
     job.left = [];
@@ -136,7 +146,7 @@ export class Jobs {
   stopAll(now = false): void {
     for (const j of this.jobs.values()) {
       if (!now) this.stop(j);
-      else if (this.isLive(j) || j.left.length) { j.stopping = true; killTree(j.child, j.left); }
+      else if (this.isLive(j) || j.left.length) { j.stopping = true; killTree(j); }
     }
   }
 }

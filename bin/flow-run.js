@@ -41,6 +41,7 @@ const path = require('path');
 const crypto = require('crypto');
 const trackerMirror = require('./tracker-mirror.js');
 const self = require('../lib/self.js');
+const { renameOver, readShared } = require('../scripts/lib/files.cjs');
 
 const SHIPPED = ['pr', 'merging', 'closing', 'done'];
 const { runAutonomy } = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'autonomy.js'));
@@ -66,8 +67,8 @@ function autonomyLine(x) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
-function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 2)); fs.renameSync(tmp, f); }
+function readJson(f) { try { return JSON.parse(readShared(f)); } catch { return null; } }
+function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 2)); renameOver(tmp, f); }
 
 /** Where a project's runs are recorded. */
 const dirOf = (eng, p) => path.join(eng.dataDir, 'orchestrations', p.id);

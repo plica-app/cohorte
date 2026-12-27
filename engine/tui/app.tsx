@@ -849,7 +849,14 @@ export async function start(host: Host): Promise<Exit> {
   // clicks and the wheel, in the encoding that has no column limit; most terminals still select text with Shift or Option held
   const mouse = process.env.COHORTE_MOUSE !== '0';
   out.write(`\x1b[?1049h\x1b[H${mouse ? '\x1b[?1000h\x1b[?1006h' : ''}`);
-  const restore = () => { out.write(`${mouse ? '\x1b[?1006l\x1b[?1000l' : ''}\x1b[?1049l\x1b[?25h`); };
+  const restore = () => {
+    // Windows' console tells its terminal about the mouse only while the input is raw, and Ink has just ended that: the
+    // terminal would go on reporting every click to the shell
+    const relayed = mouse && process.platform === 'win32' && process.stdin.isTTY;
+    if (relayed) process.stdin.setRawMode(true);
+    out.write(`${mouse ? '\x1b[?1006l\x1b[?1000l' : ''}\x1b[?1049l\x1b[?25h`);
+    if (relayed) process.stdin.setRawMode(false);
+  };
   process.once('exit', restore); // a crash must not leave the terminal on the other screen
   try {
     const app = render(<App host={host} bg={bg} onExit={(e) => { left = e; }} />, { exitOnCtrlC: false });

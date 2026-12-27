@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
+import { onTerminal, stoppable } from "./ci/terminal.mjs";
 import { loadSchema, schemaName, validate } from "./ci/json-schema-lite.mjs";
 
 const require = createRequire(import.meta.url);
@@ -26,8 +27,6 @@ const dist = join(root, "engine/dist/src");
 const { createEngine, watchState } = require(join(dist, "engine.js"));
 const { OpError } = require(join(dist, "ops.js"));
 const { TrackerError } = require(join(dist, "tracker.js"));
-
-if (process.platform === "win32") { console.log("cli flow: skipped on Windows (shebang stand-ins)"); process.exit(0); }
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -66,11 +65,11 @@ const cli = (args, input = "", extra = {}) => {
 };
 /** The JSON result at the end of a terminal's output (stdout and stderr are one stream there). */
 const lastJson = (t) => { const i = t.lastIndexOf('{\n  "'); try { return JSON.parse(i >= 0 ? t.slice(i) : t); } catch { return null; } };
-// A person at a terminal: the verb runs on a pseudo-terminal (scripts/ci/pty-run.py), `input` typed into it.
-const PTY = join(root, "scripts", "ci", "pty-run.py");
-const termArgs = (args, e = env) => ["python3", [PTY, process.execPath, cliPath, ...args], { env: e }];
+// A person at a terminal: the verb runs on a pseudo-terminal (scripts/ci/terminal.mjs), `input` typed into it.
+const termArgs = (args, e = env) => [...onTerminal([process.execPath, cliPath, ...args]), { env: e }];
 const term = (args, input = "", e = env) => {
-  const r = spawnSync("python3", [PTY, process.execPath, cliPath, ...args, ...(args.includes("--project") ? [] : ["--project", proj])], { env: e, input, encoding: "utf8", timeout: 90000 });
+  const [cmd, cargs, copts] = termArgs([...args, ...(args.includes("--project") ? [] : ["--project", proj])], e);
+  const r = spawnSync(cmd, cargs, { ...copts, input, encoding: "utf8", timeout: 90000 });
   const out = (r.stdout || "").replace(/\r/g, "");
   const json = lastJson(out);
   if (args.includes("--json") && json) conforms(args, json);
@@ -441,7 +440,7 @@ try {
     mkdirSync(leaseDir, { recursive: true });
     writeFileSync(join(leaseDir, "plain-spec.lock"), JSON.stringify({ pid: process.pid, start: 1000, by: "cli", at: "2020-01-01T00:00:00Z", token: "x" }));
     check("a lease whose pid now names another process is stale: the host may act", (await post(`${P}/features/plain-spec/checkpoint`, { action: "reframe", text: "x" })).status !== 409);
-    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
     const startOf = require(join(dist, "proc.js")).startOf;
     await sleep(300);
     writeFileSync(join(leaseDir, "plain-spec.lock"), JSON.stringify({ pid: sleeper.pid, start: startOf(sleeper.pid), by: "cli", at: new Date().toISOString(), token: "y" }));
@@ -630,37 +629,44 @@ try {
     const taking = async (title, tid, how) => {
       writeFileSync(hang, how);
       term(["ticket", "create", "--title", title, "--type", "tech"], "yes\n");
-      const driver = spawn(process.execPath, [cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
+      const { child: driver, press } = stoppable([process.execPath, cliPath, "take", tid, "--project", proj], { env, stdio: "ignore" });
       const ended = new Promise((r) => driver.on("exit", (code, signal) => r(signal || code)));
       const agent = await until(`the lead of ${tid} is at work`, async () => { const f = host.flow.features.get(id, tid); const r = f?.leadRunId ? host.runs.get(f.leadRunId) : null; return r?.childPid && !gone(r.childPid) ? r.childPid : null; });
-      return { driver, ended, agent };
+      return { driver, press, ended, agent };
     };
     const a = await taking("Closed terminal", "closed-terminal", "outlive");
-    a.driver.kill("SIGHUP");
+    a.press("SIGHUP");
     const how = await Promise.race([a.ended, sleep(15000).then(() => "still running")]);
     check("SIGHUP (the terminal closed): the drive parks and exits by itself, as on Ctrl-C — not killed by the signal", typeof how === "number", String(how));
     check("…its agent is stopped with it — not left working in the worktree", await until("the lead's claude is gone", async () => gone(a.agent), 6000) === true);
+    await until("the drive left the record", async () => !host.flow.features.get(id, "closed-terminal")?.driver, 10000);
     const fa = host.flow.features.get(id, "closed-terminal");
     check("…and the feature rests where a reply resumes it: framing, no driver", fa?.phase === "framing" && !fa.driver && !host.flow.lostDriver(fa), JSON.stringify([fa?.phase, fa?.driver]));
     try { process.kill(a.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
 
     // the terminal app signals the drive, then the kernel does as the terminal goes: the second one is no "quit at once"
+    if (process.platform === "win32") console.log("  - SIGHUP twice, an agent deaf to SIGTERM: skipped on Windows (a console closes once, and an agent is ended without being asked)");
+    else {
     const h = await taking("Closed twice", "closed-twice", "deaf");
-    h.driver.kill("SIGHUP"); await sleep(300); h.driver.kill("SIGHUP"); await sleep(300);
+    h.press("SIGHUP"); await sleep(300); h.press("SIGHUP"); await sleep(300);
     check("SIGHUP twice: the second changes nothing, the drive still waits for its agent to stop", h.driver.exitCode === null);
     const hw = await Promise.race([h.ended, sleep(20000).then(() => "still running")]);
     const fh = host.flow.features.get(id, "closed-twice");
     check("…then parks: no driver left on the record, not lost", typeof hw === "number" && fh && !fh.driver && !host.flow.lostDriver(fh), JSON.stringify([hw, fh?.phase, fh?.driver]));
     check("…and leaves no agent behind", await until("the lead's claude is gone", async () => gone(h.agent), 6000) === true);
     try { process.kill(h.agent, "SIGKILL"); } catch { /* stopped, as it should */ }
+    }
 
     // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
     const b = await taking("Quit at once", "quit-at-once", "deaf");
-    b.driver.kill("SIGINT");
-    await sleep(700);
-    check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
-    b.driver.kill("SIGINT");
-    check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    b.press("SIGINT");
+    if (process.platform === "win32") { const c = await Promise.race([b.ended, sleep(20000).then(() => "still running")]); check("Ctrl-C: the agent is ended, the drive parks and exits 130", c === 130, String(c)); }
+    else {
+      await sleep(700);
+      check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
+      b.press("SIGINT");
+      check("Ctrl-C again: the drive quits at once", await Promise.race([b.ended, sleep(3000).then(() => "still running")]) === 130);
+    }
     check("…and leaves no agent behind", await until("the deaf lead's claude is gone", async () => gone(b.agent), 3000) === true);
     try { process.kill(b.agent, "SIGKILL"); } catch { /* killed, as it should */ }
     rmSync(hang);
