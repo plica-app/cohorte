@@ -20,4 +20,4 @@ accumulated spec walk-through, handoffs, and reports on each turn. The pipeline 
 never necessary: every phase handoff (spec, contract, diff, staged reports) lives on disk, so `/clear`
 at each phase boundary is always safe — each command's closing line recommends it. Corollaries the
 commands enforce: never paste a diff into a dispatch (agents compute their own, scoped); never echo a
-staged report or design brief into chat; redirect bulky command output to a file and grep it.
+staged report or design brief into chat; keep bulky command output in a file and grep it.

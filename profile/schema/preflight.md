@@ -29,7 +29,7 @@ matches the working tree of the whole checkout (the top-level `.claude` and `spe
 commit of already-verified code do not invalidate it) — gets an
 "ask", so a lead can't accidentally skip the gate but a human can consciously override it. The gate
 hook fires for **every** agent in the session, including subagents spawned by the Workflow runtime
-(they run in `acceptEdits` whatever the session mode — Write/Edit auto-approved — but Bash and Agent
+(they run in `acceptEdits` whatever the session mode — Write/Edit auto-approved — but shell calls and Agent
 still pass through hooks). In `bypassPermissions` (headless runs) every gate "ask" is escalated to a
 hard deny, because nobody is there to answer a prompt.
 
@@ -52,7 +52,8 @@ Anything else a shell would interpret (`;`, `\|\|`, `&`, `>`, `<`, `( )`, `$( )`
 `export`, `source`, `test`, `printf`…) needs a shell. macOS and Linux run it with bash. **Windows (a Git Bash is
 never used) and a machine without bash refuse it before anything runs**: exit 2, the reason, and the line to
 write instead when there is a mechanical one. So write new commands with the table above. A URL with a query string needs quotes
-(`curl -sf 'http://localhost:3000/health?full=1'`). What really needs logic goes in a script of the
+(`curl -sf 'http://localhost:3000/health?full=1'`). Quotes inside a command are single ones: the call hands it over as
+one argument, and PowerShell 5.1 takes the double quotes out of an argument. What really needs logic goes in a script of the
 project, which the profile calls (`npm run check:all`, `node scripts/check.mjs`). `cohorte doctor` reads the whole
 profile the same way and prints each command to change for Windows (row `commands`).
 

@@ -18,6 +18,8 @@
 - Optional: `gh` (GitHub CLI) — `/cohorte-ship` uses it to open PRs and watch CI; without it you get a
   compare URL + drafted PR body instead.
 
+On Windows, no Git Bash is needed: see [Windows](/guide/windows).
+
 ## Install once per machine
 
 ```sh

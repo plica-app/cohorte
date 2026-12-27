@@ -4,7 +4,8 @@ Both `/cohorte-setup` (initial render) and `/cohorte-build` (auto-reconcile when
 this exact procedure so a surface is always defined the same way. To add surface `S`:
 
 1. **Add the `surfaces[]` entry** to `PIPELINE.md`: `key`, `path` (the disjoint tree it exclusively
-   owns), `label`, `agent` (rendered file name), `tools` (only if `uses_design: true`, add the **read tools of the design server**, by name —
+   owns), `label`, `agent` (rendered file name), `tools` (always `PowerShell` beside
+   `Bash`: on Windows it may be the only shell there is, elsewhere the name is ignored; only if `uses_design: true`, add the **read tools of the design server**, by name —
    `mcp__<design.mcp_server>__<tool>`, the list per provider is in `<core>/pipeline/schema/design.md`; never a
    claude.ai connector's `mcp__claude_ai_…` name nor `DesignSync`, which no run of the pipeline loads;
    append the retrieval provider's MCP tools when `retrieval.provider` ≠ `none` — e.g. `mcp__serena`),

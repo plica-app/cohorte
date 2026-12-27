@@ -21,7 +21,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { registry, doctor, machineAllow, type Project } from './legacy';
+import { registry, doctor, machineAllow, powershellRules, type Project } from './legacy';
 import { gateBeforeNodeScripts } from './oldgate';
 import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs, WORDS_MAX } from './runs';
@@ -65,8 +65,13 @@ const LEAD_MESSAGE = 8000;
 /**
  * What a ship run may do without asking once CP3 is approved — the person's typed consent for exactly these (COH-45):
  * push the feature's OWN branch (never force, never the default branch) and open its PR against the default branch.
+ * `powershell`: the same shapes for that tool, the only shell of a Windows without Git Bash — asked for once the project's gate sees it.
  */
-export function shipAllowed(branch: string | null | undefined, defaultBranch: string): string[] {
+export function shipAllowed(branch: string | null | undefined, defaultBranch: string, powershell = false): string[] {
+  const bash = shipRules(branch, defaultBranch);
+  return powershell ? [...bash, ...bash.map((r) => r.replace(/^Bash\(/, 'PowerShell('))] : bash;
+}
+function shipRules(branch: string | null | undefined, defaultBranch: string): string[] {
   const base = ['Bash(git config user.email)', 'Bash(git config user.name)', 'Bash(git add:*)', 'Bash(git commit:*)',
     'Bash(git branch --show-current)', 'Bash(gh --version)', 'Bash(gh auth status)', 'Bash(gh pr view:*)'];
   const safe = /^[A-Za-z0-9._\/-]+$/;
@@ -149,7 +154,12 @@ export class Flow {
 
   constructor(o: FlowOpts) {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
-    this.runs.settings = (cwd) => { const allow = machineAllow(path.join(this.globalDir, 'cohorte'), gateBeforeNodeScripts(cwd)); return allow.length ? JSON.stringify({ permissions: { allow } }) : null; };
+    this.runs.settings = (cwd) => {
+      const core = path.join(this.globalDir, 'cohorte'); const ps = powershellRules(cwd, core);
+      const allow = [...machineAllow(core, gateBeforeNodeScripts(cwd)), ...ps.allow];
+      const denied = { ...(ps.deny.length ? { deny: ps.deny } : {}), ...(ps.ask.length ? { ask: ps.ask } : {}) };
+      return allow.length ? JSON.stringify({ permissions: { allow, ...denied } }) : null;
+    };
     this.features = new FeatureStore(path.join(o.dataDir, 'features'));
     this.settings = new SettingsStore(path.join(o.dataDir, 'settings'));
     this.prefs = new Preferences(path.join(o.dataDir, 'prefs'));
@@ -455,9 +465,9 @@ export class Flow {
   }
 
   /**
-   * COH-58: a tool other than Bash (a Read outside the project, an MCP call) asks a permission in a background drive,
-   * where nobody can answer: it is refused with a reason the agent can follow, and the run goes on — as the gate does
-   * for Bash. Listed with what the gate denied. False: not one of those.
+   * COH-58: a tool other than Bash (a Read outside the project, an MCP call, a PowerShell command no rule allows) asks a
+   * permission in a background drive, where nobody can answer: it is refused with a reason the agent can follow, and the
+   * run goes on — as the gate does for Bash. Listed with what the gate denied. False: not one of those.
    */
   denyInBackground(r: Run, p: Pending): boolean {
     const dir = this.runs.detached?.denyDir;
@@ -1601,7 +1611,7 @@ export class Flow {
     const prompt = expandCommand(this.globalDir, cmd, id) + extra;
     // CP3 approved IS the developer's yes to commit and push this branch: the ship run may, without asking again.
     // The project's gate still runs on each call (ship-check before the push, never the default branch, no force).
-    const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main') : WEB_STAGES.includes(stage) ? this.webOf(p) : undefined;
+    const allowedTools = stage === 'ship' ? shipAllowed(f.branch, this.profileOf(p.root).vcs?.default_branch || 'main', powershellRules(f.worktree, path.join(this.globalDir, 'cohorte')).allow.length > 0) : WEB_STAGES.includes(stage) ? this.webOf(p) : undefined;
     const run = this.runs.start({ ...mcp(f.worktree), projectId: p.id, cwd: f.worktree, command: `/${cmd} ${args.split(' ')[0]}`, prompt, model, permissionMode: 'acceptEdits',
       allowedTools, addDirs: Flow.mainDir(p, f), meta: { role: 'stage', featureId: f.id, ticketId: f.ticketId, stage, title: f.title } });
     f.stages.push({ stage, runId: run.id, model, status: 'running', costUsd: null, startedAt: run.startedAt, endedAt: null, note: note || undefined, ...(tree ? { tree } : {}), ...(parks ? { parks } : {}) });

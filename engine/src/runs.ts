@@ -57,7 +57,7 @@ const clip = (v: unknown, n: number): string => { const s = String(v == null ? '
 
 function summarize(name: string, input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
-  if (name === 'Bash') return clip(i.command, 400);
+  if (name === 'Bash' || name === 'PowerShell') return clip(i.command, 400);
   if (name === 'Task' || name === 'Agent') return clip(`${i.subagent_type || 'agent'} — ${i.description || ''}`, 200);
   if (i.file_path) return clip(i.file_path, 300);
   if (i.path) return clip(i.path, 300);

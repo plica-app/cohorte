@@ -17,7 +17,7 @@ that change the *contract*; `/cohorte-fix` is for everything else.
 > config itself and exits 0 with a `kanban: <reason>` line when there is none — so **never decide
 > "no board is configured" without running it**.
 >
-> **One plain command per Bash call** throughout — never chain commands with `&&`, `;` or a pipe
+> **One plain command per shell call** throughout — never chain commands with `&&`, `;` or a pipe
 > ("note the epoch, move the card and grep the spec" in one call stops on a permission prompt every
 > time). Write and edit files with the Write/Edit tools.
 
@@ -35,8 +35,8 @@ that change the *contract*; `/cohorte-fix` is for everything else.
   warnings that sit next to real findings on a surface simply ride along with that surface's dispatch.
 - **Real findings to apply — now start:** run `node <core>/pipeline/scripts/phase-clock.cjs start $ARGUMENTS fix`
   (it prints the epoch and keeps it in `specs/reports/$ARGUMENTS.fix.start`, inside this checkout —
-  never a shared `/tmp` path; script absent ⇒ `date +%s` alone, and keep the number), then the
-  kanban move above, each as its own Bash call.
+  never a shared `/tmp` path; script absent ⇒ no clock, go on), then the
+  kanban move above, each as its own shell call.
 - Append each finding to `specs/<id>.md` **`## Remediation`** (same format as `/cohorte-spec` Mode B, under a
   dated/numbered subheading): `- [ ] <severity> · <file:line> · <type> · <concrete fix>`. Set
   `status: in-review`. Don't pull the whole spec into context for this: grep the line numbers of the
@@ -129,7 +129,7 @@ When the agents return:
 - Print one status line per surface (`<key> · items fixed <n>/<m> · tests pass/fail`) — do not restate
   handoff content — and append ONE metrics line for the batch, **even when a surface died** (an
   incomplete batch is exactly the one worth recording), with one plain command:
-  `node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS fix '{"<key>":"ok|error|dead",…}'`
+  `node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS fix <key>=<ok|error|dead> …`
   — one entry per re-dispatched surface. It computes `seconds` from §1's start file and appends
   `{"ts":"<ISO>","feature":"$ARGUMENTS","phase":"fix","seconds":<wall-clock>,"surfaces":{…}}` to the
   **main checkout's** `<state>/pipeline-metrics.jsonl`, from a feature worktree too. Script absent

@@ -103,7 +103,7 @@ console.log("yaml.js — the profile parser");
   const p = parseProfileBlock(tpl);
   check("the shipped PIPELINE.template.md parses", !!p);
   eq("…surfaces are a list of 2", (p.surfaces || []).length, 2);
-  eq("…surface tools survive as an array", p.surfaces[0].tools.length, 7);
+  eq("…surface tools survive as an array", p.surfaces[0].tools.length, 8);
   eq("…uses_design is a real boolean", p.surfaces[1].uses_design, true);
   eq("…build_cmd stays an empty string, not null", p.surfaces[0].build_cmd, "");
   eq("…gate.deny is a list of 4", p.gate.deny.length, 4);
@@ -263,7 +263,7 @@ console.log("doctor.js — the /cohorte-check port");
   writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.10.0" }));
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   check("a pointer newer than the installed core ⇒ update the machine, never sync (it would commit an older gate)",
-    by(s.checks, "core").status === "warn" && by(s.checks, "core").fix === "npm i -g @plica/cohorte@latest && cohorte update" && /9\.10\.0/.test(by(s.checks, "core").detail), JSON.stringify(by(s.checks, "core")));
+    by(s.checks, "core").status === "warn" && by(s.checks, "core").fix === `npm i -g @plica/cohorte@latest${process.platform === "win32" ? ";" : " &&"} cohorte update` && /9\.10\.0/.test(by(s.checks, "core").detail), JSON.stringify(by(s.checks, "core")));
   writeFileSync(join(d, ".claude", "pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "9.9.9" }));
 
   rmSync(join(d, ".claude", "agents", "backend.md"));
@@ -292,6 +292,14 @@ console.log("doctor.js — the /cohorte-check port");
   writeFileSync(join(d, ".claude", "agents", "backend.md"), "Run node ~/.claude/cohorte/pipeline/scripts/preflight.cjs r.txt 'x', then bash scripts/preflight.sh\n");
   s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
   eq("…the node form, or the project's own script of that name, says nothing", by(s.checks, "agents").status, "ok");
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
+
+  // Bash listed alone: a Windows machine without Git Bash gives that agent no shell at all
+  const { checkAgents } = require(join(root, "lib/doctor.js"));
+  const withTools = (tools, win) => { writeFileSync(join(d, ".claude", "agents", "backend.md"), `---\nname: backend\ntools: ${tools}\n---\nx\n`); return checkAgents({ surfaces: [{ key: "backend", agent: "backend" }] }, d, win); };
+  const bashOnly = withTools("Read, Bash", true);
+  check("on Windows, an agent whose tools list Bash without PowerShell ⇒ warn, with the line to change", bashOnly.status === "warn" && /^backend: /.test(bashOnly.detail) && /surfaces\[\]\.tools/.test(bashOnly.fix), JSON.stringify(bashOnly));
+  check("…with both, with no shell at all, or on macOS and Linux ⇒ ok", withTools("Read, Bash, PowerShell", true).status === "ok" && withTools("Read, Grep", true).status === "ok" && withTools("Read, Bash", false).status === "ok");
   writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
 
   // the profile's commands run without a shell: what will be refused is said here, with the line to write
@@ -714,6 +722,56 @@ console.log("self.js — the installed package changed under a process that stay
   const own = await asked(["later", "continue"], { options: ["Now", "Later"] });
   check("a word the question itself offers is its answer; so is a sentence that starts with one", own.taught[0]?.["Which?"] === "later"
     && (await asked(["abandon the dialog, use a page", "continue"])).taught[0]?.["Which?"] === "abandon the dialog, use a page", JSON.stringify(own));
+}
+
+// ── the PowerShell tool: the rules sync and the engine add on Windows ────────────────────────────
+console.log("powershell — the permission rules for the only shell tool Windows has without Git Bash");
+{
+  const { powershellRules } = require(join(root, "lib/project.js"));
+  const oldHook = { matcher: "Bash|Task|Agent", hooks: [{ type: "command", command: 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/cohorte-gate.py"', onFailure: "block" }] }; // as 1.13 and before wrote it
+  const newHook = { matcher: require("../lib/project.js").GATE_MATCHER, hooks: [{ type: "command", command: "node", args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/cohorte-gate.cjs"], onFailure: "block" }] };
+  const mk = ({ hook = newHook, allow = [], deny = [], localDeny = [], userDeny = [], cfgName = ".claude" } = {}) => {
+    const d = scratch();
+    const core = join(scratch(), cfgName, "cohorte");
+    write(join(core, "pipeline", "scripts", "preflight.cjs"), "");
+    write(join(core, "..", "settings.json"), JSON.stringify({ permissions: { deny: userDeny } }));
+    write(join(d, ".claude", "settings.json"), JSON.stringify({ permissions: { allow, deny }, hooks: { PreToolUse: [hook] } }));
+    write(join(d, ".claude", "settings.local.json"), JSON.stringify({ permissions: { deny: localDeny } }));
+    writeFileSync(join(d, "PIPELINE.md"), ["```yaml pipeline-profile", "name: P", "surfaces:", "  - key: api", "    path: api", "    agent: api", "    test_cmd: pnpm -r test --silent",
+      "commands:", "  lint: eslint .", "```"].join("\n"));
+    return { d, core, slash: core.split("\\").join("/") };
+  };
+  const of = (o, win = true) => { const p = mk(o); const r = powershellRules(p.d, p.core, win); return { ...p, ...r, rules: r.allow }; };
+  eq("none off Windows: a macOS or Linux team carries nothing", of({}, false).rules, []);
+  let p = of({ allow: ["Bash(pnpm -r test:*)", "Bash(eslint .)", "Bash(rm:*)", "Bash(docker compose up:*)", "Read(x)"] });
+  const at = `${p.slash}/pipeline/scripts/preflight.cjs`;
+  const backslashed = at.split("/").join("\\");
+  for (const form of [at, `"${at}"`, backslashed, `"${backslashed}"`]) check(`a script is allowed as ${form.replace(p.slash, "…")}`, p.rules.includes(`PowerShell(node ${form}:*)`), JSON.stringify(p.rules));
+  check("…and <sync>", p.rules.includes(`PowerShell(node "${p.slash}/lib/project.js" sync:*)`));
+  check("the project's own commands are allowed as their Bash rules are, and nothing else of its list is", ["PowerShell(pnpm -r test:*)", "PowerShell(eslint .)"].every((r) => p.rules.includes(r))
+    && !p.rules.some((r) => /rm|docker/.test(r)), JSON.stringify(p.rules));
+  check("no rule for the whole tool, none with a variable or `~`", !p.rules.some((r) => !/^PowerShell\(.+\)$/.test(r) || /[$]|\(node "?~/.test(r)));
+  p = of({ cfgName: "Jane Doe" });
+  check("a path PowerShell would split is allowed in quotes only", p.rules.filter((r) => r.includes("Jane Doe")).length === 4 && p.rules.filter((r) => r.includes("Jane Doe")).every((r) => r.startsWith('PowerShell(node "')), JSON.stringify(p.rules));
+  eq("none while the gate does not see the tool: the rule would be looser than its Bash twin", of({ hook: oldHook }).rules, []);
+  const bashDeny = "Bash(git push --force:*)"; const twin = "PowerShell(git push --force:*)";
+  for (const key of ["deny", "localDeny", "userDeny"]) eq(`a Bash command denied (${key}) is denied to PowerShell too`, of({ [key]: [bashDeny] }).deny, [twin]);
+  eq("…once, and what has nothing to do with Bash is left out", of({ deny: [bashDeny, twin, "Read(.env)", "BashOutput"], userDeny: [bashDeny] }).deny, [twin]);
+  eq("…the whole tool as well", of({ deny: ["Bash"] }).deny, ["PowerShell"]);
+  eq("…nothing of it off Windows, nor while the gate does not see the tool", [of({ deny: [bashDeny] }, false).deny, of({ deny: [bashDeny], hook: oldHook }).deny], [[], []]);
+}
+
+console.log("render — the paths a prompt gives, for the shell that will read them");
+{
+  const R = require(join(root, "lib/render.js"));
+  const at = (dir, win) => { const L = R.layout(join(isolatedHome, ...dir), { win }); const full = L.core.split("\\").join("/"); return { L, full, text: R.renderCommand("---\nmodel: sonnet\n---\nbody\n", L) }; };
+  const mac = at([".claude"], false);
+  check("off Windows: `~` for a path, `$HOME` between quotes", mac.text.includes("`<core>` = `~/.claude/cohorte`") && mac.text.includes('`node "$HOME/.claude/cohorte/lib/project.js" sync .`') && R.corePath(mac.L) === "~/.claude/cohorte");
+  const win = at([".claude"], true);
+  check("on Windows: in full, everywhere", win.text.includes(`\`<core>\` = \`${win.full}\``) && win.text.includes(`\`node "${win.full}/lib/project.js" sync .\``) && !/`[^`]*(\$HOME|~\/)[^`]*`/.test(win.text) && R.corePath(win.L) === win.full, win.text);
+  check("…between quotes when the folder has a space, and it is said", at(["Jane Doe", ".claude"], true).text.includes("Write it out in full and between double quotes in every command") && !win.text.includes("double quotes"));
+  check("a folder `~` cannot hold unquoted is given in full to the workflows", R.corePath(at(["Jane Doe", ".claude"], false).L) === at(["Jane Doe", ".claude"], false).full);
+  check("a surface agent is committed with its project: no path of this machine, on Windows either", (() => { const t = R.renderAgent("---\nname: x\n---\nbody\n", win.L, { shared: true }); return !t.includes(win.full) && /in PowerShell, with your home folder/.test(t); })());
 }
 
 for (const d of tmps) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }

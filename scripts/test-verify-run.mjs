@@ -204,8 +204,8 @@ srv.listen(Number(port), "127.0.0.1");
   await assertStopped(d, port, "spa");
 
   port = await freePort();
-  r = go(port, "404", `http://127.0.0.1:${port}/`, "2");
-  check("a server that answers no is not ready, and the note says what it answered", r.status === 1 && note(verdict(d), "ready") === "not ready after 2s — it answered HTTP 404", note(verdict(d), "ready"));
+  r = go(port, "404", `http://127.0.0.1:${port}/`, "10"); // (long enough for a loaded machine to start the server)
+  check("a server that answers no is not ready, and the note says what it answered", r.status === 1 && note(verdict(d), "ready") === "not ready after 10s — it answered HTTP 404", note(verdict(d), "ready"));
 
   // A certificate signed by nobody Node knows (mkcert's look the same to it), for `localhost`.
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -508,9 +508,9 @@ if (!WIN) {
 {
   console.log("check timeout");
   const d = repo();
-  const r = run(d, ["run", "x", "--check", "e2e=node spawner.js", "--check-timeout", "2"]);
+  const r = run(d, ["run", "x", "--check", "e2e=node spawner.js", "--check-timeout", "10"]); // (its grandchild has to be there by then)
   const v = verdict(d);
-  check("e2e FAIL with exit 124", r.status === 1 && v.checks[0].exit === 124 && note(v, "e2e") === "timed out after 2s", JSON.stringify(v.checks));
+  check("e2e FAIL with exit 124", r.status === 1 && v.checks[0].exit === 124 && note(v, "e2e") === "timed out after 10s", JSON.stringify(v.checks));
   const long = run(d, ["run", "x", "--check", "smoke=node -e 'setTimeout(()=>{},500)'", "--check-timeout", "9999999", "--deadline", "9999999"]);
   check("a timeout longer than a timer can hold does not fire at once", long.status === 0, long.stdout);
   const pid = serverPid(d);
@@ -545,7 +545,7 @@ fs.writeFileSync("server.pid", String(process.pid)); setInterval(() => {}, 1000)
   const cleaned = join(d, "specs/reports/cleaned");
   for (const [how, cmd, want] of [["that timed out", "tidy.js", 1], ["that passed and left a program running", "tidy.js leave", 0]]) {
     rmSync(join(d, "server.pid"), { force: true }); rmSync(cleaned, { force: true });
-    const r = run(d, ["run", "x", "--check", `smoke=node ${cmd}`, "--check-timeout", want ? "3" : "60"]);
+    const r = run(d, ["run", "x", "--check", `smoke=node ${cmd}`, "--check-timeout", want ? "10" : "60"]);
     check(`a check ${how}: its clean-up on SIGTERM is waited for`, r.status === want && existsSync(cleaned) && await gone([serverPid(d)]), `${r.status} ${r.stdout}${r.stderr}`);
   }
   rmSync(join(d, "server.pid"), { force: true }); rmSync(cleaned, { force: true });

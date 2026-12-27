@@ -32,7 +32,7 @@ Every script follows the same skeleton:
   edges: readiness gates refuse doomed launches up front, and everything genuinely human comes
   back in the result.
 - **The gate still applies.** the project gate (`.claude/hooks/cohorte-gate.py`) fires on workflow subagents too (they run in
-  `acceptEdits`, which auto-approves Write/Edit but *not* Bash or Task). In unattended runs,
+  `acceptEdits`, which auto-approves Write/Edit but *not* a shell call or Task). In unattended runs,
   gate confirms are escalated to hard denies — nobody is there to answer a prompt.
 - **Permissions pre-widened.** `/cohorte-setup` / `/cohorte-update` extend the generated
   `settings.json` allow-list with what workflow agents need (quiet commands, the shipped

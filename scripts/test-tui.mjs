@@ -144,7 +144,7 @@ try {
     t = onTerminal(proj);
     await t.sees(/Ship · ready/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
     await t.press("q"); await t.ends();
-    check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && f.pr?.number === 7; })));
+    check("approved, then closed at once: the PR still opens", !!(await until("the PR", () => { const f = feature(); return f?.phase === "pr" && !f.driver && f.pr?.number === 7; }))); // (its driver gone: one still there fixes the red checks below by itself)
 
     console.log("a PR whose checks go red");
     const ran = feature().stages.length; const branch = feature().branch; const job = (name, conclusion, n) => ({ __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion, startedAt: "2026-12-23T17:41:00Z", completedAt: "2026-12-23T17:44:26Z", detailsUrl: `https://github.com/octo/app/actions/runs/900/job/${n}` });

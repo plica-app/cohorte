@@ -7,7 +7,7 @@ What that changes: **no spec** (reviewers run in audit mode — conventions + co
 TDD coverage only), **no kanban move, no verdict.json, no DoD tick, no freshness stamp, no metrics
 line** — those certify pipeline features. Requires `vcs.host: github` + `gh`; otherwise say so and stop.
 
-1. **Who wrote it — before anything runs.** One Bash call:
+1. **Who wrote it — before anything runs.** Two calls:
    `gh pr view <num> --json title,baseRefName,headRefName,author,isCrossRepository` (relay the one-line
    summary) and `gh api 'repos/{owner}/{repo}/pulls/<num>' --jq .author_association`. **Trusted** =
    `OWNER`, `MEMBER` or `COLLABORATOR`. Anything else — `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `NONE`,
@@ -21,7 +21,7 @@ line** — those certify pipeline features. Requires `vcs.host: github` + `gh`; 
      machine)?" — only an explicit yes enables step 3, and even then with lifecycle scripts disabled.
    - **Trusted ⇒ step 3 runs**, still with lifecycle scripts disabled by default.
 2. **Fetch into a throwaway worktree — never touch the current checkout.**
-   `git fetch -f origin pull/<num>/head:cohorte-pr-<num> <baseRefName> && git worktree add ../<repo>-pr-<num> cohorte-pr-<num>`
+   `git fetch -f origin pull/<num>/head:cohorte-pr-<num> <baseRefName>`, then `git worktree add ../<repo>-pr-<num> cohorte-pr-<num>`
    — `-f` so a branch left by a crashed earlier run updates instead of failing, and the **base ref is
    fetched too** (the diff is against `origin/<baseRefName>`; a stale local base blames the PR for
    every commit it hasn't rebased onto). Every later step runs `-C` that worktree.
@@ -51,4 +51,4 @@ line** — those certify pipeline features. Requires `vcs.host: github` + `gh`; 
    outward-facing** — offer `gh pr comment <num> --body-file specs/reports/pr-<num>.md` (body prefixed
    `Automated review — cohorte pipeline (advisory)`). "No" leaves the report on disk; that is complete.
 6. **Teardown, always** (also after a red check, a declined run or a dead reviewer):
-   `git worktree remove --force ../<repo>-pr-<num> && git branch -D cohorte-pr-<num>`.
+   `git worktree remove --force ../<repo>-pr-<num>`, then `git branch -D cohorte-pr-<num>`.

@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { designAccess, designLines, expandCommand, namesDesignFiles } from './agents';
+import { designAccess, designLines, expandCommand, namesDesignFiles, READ_ONLY } from './agents';
 import { repo } from './legacy';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -15,6 +15,10 @@ function installed(names: string[]): string {
   for (const n of names) fs.writeFileSync(path.join(globalDir, 'commands', `${n}.md`), render.renderCommand(fs.readFileSync(path.join(repo, 'core', 'commands', `${n}.md`), 'utf8'), render.layout(globalDir)));
   return globalDir;
 }
+
+it('READ_ONLY takes away every tool that runs a command, on every OS: PowerShell stays when only Bash is denied, Monitor runs one too', () => {
+  for (const t of ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'NotebookEdit']) expect(READ_ONLY).toContain(t);
+});
 
 // audit expandcommand-legend-overmatch
 describe('expandCommand', () => {

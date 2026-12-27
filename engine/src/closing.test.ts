@@ -144,4 +144,9 @@ describe('COH-45 — after CP3, ship pushes its own branch and opens its PR with
     expect(shipAllowed('x; rm -rf /', 'main').some((x) => x.includes('push') || x.includes('pr create'))).toBe(false);
     expect(shipAllowed(null, 'main').some((x) => x.includes('push'))).toBe(false);
   });
+  it('on Windows the same shapes for the PowerShell tool, and nothing wider', () => {
+    const bash = shipAllowed('feature/tep-5', 'main', false);
+    expect(bash.every((x) => x.startsWith('Bash('))).toBe(true);
+    expect(shipAllowed('feature/tep-5', 'main', true)).toEqual([...bash, ...bash.map((x) => x.replace('Bash(', 'PowerShell('))]);
+  });
 });

@@ -63,7 +63,14 @@ runs:
       shell: bash
       env:
         CLAUDE_CONFIG_DIR: ${{ runner.temp }}/not-the-suites-config
-      run: node scripts/test-all.mjs
+      # The gate suite takes as long as all the others together, one short process after the other: it runs beside them.
+      run: |
+        node scripts/test-all.mjs --only gate > "$RUNNER_TEMP/gate-suite.log" 2>&1 & gate=$!
+        rest=0; node scripts/test-all.mjs --except gate || rest=$?
+        code=0; wait "$gate" || code=$?
+        cat "$RUNNER_TEMP/gate-suite.log"
+        echo "gate suite: exit $code · the others: exit $rest"
+        [ "$code" = 0 ] && [ "$rest" = 0 ]
 
     # install.ps1 runs on Windows PowerShell 5.1 AND PowerShell 7; 5.1 mangles native-argument
     # quoting (the 2.x Node probe reported every Node as v0 there), so run both.

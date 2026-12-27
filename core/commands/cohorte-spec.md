@@ -21,7 +21,7 @@ You run the **spec** step in the main thread — interactive, with the human. Pa
 > running it**.
 
 > **A ticket id as the input** (one kebab-case word, e.g. `export-csv`): run `cohorte ticket show <id> --json`
-> (one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
+> (one plain command per shell call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole). `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. It exists ⇒ this spec is that ticket's: the ticket id **is** the `feature_id` (never
 > derive another slug — it is the join key of the ticket, its card and every report), and its need,
 > value, acceptance criteria and out-of-scope are the input of Mode A (its criteria become §9 DoD lines,
 > worded as checks). After the freeze (Mode A step 6), link it to the company flow with
@@ -76,8 +76,8 @@ Detect the mode from the input:
    is tagged `· pr-checks` (its CI proves it) or `· post-merge` (the deployed app does): ship lists it in the PR and
    asks nothing. Only for those — a criterion that is merely long to check is not one.
 5. When the human validates, **freeze**: write `specs/<id>.md` (`status: frozen`, front-matter filled).
-   Create the file — do not ask the human to. **Postcondition:** `grep -q '^status: frozen' specs/<id>.md`
-   — if it fails the freeze didn't land; fix it before pointing the human at `/cohorte-build`.
+   Create the file — do not ask the human to. **Postcondition:** `specs/<id>.md` has the line
+   `status: frozen` — if not the freeze didn't land; fix it before pointing the human at `/cohorte-build`.
 5b. **Record the transverse decisions — the journal, not a summary.** Walk what the interview settled
    and keep ONLY the decisions that **outlive this feature**: a rule the next spec would otherwise
    re-litigate or contradict (auth model, id/naming scheme, where a kind of state lives, an error
@@ -92,7 +92,7 @@ Detect the mode from the input:
    - **Contradicting an existing line** is allowed but never silent: tell the human which line this
      feature overrides, get their go-ahead, then append the new line with
      `· supersedes <YYYY-MM-DD> <area>` and move the old one to `## Superseded`.
-   - Append with one `>>` Bash call, not a full-file rewrite (the file is append-only, and reading it
+   - Append with one Edit, not a full-file rewrite (the file is append-only, and reading it
      back to re-write it is the one way to make a bounded file expensive).
 6. Author the **design brief** — `specs/design/<id>.md`, rendered via
    `<core>/templates/design-brief.md`.
@@ -129,7 +129,7 @@ NOT read `specs/_decisions.md` — a fix decides nothing transverse.
    included (spec filename, branch, card and every later command join on it). Then
    `node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> spec --title "[patch] <human title>"` and
    report what it printed. Picked an untagged Ideas card? Append `  #<feature_id>` to its line (one
-   targeted Edit, located by `grep -n`) **before** the move, or it forks a second card.
+   targeted Edit, located by a search) **before** the move, or it forks a second card.
 2. **Triage — three questions, batched in ONE message**, only what you cannot infer: the **repro**
    (shortest deterministic path; none ⇒ ask whether to go find one or freeze it as a hypothesis — never
    invent one), the **expected behaviour** (often the whole spec), the **blast radius** (what must NOT
@@ -143,7 +143,7 @@ NOT read `specs/_decisions.md` — a fix decides nothing transverse.
    `status: frozen`). Create the file yourself. Budget **~60 lines**; one that wants 200 is a feature or
    a refactor — route it (Mode A, or `specs/refactor-backlog.md`). **§4 Regression test** names the test
    file and what fails today; **§5/§9 keep the feature numbering** (the reviewer and implementers name
-   them verbatim — don't renumber). Postcondition: `grep -q '^status: frozen' specs/<feature_id>.md`,
+   them verbatim — don't renumber). Postcondition: the file has the line `status: frozen`,
    then `node <core>/pipeline/scripts/kanban-move.cjs auto <feature_id> ready`, reporting what it printed.
 5. **Hand off**: the path, the surfaces, the branch `<vcs.patch_branch_prefix><feature_id>` (`fix/` when
    the key is absent), then the same next step as Mode A step 7 (`/cohorte-build <feature_id>` — recommend

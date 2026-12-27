@@ -224,7 +224,8 @@ export function verifyPlan(profile: Json, id: string, files: string[], brief: st
   const ds = v.dev_server && typeof v.dev_server === 'object' ? v.dev_server : null;
   const dev = str(ds?.command); const ready = str(ds?.ready);
   const port = Number.isInteger(ds?.port) && ds.port > 1024 && ds.port < 65000 ? ds.port : null;
-  const q = (s: string): string => JSON.stringify(s);
+  // (a value with double quotes goes between single ones: PowerShell does not read `\"`)
+  const q = (s: string): string => (s.includes('"') && !s.includes("'") ? `'${s}'` : JSON.stringify(s));
   if (dev && ready) {
     flags.push(`--dev ${q(dev)}`, `--ready ${q(ready)}`);
     if (port) flags.push(`--port-from ${port + offsetOf(id)}`);

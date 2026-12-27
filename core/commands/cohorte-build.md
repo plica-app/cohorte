@@ -25,7 +25,7 @@ builds itself. Say which mode you ran in your last line.
 
 ## 1. Load & check
 
-- Check the spec front-matter FIRST — `grep '^status:' specs/$ARGUMENTS.md` (or Read with a ~15-line
+- Check the spec front-matter FIRST — the `status:` line of `specs/$ARGUMENTS.md` (Read with a ~15-line
   limit) — before any full read. Buildable statuses are `frozen`, `in-review` and `in-progress`
   (`<core>/pipeline/schema/spec-status.md`). `blocked` means a loop round gave up here: say so with the `reason` from
   `specs/reports/$ARGUMENTS.loop.json` (a reason with no `outcome` is a resumable stop — re-running the
@@ -94,7 +94,7 @@ say so and continue. Dispatch (§3) then covers the reconciled surface list.
 `specs/_decisions.md` §Live (`<core>/pipeline/schema/decisions.md`; create from `<core>/templates/decisions.template.md`
 if absent), area `surfaces`, e.g.
 `- <date> · surfaces · <key> owns <path>, single owner of <what> — because <the boundary reason> · $ARGUMENTS`.
-Add it with the Edit tool (never a `>>` or any other shell redirect: each Bash call is one plain command).
+Add it with the Edit tool (never a `>>` or any other shell redirect: each shell call is one plain command).
 Nothing added ⇒ nothing to append.
 
 ## 1.6 Readiness verdict — the gate before N dispatches
@@ -119,8 +119,8 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    entry has an owner **on each side it names** (producer and consumer). A contract entry no surface
    owns ⇒ `NOT-READY`.
 3. **Dependencies exist** — for the modules, packages, tables, env vars and shared helpers the spec
-   names as *pre-existing*: verify them in ONE Bash call (`test -f` / `grep -l` / a package-manifest
-   grep, output redirected — never a file read per name). Named as pre-existing but absent, and not
+   names as *pre-existing*: verify them with Glob and Grep (or one search
+   command) and one look at the package manifest — never a file read per name. Named as pre-existing but absent, and not
    listed as created by this feature ⇒ `NOT-READY`.
    **A §6 step that commits, pushes, opens a PR or starts a CI workflow is not yours to run**, nor to ask about: ship
    does it after CP3 and the PR's checks give the result. Skip it, build the rest, leave its criteria unticked, and say
@@ -131,7 +131,7 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
    `RESERVATIONS` gap of its own, check `risk`.
    **A skipped mechanical step is never a gap** — the lead not having run `verify-run.cjs rollback-check`, a
    command, a check: the engine runs the rollback check itself at the freeze, and anything else you can run in
-   one Bash call, run it. Only what the *spec* leaves open is a gap.
+   one shell call, run it. Only what the *spec* leaves open is a gap.
 5. **Design gate** — a `uses_design` surface in scope with `design_files` still empty ⇒ `NOT-READY`
    (this is §1's gate restated as a verdict, so an automated driver sees the same fact). **A link that
    does not open (§1's probe) ⇒ `NOT-READY`** too, gap `design|<surface key>|<the link> cannot be opened: <the
@@ -145,7 +145,7 @@ good idea (that was `/cohorte-ticket`), never by re-reading files you don't alre
 
 Write the machine-readable verdict to `specs/reports/$ARGUMENTS.readiness.json` with the Write tool (overwrite;
 it creates the gitignored `specs/reports/` folder `/cohorte-review` stages into when it does not exist yet — never
-`mkdir`, `printf` or a redirect in Bash) — on **every** build, including `READY`. It is the only channel between
+`mkdir`, `printf` or a redirect in the shell) — on **every** build, including `READY`. It is the only channel between
 this gate and any automated driver, which parses no prose:
 
 ```json
@@ -215,7 +215,7 @@ tree. For each surface in `surfaces`:
 
 > `subagent_type: <surface.agent>` — "Implement the **<surface.key>** surface for feature `$ARGUMENTS`.
 > Read `.claude/profile.json` first (your surface's commands and flags). Spec: `specs/$ARGUMENTS.md`. Contract: `<contract.path>/$ARGUMENTS.<ext>`
-> (import read-only). Work test-first. Touch only `<surface.path>`. Create/modify files ONLY with Write/Edit, read with Read/Grep/Glob — Bash only runs the project's commands (the gate denies a shell write). Need the current state of your
+> (import read-only). Work test-first. Touch only `<surface.path>`. Create/modify files ONLY with Write/Edit, read with Read/Grep/Glob — the shell only runs the project's commands (the gate denies a shell write). Need the current state of your
 > tree? Compute it yourself: `node <core>/pipeline/scripts/feature-diff.cjs --default <default_branch> --patch -- <surface.path>`. Return the handoff in the
 > format your agent instructions define. Design files: <the spec's `design_files` links — each carries its own file + frame, open them
 > read-only with your design tools first and say at once if one does not open, build mobile-first · or
@@ -302,7 +302,7 @@ same way — the call is answered for you or waits; never skip it.
 A dead surface (§3.5) prints `<key> · DEAD — unverified` and **the batch is never reported as ok**.
 Append **ONE line for the batch** to the **main checkout's** `<state>/pipeline-metrics.jsonl` (not
 the worktree's, which dies at teardown) with one plain command:
-`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS build '{"<key>":"ok|error|dead",…}'` — it
+`node <core>/pipeline/scripts/phase-clock.cjs metrics $ARGUMENTS build <key>=<ok|error|dead> …` — it
 resolves the main checkout, computes the seconds from §2's start and writes
 `{"ts":"<ISO date>","feature":"$ARGUMENTS","phase":"build","seconds":<wall-clock>,"surfaces":{…}}`.
 — **write this line even when a surface died.** An incomplete batch is exactly the batch worth having
