@@ -91,7 +91,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('brings other files: the project\'s checks run on the merged tree without a model; green, the approval ships', async () => {
+  it('brings other files: the project\'s checks run on the merged tree without a model; green, the approval ships', async () => {
     const t = reviewed();
     try {
       git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-q', '-m', 'the feature, committed'); // a merge commit, no fast-forward
@@ -107,7 +107,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('…red: what main brought breaks this ticket — the review starts over, and the approval still ships once it is clean', async () => {
+  it('…red: what main brought breaks this ticket — the review starts over, and the approval still ships once it is clean', async () => {
     const t = reviewed();
     try {
       t.landOnMain({ 'broken.txt': 'x\n' });
@@ -121,7 +121,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32').each(['pause', 'cancel'] as const)('a %s filed while those checks run is obeyed: no ship starts; continue ships on the approval', async (action) => {
+  it.each(['pause', 'cancel'] as const)('a %s filed while those checks run is obeyed: no ship starts; continue ships on the approval', async (action) => {
     const t = reviewed({ commands: { test: 'sleep 1' } });
     try {
       t.landOnMain({ 'elsewhere.txt': 'x\n' });
@@ -158,7 +158,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('a lint or a typecheck alone does not answer for what main brought: reviewed again', async () => {
+  it('a lint or a typecheck alone does not answer for what main brought: reviewed again', async () => {
     const t = reviewed({ commands: { lint: 'true', typecheck: 'true' } });
     try {
       t.landOnMain({ 'elsewhere.txt': 'x\n' });
@@ -169,7 +169,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32').each(['e2e', 'smoke'])('the project has a %s: the review stands on green tests, the app is run again', async (kind) => {
+  it.each(['e2e', 'smoke'])('the project has a %s: the review stands on green tests, the app is run again', async (kind) => {
     const t = reviewed({ commands: { test: 'node check.js', [kind]: 'true' } });
     try {
       t.landOnMain({ 'elsewhere.txt': 'x\n' });
@@ -215,7 +215,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('a sibling merged while it rested at CP3: back at CP3 without a stage — and it stays there when nothing changed', async () => {
+  it('a sibling merged while it rested at CP3: back at CP3 without a stage — and it stays there when nothing changed', async () => {
     for (const files of [{ 'elsewhere.txt': 'x\n' }, { 'shared.txt': 'carried by both\n' }] as Record<string, string>[]) {
       const t = reviewed();
       try {
@@ -242,7 +242,7 @@ describe('a merge of the default branch after the review', () => {
     } finally { t.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('cancelled while the checks run: they stop, the feature rests at CP2, and they run again when it goes on', async () => {
+  it('cancelled while the checks run: they stop, the feature rests at CP2, and they run again when it goes on', async () => {
     const t = reviewed({ commands: { test: 'node slow.js' } });
     try {
       write(path.join(t.wt, 'slow.js'), 'if (!require("fs").existsSync(".claude/fast")) setTimeout(() => {}, 60000);\n');
@@ -265,7 +265,7 @@ describe('a merge of the default branch after the review', () => {
 });
 
 describe('the digest and the checks are the pipeline\'s own', () => {
-  it.skipIf(process.platform === 'win32')('featureDiff prints what scripts/feature-diff prints — untracked, renamed, binary and non-ASCII files included', () => {
+  it('featureDiff prints what scripts/feature-diff prints — untracked, renamed, binary and non-ASCII files included', () => {
     const t = reviewed();
     try {
       git(t.wt, 'mv', 'app.txt', 'moved.txt');
@@ -447,7 +447,7 @@ describe('a verification counts only for the code it ran on', () => {
   const MEDIUM = '- **[MEDIUM]** `mine.txt:1` · quality · the wording repeats → **Fix:** say it once\n';
 
   // seen on a real run: a ship was paid for, refused by ship-check, and CP3 opened again on the same verdict
-  it.skipIf(process.platform === 'win32')('approved at CP3, main moved, reviewed again: a MEDIUM is fixed first — no ship, then one on that approval', async () => {
+  it('approved at CP3, main moved, reviewed again: a MEDIUM is fixed first — no ship, then one on that approval', async () => {
     const t = reviewed();
     try {
       t.landOnMain({ 'broken.txt': 'x\n' }); // the checks are red on the merged tree: a full review

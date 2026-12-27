@@ -105,7 +105,7 @@ const allDocs = ["core/commands", "core/agents", "core/templates"].flatMap(mdUnd
 // the Agent tool as an unknown type and the dispatch fails (or worse, falls back to a default).
 const SUBAGENT_PLACEHOLDERS = ["<surface.agent>"];
 const shippedScripts = new Set(readdirSync(join(root, "scripts"))
-  .filter((f) => (/\.cjs$/.test(f) && !f.startsWith("test-")) || /\.sh\.template$/.test(f)).map((f) => f.replace(/\.template$/, "")));
+  .filter((f) => (/\.cjs$/.test(f) && !f.startsWith("test-")) || /\.cjs\.template$/.test(f)).map((f) => f.replace(/\.template$/, "")));
 // A prompt calls a shipped script as `node <core>/pipeline/scripts/<name>.cjs …`: without `node`, the command is a
 // path nothing can execute on Windows and that no allow rule covers; with `.sh`, it is the wrapper kept for one
 // version (macOS and Linux only). Naming a file in a sentence (`<core>/pipeline/scripts/feature-diff.cjs`) is fine;
@@ -135,7 +135,7 @@ for (const path of allDocs) {
       fail(path, `dispatches subagent_type ${t} with no core/agents/${t}.md`);
   }
   // `<core>/pipeline/scripts/<x>` resolves to the installed copy of scripts/<x> — it must ship
-  // (lib/install.js copies every scripts/*.cjs but the tests, scripts/lib/ and *.sh.template).
+  // (lib/install.js copies every scripts/*.cjs but the tests, scripts/lib/ and *.cjs.template).
   for (const m of text.matchAll(/<core>\/pipeline\/scripts\/([a-z0-9-]+\.(?:cjs|sh))\b/g)) {
     if (!shippedScripts.has(m[1]) && !shippedScripts.has(m[1].replace(/\.sh$/, ".cjs")))
       fail(path, `references <core>/pipeline/scripts/${m[1]} which is not in scripts/`);

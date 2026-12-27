@@ -14,6 +14,8 @@ import { startOf } from './proc';
 import type { Feature } from './features';
 import type { StageRecord } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const iso = (dt = 0) => new Date(Date.now() + dt).toISOString();
 const stage = (s: string, o: Partial<StageRecord> = {}): StageRecord => ({ stage: s, runId: `${s}-${Math.random()}`, model: 'sonnet', status: 'done', costUsd: 0, startedAt: iso(-60000), endedAt: iso(-30000), ...o });
 const write = (f: string, s: string): void => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
@@ -267,7 +269,7 @@ describe('audit stale-pending-after-recover — a step decided before a checkpoi
   /** Its background drive never came up: the pending is older than the two minutes a starting drive is given. */
   const aged = (flow: Flow, f: Feature): void => { f.pending = { ...f.pending!, at: iso(-300000) }; flow.features.save(f); };
 
-  it.skipIf(process.platform === 'win32')('a CP3 approve --detach whose drive never started stays approved and pending across a restart (no CP2)', () => {
+  it('a CP3 approve --detach whose drive never started stays approved and pending across a restart (no CP2)', () => {
     const s = setup();
     try {
       const f = s.feature('a'); f.stages.push(stage('verify'));
@@ -284,7 +286,7 @@ describe('audit stale-pending-after-recover — a step decided before a checkpoi
     } finally { s.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('a CP2 continue --detach that never ran: the restart CP2 drops it, and a correction answered there ends at CP3 with nothing pending', () => {
+  it('a CP2 continue --detach that never ran: the restart CP2 drops it, and a correction answered there ends at CP3 with nothing pending', () => {
     const s = setup();
     try {
       const f = s.feature('b'); f.stages.push(stage('build', { status: 'stopped' }));
@@ -333,7 +335,7 @@ describe('audit stale-pending-after-recover — a step decided before a checkpoi
 describe('audit freezing-recover-loop — a freeze cut short goes back to CP1, never to a CP2 that loops', () => {
   const gone = { pid: 999999, start: 1, by: 'cli' as const, at: iso() };
 
-  it.skipIf(process.platform === 'win32')('the driver died while the lead froze the spec: a draft reopens CP1; a spec already frozen resumes at CP2', () => {
+  it('the driver died while the lead froze the spec: a draft reopens CP1; a spec already frozen resumes at CP2', () => {
     const s = setup();
     try {
       for (const [id, status] of [['draft', 'draft'], ['froze', 'frozen']]) {
@@ -383,7 +385,7 @@ describe('audit reopened-ticket-untakeable — a delivered ticket moved back to 
 });
 
 describe('audit merging-lost-no-exit — a merge whose process died is read again from its PR', () => {
-  it.skipIf(process.platform === 'win32')('merging with a dead driver goes back to pr at the next restart, where its PR is read again', () => {
+  it('merging with a dead driver goes back to pr at the next restart, where its PR is read again', () => {
     const s = setup();
     try {
       const f = s.feature('m'); f.stages.push(stage('ship'));
@@ -547,7 +549,7 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     } finally { s.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('preflight red → fix → review: no INCREMENTAL note; after a review that did review, the note is there', async () => {
+  it('preflight red → fix → review: no INCREMENTAL note; after a review that did review, the note is there', async () => {
     const s = setup();
     try {
       const f = s.feature('inc'); gitWt(f);
@@ -574,7 +576,7 @@ describe('audit INCREMENTAL-NOTE-ON-FIRST-REAL-REVIEW — the review after an ab
     } finally { s.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('any later review gets what the earlier ones classed in code that has not changed since', async () => {
+  it('any later review gets what the earlier ones classed in code that has not changed since', async () => {
     const s = setup();
     try {
       const f = s.feature('cl'); gitWt(f);
@@ -815,7 +817,7 @@ describe('audit DETAIL-LISTS-MISREAD — the DoD and the assumptions a host read
 describe('audit take-leaves-orphan-provisioning-record — a take the gate or an existing folder refuses records nothing', () => {
   /** A project whose isolation script exists and whose gate answers `ask` (exit 1) for it. */
   const gated = (s: ReturnType<typeof setup>): void => {
-    write(path.join(s.proj, 'scripts', 'new-feature.sh'), 'exit 0\n');
+    write(path.join(s.proj, 'scripts', 'new-feature.cjs'), 'process.exitCode = 0;\n');
     write(path.join(s.proj, '.claude', 'hooks', 'cohorte-gate.py'), 'import sys\nprint("the isolation script is asked about")\nsys.exit(1)\n');
   };
 
@@ -865,13 +867,14 @@ describe('audit take-leaves-orphan-provisioning-record — a take the gate or an
   });
 });
 
-describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reaped — the agent a dead driver left at work is stopped before the feature resumes', () => {
+describe('audit orphaned-claude-never-reaped — the agent a dead driver left at work is stopped before the feature resumes', () => {
   /** A stand-in for `claude` that outlives its driver: its own process group, as Runs spawns it. */
   const agent = () => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
     const gone = new Promise<NodeJS.Signals | number | null>((res) => child.on('exit', (code, signal) => res(signal || code)));
     return { child, gone, start: Math.round(Date.now() / 1000) };
   };
+  const STOPPED = process.platform === 'win32' ? 1 : 'SIGTERM'; // (Windows: taskkill, no signal)
   /** The run file a driver that died (pid 999999) left: still `running`, its child on record. */
   const orphanRun = (dataDir: string, projectId: string, id: string, featureId: string, role: string, a: { child: { pid?: number }; start: number }, o: Record<string, unknown> = {}): void =>
     write(path.join(dataDir, 'runs', projectId, `${id}.json`), JSON.stringify({ v: 1, id, projectId, cwd: '/', command: '/cohorte-build x', permissionMode: 'default', status: 'running', startedAt: iso(-5000), endedAt: null,
@@ -894,7 +897,7 @@ describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reape
       orphanRun(w.dataDir, w.project.id, 'run-b', 'b', 'stage', a);
       next = w.restart(); // recover() runs here
       expect(next.features.get(w.project.id, 'b')).toMatchObject({ phase: 'cp2', driver: null });
-      expect(await within(a.gone)).toBe('SIGTERM');
+      expect(await within(a.gone)).toBe(STOPPED);
     } finally { try { process.kill(-(a.child.pid as number), 'SIGKILL'); } catch { /* stopped, as it should */ } next?.stop(); w.done(); }
   });
 
@@ -907,7 +910,7 @@ describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reape
       orphanRun(w.dataDir, w.project.id, 'run-l', 'l', 'lead', a, { sessionId: 'sess' });
       next = w.restart();
       expect(next.features.get(w.project.id, 'l')).toMatchObject({ phase: 'framing', driver: null, error: expect.stringMatching(/died mid-turn/) });
-      expect(await within(a.gone)).toBe('SIGTERM');
+      expect(await within(a.gone)).toBe(STOPPED);
     } finally { try { process.kill(-(a.child.pid as number), 'SIGKILL'); } catch { /* stopped */ } next?.stop(); w.done(); }
   });
 
@@ -927,16 +930,20 @@ describe.skipIf(process.platform === 'win32')('audit orphaned-claude-never-reape
   });
 });
 
-describe.skipIf(process.platform === 'win32')('audit ship-gh-failure-read-as-no-pr — a gh that cannot say is not "no PR"', () => {
+describe('audit ship-gh-failure-read-as-no-pr — a gh that cannot say is not "no PR"', () => {
   const PR = '[{"number":7,"state":"OPEN","url":"https://example.test/pr/7","title":"feat","isDraft":false,"reviewDecision":null,"statusCheckRollup":[]}]';
   /** A `gh` whose `pr list` gives, call after call, the answers listed in its plan file (the last one repeats): `fail`, `none` or `pr`. */
   const world = (plan: string) => {
     const s = setup();
     const bin = path.join(s.base, 'bin'); const planFile = path.join(s.base, 'gh-plan');
-    fs.mkdirSync(bin);
     fs.writeFileSync(planFile, plan);
-    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n  "--version "*) echo "gh version 2"; exit 0;;\n  "pr list")\n    a=$(head -n 1 "${planFile}"); n=$(wc -l < "${planFile}")\n    if [ "$n" -gt 1 ]; then tail -n +2 "${planFile}" > "${planFile}.next" && mv "${planFile}.next" "${planFile}"; fi\n` +
-      `    case "$a" in fail) echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1;; none) echo "[]"; exit 0;; *) echo '${PR}'; exit 0;; esac;;\n  *) exit 1;;\nesac\n`, { mode: 0o755 });
+    standIn(bin, 'gh', `const fs = require('fs'); const plan = ${JSON.stringify(planFile)}; const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('gh version 2'); process.exit(0); }
+if (a[0] !== 'pr' || a[1] !== 'list') process.exit(1);
+const left = fs.readFileSync(plan, 'utf8').split('\\n').filter(Boolean);
+if (left.length > 1) fs.writeFileSync(plan, left.slice(1).join('\\n') + '\\n');
+if (left[0] === 'fail') { console.error('HTTP 502: Bad Gateway (https://api.github.com/graphql)'); process.exit(1); }
+console.log(left[0] === 'none' ? '[]' : ${JSON.stringify(PR)});`);
     const PATH = process.env.PATH; const retry = Flow.ghRetryMs;
     process.env.PATH = `${bin}${path.delimiter}${PATH}`; Flow.ghRetryMs = [20, 20];
     const f = s.feature('e', { spec: 'shipped' });
@@ -986,12 +993,12 @@ describe.skipIf(process.platform === 'win32')('audit ship-gh-failure-read-as-no-
   });
 });
 
-describe.skipIf(process.platform === 'win32')('audit park-does-not-stop-jobs — Ctrl-C while the worktree is being created stops it', () => {
+describe('audit park-does-not-stop-jobs — Ctrl-C while the worktree is being created stops it', () => {
   it('park stops the isolation script, the take reads failed, and no lead starts when the script ends', async () => {
     const s = setup();
     try {
       const mark = path.join(s.base, 'script-ran-to-its-end');
-      write(path.join(s.proj, 'scripts', 'new-feature.sh'), `sleep 6\ntouch "${mark}"\n`); // npm ci, docker compose: minutes in a real project
+      write(path.join(s.proj, 'scripts', 'new-feature.cjs'), `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(mark)}, ''), 6000);\n`); // npm ci, docker compose: minutes in a real project
       s.flow.jobs.onChange = (j) => s.flow.onJob(j); // as the engine wires it
       let lead = false;
       (s.flow as unknown as { startLead: unknown }).startLead = () => { lead = true; };
@@ -1186,13 +1193,11 @@ describe('audit T06-pending-resume-branches — what a detached decision left pe
     } finally { s.done(); }
   });
 
-  it.skipIf(process.platform === 'win32')('merge --detach: the drive starts `gh pr merge` on the decision on file — the PR\'s number, the project\'s merge method', async () => {
+  it('merge --detach: the drive starts `gh pr merge` on the decision on file — the PR\'s number, the project\'s merge method', async () => {
     const s = setup();
     const GH = process.env.COHORTE_GH_BIN;
     const argsFile = path.join(s.base, 'gh-args');
-    write(path.join(s.base, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\n`);
-    fs.chmodSync(path.join(s.base, 'gh'), 0o755);
-    process.env.COHORTE_GH_BIN = path.join(s.base, 'gh');
+    process.env.COHORTE_GH_BIN = standIn(path.join(s.base, 'bin'), 'gh', `require('fs').writeFileSync(${JSON.stringify(argsFile)}, process.argv.slice(2).join('\\n') + '\\n');`);
     try {
       const f = s.feature('m'); f.pr = { number: 31, url: 'u', state: 'OPEN', checks: 'success' };
       s.flow.features.phase(f, 'pr');
@@ -1210,7 +1215,7 @@ describe('audit T06-pending-resume-branches — what a detached decision left pe
   });
 });
 
-describe.skipIf(process.platform === 'win32')('audit T11-recover-branches — what a restart leaves alone, and what it does not', () => {
+describe('audit T11-recover-branches — what a restart leaves alone, and what it does not', () => {
   const dead = () => ({ pid: 999999, start: 1, by: 'cli' as const, at: iso() }); // a driver that is gone
 
   it('a step decided a moment ago, whose background drive is starting: left as it is by any other process that starts', () => {
@@ -1254,7 +1259,7 @@ describe.skipIf(process.platform === 'win32')('audit T11-recover-branches — wh
 
   it('a feature a live process drives (it holds the lease) is left alone: no CP2, its stage still running', async () => {
     const s = setup();
-    const holder = spawn('sleep', ['30'], { stdio: 'ignore' });
+    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
     try {
       await tick(200);
       const start = startOf(holder.pid as number);

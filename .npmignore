@@ -2,8 +2,8 @@
 __pycache__/
 *.pyc
 
-# NOTE: scripts/new-feature.sh + scripts/remove-feature.sh (this repo's own rendered
-# isolation scripts — it dogfoods /cohorte-setup) are excluded in package.json's
+# NOTE: scripts/new-feature.cjs + scripts/remove-feature.cjs (this repo's own rendered
+# isolation scripts — it dogfoods /cohorte-setup; .sh before they were Node files) are excluded in package.json's
 # `files` negations, NOT here: an explicit `files` whitelist wins over .npmignore,
 # so listing them in this file has no effect. The shipped artifacts are the
-# *.sh.template files beside them.
+# *.cjs.template files beside them.

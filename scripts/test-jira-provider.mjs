@@ -14,8 +14,6 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { standIns } from "./ci/flow-standins.mjs";
 
-if (process.platform === "win32") { console.log("jira provider: skipped on Windows (shebang stand-ins)"); process.exit(0); }
-
 const root = fileURLToPath(new URL("..", import.meta.url));
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -84,14 +82,14 @@ try {
     const other = join(home, ".claude-other");
     mkdirSync(join(other, "agents"), { recursive: true });
     copyFileSync(join(globalDir, "agents/cohorte-tracker-jira.md"), join(other, "agents/cohorte-tracker-jira.md"));
-    const wrong = { HOME: home, CLAUDE_CONFIG_DIR: other };
+    const wrong = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: other };
     const ls = cli(["ticket", "list"], wrong);
-    check("ticket list on the wrong profile names the right one, with the command", ls.code === 0 && ls.out.includes(`export CLAUDE_CONFIG_DIR=${globalDir}`) && !/cohorte adopt/.test(ls.out), ls.out + ls.err);
+    check("ticket list on the wrong profile names the right one, with the command", ls.code === 0 && ls.out.includes(process.platform === "win32" ? `$env:CLAUDE_CONFIG_DIR = '${globalDir}'` : `export CLAUDE_CONFIG_DIR=${globalDir}`) && !/cohorte adopt/.test(ls.out), ls.out + ls.err);
     const js = cli(["ticket", "list", "--json"], wrong);
     check("…--json stays valid, the note goes to stderr", js.json?.tickets.length === 0 && /another Claude profile/.test(js.err), js.err);
     const pl = cli(["ticket", "pull", "--json"], { ...wrong, JIRA_FAKE: "disconnected" });
     check("…a failed pull says it too", pl.code === 1 && /another Claude profile/.test(pl.err), pl.err);
-    check("the right profile says nothing", !/another Claude profile/.test(cli(["ticket", "list"], { HOME: home }).out));
+    check("the right profile says nothing", !/another Claude profile/.test(cli(["ticket", "list"], { HOME: home, USERPROFILE: home }).out));
     rmSync(other, { recursive: true, force: true });
   }
 

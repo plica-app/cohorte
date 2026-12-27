@@ -10,6 +10,8 @@ import { DEFAULTS, escalate, normalize } from './settings';
 import { Tracker, parse, serialize } from './tracker';
 import type { PipelineInfo, Ticket } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 describe('product updates queue', () => {
   it('tells the product owner how many shipped features wait for the map, and nothing when none do', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pq-'));
@@ -99,15 +101,13 @@ describe('decider', () => {
     expect(reversibleDefault(tally([nothing, nothing, parseVote('', opts)]), NAME, 'balanced')).toBeNull(); // one is enough
     expect(reversibleDefault(tally([nothing, nothing, nothing]), NAME, 'balanced')).toMatchObject({ decided: true, choice: 'zod (Recommended)' });
   });
-  it.skipIf(process.platform === 'win32')('a session that errors, exits badly or cannot start did not vote — the question goes to the developer', async () => {
+  it('a session that errors, exits badly or cannot start did not vote — the question goes to the developer', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decider-'));
     try {
       const good = JSON.stringify({ choice: 'yup', category: 'reversible', source: { kind: 'none' } });
       /** A `claude` that prints `out` and exits with `code`. */
       const bin = (name: string, out: string, code: number): string => {
-        const f = path.join(dir, name);
-        fs.writeFileSync(f, `#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => process.stdout.write(${JSON.stringify(out)}, () => process.exit(${code})));\n`, { mode: 0o755 });
-        return f;
+        return standIn(dir, name, `process.stdin.resume();\nprocess.stdin.on('end', () => process.stdout.write(${JSON.stringify(out)}, () => process.exit(${code})));\n`);
       };
       const vote = (b: string) => new Decider({ bin: b }).vote('p', 'haiku', dir, opts);
       expect(await vote(bin('ok', JSON.stringify({ type: 'result', is_error: false, result: good }), 0))).toMatchObject({ choice: 'yup' });

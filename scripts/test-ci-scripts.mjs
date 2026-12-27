@@ -95,19 +95,20 @@ console.log("check-package-files.sh — scripts/ ships what an installed package
   check("this checkout's tarball passes (package.json `files`)", now.status === 0 && /package contents: OK/.test(now.stdout), now.stdout + now.stderr);
   const d = realpathSync(mkdtempSync(join(tmpdir(), "ship-pkg-"))); tmps.push(d);
   const good = ["bin/cli.js", "lib/project.js", "lib/doctor.js", "core/hooks/gate.py", "engine/dist/src/engine.js", "engine/dist/tui.mjs", "engine/dist/tui-licenses.txt",
-    ...["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "secret-scan", "ship-check", "verify-run"].map((s) => `scripts/${s}.cjs`), "scripts/lib/index.cjs", "scripts/lib/proc.cjs",
-    "scripts/ship-check.sh", "scripts/new-feature.sh.template", "scripts/metrics/collect.mjs", "scripts/metrics/prices.json"];
+    ...["feature-diff", "journal-count", "kanban-move", "phase-clock", "preflight", "secret-scan", "ship-check", "verify-run"].map((s) => `scripts/${s}.cjs`), "scripts/lib/index.cjs", "scripts/lib/isolation.cjs", "scripts/lib/proc.cjs",
+    "scripts/ship-check.sh", "scripts/new-feature.cjs.template", "scripts/remove-feature.cjs.template", "scripts/metrics/collect.mjs", "scripts/metrics/prices.json"];
   const listed = (extra, drop = []) => { W(d, "files.txt", [...good.filter((f) => !drop.includes(f)), ...extra].join("\n") + "\n"); return pkgCheck("--list", join(d, "files.txt")); };
   check("a list of only what ships ⇒ exit 0", listed([]).status === 0);
   for (const [label, file] of [["a builder", "scripts/build-engine.mjs"], ["a script nobody listed yet", "scripts/release-notes.mjs"], ["a test suite", "scripts/test-lib.mjs"], ["the tests' read guard", "scripts/test-guard.cjs"],
-    ["a CI script", "scripts/ci/llm-e2e.sh"], ["the demo", "scripts/demo/run.sh"], ["this repo's rendered isolation script", "scripts/new-feature.sh"],
+    ["a CI script", "scripts/ci/llm-e2e.sh"], ["the demo", "scripts/demo/run.sh"], ["this repo's rendered isolation script", "scripts/new-feature.cjs"], ["…as an earlier setup rendered it", "scripts/remove-feature.sh"],
+    ["a shell template", "scripts/new-feature.sh.template"],
     ["the engine's sources", "engine/src/flow.ts"], ["the gate's modules", "core/hooks/gate/rules.py"], ["Python bytecode", "core/hooks/__pycache__/gate.cpython-313.pyc"]]) {
     const r = listed([file]);
     check(`${label} in the tarball ⇒ exit 1, named`, r.status === 1 && r.stdout.includes(file), `${r.status} ${r.stdout}`);
   }
   const noEngine = listed([], ["engine/dist/tui.mjs"]);
   check("the built engine missing ⇒ exit 1", noEngine.status === 1 && /lacks engine\/dist\/tui\.mjs/.test(noEngine.stdout), noEngine.stdout);
-  for (const gone of ["scripts/secret-scan.cjs", "scripts/lib/index.cjs"]) {
+  for (const gone of ["scripts/secret-scan.cjs", "scripts/lib/index.cjs", "scripts/lib/isolation.cjs", "scripts/remove-feature.cjs.template"]) {
     const r = listed([], [gone]);
     check(`${gone} missing ⇒ exit 1`, r.status === 1 && r.stdout.includes(`lacks ${gone}`), r.stdout);
   }

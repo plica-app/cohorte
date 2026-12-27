@@ -63,7 +63,7 @@ before the top-up, so `<state>/profile.json` (the parsed machine block the agent
 describes the old profile; this second run regenerates it. Report what was reconciled; if nothing was
 missing, say so. This is why `/cohorte-setup` never needs re-running for a core upgrade.
 
-Five of the §Reconcile steps matter specifically here, after the profile's own commands:
+Six of the §Reconcile steps matter specifically here, after the profile's own commands:
 
 - **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row. If it warns, there is no
   bash here (Windows) and a command it names stops the next review or verify. If it is `ok` but names commands that
@@ -75,6 +75,10 @@ Five of the §Reconcile steps matter specifically here, after the profile's own 
   claude.ai connector's names (`mcp__claude_ai_Figma__…`) or `DesignSync` to that server's
   (`mcp__figma__…`), re-render the agent, and relay `cohorte doctor`'s `Design system` row — including the
   one command only the developer can run, `claude mcp login <entry>`.
+
+- **Isolation scripts** (§Reconcile step 4c, only if `isolation.enabled`): a project that still has
+  `scripts/new-feature.sh` / `remove-feature.sh` gets them rendered again as Node files (`.cjs`), its own stanzas
+  carried over. Windows cannot run the `.sh`.
 
 - **Local-artifact hygiene** (§Reconcile step 8): gitignore + untrack the pipeline's runtime files
   (`<state>/preflight.ok`, `<state>/pipeline-metrics.jsonl`, `specs/reports/`). A tracked
@@ -113,6 +117,8 @@ Five of the §Reconcile steps matter specifically here, after the profile's own 
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,
   `.mcp.json` if added) so teammates get them. Say it first: everyone who works on this project updates their machine
   (`npm i -g @plica/cohorte@latest && cohorte update`) before that commit reaches them — an older core cannot use it.
+- **Isolation scripts** (if reconcile rendered them again): commit both `.cjs` and merge them to the default branch. Until
+  then the gate asks before each `cohorte take`, a feature in the background is not started, and `cohorte run` says so.
 - The kanban config is global and user-scoped
   (`<config>`) — never committed. The core update never touches it; only the
   reconcile above seeds the file and writes kanban board links (into that global file, not the repo).

@@ -269,6 +269,12 @@ command line:
   `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow;
   `node:child_process` names a module, not the command `node`). A script larger than 256 KB
   gets **ask**;
+- a project's `scripts/new-feature.cjs` and `remove-feature.cjs` start no process themselves: they hand their commands to
+  cohorte's isolation library. Until they are on the default branch, running one gets **ask** ("this worktree script is
+  not on the default branch yet: confirm, or merge it"; refused in a background run), and **deny** when a forbidden
+  command is written in it as a string. A script of the project's own that does not use the library is judged like any
+  other. `CLAUDE_CONFIG_DIR=…` or `HOME=…` in front of one, reviewed or not, asks unless that folder holds an install:
+  the library is loaded from there;
 - a file the same call wrote is judged on the text the call gave it, when the gate knows that
   text to the letter: a quoted heredoc (`cat > /tmp/t.py <<'EOF' … EOF` then `python3 /tmp/t.py`),
   an `echo` or a `printf` of literal words. `echo 'ls' > run.sh; source run.sh` is free,

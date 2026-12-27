@@ -12,7 +12,22 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { fileURLToPath } = require('url');
+
+// Windows removes no folder a process still stands in, and a program a test stopped takes a moment to be gone. Only a
+// suite's own temporary folder waits for that: the product's own removals must meet Windows as it is.
+if (process.platform === 'win32') {
+  const rm = fs.rmSync; const temp = path.resolve(os.tmpdir()).toLowerCase();
+  fs.rmSync = function rmSync(target, opts) {
+    const own = opts && opts.recursive && typeof target === 'string' && path.dirname(path.resolve(target)).toLowerCase() === temp;
+    for (const end = Date.now() + 15000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
+      try { return rm(target, opts); }
+      catch (e) { if (!own || !['EPERM', 'EBUSY', 'ENOTEMPTY', 'EACCES'].includes(e.code) || Date.now() > end) throw e; }
+    }
+  };
+  require('module').syncBuiltinESMExports();
+}
 
 let protect = [];
 try { protect = JSON.parse(process.env.COHORTE_TEST_PROTECT || '[]').filter((p) => typeof p === 'string' && path.isAbsolute(p)); } catch { protect = []; }

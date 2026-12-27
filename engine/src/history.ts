@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Pending, Run } from './runs';
 import { alive, isSelf, self } from './proc';
+import { readState, rename } from './system';
 
 const KEEP_PER_PROJECT = 120; // the company flow keeps its conversations here too
 const KEEP_EVENTS = 400;
@@ -62,7 +63,7 @@ export class RunStore {
         pending: [...run.pending.values()].map(({ input: _i, ...x }) => x) };
       const tmp = `${f}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(body));
-      fs.renameSync(tmp, f);
+      rename(tmp, f);
       this.stamps.set(f, stamp(f));
       this.writers.delete(f);
       this.prune(path.dirname(f));
@@ -120,7 +121,7 @@ export class RunStore {
       fs.mkdirSync(dir, { recursive: true });
       const f = path.join(dir, `${run.id}.${requestId}.json`);
       fs.writeFileSync(`${f}.${process.pid}.tmp`, JSON.stringify({ requestId, behavior, answers: answers || {}, at: new Date().toISOString() }));
-      fs.renameSync(`${f}.${process.pid}.tmp`, f);
+      rename(`${f}.${process.pid}.tmp`, f);
       return true;
     } catch { return false; }
   }
@@ -186,7 +187,7 @@ export class RunStore {
   private read(file: string, p: string): Run | null {
     try {
       const st = stamp(file);
-      const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const v = JSON.parse(readState(file));
       if (v.v !== 1 || !SAFE.test(v.id) || v.projectId !== p) return null;
       this.stamps.set(file, st);
       this.writers.set(file, { pid: v.pid, start: v.pidStart });

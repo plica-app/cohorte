@@ -108,6 +108,18 @@ function renameRetry(from, to) {
     }
   }
 }
+// The flow's state files, which several processes replace and read: these two are Node's own call on macOS and Linux
+// (there the same codes mean "not allowed", which no wait changes), and wait out the other process on Windows.
+const renameOver = process.platform === 'win32' ? renameRetry : (from, to) => fs.renameSync(from, to);
+/** The text of a file another process replaces that way: a read that falls on the rename is refused as well. */
+function readShared(p) {
+  for (let attempt = 0; ; attempt++) {
+    try { return fs.readFileSync(p, 'utf8'); } catch (e) {
+      if (process.platform !== 'win32' || !BUSY.has(e.code) || attempt >= 9) throw e;
+      sleepSync(5 * (attempt + 1)); // 5 ms … 45 ms: 0.2 s in all
+    }
+  }
+}
 /**
  * Replace `p` with `data` in one step: written to a temp file beside it, then renamed over it — a reader sees the
  * old file or the new one, never half of it. Parent folders are created. `data` is written as given (use writeText
@@ -362,7 +374,7 @@ function withLock(lock, opts, fn) {
 }
 
 module.exports = {
-  toLF, readText, readLines, readJson, textEncoding, decodeText, badFileName, deviceInPath, writeAtomic, writeText, appendLine,
+  toLF, readText, readLines, readJson, textEncoding, decodeText, badFileName, deviceInPath, writeAtomic, writeText, appendLine, renameOver, readShared,
   toPosix, caseInsensitive, canonical, pathKey, sameFile, isInside, isFile, isDir, byteOrder, cohorteInstallOf,
   listNames, nullDevice, tempDir, withTempDir, lockPathFor, acquireLock, withLock, readOwner, lockStats,
 };

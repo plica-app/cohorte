@@ -17,17 +17,17 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CLI = join(root, "bin", "cli.js");
-if (process.platform === "win32") {
-  // The steps below are written as sh lines.
-  console.log("test-e2e: skipped on Windows (POSIX shell scripts)");
-  process.exit(0);
-}
+// The lines below are the ones the commands' prose and the project's settings hold: read by the pipeline's own reader and
+// started as programs, so this walk needs no shell on any OS.
+const { readCommand, startProgramSync } = createRequire(import.meta.url)("./lib/proc.cjs");
+const argvOf = (line, vars) => { const c = readCommand(line, vars, { cwd: root, bash: false }); if (!c.ok || c.steps.length !== 1) throw new Error(`not one plain command: ${line} (${c.reason})`); return c.steps[0].pipeline[0].argv; };
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -41,13 +41,14 @@ const read = (p) => readFileSync(p, "utf8");
 
 const home = scratch("cohorte-e2e-home-");
 const g = join(home, ".claude");
-const env = { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: g, COHORTE_NO_VERSION_CHECK: "1", CI: "1" };
+const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: g, COHORTE_NO_VERSION_CHECK: "1", CI: "1" };
 const cli = (...a) => {
   const r = spawnSync(process.execPath, [CLI, ...a], { env, encoding: "utf8", input: "" });
   return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
 };
-const sh = (cmd, cwd, extra = {}) => {
-  const r = spawnSync("sh", ["-c", cmd], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
+const line = (cmd, cwd, extra = {}) => {
+  const [file, ...args] = argvOf(cmd, { ...env, ...extra });
+  const r = startProgramSync(file, args, { cwd, env: { ...env, ...extra }, encoding: "utf8" });
   return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
 };
 
@@ -92,30 +93,30 @@ check("doctor reports no bad check on the wired, committed repo", doc.status ===
 console.log("3. a feature that only adds a file");
 git("switch", "-q", "-c", "feature/mul");
 write(join(repo, "apps/api/mul.js"), "module.exports = (a, b) => a * b;\n");
-const numstat = sh(`node "${script("feature-diff.cjs")}" --default main --numstat`, repo);
+const numstat = line(`node "${script("feature-diff.cjs")}" --default main --numstat`, repo);
 check("feature-diff.cjs sees the untracked file (2.x reviewed an empty diff here)",
   numstat.status === 0 && /apps\/api\/mul\.js/.test(numstat.out), numstat.out);
 check("…and leaves the real index untouched", !/mul\.js/.test(git("diff", "--cached", "--name-only").stdout));
-const outTo = sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out specs/reports/n.txt`, repo);
+const outTo = line(`node "${script("feature-diff.cjs")}" --default main --numstat --out specs/reports/n.txt`, repo);
 check("feature-diff.cjs --out writes the same answer under specs/reports/ and prints only its path (COH-58)",
   outTo.status === 0 && /^specs\/reports\/n\.txt · \d+ lines$/.test(outTo.out.trim()) && readFileSync(join(repo, "specs/reports/n.txt"), "utf8") === numstat.out, JSON.stringify(outTo));
 for (const bad of ["x.txt", "specs/reports/../../x.txt", "/tmp/x.txt", "specs/reports/"]) {
-  check(`…--out ${bad} is refused`, sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out ${bad}`, repo).status === 2);
+  check(`…--out ${bad} is refused`, line(`node "${script("feature-diff.cjs")}" --default main --numstat --out ${bad}`, repo).status === 2);
 }
-const digest1 = sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim();
+const digest1 = line(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim();
 check("the freshness digest is a stable hash", /^[0-9a-f]{16}$/.test(digest1)
-  && sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim() === digest1, digest1);
+  && line(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim() === digest1, digest1);
 
 // ── 4. preflight: red aborts, green stamps ────────────────────────────────────
 console.log("4. preflight");
 mkdirSync(join(repo, "specs/reports"), { recursive: true });
-const red = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
+const red = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
 check("a red check exits 1 and writes no stamp", red.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), red.out);
 // A quiet variant piped into tail: without pipefail the pipeline's status is tail's and a red run
 // stamped GREEN — found by the real-model run (scripts/ci/llm-e2e.sh).
-const redTail = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
+const redTail = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
 check("a red check piped into `| tail` is still red (pipefail)", redTail.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), redTail.out);
-const green = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
+const green = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
 check("a green run stamps .claude/preflight.ok", green.status === 0 && existsSync(join(repo, ".claude/preflight.ok")), green.out);
 
 // ── 5. the committed gate, as Claude Code runs it ─────────────────────────────
@@ -174,7 +175,7 @@ console.log("6. kanban");
 const board = join(scratch("cohorte-e2e-vault-"), "Tasks.md");
 write(board, ["---", "", "kanban-plugin: board", "", "---", "", "## Ready to build", "", "- [ ] mul #mul", "",
   "## Review", "", "## Shipped", "", ""].join("\n"));
-const mv = sh(`node "${script("kanban-move.cjs")}" "${board}" mul Review`, repo);
+const mv = line(`node "${script("kanban-move.cjs")}" "${board}" mul Review`, repo);
 check("kanban-move.cjs moves the card", mv.status === 0 && /## Review\n\n- \[ \] mul #mul/.test(read(board)), mv.out + read(board));
 
 // ── 7. uninstall ──────────────────────────────────────────────────────────────

@@ -6,6 +6,8 @@ import { toRemoteTicket, type RemoteTicket } from '../../shared/blocks';
 import { STATUSES, Tracker } from '../tracker';
 import { JIRA_AGENT, JiraProvider, pushTask, upsert, type JiraConfig, type TrackerRunner } from './jira';
 
+const { standIn } = require('../../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const dirs: string[] = [];
 const tmp = (): string => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-jira-unit-')); dirs.push(d); return d; };
 const store = (): Tracker => new Tracker({ kind: 'local', dir: path.join(tmp(), 'tickets'), board: null, reason: '', projectName: null });
@@ -119,20 +121,18 @@ describe('a push to Jira', () => {
 
 // audit T10-jira-session-failures: "a mirror never silently succeeds" — the real runner against a stand-in `claude`
 // that fails the ways a session does. Each time the store must be as it was.
-describe.skipIf(process.platform === 'win32')('a Jira session that fails', () => {
+describe('a Jira session that fails', () => {
   const tickets = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-1', title: 'Overwritten', status: 'done' }, { key: 'COH-2', title: 'New' }]) + '\n```';
   /** A `claude` that prints `result` as its JSON result (or `raw` as-is), then exits with `code` — or never answers. */
   function session(mode: { result?: string; raw?: string; isError?: boolean; code?: number; hang?: boolean; stderr?: string }, timeoutMs?: number): { pv: JiraProvider; tr: Tracker; before: string } {
-    const bin = path.join(tmp(), 'claude');
-    fs.writeFileSync(bin, `#!/usr/bin/env node
-const m = ${JSON.stringify(mode)};
+    const bin = standIn(tmp(), 'claude', `const m = ${JSON.stringify(mode)};
 process.stdin.resume();
 process.stdin.on('end', () => {
   if (m.hang) { setTimeout(() => {}, 60000); return; }
   if (m.stderr) process.stderr.write(m.stderr);
   process.stdout.write(m.raw !== undefined ? m.raw : JSON.stringify({ type: 'result', is_error: !!m.isError, result: m.result }), () => process.exit(m.code || 0));
 });
-`, { mode: 0o755 });
+`);
     vi.stubEnv('COHORTE_CLAUDE_BIN', bin);
     const { pv, tr } = provider({ project: 'COH' }, undefined, timeoutMs);
     tr.create({ title: 'Kept as it is' }, { key: 'COH-1', status: 'backlog' });

@@ -30,7 +30,7 @@
 // 2. The base is the MERGE-BASE with the default branch, not its tip: the moment the
 //    default branch advances, a tip diff shows every file it gained as "deleted by the
 //    feature". Both the local `<branch>` and `origin/<branch>` are considered (worktrees
-//    from new-feature.sh branch off the remote ref, and the local one can lag it); the
+//    from new-feature.cjs branch off the remote ref, and the local one can lag it); the
 //    newer of the two merge-bases wins.
 //
 // `.claude` (pipeline state, rendered agents) and `specs` (the spec, its DoD ticks, the

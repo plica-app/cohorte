@@ -14,12 +14,12 @@ import { registry } from './legacy';
 import { Leases } from './lease';
 import { alive, isSelf, self, startOf } from './proc';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-answers-'));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-const fake = path.join(dir, 'fake-claude.js');
 // asks what FAKE_ASK says (a Bash permission, or an AskUserQuestion), then reports the answer it got and ends
-fs.writeFileSync(fake, `#!/usr/bin/env node
-const rl = require('readline').createInterface({ input: process.stdin });
+const fake = standIn(dir, 'fake-claude', `const rl = require('readline').createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const q = process.env.FAKE_ASK === 'question';
 rl.on('line', (l) => {
@@ -36,7 +36,6 @@ rl.on('line', (l) => {
 });
 rl.on('close', () => process.exit(0));
 `);
-fs.chmodSync(fake, 0o755);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn: () => boolean, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(30); } return false; };
 
@@ -47,7 +46,7 @@ function start(r: Runs, ask: 'question' | 'permission'): Run {
 }
 const texts = (run: Run) => run.events.filter((e) => e.kind === 'text').map((e) => (e as { text: string }).text).join('\n');
 
-describe.skipIf(process.platform === 'win32')('answers across processes', () => {
+describe('answers across processes', () => {
   it('a permission ask is never approved by a file in answers/', async () => {
     const store = path.join(dir, 'runs-perm');
     const mine = runs(store);
@@ -161,9 +160,7 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
   });
 
   it('agents of a run carry COHORTE_RUN_ID (the CLI refuses them every transition)', async () => {
-    const envDump = path.join(dir, 'env-dump.js');
-    fs.writeFileSync(envDump, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(path.join(dir, 'env.json'))}, JSON.stringify({ id: process.env.COHORTE_RUN_ID, p: process.env.COHORTE_RUN_PROJECT }));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
-    fs.chmodSync(envDump, 0o755);
+    const envDump = standIn(dir, 'env-dump', `require('fs').writeFileSync(${JSON.stringify(path.join(dir, 'env.json'))}, JSON.stringify({ id: process.env.COHORTE_RUN_ID, p: process.env.COHORTE_RUN_PROJECT }));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
     const r = new Runs({ bin: envDump });
     const run = r.start({ projectId: 'p9', cwd: dir, command: '/cohorte-build f1' });
     expect(await until(() => fs.existsSync(path.join(dir, 'env.json')))).toBe(true);
@@ -172,9 +169,8 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
   });
 
   it('a run gets the rules that name this machine\'s core on its command line: no committed file holds them', async () => {
-    const dump = path.join(dir, 'args-dump.js'); const out = path.join(dir, 'args.json');
-    fs.writeFileSync(dump, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
-    fs.chmodSync(dump, 0o755);
+    const out = path.join(dir, 'args.json');
+    const dump = standIn(dir, 'args-dump', `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`);
     const globalDir = path.join(dir, 'cfg');
     fs.mkdirSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts'), { recursive: true });
     for (const n of ['ship-check.sh', 'ship-check.cjs']) fs.writeFileSync(path.join(globalDir, 'cohorte', 'pipeline', 'scripts', n), '');
@@ -184,7 +180,7 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
     expect(await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith(']'))).toBe(true);
     const args = JSON.parse(fs.readFileSync(out, 'utf8')) as string[];
     const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow as string[];
-    expect(allow.some((x) => x.includes(`${globalDir}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
+    expect(allow.some((x) => x.includes(`${globalDir.replaceAll('\\', '/')}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
     expect(allow).not.toContain('Bash(git status:*)'); // a portable rule is the project's, in its committed settings
     r.stop(run);
     // a worktree whose gate is older than the Node scripts: allowed by the names that gate reads, never by the others
@@ -205,12 +201,12 @@ describe.skipIf(process.platform === 'win32')('answers across processes', () => 
   });
 });
 
-describe.skipIf(process.platform === 'win32')('process identity and the lease', () => {
+describe('process identity and the lease', () => {
   it('a pid is alive only with its start time', async () => {
     expect(alive(self.pid, self.start)).toBe(true);
     expect(alive(self.pid, 1000)).toBe(false); // our pid, someone else's start: a reused pid
     expect(isSelf({ pid: self.pid, start: 1000 })).toBe(false);
-    const child = spawn('sleep', ['20'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
     await sleep(200);
     const st = startOf(child.pid as number);
     expect(typeof st).toBe('number');
@@ -227,7 +223,7 @@ describe.skipIf(process.platform === 'win32')('process identity and the lease', 
     expect(L.mine('p1', 'f1')).toBe(true);
     const file = path.join(dir, 'leases', 'p1', 'f1.lock');
     // a live other holder
-    const child = spawn('sleep', ['20'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
     await sleep(200);
     fs.writeFileSync(file, JSON.stringify({ pid: child.pid, start: startOf(child.pid as number), by: 'cli', at: '', token: 'a' }));
     expect(L.acquire('p1', 'f1', 'ui')?.pid).toBe(child.pid);

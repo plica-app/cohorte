@@ -106,8 +106,9 @@ console.log("install — a fresh machine");
     if (!WIN && existsSync(p)) check(`${s} is executable`, (statSync(p).mode & 0o111) !== 0);
   }
   check("per-project scripts ship as templates only",
-    existsSync(join(sb.g, "cohorte/pipeline/scripts/new-feature.sh.template"))
-      && !existsSync(join(sb.g, "cohorte/pipeline/scripts/new-feature.sh")));
+    ["new-feature", "remove-feature"].every((n) => existsSync(join(sb.g, `cohorte/pipeline/scripts/${n}.cjs.template`))
+      && ["cjs", "sh", "sh.template"].every((x) => !existsSync(join(sb.g, `cohorte/pipeline/scripts/${n}.${x}`)))));
+  check("…with the library they call", existsSync(join(sb.g, "cohorte/pipeline/scripts/lib/isolation.cjs")));
   check("the gate and the project wiring lib ship in the core",
     existsSync(join(sb.g, "cohorte/hooks/gate.py")) && existsSync(join(sb.g, "cohorte/hooks/gate.cjs")) && existsSync(join(sb.g, "cohorte/lib/project.js")));
   check("…with the parser sync needs for .claude/profile.json, next to it",

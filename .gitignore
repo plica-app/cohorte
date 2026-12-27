@@ -10,7 +10,10 @@ docs/.vitepress/cache/
 
 # This repo dogfoods its own /cohorte-setup: these are its rendered isolation
 # scripts, with THIS repo's ports and paths baked in. The shipped artifacts are
-# the scripts/*.sh.template files beside them (see package.json `files`).
+# the scripts/*.cjs.template files beside them (see package.json `files`).
+scripts/new-feature.cjs
+scripts/remove-feature.cjs
+# …as an earlier setup rendered them
 scripts/new-feature.sh
 scripts/remove-feature.sh
 .serena/

@@ -8,7 +8,7 @@ const dirs: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 // audit kanban-move-project-from-cwd
-describe.skipIf(process.platform === 'win32')('a ticket card on a board with its own column names', () => {
+describe('a ticket card on a board with its own column names', () => {
   it('moves by the columns of the ticket\'s project, wherever the process runs', async () => {
     const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-board-')); dirs.push(vault);
     const board = path.join(vault, 'B', 'Tasks.md');

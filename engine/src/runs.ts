@@ -29,11 +29,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
-import { spawn, type ChildProcess } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { RESULT_TEXT, type RunStore } from './history';
 import { hameauEnv } from './hameau';
 import { promptFor } from './oldgate';
 import { alive } from './proc';
+import { startClaude } from './claude';
+import { WIN, endProgram, processes, winEndTree, type Row } from './system';
 import type { DecisionAdvice, PendingItem, PendingQuestion, RunEvent, RunMeta, RunResult, RunStatus, RunView } from '../shared/api';
 
 const MAX_EVENTS = 3000;
@@ -168,6 +170,7 @@ export class Runs {
   runs = new Map<string, Run>();
   /** Runs this process spawned a turn of: the only ones it writes back to the store (another process owns the rest). */
   #owned = new Set<string>();
+  #listing: { at: number; rows: Row[] } | null = null;
   bin: string;
   onChange: (run: Run) => void = () => {};
   store: RunStore | null;
@@ -241,12 +244,20 @@ export class Runs {
       env.COHORTE_ALLOWED = JSON.stringify(run.allowedTools || []); // the run's own grants (a ship's push) stay granted
       env.COHORTE_DENY_LOG = deniedLog(this.detached.denyDir, run.projectId, run.meta.featureId || run.id);
     }
-    const child = spawn(this.bin, args, { cwd: run.cwd, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], env });
+    // (Windows: not detached, or it would have no console to hide and outlive us — Node ends it when this process dies)
+    let child: ChildProcess;
+    const unstarted = (e: Error): void => this.#push(run, { kind: 'system', text: `could not start ${this.bin}: ${e.message}` });
+    try { child = startClaude(this.bin, args, { cwd: run.cwd, detached: !WIN, stdio: ['pipe', 'pipe', 'pipe'], env }); }
+    catch (e) { // what Windows cannot pass: the run ends as one whose `claude` is not there, once the caller has it
+      run.child = null; run.childPid = null; run.childStart = null;
+      setImmediate(() => { unstarted(e as Error); this.#end(run, 'failed'); });
+      return;
+    }
     run.child = child;
     run.childPid = child.pid || null;
     run.childStart = child.pid ? Math.round(Date.now() / 1000) : null;
     child.stdin?.on('error', () => { /* the child went away first */ });
-    child.on('error', (e: Error) => { this.#push(run, { kind: 'system', text: `could not start ${this.bin}: ${e.message}` }); if (run.child === child) this.#end(run, 'failed'); });
+    child.on('error', (e: Error) => { unstarted(e); if (run.child === child) this.#end(run, 'failed'); });
     readline.createInterface({ input: child.stdout as NodeJS.ReadableStream }).on('line', (line: string) => { if (run.child === child) this.#line(run, line); });
     child.stderr?.on('data', (d: Buffer) => this.#push(run, { kind: 'stderr', text: clip(String(d).trim(), 1000) }));
     child.on('close', (code: number | null) => {
@@ -481,8 +492,9 @@ export class Runs {
     try { run.child?.stdin?.end(); } catch { /* closed */ }
     const pid = run.child?.pid;
     if (!pid) return true;
-    try { if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-pid, 'SIGTERM'); } catch { /* gone */ }
-    const t = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 4000);
+    if (WIN) { endProgram(run.child); return true; } // its whole tree, at once: Windows has no signal to ask with
+    try { process.kill(-pid, 'SIGTERM'); } catch { /* gone */ }
+    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 4000);
     t.unref();
     return true;
   }
@@ -492,7 +504,8 @@ export class Runs {
    * without stopping it. It is its own process group and got no signal: it goes on working in the worktree, where the
    * stage that resumes the feature would work beside it. Stopped here — only a run this process does not drive and no
    * live process does, and only while the pid on file still names that very process (its start time), or is gone and
-   * left its group behind (a pid is not given again while a group bears it).
+   * left its group behind (a pid is not given again while a group bears it). On Windows the `claude` itself ends with
+   * its driver; what it had started may not, and is found by the number of its parent.
    */
   reap(run: Run): boolean {
     const pid = run.childPid;
@@ -500,7 +513,12 @@ export class Runs {
     let leader = true;
     try { process.kill(pid, 0); } catch (e) { leader = (e as NodeJS.ErrnoException).code === 'EPERM'; }
     if (leader && !alive(pid, run.childStart)) return false; // the pid names another process now
-    if (process.platform === 'win32') { if (!leader) return false; try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { return false; } return true; }
+    if (WIN) {
+      if (leader) return winEndTree(pid);
+      // a feature's past runs are looked at in a row, and a listing takes a second: one for them all
+      if (!this.#listing || Date.now() - this.#listing.at > 3000) this.#listing = { rows: processes(), at: Date.now() };
+      return winEndTree(pid, run.childStart, this.#listing.rows);
+    }
     try { process.kill(-pid, 'SIGTERM'); } catch { return false; /* no such group: it ended with its driver */ }
     const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 4000);
     t.unref();
@@ -513,7 +531,7 @@ export class Runs {
     for (const r of this.runs.values()) {
       const pid = r.status === 'running' && r.child ? r.child.pid : null;
       this.stop(r);
-      if (now && pid && process.platform !== 'win32') { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
+      if (now && pid && !WIN) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
     }
   }
   /**
