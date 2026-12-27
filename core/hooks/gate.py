@@ -5353,7 +5353,8 @@ class SelfProtection(object):
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
             self.check_path(dst, state, "write", "`%s`" % label, relocated)
             dk = self.path_key(dst, state) if not dst.dynamic else None
-            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/"))
+            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/") or
+                                               any(self.ctx.same(os.path.dirname(g), dk) for g in self.ctx.core_globs))
             # (a copy that merges a folder into another: -r, -a, `ditto`, `rsync -d|--files-from`)
             deep = o.has("-r", "-R", "--archive", "--recursive") or label == "ditto" or (
                 label == "rsync" and any(not w.dynamic and re.match(r"^(-[a-zA-Z]*d[a-zA-Z]*|--dirs|--files-from.*)$",
@@ -9485,7 +9486,7 @@ def load_powershell():
 
 
 # The PowerShell reader, as text: `load_powershell` compiles it when a call needs it.
-PS_LINE = 9488
+PS_LINE = 9489
 PS_SOURCE = r'''
 
 
@@ -12009,8 +12010,8 @@ class PsEval(object):
             if len(src) == 1 and not a.listed and len(src[0].text or "") < 2:
                 return ps_unknown("object", computed=True)          # (a letter is no text: it has no letters)
             if len(src) == 1 and not a.listed:
-                src = [PsText([c]) for c in src[0].text]
-            out = PsVal([src[k] for k in ks if -len(src) <= k < len(src)], listed=True)
+                src = src[0].text
+            out = PsVal([src[k] if src is a.items else PsText([src[k]]) for k in ks if -len(src) <= k < len(src)], listed=True)
             if len(ks) == 1 and not b.listed:
                 out = ps_item(out.items[0], a.kind) if out.items else PsVal()
             if len(a.items) == 1 and ks in ([0], [-1]) and a.items[0].val is None and len(a.items[0].text or "") > 1:

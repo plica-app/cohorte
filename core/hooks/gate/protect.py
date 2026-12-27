@@ -600,7 +600,8 @@ class SelfProtection(object):
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
             self.check_path(dst, state, "write", "`%s`" % label, relocated)
             dk = self.path_key(dst, state) if not dst.dynamic else None
-            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/"))
+            into = dk and state.cwd_known and (os.path.isdir(dk) or dst.value.endswith("/") or
+                                               any(self.ctx.same(os.path.dirname(g), dk) for g in self.ctx.core_globs))
             # (a copy that merges a folder into another: -r, -a, `ditto`, `rsync -d|--files-from`)
             deep = o.has("-r", "-R", "--archive", "--recursive") or label == "ditto" or (
                 label == "rsync" and any(not w.dynamic and re.match(r"^(-[a-zA-Z]*d[a-zA-Z]*|--dirs|--files-from.*)$",

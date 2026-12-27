@@ -472,8 +472,8 @@ class PsEval(object):
             if len(src) == 1 and not a.listed and len(src[0].text or "") < 2:
                 return ps_unknown("object", computed=True)          # (a letter is no text: it has no letters)
             if len(src) == 1 and not a.listed:
-                src = [PsText([c]) for c in src[0].text]
-            out = PsVal([src[k] for k in ks if -len(src) <= k < len(src)], listed=True)
+                src = src[0].text
+            out = PsVal([src[k] if src is a.items else PsText([src[k]]) for k in ks if -len(src) <= k < len(src)], listed=True)
             if len(ks) == 1 and not b.listed:
                 out = ps_item(out.items[0], a.kind) if out.items else PsVal()
             if len(a.items) == 1 and ks in ([0], [-1]) and a.items[0].val is None and len(a.items[0].text or "") > 1:

@@ -4229,6 +4229,8 @@ modes("found through PowerShell", familyRepo(), [
   ["rm \"$PWD/dist/\"*", "allow"],
   ["cp src/settings.json \"$PWD/.claude\"", "deny"],
   ["cp src/*.json \"$PWD/.claude\"", "deny"],
+  ["cp src/*.md ~/.claude/commands", "deny"], ["mkdir -p ~/.claude/agents; cp src/cohorte-*.md ~/.claude/agents", "deny"],
+  ["cp src/*.md ~/notes", "allow"],
   ["cp src/*.ts \"$PWD/dist\"", "allow"],
   ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/.claude\"", "ask"],
   ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/dist\"", "allow"],
