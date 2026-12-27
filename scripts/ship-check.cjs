@@ -68,7 +68,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { git, repoTop, mainCheckout, treeDigest, hiddenEdits, listNames, badFileName, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
+const { git, repoTop, mainCheckout, treeDigest, hiddenEdits, submoduleEdits, listNames, badFileName, readText, readJson, writeText, toLF, pick, usable, frontMatter, runMain } = require('./lib/index.cjs');
 
 const SCHEMA = 'cohorte.ship-check/1';
 const USAGE = 'usage: ship-check.cjs <feature_id> [--json] [--confirmed verify,dod] [--no-stamp]\n';
@@ -244,10 +244,13 @@ function main(argv, io = {}) {
   // ── the preflight stamp ────────────────────────────────────────────────────
   // The digest the preflight stamps (and the gate checks): a git tree id, `.claude` and `specs` left out.
   const digestNow = treeDigest(top);
-  // What git was told not to look at (assume-unchanged, skip-worktree) is in that digest and in no commit: said here, and
-  // left out of ship.ok, which the gate compares with the commit being pushed.
+  // What git was told not to look at (assume-unchanged, skip-worktree), and what a submodule holds beyond its commit, are
+  // in that digest and in no commit: said here, and left out of ship.ok, which the gate compares with the commit being pushed.
+  const committed = treeDigest(top, { hidden: false });
   const hidden = hiddenEdits(top) || [];
   if (hidden.length) add('hidden-edits', 'skip', `changed here, but git was told not to look (assume-unchanged, skip-worktree), so no commit holds it: ${listNames(hidden, 8)}`);
+  const inside = committed && digestNow && committed !== digestNow ? submoduleEdits(top, committed, digestNow).filter((n) => !hidden.includes(n)) : [];
+  if (inside.length) add('submodule-edits', 'skip', `changed inside a submodule and not committed there, so what ships does not hold it: ${listNames(inside, 8)} — commit and push inside the submodule, then record its new commit here`);
   const gateCfg = readJson(path.join(mainCo, '.claude', 'gate-config.json')) || readJson(path.join(top, '.claude', 'gate-config.json')) || {};
   if (gateCfg.preflight && gateCfg.preflight.enabled === false) add('preflight', 'skip', 'the preflight phase gate is off (gate-config.json)');
   else {
@@ -317,13 +320,12 @@ function main(argv, io = {}) {
   let stampInfo = null;
   const stampPath = path.join(top, '.claude', 'ship.ok');
   if (ok && stamp) {
-    const shipped = hidden.length ? treeDigest(top, { hidden: false }) : digestNow;
-    if (!shipped) add('stamp-write', 'fail', 'the tree digest could not be computed — no ship stamp written');
+    if (!committed) add('stamp-write', 'fail', 'the tree digest could not be computed — no ship stamp written');
     else {
       const epoch = Math.floor((io.now ? io.now() : Date.now()) / 1000);
       try {
-        writeText(stampPath, `${epoch} ${id} ${branch} ${shipped}\n`);
-        stampInfo = { path: stampPath, digest: shipped };
+        writeText(stampPath, `${epoch} ${id} ${branch} ${committed}\n`);
+        stampInfo = { path: stampPath, digest: committed };
       } catch (e) {
         add('stamp-write', 'fail', `.claude/ship.ok could not be written (${e.code || e.message}) — no ship stamp written`);
         try { fs.rmSync(stampPath, { force: true }); } catch { /* an older stamp must not stand in for the one that failed */ }

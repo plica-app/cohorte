@@ -1047,6 +1047,13 @@ edit (including a new untracked file) invalidates it. Because the digest is cont
 and compared only against the dispatching checkout, a green stamp from one worktree can't
 green a review dispatched from another checkout with different content.
 
+A **submodule**, or any git repository inside the checkout, counts as the commit it is on while its files are those of
+that commit. As soon as they differ (an edit, staged or not, an untracked file, a change in a submodule of its own), it
+counts as what it holds, its own `.claude/` and `specs/` included. Committing that work inside the submodule changes the
+digest once more: the project then records another commit, so run the preflight again. One that is not checked out counts
+as its commit. When git fails in one, there is no digest, so the dispatch asks. Each one that is checked out adds about 70 ms
+to the digest: with some eighty of them the gate can run out of its time budget, and asks.
+
 If anything fails, the dispatch gets **ask** (deny in unattended modes): the lead can't
 accidentally review red code, and a human can consciously override. A config without the
 block skips the phase gate.

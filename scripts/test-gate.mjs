@@ -1929,6 +1929,32 @@ console.log("gate.py — preflight phase gate");
     check("…a file git cannot add ⇒ no digest, ask", r.decision === "ask" && /could not be computed/.test(r.reason || ""), r.reason);
   }
 
+  {
+    // a submodule, and one inside it: what changes in them after the stamp is a change
+    const p = scratch({ config: AUDIT_CFG }); gitRepo(p, "feat");
+    const lib = scratch({ config: AUDIT_CFG }); gitRepo(lib, "main"); const deep = scratch({ config: AUDIT_CFG }); gitRepo(deep, "main");
+    const add = (at, from, name) => { execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "add", "-q", from.split("\\").join("/"), name], { cwd: at, stdio: "ignore" }); git(at, "commit", "-qm", name); };
+    add(lib, deep, "deep"); add(p, lib, "my lib");
+    execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive"], { cwd: p, stdio: "ignore" });
+    const ask = () => run(dispatch("cohorte-review", p), { projectDir: p });
+    const f = (...a) => join(p, "my lib", ...a);
+    runPreflight(p); r = ask();
+    check("a clean submodule: a fresh stamp passes", existsSync(f("deep", "f.txt")) && r.raw === "", r.reason);
+    for (const [what, file, stage] of [["a file edited in a submodule", f("f.txt")], ["an untracked file there", f("new file.txt")], ["a file staged there", f("f.txt"), true], ["a file edited in a submodule of it", f("deep", "f.txt")]]) {
+      const old = existsSync(file) ? readFileSync(file) : null;
+      writeFileSync(file, `${what}\n`); if (stage) git(f(), "add", "f.txt"); r = ask();
+      check(`…${what} ⇒ ask, code changed`, r.decision === "ask" && /code changed/.test(r.reason || ""), r.reason);
+      runPreflight(p); r = ask(); check("…checked with it ⇒ passes", r.raw === "", r.reason);
+      if (old) writeFileSync(file, old); else rmSync(file);
+      if (stage) git(f(), "add", "f.txt");
+      runPreflight(p); r = ask(); check("…put back and checked ⇒ passes", r.raw === "", r.reason);
+    }
+    r = run(dispatch("cohorte-review", p), { projectDir: p, env: { COHORTE_GATE_BUDGET_S: "0" } });
+    check("…time budget exhausted ⇒ ask, never allow", r.decision === "ask" && /time budget/.test(r.reason || ""), r.reason);
+    rmSync(f(".git")); writeFileSync(f(".git"), "gitdir: ../nowhere\n"); r = ask(); // (hidden on Windows: cannot be written over)
+    check("…a submodule git fails on ⇒ no digest, ask", r.decision === "ask" && /could not be computed/.test(r.reason || ""), r.reason);
+  }
+
   const off = scratch({ config: { preflight: { enabled: false } } }); gitRepo(off, "feat");
   check("preflight disabled ⇒ never gated", run(dispatch("cohorte-review", off), { projectDir: off }).raw === "");
   const noblock = scratch({ config: { deny: [] } }); gitRepo(noblock, "feat");

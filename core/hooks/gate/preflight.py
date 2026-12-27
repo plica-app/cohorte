@@ -20,6 +20,7 @@ HEX_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 DIGEST_EXCLUDES = (".claude", "specs")
 # with it on, git leaves out what changed outside the sparse folders, or fails
 NO_SPARSE = ["-c", "core.sparseCheckout=false"]
+SUBMODULE_DEPTH = 10      # submodules in submodules: past this, no digest
 
 
 def _git_bytes(args, top, env, data=None, timeout=10.0):
@@ -73,17 +74,43 @@ def _unhide(top, env):
     return True
 
 
-def tree_digest(top, excludes):
+def _pin_submodules(top, env, depth):
+    """git records a submodule as the commit it is on, whatever its files hold. In the throwaway index,
+    the entry of each one whose content is not that commit's gets the tree id of its content (git does
+    not look an entry of that kind up). A clean one, or one that is not checked out, keeps its commit
+    (lib/git.cjs pinSubmodules). False when git fails, in one of them too."""
+    listed = _git_bytes(NO_SPARSE + ["ls-files", "-s", "-z"], top, env)
+    if listed is None:
+        return False
+    rows = b""
+    for row in listed.split(b"\0"):           # `<mode> <id> <stage>\t<name>`
+        if not row.startswith(b"160000 "):
+            continue
+        name = row.split(b"\t", 1)[1]
+        if not _on_disk(top, [name + b"/.git"]):
+            continue
+        sub = os.path.join(top, os.fsdecode(name))
+        # its `.claude` and `specs` count: the pipeline writes only in those of the project
+        tree = tree_digest(sub, (), depth + 1) if depth < SUBMODULE_DEPTH else None
+        if not tree:
+            return False
+        was = _git_bytes(["rev-parse", "-q", "--verify", row.split(b" ")[1].decode() + "^{tree}"], sub, git_env())
+        if (was or b"").strip() != tree.encode():
+            rows += b"160000 " + tree.encode() + b"\t" + name + b"\0"
+    return not rows or _git_bytes(NO_SPARSE + ["update-index", "-z", "--index-info"], top, env, rows) is not None
+
+
+def tree_digest(top, excludes, depth=0):
     """The digest preflight.cjs stamps: the git tree id of the working tree of the whole checkout
-    `top`, built in a throwaway index seeded from the real one, with `excludes` dropped. Must
-    stay identical to lib/git.cjs treeDigest.
+    `top`, built in a throwaway index seeded from the real one, with `excludes` dropped and submodules
+    by what they hold (`depth`: how many this one is in). Must stay identical to lib/git.cjs treeDigest.
     Returns the tree id, None on failure; raises TimedOut when the budget is spent."""
     tmp = None
     try:
-        r = run_git(["rev-parse", "--absolute-git-dir"], top, raise_timeout=True)
-        if not r or r[0] != 0:
+        r = _git_bytes(["rev-parse", "--show-prefix", "--absolute-git-dir"], top, git_env())
+        if not r or r[:1] != b"\n":             # a prefix: no repository there, git took the one around it
             return None
-        real_index = os.path.join(r[1].strip(), "index")
+        real_index = os.path.join(os.fsdecode(r.strip(b"\r\n")), "index")
         fd, tmp = tempfile.mkstemp(prefix="cohorte-idx-")
         os.close(fd)
         env = git_env({"GIT_INDEX_FILE": tmp})
@@ -97,8 +124,9 @@ def tree_digest(top, excludes):
                 return None
         else:
             os.unlink(tmp)
-        run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
-                top, timeout=10, env=env, raise_timeout=True)
+        if excludes:
+            run_git(["rm", "--cached", "-f", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
+                    top, timeout=10, env=env, raise_timeout=True)
 
         def add(names):
             r = run_git(NO_SPARSE + ["add", "-A", "--", "."] + [":(exclude)%s" % e for e in names],
@@ -115,6 +143,8 @@ def tree_digest(top, excludes):
             named = [e for e in excludes if not ignored(e)]
             if len(named) == len(excludes) or not add(named):
                 return None
+        if not _pin_submodules(top, env, depth):
+            return None
         out = run_git(["write-tree"], top, timeout=10, env=env, raise_timeout=True)
         if not out or out[0] != 0:
             return None

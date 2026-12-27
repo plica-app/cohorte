@@ -122,7 +122,8 @@ It diffs a **throwaway index** — so untracked files (every new module a featur
 included and your real index is never touched — against the **merge-base** with the default
 branch (local or `origin/`, whichever is newer), so commits landing on `main` meanwhile never show up
 as deletions. `.claude/` and `specs/` are excluded. A changed file that git was told not to look at
-(`assume-unchanged`, `skip-worktree`) is named on stderr and left out, as a commit leaves it out; `--digest` counts it. Exit 3 means the base could not be resolved;
+(`assume-unchanged`, `skip-worktree`) is named on stderr and left out, as a commit leaves it out; `--digest` counts it. A submodule shows as the commit it is on;
+`--digest` also counts what it holds uncommitted. Exit 3 means the base could not be resolved;
 callers stop rather than fall back to a plain `git diff`.
 
 ## `secret-scan.cjs` — a secret scan of the feature only {#secret-scan}
@@ -167,6 +168,7 @@ from the feature's checkout, it reads every condition from files and names each 
 | `readiness` | `specs/reports/<id>.readiness.json` is `READY` or `RESERVATIONS` (skipped for `kind: refactor`) |
 | `preflight` | `.claude/preflight.ok` holds this tree's content digest (skipped when `gate-config.json` turns the preflight off) |
 | `hidden-edits` | only shown (`skip`) when a changed file is `assume-unchanged` or `skip-worktree`: the checks saw it, no commit holds it |
+| `submodule-edits` | only shown (`skip`) when a submodule holds work not committed there: the checks saw it, what ships does not hold it. Commit and push inside the submodule, then record its new commit |
 | `rollback` | `verify-run.cjs rollback-check` (a `migrations: true` spec has a filled `## Rollback`) |
 | `verify` | runtime gate configured ⇒ `verify.json` not `FAIL`; a `PASS` on `reviewed_digest`, or the human's yes (`--confirmed verify`) for absent / `SKIPPED` / stale |
 | `dod` | every DoD box ticked, or the human's yes (`--confirmed dod`); items tagged `· pr-checks` / `· post-merge` are named by `later-dod` (skip) and never asked about |
