@@ -88,9 +88,11 @@ script exits 2, names the command and the reason, and prints the line to write i
 `cohorte doctor` reads the whole profile this way, with the environment of the terminal it runs in (row *Profile
 commands*).
 
-On Windows, `npm`, `pnpm` and other `.cmd` files outside `node_modules/.bin` do not get an argument that holds a double
-quote together with one of `& | < > ^ % ( )`: cmd.exe could read what follows the quote as a command. The check is red
-and says so; put such a command in a script.
+On Windows, a `.cmd` that npm or pnpm wrote for a package (`vitest.cmd`, `claude.cmd`) is seen through: the program
+behind it is started, and its arguments arrive as they are. The other `.cmd` files (`npm.cmd` itself, `pnpm.cmd` from an
+installer) outside `node_modules/.bin` do not get an argument that holds a double quote together with one of
+`& | < > ^ % ( )`: cmd.exe could read what follows the quote as a command. The check is red and says so; put such a
+command in a script.
 
 ## `preflight.cjs` — the deterministic phase gate
 
