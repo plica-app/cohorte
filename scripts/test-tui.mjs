@@ -87,7 +87,7 @@ try {
 
     await t.press("v"); check("CP0 is confirmed", await t.sees(/Validate "Export appointments as CSV"\?/));
     await t.press("n"); await sleep(300); check("…n does nothing", ticket()?.status === "validate");
-    await t.press("v"); await t.press("y");
+    await t.press("v"); await t.sees(/Validate "/); await t.press("y");
     check("validated", !!(await until("backlog", () => ticket()?.status === "backlog")));
 
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Export/); await t.press("y");
@@ -244,7 +244,7 @@ try {
   {
     cli(["ticket", "create", "--title", "Second one", "--need", "Another need", "--criteria", "it works", "--status", "validate"]);
     t = onTerminal(proj);
-    await t.sees(/Second one/); await t.press("v"); await t.press("y");
+    await t.sees(/Second one/); await t.press("v"); await t.sees(/Validate "/); await t.press("y");
     await until("backlog", () => cli(["ticket", "show", "second-one", "--json"]).json?.ticket.status === "backlog");
     await t.sees(/take/); await t.press("t"); await t.sees(/Take "Second/); await t.press("y");
     await until("CP1", () => { const f = cli(["autopilot", "second-one", "--status", "--json"]).json?.feature; return f?.phase === "cp1" && !f.driver; });
