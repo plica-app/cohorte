@@ -813,12 +813,15 @@ try {
     check("the gate denies: refused whoever asks, nothing to confirm, nothing created", deny.code !== 0 && /the project's gate refuses this command: worktrees are frozen this week/.test(deny.out) && !/gate asks before/.test(deny.out) && !cli(["ticket", "show", "gate-denies", "--json"]).json?.feature, `${deny.code} ${deny.out.slice(-300)}`);
     rmSync(gate); rmSync(script);
 
-    // a project set up when the isolation scripts were bash: its script still makes the worktree (macOS and Linux)
+    // a project set up when the isolation scripts were bash: its script still makes the worktree on macOS and Linux; Windows is told what to do
     const L = "legacy-script"; const legacy = join(proj, "scripts", "new-feature.sh");
     term(["ticket", "create", "--title", "Legacy script", "--type", "tech"], "yes\n");
     writeFileSync(legacy, '[[ "$1" == *-script ]] && git worktree add -q --no-track -b "feature/$1" "../app-$1" HEAD\n');
     const old = cli(["take", L, "--json"]);
-    check("only the .sh of an earlier setup: take runs it with bash → its worktree, the lead, CP1", old.code === 2 && old.json?.feature?.phase === "cp1" && old.json.feature.worktree === join(home, `app-${L}`), `${old.code} ${JSON.stringify(old.json?.rest)} ${old.err.slice(-300)}`);
+    if (process.platform === "win32") {
+      check("only the .sh of an earlier setup, on Windows: take is refused and says to run /cohorte-update", old.code !== 0 && /new-feature\.sh is a bash script[^\n]*\/cohorte-update/.test(old.err), `${old.code} ${old.err.slice(-300)}`);
+      check("…nothing was created: no worktree, no lease", !existsSync(join(home, `app-${L}`)) && !existsSync(leaseOf(L)));
+    } else check("only the .sh of an earlier setup: take runs it with bash → its worktree, the lead, CP1", old.code === 2 && old.json?.feature?.phase === "cp1" && old.json.feature.worktree === join(home, `app-${L}`), `${old.code} ${JSON.stringify(old.json?.rest)} ${old.err.slice(-300)}`);
     rmSync(legacy);
   }
 
