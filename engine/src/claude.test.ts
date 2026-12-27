@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { fitArgs, startClaude } from './claude';
+import { fitArgs, lineTaken, startClaude } from './claude';
 
 const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-claude-test-'));
@@ -43,5 +43,34 @@ process.stdout.write(JSON.stringify({ settings: settings.startsWith('{') ? setti
     expect([got.settings === settings, got.prompt]).toEqual([true, prompt]);
     expect(got.files.length).toBe(process.platform === 'win32' ? 1 : 0); // 40 000 characters: over what Windows takes
     expect(got.files.filter((f) => fs.existsSync(f))).toEqual([]);
+  });
+
+  // what `sync` allows in a project's settings on Windows: 12 000 characters, with quotes, parentheses and backslashes
+  const big = (() => { const allow: string[] = []; for (let i = 0; JSON.stringify({ permissions: { allow } }).length < 12000; i++) allow.push(`PowerShell(node "C:\\a path\\script-${i}.cjs":*)`); return JSON.stringify({ permissions: { allow } }); })();
+  const OPAQUE = '@echo off\r\nset "WHO=a wrapper of their own"\r\n';
+  it('12 000 characters of settings: whole on the line of what an npm shim starts, never on one cmd.exe reads — nor a short value', () => {
+    expect(big.length).toBeGreaterThanOrEqual(12000);
+    const { cmdShim } = require('../../scripts/ci/stand-in.cjs') as { cmdShim: (target: string) => string };
+    const on = (text: string) => ({ platform: 'win32', exists: () => true, read: () => text, env: { PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe' } });
+    const claude = 'C:\\npm\\claude.cmd';
+    const line = ['-p', '--settings', big, '--model', 'opus'];
+    expect(lineTaken(claude, line, on(cmdShim('node_modules\\claude\\cli.js')))).toBe(true);
+    for (const l of [line, ['-p', '--settings', '{}'], ['-p', '--append-system-prompt', 'be brief']]) {
+      expect(lineTaken(claude, l, on(OPAQUE))).toBe(false);
+      const out = fitArgs(l, (a) => lineTaken(claude, a, on(OPAQUE)), () => dir);
+      expect(lineTaken(claude, out, on(OPAQUE))).toBe(true);
+      expect(fs.readFileSync(out[2], 'utf8')).toBe(l[2]);
+    }
+  });
+  it.each([['found through its npm shim', false], ['behind a wrapper nobody can see through', true]])('12 000 characters of settings reach a real claude — %s', async (_, wrapped) => {
+    const at = path.join(dir, wrapped ? 'wrapped' : 'shim');
+    let bin = standIn(at, 'claude', `const a = process.argv.slice(2); const v = a[a.indexOf('--settings') + 1]; const own = v.startsWith('{');
+process.stdout.write(JSON.stringify({ own, text: own ? v : require('fs').readFileSync(v, 'utf8'), rest: a.slice(-2) }));`);
+    const cmd = wrapped && process.platform === 'win32';
+    if (cmd) { const real = path.join(at, 'node_modules', 'claude', 'cli.js'); bin = path.join(at, 'wrapper.cmd'); fs.writeFileSync(bin, `${OPAQUE}"${process.execPath}" "${real}" %*\r\n`); }
+    const child = startClaude(bin, ['-p', '--settings', big, '--model', 'opus'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; child.stdout.on('data', (d) => { out += d; });
+    await new Promise((r) => child.on('close', r));
+    expect(JSON.parse(out)).toEqual({ own: !cmd, text: big, rest: ['--model', 'opus'] });
   });
 });

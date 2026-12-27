@@ -2,13 +2,19 @@
 // is written on stdin is typed. `screen`: a full-screen program (what is on the screen, each time it changed).
 
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-export const onTerminal = (argv, { screen = false } = {}) => (process.platform === "win32"
-  ? ["python3", [join(here, "conpty-run.py"), ...(screen ? ["--screen"] : []), ...argv]]
-  : ["python3", [join(here, "pty-run.py"), ...argv]]);
+const { findPython } = createRequire(import.meta.url)("../lib/python.cjs");
+let python = null;
+export const onTerminal = (argv, { screen = false } = {}) => {
+  python = python || findPython();
+  if (python.missing) throw new Error(`${python.why} — ${python.fix}`);
+  const run = process.platform === "win32" ? [join(here, "conpty-run.py"), ...(screen ? ["--screen"] : [])] : [join(here, "pty-run.py")];
+  return [python.file, [...python.args, ...run, ...argv]];
+};
 
 /**
  * `spawn` for a command a person may stop: `press("SIGINT")` is their Ctrl-C, `press("SIGHUP")` their closing the

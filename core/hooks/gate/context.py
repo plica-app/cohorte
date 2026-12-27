@@ -285,6 +285,7 @@ class Ctx(object):
                         (".claude", "ship.ok"),
                         (".claude", "settings.json"), (".claude", "settings.local.json"),
                         (".claude", "hooks", "cohorte-gate.py"),
+                        (".claude", "hooks", "cohorte-gate.cjs"),   # (what starts it)
                         # profile.json drives ownership enforcement: as protected as the config.
                         (".claude", "profile.json")):
                 add(write, os.path.join(r, *rel))

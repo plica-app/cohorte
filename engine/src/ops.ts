@@ -8,7 +8,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { parseProfileBlock, type Project } from './legacy';
+import { parseProfileBlock, runGate, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
 import { spawnSync } from './system';
 
@@ -31,9 +31,9 @@ export interface Verdict { verdict: 'allow' | 'ask' | 'deny'; reason: string }
 export function gateVerdict(root: string, command: string, cwd?: string): Verdict {
   const gate = path.join(root, '.claude', 'hooks', 'cohorte-gate.py');
   if (!fs.existsSync(gate)) return { verdict: 'allow', reason: '' };
-  const r = spawnSync('python3', [gate, '--check', '--cwd', cwd || root, '--', command], { encoding: 'utf8', timeout: 15000 });
-  if (r.error) return { verdict: 'ask', reason: `the gate could not run (${r.error.message})` };
-  const reason = (r.stdout || '').trim();
+  const r = runGate(gate, ['--check', '--cwd', cwd || root, '--', command], { timeout: 15000 });
+  if (!r.ok) return { verdict: 'ask', reason: `the gate could not run: ${r.why} — ${r.fix}` };
+  const reason = r.stdout.toString('utf8').trim();
   // 3 = defer: no gate rule matched. Every command this server runs is its own (the profile's
   // commands.dev, the isolation scripts, a fixed docker/git invocation), never client-supplied, so
   // a defer is not a reason to ask; for pipeline scripts running handed commands it is (verify-run.cjs).

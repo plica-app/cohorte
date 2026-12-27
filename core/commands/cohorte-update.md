@@ -28,7 +28,7 @@ nothing if `~/.claude/settings.json` is not valid JSON: show the error and stop.
 ## 2b. Re-wire this repo — run `<sync>`
 
 Always, from the repo root (one Bash call), and show its output. It refreshes the committed gate
-(`.claude/hooks/cohorte-gate.py`) and its registration, bumps the `<state>/pipeline.json` pointer,
+(`.claude/hooks/cohorte-gate.py` and `cohorte-gate.cjs`) and its registration, bumps the `<state>/pipeline.json` pointer,
 writes `<state>/profile.json` from the current `PIPELINE.md`, and keeps the `.gitignore` entries. Tell the
 human to commit the result.
 
