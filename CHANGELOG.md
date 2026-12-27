@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.13.2 — 2026-12-27
+
+- **A `printf` command could freeze the gate,** with `%0A` repeated a few dozen times in its format, or thousands of zeros in
+  one conversion. The hook then timed out: Claude Code 2.1.295 and later refused the command, older versions ran it
+  unjudged, a forced push behind the zeros included. The gate now answers at once, with the same rules.
+- **Run `cohorte sync` in each project and commit it:** the gate is a file of the project.
+
 ## 1.13.1 — 2026-12-27
 
 - **An edit inside a submodule is no longer missed after the preflight or the review.** A submodule counted only as the commit
