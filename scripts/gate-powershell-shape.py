@@ -71,7 +71,7 @@ def D(n):
     if k=="switch": return "(switch "+D(n.a)+"".join(" "+D(a)+" "+blk(b) for a,b in n.v)+(" default "+blk(n.b) if n.b else "")+")"
     if k=="try": return "(try "+blk(n.b)+"".join(" catch "+blk(x) for x in n.v)+(" finally "+blk(n.a) if n.a else "")+")"
     if k=="trap": return "(trap "+blk(n.b)+")"
-    if k=="function": return "(function "+Q(n.v)+" "+("(params "+" ".join(par(x) for x in n.a)+") " if n.a else "")+blk(n.b)+")"
+    if k=="function": return "(function "+Q(n.v)+" "+("(params "+" ".join(par(x) for x in n.a)+") " if n.a else "")+blk(n.b.b[0][1] if n.x=="filter" else n.b)+")"
     if k=="leave": return "("+n.v+(" "+D(n.a) if n.a is not None and n.a.k!="label" else "")+")"
     raise Exception(k)
 

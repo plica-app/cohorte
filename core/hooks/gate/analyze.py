@@ -136,6 +136,7 @@ class State(object):
         self.cwd_known = cwd is not None
         self.sticky = False           # branch unknown for the rest of the chain
         self.git_env = False          # GIT_DIR & co. set for the rest of the chain
+        self.dirs = ()                # the folders `pushd` left, None for one that is not known
         self.git_aliases = {}
         self.chain = Chain() if chain is None else chain
         self.env = static_env() if env is None else env   # variables the lexer resolves
@@ -163,7 +164,7 @@ class State(object):
         self.front = {}               # …the ones in front of the command being walked (`A=1 cmd`), and
         #                               of the ones around it (`A=1 sh -c '…'`)
 
-    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport", "home_lost")
+    LOCAL = ("cwd", "cwd_known", "sticky", "git_env", "cwd_written", "cond_cd", "chain_cd", "argv", "allexport", "home_lost", "dirs")
 
     def snapshot(self):
         """What belongs to the shell that goes on — not to a subshell or a function body."""
@@ -201,6 +202,7 @@ class State(object):
         s.cwd_known = self.cwd_known
         s.sticky = self.sticky
         s.git_env = self.git_env
+        s.dirs = self.dirs
         s.git_aliases = dict(self.git_aliases)
         s.rebound = set(self.rebound)
         s.scan = self.scan
@@ -1009,9 +1011,8 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                     where = os.path.join(where, expand_home(w.value))
                 if where is not None and not os.path.isdir(where):
                     where = None
-                env_cfg = pre is not None and any(
-                    GIT_CONFIG_ENV_RE.match(a) or a in ("HOME", "XDG_CONFIG_HOME", "GIT_DIR")
-                    for a in pre.assigns)
+                env_cfg = any(GIT_CONFIG_ENV_RE.match(a) or a in ("HOME", "XDG_CONFIG_HOME", "GIT_DIR")
+                              for a in list(pre.assigns if pre is not None else ()) + list(state.exported))
                 if where is not None:
                     alias = self.ctx.git_alias(g.sub, where)
                 if alias is None:
@@ -1056,10 +1057,13 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             elif GIT_RUN_KEY_RE.search(key) and not key.startswith("alias.") \
                     and val.strip().lower() not in ("", "true", "false", "yes", "no", "on", "off", "0", "1"):
                 cmds.append(static_word(val))
-        if pre is not None:
-            for n in GIT_RUN_ENV:
-                if n in pre.assigns:
-                    cmds.append(pre.values.get(n))
+        there = state.copy()
+        for n in GIT_RUN_ENV:
+            if pre is not None and n in pre.assigns:
+                cmds.append(pre.values.get(n))
+            elif n in state.exported:           # (`export GIT_EDITOR=…; git commit`)
+                cmds += [None] if state.exported[n] is None else [static_word(v) for v in sorted(state.exported[n])]
+            there.exported.pop(n, None)         # (the git it may run would be read the same way, for ever)
         a = g.args
         sub = g.sub
         first = a[0].value if a and not a[0].dynamic else None
@@ -1092,9 +1096,9 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
                             "variable that names a program)", seg.text)
             elif isinstance(c, list):
                 if c:
-                    self.analyze_text(" ".join(w.raw for w in c), state.copy(), depth + 1)
+                    self.analyze_text(" ".join(w.raw for w in c), there.copy(), depth + 1)
             elif c.value.strip():
-                self.analyze_text(c.value, state.copy(), depth + 1)
+                self.analyze_text(c.value, there.copy(), depth + 1)
 
     def git_config_alias(self, g, state, depth):
         a = g.args
@@ -1113,13 +1117,21 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
     # -- chain state -----------------------------------------------------------------
     def update_state(self, inv, seg, state, assigns, prev=None, seg_unknown=False, depth=0):
         name, args = inv.name, inv.args
-        if name in ("cd", "chdir"):
+        if name in ("cd", "chdir", "pushd"):
             sep = seg.sep
             if sep in ("|", "|&", "&"):
                 return
             if sep == "||":
                 state.cwd_known = False
                 return
+            if name == "pushd":
+                state.sticky = True     # (the folder is told, the branch there stays a question)
+                state.dirs += (state.cwd if state.cwd_known and sep in ("", ";", "\n", "&&") and not (
+                    state.blocks or prev is not None and prev.sep in ("&&", "||")) else None,)
+                if not args:            # (it swaps the last two)
+                    state.cwd_known = False
+                    state.dirs = ()
+                    return
             pos = [w for w in args if not (is_flag_word(w) and w.value in ("-L", "-P", "-e", "-@"))]
             if pos and pos[0].value == "--" and not pos[0].dynamic:
                 pos = pos[1:]
@@ -1178,9 +1190,16 @@ class Analyzer(ShipGate, DefaultBranch, ScriptFiles, Indirection, Feeds, Startup
             elif any(w.dynamic or not w.value.startswith(("-", "+")) for w in args):
                 state.positionals(None)
             return
-        if name in ("pushd", "popd"):
-            state.cwd_known = False
+        if name == "popd":
             state.sticky = True
+            back = state.dirs[-1] if state.dirs and not args else None
+            state.dirs = state.dirs[:-1] if not args else ()
+            if seg.sep in ("|", "|&", "&"):
+                return
+            if back is None or state.blocks or seg.sep == "||" or prev is not None and prev.sep in ("&&", "||"):
+                state.cwd_known = False
+            else:
+                state.cwd, state.cwd_known = back, True
             return
         if name in ("read", "readarray", "mapfile", "printf"):
             self.take_values(inv, seg, state, depth)

@@ -107,6 +107,9 @@ PS_PARAMS = {k.lower(): v for k, v in {
     "Write-Output": "InputObject | | NoEnumerate",
     "Write-Host": "Object/Msg/Message | Separator,ForegroundColor,BackgroundColor | NoNewline",
     "Out-Null": " | InputObject |",
+    "Add-Type": "TypeDefinition | %s,Path,AssemblyName/AN,MemberDefinition,Name,Namespace,UsingNamespace,Language,"
+                "ReferencedAssemblies/RA,OutputAssembly/OA,OutputType/OT,CompilerOptions | PassThru,IgnoreWarnings" % _LP,
+    "Invoke-Item": "Path | %s,%s |" % (_LP, _SEL),
     "Get-Location": " | PSProvider,PSDrive,StackName | Stack",
     "Trace-Command": "Name,Expression/Command,Option | InputObject,ArgumentList/Args,ListenerOption,FilePath/PSPath/Path | "
                      "Force,Debugger,PSHost",
@@ -164,6 +167,13 @@ stop-transcript test-connection test-json test-netconnection wait-job receive-jo
 write-information write-progress write-verbose write-warning clear-host set-strictmode update-list
 where-object sort-object select-object get-command get-location join-path split-path resolve-path convert-path
 test-path out-null write-output write-host""".split())
+# …of which these reach a machine they are given the name of; the others may, by these parameters
+PS_REACH = {"resolve-dnsname", "test-connection", "test-netconnection"}
+PS_HOST_PARAMS = "computername cn cimsession session targetname hostname server servername vmname connectionuri".split()
+PS_LOCAL_RE = re.compile(r"(?i)(localhost|127\.0\.0\.1|::1|\.)\Z")
+# Methods that read an address: `curl`
+PS_WEB_METHODS = {x + y for x in ("downloadstring", "downloaddata", "openread", "getstring", "getbytearray", "getstream", "get")
+                  for y in ("", "async", "taskasync")} - {"get"}
 # Read as text files: `cat`
 PS_READ_FILES = {"import-csv", "import-clixml", "format-hex", "import-powershelldatafile", "select-xml", "get-acl",
                  "get-authenticodesignature", "convertfrom-markdown", "show-markdown"}
@@ -174,8 +184,8 @@ PS_WRITE_ONE = {"export-csv": ("path",), "export-clixml": ("path",), "export-ali
                 "set-tracesource": ("filepath",)}
 # Cmdlets the gate has no reading for, that run code, reach another machine or change how PowerShell reads commands
 PS_CLOSED = {
-    "add-type": "compiles code", "add-pssnapin": "loads code", "invoke-history": "runs an earlier command",
-    "invoke-item": "opens a file with its program", "invoke-cimmethod": "calls the system's management interface",
+    "add-pssnapin": "loads code", "invoke-history": "runs an earlier command",
+    "invoke-cimmethod": "calls the system's management interface",
     "invoke-wmimethod": "calls the system's management interface", "set-wmiinstance": "calls the system's management "
     "interface", "enter-pssession": "opens another shell", "import-pssession": "imports commands",
     "import-alias": "gives commands other names", "update-typedata": "changes what values do",
@@ -185,7 +195,7 @@ PS_CLOSED = {
     "set-scheduledtask": "runs a command later", "set-scheduledjob": "runs a command later", "invoke-dscresource":
     "runs code", "start-dscconfiguration": "runs code", "connect-pssession": "opens another shell",
     "receive-pssession": "runs in another shell", "restore-item": "writes files", "start-bitstransfer": "downloads files",
-    "set-authenticodesignature": "writes a file", "export-pssession": "writes a module", "invoke-pester": "runs scripts",
+    "set-authenticodesignature": "writes a file", "export-pssession": "writes a module",
     "new-modulemanifest": "writes a file", "update-modulemanifest": "writes a file", "new-scriptfileinfo": "writes a file",
     "update-scriptfileinfo": "writes a file", "export-certificate": "writes a file", "export-pfxcertificate":
     "writes a file", "new-psscriptfileinfo": "writes a file", "update-psscriptfileinfo": "writes a file",
@@ -205,7 +215,7 @@ collections.specialized.ordereddictionary diagnostics.stopwatch text.json.jsondo
 web.httputility net.webutility security.cryptography.sha256 security.cryptography.sha1 security.cryptography.md5
 security.cryptography.sha512 security.cryptography.hashalgorithm security.cryptography.randomnumbergenerator
 management.automation.semanticversion management.automation.psobject runtime.interopservices.runtimeinformation
-runtime.interopservices.osplatform net.ipaddress net.dns stringsplitoptions io.searchoption environment.specialfolder
+runtime.interopservices.osplatform net.ipaddress stringsplitoptions io.searchoption environment.specialfolder
 linq.enumerable xml.linq.xdocument xml.xmldocument xml psobject pscustomobject hashtable ordered datetimekind
 management.automation.language.parser net.networkinformation.networkinterface xml.linq.xelement text.normalizationform
 collections.generic.keyvaluepair tuple valuetuple io.memorystream io.stringreader io.stringwriter exception
@@ -251,7 +261,7 @@ isassignablefrom getproperties getproperty getmembers getmethods stop start_ res
 flush refresh createelement appendchild setattribute removeattribute innertext first last where_ exists find findall
 findindex foreach_ removeat removeall toolower item keys values setvalue getlength union unionwith intersectwith
 exceptwith isinrole copyto_ clone tobytearray makerelativeuri getleftpart getcomponents enumeratearray enumerateobject
-getint32 getrawtext parse readtoend readline set_item tryadd""".split()) - {"start_", "where_", "foreach_", "copyto_"}
+getint32 getrawtext parse readtoend readline set_item tryadd tounixtimeseconds tounixtimemilliseconds""".split()) - {"start_", "where_", "foreach_", "copyto_"}
 PS_VERB_RE = re.compile(r"^[a-z]+-[a-z][a-z0-9]*$", re.I)
 PS_TOOLS = set("""git gh glab node nodejs npm npx pnpm pnpx yarn bun bunx deno cohorte bash sh zsh docker docker-compose
 podman kubectl python python3 py pip pip3 uv tsc eslint prettier vitest jest playwright cargo go dotnet make cmake

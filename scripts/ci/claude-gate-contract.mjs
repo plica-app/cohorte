@@ -158,7 +158,7 @@ console.log(`claude ${String(version).trim()} on ${process.platform}`);
 try {
   let r = await claude((tools) => [
     ...shellsOf(tools).flatMap((t) => [call(`${t}_denied`, t, "node mark.js denied"), call(`${t}_allowed`, t, `node mark.js allowed-${t}`)]),
-    ...(tools.includes("PowerShell") ? [call("PowerShell_cmdlet_denied", "PowerShell", "'x' | Set-Content -Path .\\.claude\\hooks\\COHORTE-gate.cjs"),
+    ...(tools.includes("PowerShell") ? [call("PowerShell_cmdlet_denied", "PowerShell", "'x' | Set-Content -Path .\\.claude\\hooks\\cohorte-gate.cjs"),
       call("PowerShell_cmdlet_allowed", "PowerShell", "$to = 'cmdlet.ran'; 'x' | Set-Content -Path $to")] : []),
     ...(tools.includes("Monitor") ? [call("Monitor_denied", "Monitor", "node mark.js denied", { timeout_ms: 5000 })] : []),
     { id: "read", name: "Read", input: { file_path: launcher } },

@@ -78,6 +78,19 @@ def name_match(name, pat):
     return fnmatch.fnmatchcase(fold(name), fold(glob_norm(pat)))
 
 
+def globs_meet(a, b):
+    """May one file name match both patterns?"""
+    if not a or not b:
+        return not (a or b).strip("*")
+    if a[0] == "*":
+        return globs_meet(a[1:], b) or globs_meet(a, b[1:])
+    if b[0] == "*":
+        return globs_meet(b, a)
+    if a[0] == "[" or b[0] == "[":
+        return True
+    return (a[0] == b[0] or "?" in (a[0], b[0])) and globs_meet(a[1:], b[1:])
+
+
 def names_match(names, pats, above=False, used=False):
     """Do the path components `names` match the pattern components `pats` — `above`: or does
     a leading part of them (a folder that holds the path)? `**` (zsh, bash globstar) stands

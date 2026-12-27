@@ -8,17 +8,17 @@ and, when profile.json ownership applies, denies a write outside the agent's sur
 """
 
 import fnmatch
-import glob
 import os
 import re
+import time
 
 from .runtime import as_disk, expand_home, fold, home_dir, run_git, warn
 from .shell import cmd_name, command_prefix, DYN, INTERP_RE, is_flag_word, SCRIPT_INTERPS, SHELLS, static_word
-from .config import git_top_and_common
-from .patterns import flag_names, READ_ONLY, runner_split
 from .options import OptSpec, read_options, tail_word
 from .git import GIT_SPECS
-from .context import CORE_TAIL_RE, CORE_TEXT_RE, glob_norm, name_match, split_glob
+from .config import git_top_and_common
+from .patterns import flag_names, READ_ONLY, runner_split
+from .context import CORE_TAIL_RE, CORE_TEXT_RE, GLOB_META, glob_norm, globs_meet, name_match, split_glob
 from .findings import short
 
 
@@ -215,11 +215,45 @@ def suspicious(tail, raw):
     if tail and (CORE_TAIL_RE.search(tail) or CORE_TEXT_RE.search(tail)):
         return True
     base = fold(os.path.basename(tail.rstrip("/"))) if tail else ""
+    if any(c in base for c in GLOB_META) and "/" in tail:       # (`$D/.claude/*.ok`, `$D/.claude/*`)
+        folder = os.path.dirname(tail.rstrip("/"))
+        return bool(PROTECTED_HINT_RE.search(as_disk(folder))) and any(name_match(b, base) for b in PROTECTED_BASENAMES if len(b) > 2)
     if tail and "/" in tail and base not in PROTECTED_BASENAMES and not tail.endswith("/"):
         return False
     # (the word as the shell reads it: `"$D/.claude"` ends with `.claude`, not with a quote)
     return bool(PROTECTED_HINT_RE.search(raw.replace('"', "").replace("'", "")) or
                 PROTECTED_HINT_RE.search(as_disk(tail or "")))
+
+
+def unquoted(raw):
+    """A word without the quotes around its parts (`"$PWD/.claude/"*`); as it is when a part holds more than text."""
+    parts = re.findall(r"""\"([^"\\`]*)\"|'([^'\\`$"]*)'|([^"'\\`]+)|(.)""", raw, re.S)
+    return raw if any(p[3] for p in parts) else "".join(p[0] + p[1] + p[2] for p in parts)
+
+
+GLOB_SECONDS = 1.0
+
+
+def expand_glob(pat):
+    """(up to 500 paths the absolute pattern names, whether the time was enough to look)."""
+    end = time.monotonic() + GLOB_SECONDS
+    folder, comps = split_glob(os.path.normpath(pat))
+    found = [folder]
+    for c in comps:
+        out = []
+        for d in found:
+            if time.monotonic() > end:
+                return [], False
+            if not any(x in c for x in GLOB_META):
+                out += [os.path.join(d, c)] if os.path.lexists(os.path.join(d, c)) else []
+                continue
+            try:
+                out += [os.path.join(d, n) for n in os.listdir(d) if name_match(n, c)]
+            except OSError:
+                pass
+        found = out
+    tail = "/" if pat.endswith(("/", os.sep)) else ""
+    return [p + tail for p in found[:500] if not tail or os.path.isdir(p)], True
 
 
 class SelfProtection(object):
@@ -269,9 +303,7 @@ class SelfProtection(object):
         glob) — empty when anything else is left."""
         if w.substs or re.search(r"[<>=]\(", w.raw):
             return []                 # `<(cmd)`: a pipe the shell makes, not a path it names
-        t = w.raw
-        if len(t) >= 2 and t[0] == t[-1] == '"':
-            t = t[1:-1]
+        t = unquoted(w.raw)
         fixed = {}
         for var, val in (("CLAUDE_PROJECT_DIR", os.environ.get("CLAUDE_PROJECT_DIR")),
                          ("CLAUDE_CONFIG_DIR", os.environ.get("CLAUDE_CONFIG_DIR")),
@@ -418,10 +450,9 @@ class SelfProtection(object):
                 return "protected"
             if deleting and ctx.glob_reaches(pat, ctx.delete_protected, above=True):
                 return "protected" if mode == "delete" else "suspect"
-            try:
-                targets = glob.glob(glob_norm(v))[:500]
-            except Exception:
-                targets = []
+            targets, whole = expand_glob(v)
+            if not whole:
+                return "suspect"
         for t in targets:
             cands = {os.path.normpath(os.path.abspath(t)), os.path.realpath(t)}
             if mode == "delete" and not t.endswith(("/", os.sep)) and os.path.islink(t):
@@ -558,6 +589,12 @@ class SelfProtection(object):
             return read_options(tokens, spec).positionals
 
         def copy_like(srcs, dst, label, o, mv=False):
+            known = self.known_words(dst, state) if dst.dynamic else None
+            for d in known or ():       # (`cp x/settings.json "$PWD/.claude"`)
+                copy_like(srcs, d, label, o, mv)
+            if known:
+                return
+            srcs = [k for s in srcs for k in (self.known_words(s, state) if s.dynamic else None) or [s]]
             for s in srcs:
                 if mv:
                     self.check_path(s, state, "delete", "`%s`" % label, relocated)
@@ -578,7 +615,14 @@ class SelfProtection(object):
                     base = re.split(r"[/:]" if label in ("scp", "rsync") else r"/",
                                     s.value.replace("\\", "/").rstrip("/"))[-1]
                     if s.glob:
-                        # `cp x/* .claude/`: every protected file there the pattern may name
+                        # `cp x/* .claude/`: the files the pattern names now, and every protected one there it may name
+                        v = self.path_key(s, state)
+                        there = expand_glob(v)[0] if os.path.isabs(v) else []
+                        for n in sorted({os.path.basename(f) for f in there}):
+                            self.check_path(static_word(os.path.join(dk, n)), state, "write", "`%s`" % label, relocated)
+                        if not there and any(self.ctx.same(os.path.dirname(g), dk) and globs_meet(os.path.basename(g), base)
+                                             for g in self.ctx.core_globs):
+                            self.deny_core("`%s`" % label, "write into", dst.raw)
                         for p in sorted(self.ctx.protected):
                             if self.ctx.same(os.path.dirname(p), dk) and name_match(os.path.basename(p), base):
                                 self.check_path(static_word(p), state, "write", "`%s`" % label, relocated)
@@ -1248,6 +1292,9 @@ class SelfProtection(object):
             # unpacked over the folder that holds the gate's own files (`-C .claude`) — a
             # project root that merely has a .claude/ below it is the ordinary case
             p = self.core_place(d, state, relocated)
+            if p is None and d.dynamic and suspicious(d.value.split(DYN)[-1], d.raw):
+                self.ask("`%s` unpacks an archive into `%s`, which may be the folder that holds files the Cohorte "
+                         "gate depends on — confirm" % (name, d.raw))
             if p and p != "suspect" and any(self.ctx.same(os.path.dirname(q), p) for q in self.ctx.protected):
                 self.ask("`%s` unpacks an archive into `%s`, the folder that holds files the Cohorte "
                          "gate depends on — confirm" % (name, d.raw))

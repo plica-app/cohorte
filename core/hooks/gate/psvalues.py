@@ -7,7 +7,10 @@ import posixpath
 import re
 
 from .runtime import home_dir
+from .shell import ParseError
 
+PS_MAX_TEXT = 200000        # characters of one computed text, with the values it holds
+PS_MAX_LIST = 1000          # values of one computed list
 PS_NAME_CHARS_RE = re.compile(r"[A-Za-z0-9_]")
 PS_BARE_RE = re.compile(r"^[A-Za-z0-9_./:@%+,-][A-Za-z0-9_./:@%+,=-]*$")
 # An argument that is written like a path: its `\` separates folders, as `/` does
@@ -24,11 +27,12 @@ PS_SHORT_NAMES = {("claude", ""): ".claude", ("settin", ".jso"): "settings.json"
 class PsGap(object):
     """A part of a text only the run knows. `computed`: the gate has what it is made of and
     cannot work it out; `env`: the environment variable it is; `files`: the files it names;
-    `unset`: a variable nothing in the call gave a value (most likely an empty text)."""
-    __slots__ = ("computed", "env", "files", "unset")
+    `unset`: a variable nothing in the call gave a value (most likely an empty text); `code`: how a
+    shell writes it, when the rules know that."""
+    __slots__ = ("computed", "env", "files", "unset", "code")
 
-    def __init__(self, computed=False, env=None, files=None, unset=False):
-        self.computed, self.env, self.files, self.unset = computed, env, files, unset
+    def __init__(self, computed=False, env=None, files=None, unset=False, code=None):
+        self.computed, self.env, self.files, self.unset, self.code = computed, env, files, unset, code
 
 
 class PsFiles(object):
@@ -38,27 +42,31 @@ class PsFiles(object):
     def __init__(self, root, pattern="*", deep=False, filtered=False, only=None):
         self.root, self.pattern, self.deep, self.filtered, self.only = root, pattern, deep, filtered, only
 
-    def narrowed(self, pattern=None):
+    def narrowed(self, pattern=None, deep=False):
         if pattern is not None and self.pattern == "*":
-            return PsFiles(self.root, pattern, self.deep, self.filtered, self.only)
-        return PsFiles(self.root, self.pattern, self.deep, True, self.only)
+            return PsFiles(self.root, pattern, self.deep or deep, self.filtered, self.only)
+        return PsFiles(self.root, self.pattern, self.deep or deep, True, self.only)
+
+
+PS_CHOICE = PsGap(True)     # the item that says of a list: some of the others, in any order
 
 
 class PsText(object):
-    """One text: literal parts and gaps. `bare`: written without quotes; `num`: a number."""
-    __slots__ = ("parts", "bare", "num")
+    """One text: literal parts and gaps. `bare`: written without quotes; `num`: a number; `val`: the array or
+    the hashtable (PsVal) that is one item of another, and has this text."""
+    __slots__ = ("parts", "bare", "num", "val", "size")
 
-    def __init__(self, parts, bare=False, num=False):
-        out = []
+    def __init__(self, parts, bare=False, num=False, val=None):
+        self.val = val
+        out, run = [], []
         for p in parts:
             if isinstance(p, str):
-                if not p:
-                    continue
-                if out and isinstance(out[-1], str):
-                    out[-1] += p
-                    continue
-            out.append(p)
-        self.parts, self.bare, self.num = out, bare, num
+                run.append(p)
+                continue
+            out += ["".join(run), p] if any(run) else [p]
+            run = []
+        self.parts, self.bare, self.num = out + ["".join(run)] if any(run) else out, bare, num
+        self.size = ps_sized(20 + sum(len(p) if isinstance(p, str) else 20 for p in self.parts) + (val.size if val is not None else 0))
 
     @property
     def text(self):
@@ -77,15 +85,22 @@ class PsText(object):
 
     def key(self):
         return (tuple(p if isinstance(p, str) else (p.computed, p.env, p.unset, id(p.files) if p.files else 0)
-                      for p in self.parts), self.num)
+                      for p in self.parts), self.num, self.val.key() if self.val is not None else 0)
 
     def without_unset(self):
         return PsText([p for p in self.parts if isinstance(p, str) or not p.unset], self.bare)
 
 
+def ps_sized(n):
+    """`n`, what a value takes to go through, when it is not too much (`$a = $a + $a`, over and over)."""
+    if n > PS_MAX_TEXT * 2:
+        raise ParseError("a value too long to follow")
+    return n
+
+
 class PsVal(object):
     """A value: its texts (`many`: there may be others), and what else it is."""
-    __slots__ = ("items", "many", "kind", "table", "block", "inner", "alts", "listed")
+    __slots__ = ("items", "many", "kind", "table", "block", "inner", "alts", "listed", "held")
 
     def __init__(self, items=(), many=False, kind="text", table=None, block=None, inner=(), listed=False):
         self.items, self.many, self.kind = list(items), many, kind
@@ -94,6 +109,11 @@ class PsVal(object):
         self.inner = list(inner)    # the script blocks somewhere inside it
         self.alts = None            # the values it may have, when a branch decides
         self.listed = listed        # an array, even of one
+        self.held = ps_sized(sum(20 + v.size for v in table.values())) if table else 0
+
+    @property
+    def size(self):
+        return self.held + sum(i.size for i in self.items)
 
     @property
     def one(self):
@@ -112,13 +132,35 @@ class PsVal(object):
     def computed(self):
         return any(g.computed for i in self.items for g in i.gaps)
 
+    @property
+    def counted(self):
+        """Is it told how many items there are? (what only the run knows may be nothing, or an array)"""
+        return not self.many and all(i.num or i.val is not None or any(isinstance(p, str) or p.env or p.files for p in i.parts or [""])
+                                     for i in self.items)
+
+    @property
+    def among(self):
+        """The items it is made of, when they are all told but not which of them, or how many times; else None."""
+        out = [i for i in self.items if PS_CHOICE not in i.parts]
+        return out if len(out) < len(self.items) else None
+
+    @property
+    def spelled(self):
+        """Is a part of it one the call spells? (what is made of it, and cannot be told, is `computed`)"""
+        return self.computed or any(i.parts and i.text is not None and not i.num or i.val is not None and i.val.spelled for i in self.items)
+
     def key(self):
-        return (tuple(i.key() for i in self.items), self.many, self.kind, id(self.block[0]) if self.block else 0,
+        return (tuple(i.key() for i in self.items), self.many, self.kind, self.listed and len(self.items) == 1, id(self.block[0]) if self.block else 0,
                 tuple(sorted((k, v.key()) for k, v in self.table.items())) if self.table else 0)
 
 
 def ps_text(v, bare=False, num=False):
     return PsVal([PsText([v], bare, num)])
+
+
+def ps_texts(texts):
+    """An array of known texts; too many of them are not followed."""
+    return PsVal([PsText([x]) for x in texts], listed=True) if len(texts) <= PS_MAX_LIST else ps_unknown(many=True, computed=True)
 
 
 def ps_unknown(kind="text", computed=False, many=False, unset=False):
@@ -127,30 +169,47 @@ def ps_unknown(kind="text", computed=False, many=False, unset=False):
 
 def ps_joined(val, sep=" "):
     """The parts of the one text a value becomes inside a string."""
-    if val.many and len(val.items) != 1:
-        return [PsGap(val.computed)]
+    if val.many and (len(val.items) != 1 or val.known):
+        return [PsGap(val.spelled)]
     out = []
     for k, i in enumerate(val.items):
         if k:
             out.append(sep)
-        out += i.parts
+        out += i.parts if i.val is None else [PsGap(True)]          # (`System.Object[]`)
     return out
 
 
+def ps_item(i, kind="text"):
+    """An item of a value, as a value."""
+    return i.val if i.val is not None else PsVal([i], kind=kind)
+
+
+def ps_nested(v):
+    """A value as one item of an array."""
+    if v.table is None and not v.block and len(v.items) == 1 and not v.many and not v.listed and not v.alts:
+        return v.items[0]
+    return PsText(ps_joined(v) if v.items and v.table is None and not v.block else [PsGap(True)], val=v)
+
+
+def ps_array(vals):
+    """`a, b`: an array of these values, an array among them being one item."""
+    kinds = {v.kind for v in vals}
+    return PsVal([ps_nested(v) for v in vals], kind=kinds.pop() if len(kinds) == 1 and "files" in kinds else "text" if kinds <= {
+        "text", "files"} else "object", inner=[b for v in vals for b in v.inner + ([v.block] if v.block else [])], listed=True)
+
+
 def ps_list(vals):
-    """Several values one after the other."""
+    """What several statements output, one after the other."""
     vals = [v for v in vals if v is not None]
     if len(vals) == 1:
         return vals[0]
     out = PsVal(listed=True)
     kinds = set()
     for v in vals:
-        out.items += v.items
+        out.items += v.items if v.table is None and not v.block else [ps_nested(v)]
         out.many = out.many or v.many
         out.inner += v.inner + ([v.block] if v.block else [])
         kinds.add(v.kind)
-        if v.block or v.table is not None:
-            out.items.append(PsText([PsGap(True)]))
     out.kind = kinds.pop() if len(kinds) == 1 else "text" if not kinds or kinds == {"text", "files"} else "object"
     if out.kind in ("block", "table"):
         out.kind = "object"
@@ -180,11 +239,16 @@ def ps_word(item, glob=False):
         if isinstance(p, str):
             out.append(re.sub(r'(["\\$`])', r"\\\1", p))
             continue
+        if p.code:
+            out.append(p.code)
+            continue
         name = p.env or "ps_x"
         nxt = item.parts[k + 1] if k + 1 < len(item.parts) else ""
         braces = isinstance(nxt, str) and PS_NAME_CHARS_RE.match(nxt or " ")
         out.append("${%s}" % name if braces else "$" + name)
-    return '"' + "".join(out) + '"'
+    if glob:                    # (a wildcard stands outside the quotes)
+        out = [re.sub(r"([*?\[\]])", r'"\1"', p) if isinstance(item.parts[k], str) else p for k, p in enumerate(out)]
+    return re.sub(r'(?<!^)""\Z', "", '"' + "".join(out) + '"')
 
 
 def ps_slashes(item):

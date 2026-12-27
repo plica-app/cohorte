@@ -1462,7 +1462,7 @@ RESERVED_HEADER = {"for", "case", "select", "function", "done", "fi", "esac", "i
 GIT_ENV_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "yash", "posh",
           "rbash", "rzsh", "rksh", "csh", "tcsh"}
-INTERP_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
+INTERP_RE = re.compile(r"^(python[0-9.]*|pythonw|pyw?|pypy[0-9.]*|node|nodejs|perl[0-9.]*|ruby|php|deno|bun)$")
 # Interpreters that run a TypeScript/JavaScript file given as their first argument.
 SCRIPT_INTERPS = {"tsx", "ts-node", "ts-node-esm"}
 

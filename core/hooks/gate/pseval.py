@@ -12,12 +12,13 @@ import re
 
 from .runtime import home_dir
 from .psparse import parse_powershell
-from .pstables import PS_FILE_CALLS, PS_PURE_METHODS, PS_PURE_STATIC, PS_PURE_TYPES
-from .psvalues import PsFiles, PsGap, ps_joined, ps_list, ps_parent, ps_text, ps_unknown, PsText, PsVal
+from .pstables import PS_FILE_CALLS, PS_LOCAL_RE, PS_PURE_METHODS, PS_PURE_STATIC, PS_PURE_TYPES, PS_WEB_METHODS
+from .psvalues import (
+    ps_array, ps_item, ps_joined, ps_list, PS_MAX_LIST, PS_MAX_TEXT, ps_parent, ps_sized, ps_text, ps_texts, ps_unknown,
+    PsFiles, PsGap, PsText, PsVal,
+)
 
-PS_MAX_TEXT = 200000        # characters of one computed text
 PS_MAX_PARTS = 5000         # texts and pieces of texts in one value
-PS_MAX_LIST = 200           # values of one computed list
 # Variables PowerShell sets itself: known to hold nothing the call chose
 PS_AUTOMATIC = set("""? ^ $ args input pid psversiontable error matches myinvocation host pscommandpath
 pshome psculture psuiculture executioncontext stacktrace lastexitcode iswindows islinux ismacos iscoreclr
@@ -32,6 +33,7 @@ PS_FOLDER_VARS = {"temp", "tmp", "tmpdir", "appdata", "localappdata", "systemroo
                   "programfiles(x86)", "systemdrive", "public", "allusersprofile"}
 PS_CASED_ENV = ("GIT_", "COHORTE_", "CLAUDE_", "NODE_", "NPM_", "PATH", "HOME", "BASH_", "ENV", "PYTHON", "SHELL")
 PS_REGEX_LITERAL_RE = re.compile(r"^(?:[^\\.^$*+?()\[\]{}|]|\\[^A-Za-z0-9]|\\[nrt])*\Z")
+PS_SHARE_RE = re.compile(r"(?:\A|::)[\\/]{2}[\w.$-]*(?:[\\/]|\Z)|[\\/]\?\?[\\/]")
 PS_FILE_PROPS = {"fullname", "pspath", "path", "providerpath", "target", "resolvedtarget", "definition", "source"}
 
 
@@ -81,6 +83,8 @@ class PsEval(object):
         if low in self.environ:
             v = self.environ[low]
             return self.chosen(("env", low), v.alts) if v.alts else v
+        if "\0" in self.environ:
+            return ps_unknown(computed=True)
         if low in ("userprofile", "home"):
             return ps_text(home_dir().replace("\\", "/"))
         real = {k.lower(): v for k, v in os.environ.items()} if low in PS_FOLDER_VARS else {}
@@ -98,6 +102,7 @@ class PsEval(object):
         low = name.lower()
         space, _, rest = low.partition(":")
         if rest and space in PS_SCOPES:
+            low = rest
             for scope in ([self.scopes[0]] if space in ("global", "script") else []) + [self.scopes[-1]]:
                 scope[rest] = val
             return
@@ -118,10 +123,8 @@ class PsEval(object):
             self.note("`$%s` is given another value, which PowerShell may refuse" % name, node)
         if low == "psdefaultparametervalues":
             self.note("`$PSDefaultParameterValues` changes the parameters of the commands that follow", node)
-        if low == "ofs" and val.text != " ":
-            self.odd_joins = True
-        if low in self.typed and (val.text is None or val.items[0].num):
-            val = ps_unknown(val.kind, computed=val.known)
+        if low in self.typed:
+            val = self.ev_cast_value(self.typed[low], val)
         self.scopes[-1][low] = val
         for seen in self.tried:
             seen.setdefault(low, []).append(val)
@@ -135,15 +138,16 @@ class PsEval(object):
         up = name.upper()
         if low in ("userprofile", "homepath", "homedrive"):
             up = "HOME"
-        t = val.one or PsText(ps_joined(val))
+        t = val.one or PsText(self.joined(val))
         for n in dict.fromkeys([up, name]) if up != "HOME" else ["HOME"]:
             if not re.match(r"^\w+$", n):
                 continue
-            if not val.items and not val.many:
-                self.say("unset " + n, node, "$env:" + name)
-            elif re.match(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)$", n) and \
-                    re.match(r"^[\w.:@+-]*$", t.text or "/"):
+            gone = not val.items and not val.many
+            if re.match(r"^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|COLUMNS|TERM|CI)$", n) and (
+                    gone or re.match(r"^[\w.:@+-]*$", t.text or "/")):
                 continue
+            if gone:
+                self.say("unset " + n, node, "$env:" + name)
             else:
                 self.say("export %s=%s" % (n, self.word(t)), node, "$env:" + name)
 
@@ -160,6 +164,10 @@ class PsEval(object):
     def ev(self, n):
         self.work()
         v = getattr(self, "ev_" + n.k, self.ev_other)(n)
+        if v.items and isinstance(v.items[0].parts[0] if v.items[0].parts else None, str) and any(
+                i.parts and isinstance(i.parts[0], str) and PS_SHARE_RE.search(i.parts[0]) for i in v.items):
+            self.r.flat = False                 # (`\\host\share`: reading it reaches another machine)
+        self.work(v.size // 100)            # (what follows copies it, or searches in it)
         if len(v.items) > PS_MAX_PARTS or sum(len(i.parts) for i in v.items) > PS_MAX_PARTS:
             return ps_unknown("object", many=True, computed=True)       # (`$a = $a + $a`, over and over)
         return v
@@ -176,11 +184,12 @@ class PsEval(object):
             if isinstance(p, str):
                 parts.append(p)
             else:
-                v = self.ev(p)
-                if len(v.items) > 1 and self.odd_joins:
-                    v = ps_unknown(computed=True)
-                parts += ps_joined(v)
+                parts += self.joined(self.ev(p))
         return PsVal([PsText(parts, bare=bool(n.x))])
+
+    def joined(self, v):
+        """`ps_joined`, with the `$OFS` of the call: a blank, unless the call names that variable."""
+        return [PsGap(True)] if self.odd_joins and len(v.items) > 1 else ps_joined(v)
 
     def ev_num(self, n):
         if n.x == "arg" or re.match(r"^(0|[1-9]\d{0,8})\.\d{0,8}[1-9]\Z", n.v):
@@ -200,15 +209,37 @@ class PsEval(object):
         return self.lookup(n.v, n)
 
     def ev_sub(self, n):
-        return self.block(n.v)
+        return self.single(self.block(n.v))
 
     def ev_arr(self, n):
         v = self.block(n.v)
-        out = PsVal(v.items, v.many, v.kind, v.table, v.block, v.inner, True)
-        return out
+        if not v.items and not v.many and not v.listed and len(n.v.v) == 1 and n.v.v[0].k == "expr":
+            return ps_unknown("object", many=True, computed=True)       # (`@($x)`: empty, or an array of one `$null`)
+        v = ps_list([PsVal(), v])
+        return PsVal(v.items, v.many, v.kind, None, None, v.inner, True)
 
     def ev_paren(self, n):
-        return self.stmt(n.v)
+        return self.value(n.v)
+
+    def value(self, st):
+        """What a statement gives to who asks for its value: one output is that value, not an array."""
+        v = self.stmt(st)
+        return v if st.k == "expr" else self.single(v)
+
+    def single(self, v):
+        if v.alts:
+            return self.either([self.single(w) for w in v.alts])
+        if not v.items and not v.many and v.table is None and not v.block:
+            return PsVal()              # (nothing came out: `$null`, not an empty array)
+        return ps_item(v.items[0], v.kind) if len(v.items) == 1 and not v.many and (v.listed or v.items[0].val is not None) else v
+
+    @staticmethod
+    def doubtful(v):
+        """`v`, when some of it may be missing or come again."""
+        if not v.items and not v.many or v.table is not None or v.block:
+            return v
+        return PsVal([PsText([PsGap()], True, True) if i.num else i for i in v.items] + ([PsText([PsGap(True)])] if v.spelled else []),
+                     True, v.kind, inner=v.inner)
 
     def ev_sb(self, n):
         return PsVal([PsText([PsGap()])], kind="block", block=(n.v, list(self.scopes)))
@@ -216,7 +247,7 @@ class PsEval(object):
     def ev_hash(self, n):
         table, inner = {}, []
         for k, st in n.v:
-            v = self.stmt(st)
+            v = self.value(st)
             t = self.ev(k).text
             if t is None:
                 t = "\0"
@@ -225,9 +256,7 @@ class PsEval(object):
         return PsVal([PsText([PsGap()])], kind="table", table=table, inner=inner)
 
     def ev_array(self, n):
-        vals = [self.ev(x) for x in n.v]
-        out = ps_list(vals)             # (`many`: an array in an array is one item of it)
-        return PsVal(out.items, out.many or any(v.listed and len(v.items) > 1 for v in vals), out.kind, None, None, out.inner, True)
+        return ps_array([self.ev(x) for x in n.v])
 
     def ev_type(self, n):
         return PsVal([PsText([PsGap()])], kind="type:" + self.type_name(n.v))
@@ -243,9 +272,16 @@ class PsEval(object):
         name = n.v.lower().replace("system.", "", 1)
         base = self.type_name(n.v)
         if name in ("string",):
-            return PsVal([PsText(ps_joined(v))]) if v.kind != "block" else v
+            if not v.items and not v.many and not v.listed and v.table is None and not v.block:
+                return self.either([ps_text(""), PsVal()])      # (`$null`, or the nothing a pipe gave)
+            return PsVal([PsText(self.joined(v))]) if v.kind != "block" else v
         if name in ("string[]", "object[]", "array", "object", "psobject"):
-            return PsVal(v.items, v.many, v.kind, v.table, v.block, v.inner, True) if name.endswith("]") else v
+            if not name.endswith("]") and name != "array" or v.listed and (name != "string[]" or all(i.val is None for i in v.items)):
+                return v                # (the same array)
+            if v.table is not None or v.block or v.alts or name == "object[]" or name == "array":
+                return PsVal(v.items, v.many, v.kind, None, None, v.inner, True) if not v.alts and v.table is None and not v.block \
+                    else ps_unknown("object", many=True, computed=True)
+            return PsVal([PsText(ps_joined(PsVal([i]))) for i in v.items], v.many, v.kind, listed=True)
         if name in ("pscustomobject", "hashtable", "ordered", "management.automation.pscustomobject"):
             return v
         if name == "void":
@@ -255,13 +291,13 @@ class PsEval(object):
             for i in v.items:
                 t = i.text
                 num = self.number(t) if t is not None and i.num else None
-                if num is not None and num < 0x110000:
+                if num is not None and 0 <= num < 0xD800:
                     out.append(PsText([chr(num)]))
-                elif t is not None and not i.num:
-                    out += [PsText([c]) for c in t[:PS_MAX_TEXT]]
+                elif t is not None and not i.num and len(t) <= PS_MAX_LIST:
+                    out += [PsText([c]) for c in t]
                 else:
                     out.append(PsText([PsGap(t is not None or v.computed)]))
-            return PsVal(out, v.many, listed=name != "char")
+            return PsVal(out, v.many or any(i.text is not None and len(i.text) > PS_MAX_LIST for i in v.items), listed=name != "char")
         if name in ("int", "long", "int32", "int64", "int[]") and all(self.number(i.text) is not None for i in v.items):
             return PsVal([PsText([str(self.number(i.text))], True, True) for i in v.items], v.many)
         if base in ("scriptblock", "management.automation.scriptblock"):
@@ -291,17 +327,22 @@ class PsEval(object):
             return PsVal([PsText([p for i in v.items for p in i.parts])]) if not v.many else ps_unknown(computed=v.computed)
         if n.v in ("split", "isplit", "csplit"):
             t = v.text
-            return PsVal([PsText([x]) for x in t.split()[:PS_MAX_LIST]], listed=True) if t is not None \
+            return ps_texts(t.split()) if t is not None \
                 else ps_unknown(many=True, computed=v.computed)
         if n.v in ("+", "-") and self.number(v.text) is not None:
             x = self.number(v.text)
             return ps_text(str(-x if n.v == "-" else x), True, True)
         if n.v[-2:] in ("++", "--") and n.a.k in ("var", "mem", "idx"):
             x = self.number(v.text)
-            new = ps_text(str(x + (1 if "+" in n.v else -1)), True, True) if x is not None else ps_unknown()
+            new = ps_text(str(x + (1 if "+" in n.v else -1)), True, True) if x is not None else self.a_number()
             self.give(n.a, new, n)
             return v if n.v.startswith("post") else new
         return ps_unknown()
+
+    @staticmethod
+    def a_number():
+        """A number only the run knows: it spells nothing."""
+        return PsVal([PsText([PsGap()], True, True)])
 
     def ev_tern(self, n):
         self.ev(n.v[0])
@@ -364,7 +405,10 @@ class PsEval(object):
 
     def plus(self, a, b):
         if a.listed or len(a.items) > 1 or a.many:
-            return ps_list([a, b]) if a.items else PsVal(b.items, b.many, b.kind, None, None, b.inner, True)
+            if a.many and not a.listed and b.spelled or not b.items and not b.many and not b.listed and not b.block:     # (`@('a') + $null` has two)
+                return ps_unknown("object", many=True, computed=True)       # (of one text, `+` makes another)
+            out = ps_list([PsVal(), a, b])
+            return PsVal(out.items, out.many, out.kind, None, None, out.inner, True)
         if a.table is not None or a.block:
             return ps_unknown("object", computed=True)
         if not a.items:
@@ -372,15 +416,14 @@ class PsEval(object):
         if a.items[0].num:
             x, y = self.number(a.text), self.number(b.text)
             return ps_text(str(x + y), True, True) if x is not None and y is not None else \
-                ps_unknown(computed=a.known and b.known)
-        out = PsVal([PsText(a.items[0].parts + ps_joined(b))])
-        return out if sum(len(p) for p in out.items[0].parts if isinstance(p, str)) <= PS_MAX_TEXT else ps_unknown(computed=True)
+                self.a_number() if b.items and b.items[0].num else ps_unknown(computed=b.spelled)
+        return PsVal([PsText(a.items[0].parts + self.joined(b))])
 
     def formatted(self, a, b):
         t = a.text
         if t is None:
             return ps_unknown(computed=a.computed)
-        out = []
+        out, total = [], 0
         for m in re.finditer(r"\{\{|\}\}|\{(\d{1,3})([^{}]*)\}|[^{}]+|[{}]", t):
             if m.group(1) is None:
                 out.append({"{{": "{", "}}": "}"}.get(m.group(), m.group()))
@@ -392,8 +435,8 @@ class PsEval(object):
                 out.append(PsGap(b.items[k].text is not None))
             else:
                 out += b.items[k].parts
-        r = PsVal([PsText(out)])
-        return r if sum(len(p) for p in out if isinstance(p, str)) <= PS_MAX_TEXT else ps_unknown(computed=True)
+            total = ps_sized(total + sum(len(p) for p in b.items[k].parts if isinstance(p, str)) if k < len(b.items) else total)
+        return PsVal([PsText(out)])
 
     def replaced(self, op, a, b, exact=False):
         """`-replace` and `-split` with a pattern that is plain text."""
@@ -406,26 +449,32 @@ class PsEval(object):
                 (op == "split" and len(b.items) > 1):
             return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
         lit = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), pat)
-        if not lit:
-            return ps_unknown(many=op == "split", computed=True)
+        if not lit or not (exact or lit.isascii() and all(i.text.isascii() for i in a.items)):      # (which letters are alike?)
+            return ps_unknown(many=op == "split" or len(a.items) > 1, computed=True)
         rx = re.compile(re.escape(lit), 0 if exact else re.I)
         if op == "replace":
+            if len(new) > len(lit):
+                ps_sized(sum(len(i.text) // len(lit) * len(new) for i in a.items))
             return PsVal([PsText([rx.sub(lambda m: new, i.text)]) for i in a.items], listed=a.listed)
-        return PsVal([PsText([x]) for i in a.items for x in rx.split(i.text)[:PS_MAX_LIST]], listed=True)
+        return ps_texts([x for i in a.items for x in rx.split(i.text)])
 
     # -- members ---------------------------------------------------------------------------
     def ev_idx(self, n):
         a, b = self.ev(n.a), self.ev(n.b)
         if a.table is not None:
-            t = b.text
+            t = b.text if not b.listed else None
             return a.table.get(t.lower(), ps_unknown(computed="\0" in a.table)) if t is not None else ps_unknown(computed=True)
         ks = [self.number(i.text) for i in b.items]
-        if a.known and not b.many and all(k is not None for k in ks) and ks:
+        if (a.known or a.counted and a.kind != "files" and (a.listed or len(a.items) > 1)) and not b.many and None not in ks and ks:
             src = a.items
+            if len(src) == 1 and not a.listed and len(src[0].text or "") < 2:
+                return ps_unknown("object", computed=True)          # (a letter is no text: it has no letters)
             if len(src) == 1 and not a.listed:
                 src = [PsText([c]) for c in src[0].text]
-            out = PsVal([src[k] for k in ks if -len(src) <= k < len(src)], listed=len(ks) > 1)
-            if len(a.items) == 1 and ks in ([0], [-1]) and len(a.items[0].text) > 1:
+            out = PsVal([src[k] for k in ks if -len(src) <= k < len(src)], listed=True)
+            if len(ks) == 1 and not b.listed:
+                out = ps_item(out.items[0], a.kind) if out.items else PsVal()
+            if len(a.items) == 1 and ks in ([0], [-1]) and a.items[0].val is None and len(a.items[0].text or "") > 1:
                 # (the letter of a text or the item of an array of one: which of them depends on how it got here)
                 return self.either([out, PsVal(a.items), PsVal([PsText([a.items[0].text[ks[0]]])])])
             return out
@@ -459,17 +508,22 @@ class PsEval(object):
             if low in a.table:
                 return a.table[low]
             return ps_unknown(computed="\0" in a.table)
+        if any(i.val is not None and i.val.table is not None for i in a.items) and not a.many and low not in ("count", "length"):
+            return self.single(ps_list([PsVal()] + [i.val.table.get(low, ps_unknown(computed="\0" in i.val.table)) if i.val is not None and
+                                                    i.val.table is not None else ps_unknown(computed=True) for i in a.items]))
         return self.property(a, low)
 
     def property(self, a, low):
         """`.FullName`, `.Name`, `.Source`, … of a value."""
         if low in ("count", "length"):
-            return ps_text(str(len(a.items)), True, True) if a.known and a.kind == "text" and len(a.items) != 1 else ps_unknown()
+            if low == "length" or not a.counted or a.kind != "text" or len(a.items) == 1 and not a.listed:
+                return self.a_number()
+            return ps_text(str(len(a.items)), True, True)
         if a.kind == "command":
             return a if low in ("source", "path", "name", "definition") else ps_unknown("object")
         if a.kind != "files":
             # (`$x.b`: whatever the object holds — never something the call spelled, unless `computed`)
-            return ps_unknown("object" if a.kind == "object" else "text", many=a.many, computed=a.computed)
+            return ps_unknown(a.kind if a.kind in ("object", "data") else "text", many=a.many, computed=a.computed)
         if low in PS_FILE_PROPS:
             return a
         out = []
@@ -514,10 +568,12 @@ class PsEval(object):
             return a
         if low in ("foreach", "where"):
             blocks = [v for v in args if v.block]
-            for v in blocks:
-                self.per_item(a, v.block, n)
+            outs = [self.per_item(a, v.block, n) for v in blocks]
             if blocks:
-                return ps_unknown(a.kind, many=True) if low == "foreach" else self.fewer(a)
+                if low == "where" and len(a.items) == 1 and a.items[0].val is None and not a.many and not a.alts and not a.block:
+                    return self.either([PsVal(a.items, kind=a.kind, listed=True), PsVal(listed=True)])
+                return PsVal(outs[0].items, outs[0].many, outs[0].kind, inner=outs[0].inner, listed=True) if low == "foreach" and \
+                    len(outs) == 1 else self.fewer(a)
             low = "tostring" if args and args[0].text and args[0].text.lower() in PS_PURE_METHODS else "?"
         if low == "invokescript" or low in ("newscriptblock", "addscript") and args:
             if args[0].text is not None or args[0].block:
@@ -534,14 +590,20 @@ class PsEval(object):
             self.write_file(args[0], ps_unknown(), "`.%s()`" % name, n)
             return PsVal()
         if low == "downloadfile" and len(args) > 1:
+            self.say("curl " + self.word(args[0].one or PsText([PsGap(True)])), n, "`.%s()`" % name)
             self.write_file(args[1], ps_unknown(), "`.%s()`" % name, n)
             return PsVal()
-        if low in PS_PURE_METHODS and not (low in ("replace", "refresh", "stop", "restart", "start") and a.kind in (
+        text = n.a.k == "mem" and (self.member_name(n.a) or "").lower() in PS_FILE_PROPS      # (`$_.FullName.Replace(…)`)
+        if low in PS_PURE_METHODS and not (not text and low in ("replace", "refresh", "stop", "restart", "start") and a.kind in (
                 "files", "object")):
             return self.pure_method(a, low, args)
-        if low in ("downloadstring", "downloaddata", "getstringasync"):
+        if low in PS_WEB_METHODS and a.kind != "files" and args:
+            self.say("curl " + self.word(args[0].one or PsText([PsGap(True)])), n, "`.%s()`" % name)
             return ps_unknown()
-        if low == "write" or low == "writeline" and a.kind == "text":
+        if low == "kill" and a.kind in ("object", "text") and all(v.known for v in args):
+            self.say('kill "$ps_x"', n)
+            return PsVal()
+        if low == "write" or low == "writeline" and a.kind in ("text", "list"):
             return PsVal()
         self.note("the method `.%s()`, which the gate does not know to only compute" % name, n)
         return ps_unknown("object", computed=True)
@@ -563,7 +625,10 @@ class PsEval(object):
         if a.kind.startswith("list"):
             return ps_unknown("object", many=True, computed=True) if low not in ("add", "clear") else PsVal()
         if low == "tostring" and not args:
-            return PsVal([PsText(ps_joined(a))]) if a.kind != "object" else ps_unknown(computed=a.computed)
+            return PsVal([PsText(self.joined(a))]) if a.kind != "object" else ps_unknown(computed=a.computed)
+        if low in ("startswith", "endswith", "contains", "equals", "indexof", "lastindexof", "gettype", "ismatch", "count", "compareto",
+                   "gethashcode", "containskey", "containsvalue", "exists"):
+            return self.a_number()      # (or true, or false)
         if lit:
             k = [self.number(v) for v in x]
             if low in ("trim", "trimstart", "trimend") and len(x) < 2 and not (x and "\\" in x[0]):
@@ -582,14 +647,11 @@ class PsEval(object):
             if low == "remove" and k and None not in k and 0 <= k[0] <= len(t):
                 return ps_text(t[:k[0]] + (t[k[0] + max(k[1], 0):] if len(k) > 1 else ""))
             if low == "split" and len(x) == 1 and len(x[0]) == 1:
-                return PsVal([PsText([p]) for p in t.split(x[0])[:PS_MAX_LIST]], listed=True)
+                return ps_texts(t.split(x[0]))
             if low == "tochararray":
-                return PsVal([PsText([c]) for c in t[:PS_MAX_LIST]], len(t) > PS_MAX_LIST, listed=True)
-            if low in ("startswith", "endswith", "contains", "equals", "indexof", "lastindexof", "gettype", "ismatch", "count",
-                       "compareto", "gethashcode"):
-                return ps_unknown()
-        return ps_unknown("text" if a.kind != "object" else "object", many=low in ("split", "getenumerator", "toarray"),
-                          computed=a.computed or any(v.computed for v in args) or (a.known and bool(a.items)))
+                return ps_texts(list(t))
+        return ps_unknown("text" if a.kind != "object" else "object", many=a.listed or a.many or low in (
+            "split", "getenumerator", "toarray"), computed=a.spelled or any(v.spelled for v in args))
 
     def static_call(self, typ, low, args, n):
         x = [v.text for v in args]
@@ -614,8 +676,10 @@ class PsEval(object):
             if len(args) > 2 and (x[2] or "").lower() != "process":
                 self.note("an environment variable set for the user or the machine", n)
             if x[0] is None:
-                return self.note("an environment variable named at run time", n)
-            self.set_env(x[0], args[1], n)
+                self.say('export "$ps_x"', n)           # (any of them, like a shell's `export $(cat .env)`)
+                self.environ = {k: ps_unknown(computed=True) for k in list(self.environ) + ["\0"]}
+            else:
+                self.set_env(x[0], args[1], n)
             return PsVal()
         if typ == "environment" and low == "getenvironmentvariable" and args and x[0]:
             return self.env_value(x[0])
@@ -635,12 +699,16 @@ class PsEval(object):
         if typ == "string" and low == "format" and args and x[0] is not None:
             return self.formatted(args[0], ps_list(args[1:]) if len(args) > 1 else PsVal())
         if typ in ("char",) and low == "convertfromutf32" and self.number(x[0] if x else None) is not None:
-            return ps_text(chr(min(self.number(x[0]), 0x10FFFF)))
+            return ps_text(chr(self.number(x[0]))) if 0 <= self.number(x[0]) < 0xD800 else ps_unknown(computed=True)
         if low == "getcurrentdirectory" and typ == "io.directory":
             return PsVal([PsText([PsGap(env="PWD")])], kind="files")
         if typ == "io.directory" and low.startswith(("getfiles", "enumeratefiles")) and args and args[0].one is not None:
             pat = x[1] if len(x) > 1 and x[1] else "*"
             return PsVal([PsText([PsGap(files=PsFiles(args[0].one, pat, len(args) > 2))])], many=True, kind="files")
+        if typ == "net.dns" or low == "load" and typ.startswith("xml"):
+            if not (args and PS_LOCAL_RE.match(x[0] or "") or low == "gethostname"):
+                self.say("curl " + self.word((args[0].one if args else None) or PsText([PsGap()])), n, "`[%s]::%s`" % (typ, low))
+            return ps_unknown("object")
         if typ in PS_PURE_TYPES or low in PS_PURE_STATIC.get(typ, ()):
             return ps_unknown(computed=any(v.computed for v in args) or lit and bool(args) and typ in ("convert", "text.encoding", "regex", "string", "char",
                                                                     "text.regularexpressions.regex", "uri", "io.path",

@@ -9,13 +9,15 @@ again one level deeper; text built at run time goes to `opaque`.
 import os
 import re
 
-from .shell import (
-    cmd_name, command_prefix, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS,
-    harmless_assign, static_basename, static_word, wildcard_word,
-)
-from .findings import short
 from .runtime import expand_home
+from .shell import (
+    cmd_name, command_prefix, harmless_assign, INTERP_RE, parse_command, ParseError, SCRIPT_INTERPS, Seg, SHELLS,
+    static_basename, static_word, wildcard_word,
+)
+from .options import tail_word
+from .patterns import py_args
 from .context import SHIPPED_SCRIPTS
+from .findings import short
 
 # (case ignored: on a volume that ignores it `.CLAUDE/SETTINGS.JSON` is the same file)
 PROTECTED_NAME_RE = re.compile(r"gate-config\.json|preflight\.ok|ship\.ok|\.claude/settings(\.local)?\.json|"
@@ -150,7 +152,7 @@ class InterpArgs(object):
 
 def interp_family(name):
     n = cmd_name(name)
-    if re.match(r"^(python|pypy)[0-9.]*$", n):
+    if re.match(r"^(python|pypy|pythonw|pyw?)[0-9.]*$", n):
         return "python"
     if re.match(r"^perl[0-9.]*$", n):
         return "perl"
@@ -164,6 +166,7 @@ def interp_args(name, args):
     node, deno, bun, tsx, ts-node (long options) — see InterpArgs."""
     r = InterpArgs()
     fam = interp_family(name)
+    args = py_args(name, args)
     n = len(args)
     k = 0
 
@@ -505,12 +508,12 @@ class Indirection(object):
             if reads_stdin and host:
                 self.stdin_code(name, "sh", seg, prev, prev_inv, remote, depth)
             return
-        if name in ("npx", "bunx", "pnpx"):
+        if name in ("npx", "bunx", "pnpx") or name in ("npm", "pnpm") and any(a.value in ("exec", "x", "dlx") for a in args[:-1]):
             for k, a in enumerate(args):
-                if a.value in ("-c", "--call") and k + 1 < len(args):
-                    c = args[k + 1]
+                if a.value in ("-c", "--call") and k + 1 < len(args) or a.value.startswith("--call="):
+                    c = args[k + 1] if "=" not in a.value else tail_word(a, 7)
                     if c.dynamic:
-                        self.opaque("`npx -c` runs a command built at run time", c.raw)
+                        self.opaque("`%s -c` runs a command built at run time" % name, c.raw)
                     else:
                         self.analyze_text(c.value, state.copy(), depth + 1)
 

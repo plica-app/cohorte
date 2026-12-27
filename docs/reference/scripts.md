@@ -336,6 +336,8 @@ Node 20–24 and Python 3.9–3.13.
   grants, ownership, long repeats of each token, and `gate-powershell-values.txt`: what PowerShell gives for a text, which
   the gate must find too or say it does not know. `scripts/test-gate-powershell-fuzz.mjs` compares the gate's PowerShell
   parser with PowerShell's own on generated texts (parsed, never run; `--n`, `--seed`; skipped without `pwsh`).
+  `scripts/test-gate-powershell-run.mjs` runs generated harmless snippets in PowerShell (`pwsh`, and 5.1 on Windows), where
+  a stand-in program notes its arguments, and compares those with what the gate says they are.
 - `scripts/test-lib.mjs` — tests for `lib/*.js`, the shipped code behind `cohorte doctor` and
   `cohorte specs`: the block-YAML parser (against the real `PIPELINE.template.md` and real-world
   profile shapes — indentless lists, `- db:wipe` staying a string, block scalars) and the JS port

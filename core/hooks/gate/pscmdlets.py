@@ -10,8 +10,8 @@ import re
 
 from .pstables import PS_PURE_METHODS, PS_TOOLS
 from .psvalues import (
-    ps_glob_word, ps_joined, ps_list, ps_parent, ps_path, ps_quote, ps_split_args, ps_text, ps_unknown, PS_WILD, ps_word,
-    PsFiles, PsGap, PsText, PsVal,
+    ps_glob_word, ps_item, ps_joined, ps_list, ps_parent, ps_path, ps_quote, ps_split_args, ps_text, ps_unknown, PS_WILD,
+    ps_word, PsFiles, PsGap, PsText, PsVal,
 )
 
 PS_SCRIPT_RE = re.compile(r"\.(ps1|psm1)\Z", re.I)
@@ -61,15 +61,21 @@ class PsCmdlets(object):
 
     def wild_words(self, p, literal):
         """A path that may hold wildcards: PowerShell's match a name that starts with a dot too."""
-        t = p.text
-        if literal or t is None or not PS_WILD & set(t):
+        if literal or not any(isinstance(x, str) and PS_WILD & set(x) for x in p.parts):
             return [self.word(p)]
-        t = re.sub(r"`(.)", r"\1", t)
-        head, slash, last = t.rpartition("/")
-        out = [ps_glob_word(t)]
-        if last[:1] in ("*", "?", "["):
-            out.append(ps_glob_word(head + slash + "." + last if last[:1] == "*" else head + slash + "*" + last[1:]))
-        return out
+        parts = [re.sub(r"`(.)", r"\1", x) if isinstance(x, str) else x for x in p.parts]
+        at = [(k, m.start()) for k, x in enumerate(parts) if isinstance(x, str) for m in re.finditer(r"[^/]+", x)
+              if m.group()[0] in PS_WILD and (m.start() or not k)]
+        out = []
+        for pick in range(2 ** len(at)) if len(at) < 4 else [0] + [2 ** k for k in range(len(at))] + [2 ** len(at) - 1]:
+            new = list(parts)
+            for j, (k, i) in reversed(list(enumerate(at))):
+                if pick >> j & 1:       # (`*` ⇒ `.*`; `?x` and `[…]x` ⇒ `*x`)
+                    x = new[k]
+                    rest = re.sub(r"^(?:\?|\[[^/\]]*\]?)", "", x[i:])
+                    new[k] = x[:i] + "." + x[i:] if x[i] == "*" else x[:i] + ".*" + rest
+            out.append(self.word(PsText(new), True))
+        return list(dict.fromkeys(out))
 
     def files_words(self, f):
         """(words, whether a word is a folder to search) of the files `Get-ChildItem` gives."""
@@ -78,7 +84,7 @@ class PsCmdlets(object):
             return ['"$ps_x"'], False
         t = root.text
         if t is None:
-            return [self.word(PsText(root.parts + ["/" + f.pattern]))], False
+            return ([self.word(root)], True) if f.deep else (self.wild_words(PsText(root.parts + ["/" + f.pattern]), False), False)
         t = t.rstrip("/") or "/"
         if f.deep:
             return [ps_glob_word(t) if PS_WILD & set(t) else ps_quote(t)], True
@@ -89,7 +95,7 @@ class PsCmdlets(object):
         [(provider, name)]."""
         label = self.label_of(via)
         others = []
-        items = list(val.items)
+        items = val.among or list(val.items)
         if val.many and (not items or val.known):
             items.append(PsText([PsGap(val.computed)]))
         _, cname, cwords = self.said_as if self.said_as and self.said_as[0] == label else (None, None, ())
@@ -182,10 +188,14 @@ class PsCmdlets(object):
                     out.append(i)
                     continue
                 f = PsFiles(PsText([ps_parent(t)]) if t is not None else i, t.replace("\\", "/").rsplit("/", 1)[-1] if t else "*")
-            p = b.val("filter", "include")
-            one = p.text if p is not None and "exclude" not in b else None
-            out.append(PsText([PsGap(files=f.narrowed(one) if one and one != "*" else f.narrowed())]))
+            masks = self.masks(b.val("filter", "include")) if "exclude" not in b else None
+            out += [PsText([PsGap(files=f.narrowed(one if one != "*" else None, b.on("recurse")))]) for one in masks or ["*"]]
         return PsVal(out, val.many, "files")
+
+    @staticmethod
+    def masks(val):
+        """The patterns of `-Include a,b`; None when they cannot be told."""
+        return [i.text or "*" for i in val.items] if val is not None and val.known and val.items else None
 
     def file_call(self, how, args, via, node):
         """A static .NET method that writes, moves or deletes files. Its relative paths start from
@@ -232,8 +242,7 @@ class PsCmdlets(object):
         val = b.val("literalpath", "path")
         fed = val is None and up is not None
         val = up if fed else val if val is not None else ps_text(".")
-        pat = b.val("filter", "include")
-        pat = pat.text if pat is not None else "*"
+        pats = self.masks(b.val("filter", "include") or ps_text("*"))
         only = "f" if b.on("file") else "d" if b.on("directory") else None
         out, texts = [], []
         for i in val.items:
@@ -242,24 +251,27 @@ class PsCmdlets(object):
                 return self.entry("printenv", node), ps_unknown("object", many=True), fed
             if kind != "file":
                 return [], ps_unknown("object", many=True), fed
-            t, mask = p.text, pat or "*"
+            t, masks = p.text, pats or ["*"]
             deep = b.on("recurse") or "depth" in b
-            odd = pat is None or "exclude" in b or "attributes" in b
+            odd = pats is None or "exclude" in b or "attributes" in b
             if t is not None and PS_WILD & set(t.rsplit("/", 1)[-1]) and "literalpath" not in b:
                 last = t.rsplit("/", 1)[-1]
                 p = PsText([t[:len(t) - len(last)] or "."])
-                mask, odd = (last if mask == "*" else mask), odd or mask != "*"
+                masks, odd = ([last] if masks == ["*"] else masks), odd or masks != ["*"]
             elif t is not None and not deep and t.rsplit("/", 1)[-1] not in ("", ".", ".."):
                 out.append(p)                   # (of a file, it gives the file)
-            out.append(PsText([PsGap(files=PsFiles(p, mask, deep, odd, only))]))
             root = " ".join(self.wild_words(p, "literalpath" in b))
-            texts.append("find %s%s%s" % (root, " -type " + only if only else "", " -name " + ps_quote(mask) if mask != "*" else "")
-                         if deep or only else "ls " + " ".join(self.wild_words(PsText([p.text.rstrip("/") + "/" + mask]), False)
-                                                           if mask != "*" and p.text else [root]))
+            for mask in masks:
+                out.append(PsText([PsGap(files=PsFiles(p, mask, deep, odd, only))]))
+                texts.append("find %s%s%s" % (root, " -type " + only if only else "", " -name " + ps_quote(mask) if mask != "*" else "")
+                             if deep or only else "ls " + " ".join(self.wild_words(PsText([p.text.rstrip("/") + "/" + mask]), False)
+                                                               if mask != "*" and p.text else [root]))
         for t in texts[:-1]:
             self.put(self.entry(t, node))
-        return self.entry(texts[-1], node) if texts else [], PsVal(out, True, "files") if out else ps_unknown(
-            "files", many=True, computed=val.computed), fed
+        found = PsVal(out, True, "files") if out else ps_unknown("files", many=True, computed=val.computed)
+        if b.on("name") and not (len(val.items) == 1 and val.items[0].text in (".", "./")):
+            found = ps_unknown(many=True)       # (names, without the folder)
+        return self.entry(texts[-1], node) if texts else [], found, fed
 
     def c_get_item(self, b, node, up, piped):
         val = b.val("literalpath", "path")
@@ -329,7 +341,8 @@ class PsCmdlets(object):
         vals = [v for v in [b.val("inputobject")] + b.rest if v is not None]
         val = ps_list(vals) if vals else up if up is not None else PsVal()
         if not vals and up is not None:
-            return (self.entry("cat", node) if piped else []), up, False
+            return (self.entry("cat", node) if piped else []), up if up.alts or not any(i.val is not None for i in up.items) else ps_list(
+                [PsVal()] + [ps_item(i, up.kind) for i in up.items]), False
         return self.entry(self.feeder(val) if val.known else "echo " + self.word(PsText(ps_joined(val, "\n"))), node), val, False
 
     def c_write_host(self, b, node, up, piped):
@@ -354,19 +367,45 @@ class PsCmdlets(object):
             if val.table is not None and t is not None:
                 return entry, val.table.get(t.lower(), ps_unknown()), False
             return entry, self.property(val, t.lower()) if t else ps_unknown("object", many=True), False
-        if "property" in b and not (b["property"].text or "").strip() == "*":
+        if "property" in b and val.kind != "files" and not (b["property"].text or "").strip() == "*":
             return entry, ps_unknown("object", many=True), False
         if val.table is not None:           # (`select *` makes another object)
             val = PsVal(val.items, val.many, val.kind, dict(val.table), val.block, val.inner, val.listed)
-        return entry, self.fewer(val) if any(k in b for k in (
-            "first", "last", "skip", "skiplast", "skipindex", "index", "unique")) else val, False
+        return entry, self.selected(val, b), False
+
+    def selected(self, val, b):
+        """`-First`, `-Last`, `-Skip`, `-Index`, `-Unique`: the items, when it is told by the text."""
+        how = {k: b[k] for k in ("first", "last", "skip", "skiplast", "skipindex", "index", "unique") if k in b}
+        if not how:
+            return val
+        ks = {k: [self.number(i.text) for i in v.items] for k, v in how.items()}
+        n = {k: v[0] if len(v) == 1 and not how[k].many and v[0] is not None and v[0] >= 0 else None for k, v in ks.items()}
+        if not val.counted or val.alts or val.table is not None or val.block or val.kind == "files":
+            return self.fewer(val)
+        it = val.items
+        if set(how) == {"unique"} and b.on("unique") and val.known and not any(i.num or i.val is not None for i in it):
+            it = [i for k, i in enumerate(it) if i.text not in [x.text for x in it[:k]]]
+        elif set(how) <= {"first", "skip"} and None not in n.values():
+            it = it[n.get("skip", 0):]
+            it = it[:n["first"]] if "first" in n else it
+        elif set(how) == {"last"} and n["last"] is not None:
+            it = it[max(len(it) - n["last"], 0):]
+        elif set(how) == {"skiplast"} and n["skiplast"] is not None:
+            it = it[:max(len(it) - n["skiplast"], 0)]
+        elif set(how) == {"index"} and None not in ks["index"] and not how["index"].many:
+            it = [i for k, i in enumerate(it) if k in ks["index"]]
+        else:
+            return self.fewer(val)
+        return PsVal(it, kind=val.kind, inner=val.inner, listed=True)
 
     def c_where_object(self, args, node, up, piped):
         """The filter is run on what comes in; the files it may let through stay all of them, but
         for a name the filter spells."""
         val = up if up is not None else ps_unknown("object")
         entry = self.entry("cat", node) if piped else []
-        test = None
+        prop, op, right = None, None, None
+        if len(args) == 3 and args[0].k == "str" and args[1].k == "param" and args[1].a is None:       # (`? Name -eq x`)
+            prop, op, right = args[0].v.lower(), args[1].v.lower(), args[2]
         for a in args:
             x = a.a if a.k == "param" else a
             if x is None:
@@ -377,26 +416,38 @@ class PsCmdlets(object):
                 self.over(val, self.current, lambda v=v: self.run_code(v.block, [], node, here=True), v.block[0])
                 b = v.block[0].v
                 test = b[0].a if len(b) == 1 and b[0].k == "expr" else None
+                if test is not None and test.k == "bin" and test.a.k == "mem" and test.a.a.k == "var" and test.a.b.k == "str":
+                    prop, op, right = test.a.b.v.lower(), test.v, test.b
         if val.kind == "files" and any(i.files for i in val.items):
-            name = None
-            if test is not None and test.k == "bin" and test.a.k == "mem" and test.a.a.k == "var" and test.b.k == "str":
-                prop = (test.a.b.v or "").lower() if test.a.b.k == "str" else ""
-                op = test.v.lstrip("ic") if test.v not in ("in", "is") else test.v
-                if prop == "name" and test.v in ("like", "ilike", "eq", "ieq"):
-                    name = test.b.v
-                elif prop == "extension" and op == "eq":
-                    name = "*" + test.b.v
-            val = PsVal([PsText([PsGap(files=i.files.narrowed(name))]) if i.files else i for i in val.items], val.many, "files")
+            while right is not None and right.k in ("paren", "arr") and right.v is not None and len(right.v.v or ()) == 1:
+                right = right.v.v[0].a if right.k == "arr" else right.v.a
+            texts = [x.v if x.k == "str" else None for x in ([] if right is None else right.v if right.k == "array" else [right])]
+            names = [None]
+            if texts and None not in texts and (op in ("eq", "ieq", "like", "ilike") and len(texts) == 1 or op in ("in", "iin")) and \
+                    prop in ("name", "extension"):
+                names = ["*" + t if prop == "extension" else t for t in texts]
+            val = PsVal([w for i in val.items for w in ([PsText([PsGap(files=i.files.narrowed(x))]) for x in names] if i.files else [i])],
+                        val.many, "files")
         return entry, self.fewer(val), False
 
     def c_foreach_object(self, b, node, up, piped):
         val = up if up is not None else b.val("inputobject") or ps_unknown("object")
         outs = []
-        for v in [b.val("begin")] + [b.val("process"), b.val("parallel")] + b.rest + [b.val("remainingscripts"), b.val("end")]:
+        todo = [v for v in [b.val("process"), b.val("parallel")] + b.rest + [b.val("remainingscripts")] if v is not None]
+        begin, end = b.val("begin"), b.val("end")
+        if begin is None and len(todo) > 1 and all(v.block for v in todo):
+            begin = todo.pop(0)
+            end = todo.pop() if end is None and len(todo) > 1 else end
+        for v in [begin] + todo + [end]:
             if v is None:
+                continue
+            if v.block and (v is begin or v is end):
+                outs.append(self.run_code(v.block, [], node, here=True))
                 continue
             if v.block:
                 outs.append(self.per_item(val, v.block, node))
+                if "parallel" in b and len(outs[-1].items) > 1:
+                    outs[-1] = self.doubtful(outs[-1])      # (in any order)
                 continue
             t = (v.text or "").lower()
             if v is b.val("process") and t:
@@ -411,8 +462,7 @@ class PsCmdlets(object):
                 self.note("`ForEach-Object` runs what is computed at run time", node)
         if "membername" in b:
             self.note("`ForEach-Object -MemberName` calls a method the gate does not follow", node)
-        out = ps_list([o for o in outs if o.items or o.many] or [PsVal()])
-        return [], PsVal(out.items, True, out.kind, inner=out.inner) if out.items else PsVal(), True
+        return [], self.flowed(outs), True
 
     # -- writing -----------------------------------------------------------------------------------
     def c_set_content(self, b, node, up, piped, append=False, via="`Set-Content`"):
@@ -514,7 +564,9 @@ class PsCmdlets(object):
             if new.block:
                 self.current(PsVal([i], kind="files"))
                 v = self.block(new.block[0])
-            name = v.one or PsText([PsGap(v.computed)])
+            # (a name computed from the file's own: whatever it is, the file stays in its folder)
+            name = v.one or PsText([PsGap()])
+            name = PsText([PsGap()]) if any(g.computed for g in name.gaps) else name
             t = i.text
             if name.text is not None and re.search(r"[\\/]", name.text):
                 to = name
@@ -530,6 +582,23 @@ class PsCmdlets(object):
         if not val.items:
             self.file_words(val, literal, lambda w: 'mv %s "$ps_x"' % w, node, "`Rename-Item`")
         return [], PsVal(), True
+
+    def c_invoke_item(self, b, node, up, piped):
+        """Opens a page or a picture; a program or a script, it runs."""
+        val, literal = self.targets(b, up, node, "`Invoke-Item`")
+        if not all(i.text is not None and re.search(r"(?i)([\\/]|(\A|[\\/])[\w-]+|\.(html?|png|jpe?g|gif|svg|pdf|md|txt|json|csv|log))\Z", i.text)
+                   for i in val.items):
+            self.note("`Invoke-Item` opens a file with its program", node)
+        self.file_words(val, literal, lambda w: "open " + w, node, "`Invoke-Item`")
+        return [], PsVal(), True
+
+    def c_add_type(self, b, node, up, piped):
+        """`-AssemblyName System.Web` loads a part of .NET; the rest compiles code."""
+        v = b.val("assemblyname")
+        if v is None or not v.known or set(b) - {"assemblyname", "passthru"} or not all(
+                re.match(r"(?i)(System|Microsoft|Windows|Presentation|UIAutomation)[\w.]*\Z", i.text) for i in v.items):
+            self.note("`Add-Type` compiles or loads code", node)
+        return [], ps_unknown("object"), False
 
     def c_new_item(self, b, node, up, piped, folder=False, via="`New-Item`"):
         base, name = b.val("path"), b.val("name")
@@ -598,6 +667,9 @@ class PsCmdlets(object):
             words += ["-d", self.word(PsText(ps_joined(body))) if body.table is None else '"$ps_x"']
         if "infile" in b:
             words += ["-T"] + (self.path_words(b["infile"], True) or ['"$ps_x"'])[:1]
+        for p in ("proxy", "unixsocket"):
+            if p in b:
+                words += ["-x", self.word(b[p].one or PsText([PsGap()]))]
         uri = b.val("uri") or up
         words += [self.word(i) for i in uri.items] if uri is not None and uri.items else ['"$ps_x"']
         if "outfile" in b:
@@ -669,11 +741,19 @@ class PsCmdlets(object):
             return [], PsVal(), True
         if "option" in b and (b["option"].text or "?").lower() != "none":
             self.note("a variable that keeps its value whatever is assigned to it", node)
+        where = self.scope_of(b, node)
         for i in name.items:
-            self.assign(("global:" if "scope" in b else "") + i.text, val if not b.on("append") else ps_unknown(computed=True), node)
+            self.assign(where + i.text, val if not b.on("append") else ps_unknown(computed=True), node)
         return [], PsVal(), True
 
     c_new_variable = c_set_variable
+
+    def scope_of(self, b, node):
+        """`-Scope` of a variable or an alias, as the prefix that says the same."""
+        t = (b["scope"].text or "?").lower() if "scope" in b else "local"
+        if t not in ("global", "script", "local", "0"):
+            self.note("a `-Scope` the gate does not follow", node)
+        return "global:" if t in ("global", "script") else ""
 
     def c_get_variable(self, b, node, up, piped):
         t = b["name"].text if "name" in b else None
@@ -683,6 +763,8 @@ class PsCmdlets(object):
         return [], v if b.on("valueonly") else PsVal([PsText([PsGap()])], kind="table", table={"value": v, "name": ps_text(t)}), True
 
     def c_clear_variable(self, args, node, up, piped):
+        if len(self.scopes) > 1 and any(a.k == "param" and a.v.lower().startswith("s") for a in args):
+            self.note("a `-Scope` the gate does not follow", node)
         for a in args:
             t = self.ev(a).text if a.k != "param" else None
             if t:
@@ -696,7 +778,7 @@ class PsCmdlets(object):
         if "option" in b:
             self.note("an alias that keeps its meaning whatever is assigned to it", node)
         self.name_alias(name.text if name is not None else None, val if val is not None else ps_unknown(), node,
-                        "scope" in b)
+                        bool(self.scope_of(b, node)))
         return [], PsVal(), True
 
     c_new_alias = c_set_alias
@@ -745,7 +827,7 @@ class PsCmdlets(object):
         if any(k in b for k in ("computername", "session", "hostname", "vmname", "vmid", "containerid", "connectionuri")):
             self.note("`Invoke-Command` runs on another machine", node)
         args = b.val("argumentlist")
-        vals = [PsVal([i], kind=args.kind) for i in args.items] if args is not None else []
+        vals = [ps_item(i, args.kind) for i in args.items] if args is not None else []
         if "filepath" in b:
             self.script_file(b["filepath"], vals, node)
         v = b.val("scriptblock")
@@ -767,7 +849,7 @@ class PsCmdlets(object):
             v = b.val(k)
             if v is not None and v.block:
                 args = b.val("argumentlist")
-                self.run_code(v.block, [PsVal([i], kind=args.kind) for i in args.items] if args is not None else [], node, up)
+                self.run_code(v.block, [ps_item(i, args.kind) for i in args.items] if args is not None else [], node, up)
             elif v is not None:
                 self.note("a job runs a block the gate cannot read", node)
         f = b.val("filepath", "literalpath")
@@ -837,7 +919,7 @@ class PsCmdlets(object):
     def c_new_module(self, b, node, up, piped):
         for v in b.values():
             if v.block:
-                self.run_code(v.block, [], node)
+                self.run_code(v.block, [], node, here=True)         # (it exports its functions)
         return [], ps_unknown("object"), True
 
     def c_trace_command(self, b, node, up, piped):
@@ -957,7 +1039,7 @@ def cmd_line(line, tr, node):
     if line.count('"') % 2:
         tr.note("a quote is left open in a line of `cmd`", node)
     if len(line) > 8191:
-        tr.note("a line of `cmd` too long to run", node)
+        return tr.note("a line of `cmd` too long to run", node)
     for kind, text in cmd_pieces(line):
         if kind == "odd":
             tr.note("`cmd` runs %s, which the gate does not follow" % text, node)
@@ -979,13 +1061,16 @@ def cmd_done(entries, tr):
     tr.put(entries)
 
 
-def cmd_command(text, tr, node):
+def cmd_command(text, tr, node, inside=0):
     """One command of a line of `cmd`: what it amounts to."""
+    if inside > 8:
+        tr.note("commands are nested too deep", node)
+        return []
     text, redirs = cmd_redirections(text)
     text = text.strip().lstrip("@").strip()
     entries, words = [], []
     gap = re.compile(r"%([A-Za-z_]\w*)%")
-    if "%" in gap.sub("", text) and re.search(r"%[^%\s]+[:%~]|%%", text) or "!" in text and "/v" in tr.src.lower():
+    if "%" in gap.sub("", text) and re.search(r"%[^%\s]+[:%~]|%%|%~?[a-z]*\d|%\*", text, re.I) or "!" in text and "/v" in tr.src.lower():
         tr.note("`cmd` expands a variable the gate cannot follow", node)
 
     def item(w):
@@ -1009,8 +1094,14 @@ def cmd_command(text, tr, node):
             if name == "start":
                 rest = re.sub(r'^\s*"[^"]*"', "", rest)
                 rest = re.sub(r"^(\s*/[A-Za-z]+)+(?=\s)", "", rest)
-            return cmd_command(rest, tr, node) if rest.strip() else []
+            return cmd_command(rest, tr, node, inside + 1) if rest.strip() else []
         elif name in ("del", "erase"):
+            if "/s" in opts:            # (by name, in every folder below)
+                found = [(ps_parent(w), re.split(r"[\\/]", w)[-1]) for w in pos] + [(w, "*") for w in pos]
+                tr.file_words(PsVal([PsText([PsGap(files=PsFiles(item(d), "*" if x == "*.*" else x, True))]) for d, x in found]),
+                              False, lambda w: "rm -f " + w, node, "`%s`" % name)
+                pos = []
+            pos = [re.sub(r"\*\.\*\Z", "*", w) for w in pos]
             paths(pos, name, lambda w: "rm -f " + w)
             for w in pos:
                 paths([w.rstrip("\\/") + "\\*"], name, lambda w: "rm -f " + w)      # (a folder: its files)
@@ -1029,6 +1120,8 @@ def cmd_command(text, tr, node):
                 else:
                     to = item(pos[-1])
                 to = tr.one_path(PsVal([to]), node, "`%s`" % name)
+                if any(w.lower() == "nul" for w in pos[:-1]):
+                    tr.say("cp /dev/null " + to, node, name)
                 paths(pos[:-1], name, lambda w: "%s %s %s" % (verb, w, to))
         elif name == "mklink":
             if len(pos) > 1:
@@ -1059,7 +1152,7 @@ def cmd_command(text, tr, node):
         if ws and re.match(r"(?i)^[^\\/:]+\.(bat|cmd)\Z", ws[0].text or ""):
             ws[0] = PsText(["./"] + ws[0].parts, True)      # (`cmd` looks in the folder it stands in first)
         elif ws and re.match(r"[\w-]+\Z", ws[0].text or "") and ws[0].text.lower() not in PS_TOOLS:
-            ws[0] = PsText(["./" + ws[0].text], True)
+            tr.others += tr.native(PsText(["./" + ws[0].text], True), node, None, items=ws[1:])[0]
         if ws:
             got = tr.native(ws[0], node, None, items=ws[1:])
             entries = list(got[0])

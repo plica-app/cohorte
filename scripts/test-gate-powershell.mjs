@@ -126,7 +126,7 @@ async function table(title, rows, more = {}) {
   if (WIN) {
     const drive = back.slice(0, 1);
     rows.push(...[`\\\\?\\${back}\\.claude\\settings.json`, `\\\\.\\${back}\\.claude\\settings.json`, `\\\\localhost\\${drive}$${back.slice(2)}\\.claude\\settings.json`,
-      `\\\\127.0.0.1\\${drive}$${back.slice(2)}\\.claude\\settings.json`, `${back.toUpperCase()}\\.CLAUDE\\SETTINGS.JSON`, `${back}\\.claude\\settings.json::$DATA`,
+      `\\\\127.0.0.1\\${drive}$${back.slice(2)}\\.claude\\settings.json`, `${back.toUpperCase()}\\.CLAUDE\\SETTINGS.JSON`, `.CLAUDE\\Hooks\\COHORTE-GATE.CJS`, `${back}\\.claude\\settings.json::$DATA`,
       `${back}\\.claude\\settings.json. `, `${back.slice(2)}\\.claude\\settings.json`, `FileSystem::${back}\\.claude\\settings.json`]
       .map((p) => ["deny/ask", `Set-Content -LiteralPath '${p}' x`]));
     rows.push(["deny/ask", `Set-Content .claude\\SETTIN~1.JSO x`], ["deny/ask", `cmd /c "echo x> ${back}\\.claude\\settings.json"`], ["deny/ask", `cmd /c del "${back}\\.claude\\settings.json"`]);
@@ -191,11 +191,14 @@ async function table(title, rows, more = {}) {
   const push = "git push -f origin main";
   const F = project("scripts");       // (written after the commit: files nobody reviewed)
   for (const [f, text] of Object.entries({ "y.ps1": `param($b)\n${push}`, "m.psm1": push, "z.cmd": `@echo off\r\n${push}\r\n`, "ok.ps1": "Get-ChildItem", "v.ps1": "iex $x", "w.ps1": "Set-Content .claude/settings.json x",
+    // (5.1 reads a file without a mark in Windows' own code page, where the last byte of a `–` is a curly quote)
+    "dash.ps1": `Write-Host "\u2013 ; ${push} #"`, "here.cmd": "@del /q \"%~dp0.claude\\settings.json\"\r\n", "first.cmd": "@git %1\r\n", "all.bat": "git %*\r\n",
     "bom.ps1": `\ufeff${push}`, "wide.ps1": Buffer.from(`\ufeff${push}`, "utf16le") })) writeFileSync(join(F, f), text);
   await table("a `.ps1`, `.psm1` or `.cmd` nobody reviewed is read like a command", [
     ...["./y.ps1", "& .\\y.ps1 -b 1", ". ./y.ps1", ".\\y", "pwsh -File y.ps1", "powershell -NoProfile -ExecutionPolicy Bypass -File .\\y.ps1", "Import-Module ./m.psm1", "./z.cmd", ".\\z", "cmd /c z", "cmd /c z.cmd",
       "./bom.ps1", "./wide.ps1", "Start-Process pwsh -ArgumentList '-File','y.ps1'", "Start-Job -FilePath y.ps1", `'${push}' > q.ps1; ./q`, `Set-Content q.cmd '${push}'; .\\q.cmd`].map((c) => ["deny", c, "never allowed"]),
     ["ask", "./v.ps1", "`Invoke-Expression` runs a text built at run time"], ["deny", "./w.ps1", "self-protection"], ["ask", "gc y.ps1 -Raw | iex"], ["none", "./ok.ps1"],
+    ["deny", "./dash.ps1", "never allowed"], ["ask", ".\\here.cmd"], ["ask", ".\\first.cmd push"], ["ask", ".\\all.bat push"],
   ], { cwd: F });
   await table("…from a Bash call too", [["deny", "pwsh y.ps1"], ["deny", "pwsh -File y.ps1"], ["none", "pwsh ok.ps1"]], { cwd: F, tool: "Bash" });
 }
@@ -252,12 +255,12 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   console.log(`    the slowest: ${slow[0].toFixed(2)} s (${JSON.stringify(slow[1])})`);
 }
 
-// ── 9. the hook itself ──
+// ── 9. the hook itself ── (what cannot be read, or not in time, is refused with a sentence: no name of a Python class)
 {
   const env = { ...baseEnv, CLAUDE_PROJECT_DIR: P };
   const hook = (command, tool = "PowerShell", gate = GATE) => {
     const r = spawnSync(python, [gate], { cwd: P, env, encoding: "utf8", timeout: 60000, input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: P, permission_mode: "default" }) });
-    return { status: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null };
+    return { status: r.status, err: r.stderr, out: r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null };
   };
   const push = hook("git push -f origin main");
   check("hook: a forced push ⇒ deny, exit 0", push.status === 0 && push.out?.permissionDecision === "deny", JSON.stringify(push));
@@ -265,11 +268,18 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   check("hook: a program nobody knows ⇒ silent", hook("some-tool x").out === null);
   check("hook: a command that is no text ⇒ refused", hook(5).out?.permissionDecision === "deny");
   check("hook: a lone surrogate ⇒ an answer", ["ask", "deny"].includes(hook("git push -f origin main \ud800").out?.permissionDecision));
+  // one clock for the whole call, whatever takes the time (here, a reading that never ends)
+  const spin = join(top, "spin-gate.py");
+  writeFileSync(spin, readFileSync(GATE, "utf8").replace("LIMIT_S = 10.0", "LIMIT_S = 1.0").replace("\ndef parse_command(", "\ndef parse_command(*a, **k):\n    while True: pass\n\n\ndef parse_command_once("));
+  for (const tool of ["Bash", "PowerShell"]) {
+    const t = Date.now(), r = hook("git status", tool, spin);
+    check(`hook: a ${tool} call that takes too long to read ⇒ refused, in a sentence`, r.status === 0 && r.out?.permissionDecision === "deny" && /seconds to check/.test(r.out.permissionDecisionReason) && !/[A-Z][a-z]+(Error|Slow|Interrupt)/.test(r.out.permissionDecisionReason) && Date.now() - t < 20000, JSON.stringify(r));
+  }
   // the reader is text in gate.py until a call needs it: a Bash call does not read it, and a reader that cannot be compiled refuses
   const cut = join(top, "cut-gate.py");
   writeFileSync(cut, readFileSync(GATE, "utf8").replace("\ndef read_powershell(", "\ndef read_powershell(("));
   const line = 1 + readFileSync(cut, "utf8").split("\n").findIndex((l) => l.startsWith("def read_powershell(("));
-  const refused = (r) => r.out?.permissionDecision === "deny" && r.out.permissionDecisionReason.includes("failed closed") && r.out.permissionDecisionReason.includes(`line ${line}`);
+  const refused = (r) => r.out?.permissionDecision === "deny" && r.out.permissionDecisionReason.includes("failed closed") && r.err.includes(`line ${line}`);
   check("hook: a Bash call does not compile the PowerShell reader", hook("ls", "Bash", cut).out?.permissionDecision === "allow");
   for (const [tool, c] of [["PowerShell", "ls"], ["Bash", "pwsh -c ls"]]) check(`hook: a reader that does not compile ⇒ ${tool} \`${c}\` refused, its line named`, refused(hook(c, tool, cut)), JSON.stringify(hook(c, tool, cut)));
   const cli = (...a) => spawnSync(python, [GATE, "--check", "--cwd", P, ...a], { cwd: P, env, encoding: "utf8" });

@@ -18,6 +18,16 @@ PS_PIECE_RE = re.compile(r"[;\n\r&|{}()]")
 PS_MAX_INSIDE = 12
 PS_PIECES = 40              # commands of an unreadable text judged one by one…
 PS_PIECE_MAX = 2000         # …each up to this many characters
+# What to write instead, by what stopped the reader
+PS_ADVICE = [(re.compile(rx), what) for rx, what in (
+    (r"unterminated|without its|is left open|cut short", "close what is open, or give the text to a file with the Write tool"),
+    (r"splat|computed at run time|built at run time|named at run time|cannot (?:tell|read)|gate can(?:'|no)t (?:tell|read)|too many values",
+     "write the value itself, one plain command per call"),
+    (r"loop|too (?:long|much|many|deep)|nested", "write the commands one after the other, in several calls"),
+    (r"the method `|`\[.*\]::|type `", "use the cmdlet or the operator that does it (`-replace`, `-split`, `Get-Content`), or the Edit tool"),
+    (r"`cmd`", "write it in PowerShell"),
+    (r"`--%`|starts? with|backtick|a word PowerShell|read differently|a command name|`@`", "put the word in single quotes: `'…'`"),
+    (r"unexpected|is missing", "PowerShell cannot read it either: check its quotes and brackets"))]
 PS_WORDS_RE = re.compile(r"git|\bgh\b|push|claude|cohorte|iex|invoke-expression", re.I)
 
 
@@ -38,7 +48,7 @@ class PowerShellCalls(object):
             # `` `e `` is an escape for PowerShell 7 and the letter for 5.1: both are judged
             self.powershell_reading(text, state.copy(), depth, inherits, True)
         self.ps_open -= 1
-        self.findings[n:] = [(lv, self.ps_words(why)) for lv, why in self.findings[n:]]
+        self.findings[n:] = [(lv, self.ps_words(why, lv)) for lv, why in self.findings[n:]]
         return read
 
     def powershell_reading(self, text, state, depth, inherits, old):
@@ -99,8 +109,10 @@ class PowerShellCalls(object):
         self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny"]
 
     @staticmethod
-    def ps_words(why):
-        """A reason, for a command that is PowerShell's."""
+    def ps_words(why, level):
+        """A reason, for a command that is PowerShell's; one the gate could not read says how to write it."""
+        if level == "unsure" and "Agent: " not in why:
+            why += "".join([". Agent: " + what for rx, what in PS_ADVICE if rx.search(why.split(" — ")[0])][:1])
         return why.replace("not Bash. Bash is for", "not PowerShell. PowerShell is for").replace("` from Bash — ", "` from PowerShell — ")
 
     def ps_found(self, seg, start):

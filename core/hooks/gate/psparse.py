@@ -68,8 +68,8 @@ class Ps(object):
 
 
 def ps_blank(c):
-    """A blank between two words — PowerShell takes every Unicode one."""
-    return c in " \t\f\v\x85\xa0" or (c > "\x7f" and unicodedata.category(c) == "Zs")
+    """A blank between two words — PowerShell takes every Unicode one, U+2028 and U+2029 too."""
+    return c in " \t\f\v\x85\xa0" or (c > "\x7f" and unicodedata.category(c) in ("Zs", "Zl", "Zp"))
 
 
 def ps_ends_word(c):
@@ -393,7 +393,7 @@ class PsReader(object):
 
     def st_switch(self, at):
         self.blanks(True)
-        cond = None
+        cond, how = None, None
         while self.peek() and self.peek() in PS_DASHES:
             m = PS_SIMPLE_NAME_RE.match(self.s, self.i + 1)
             opt = m.group().lower() if m else ""
@@ -401,8 +401,9 @@ class PsReader(object):
                 self.fail("an option of `switch` the gate does not know")
             self.i = m.end()
             self.blanks(True)
+            how = how or "odd"
             if "file".startswith(opt):
-                f_at = self.i
+                how, f_at = "file", self.i
                 f = self.argument()
                 cond = self.node("expr", f_at, a=f, b=[])
                 self.blanks(True)
@@ -421,7 +422,7 @@ class PsReader(object):
             c = self.peek()
             if c == "}" and (clauses or default is not None):
                 self.i += 1
-                return self.node("switch", at, a=cond, v=clauses, b=default)
+                return self.node("switch", at, a=cond, v=clauses, b=default, x=how)
             if not c or c in "})|&":
                 self.fail("a clause of `switch`")
             if self.word_here() == "default":
@@ -437,7 +438,7 @@ class PsReader(object):
         while self.i < self.n and not ps_ends_word(self.s[self.i]) and self.s[self.i] not in "'\"`$":
             self.i += 1
         name = self.s[j:self.i]
-        if not name:
+        if not name or self.peek() and self.peek() in "'\"`$":       # (its next character is a part of it)
             self.fail("a function without a plain name")
         self.blanks(True)
         params = None
@@ -450,7 +451,12 @@ class PsReader(object):
         self.i += 1
         return self.node("function", at, v=name, a=params, b=self.block("}"))
 
-    st_filter = st_function
+    def st_filter(self, at):
+        n = self.st_function(at)
+        if not n.b.b:                       # (its body is a `process` block)
+            n.x = "filter"
+            n.b = self.node("block", n.b.at, v=[], a=n.b.a, b=[("process", self.node("block", n.b.at, v=n.b.v, b=[]))])
+        return n
 
     def st_try(self, at):
         b = self.body("try")
@@ -840,7 +846,8 @@ class PsReader(object):
                 self.fail("a variable whose name starts with `:`")
             if not name and self.peek() and self.peek() in "$^":
                 name, self.i = self.peek(), self.i + 1
-            if not name or self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
+            if not name or name[0] == "?" and len(name) > 1 or \
+                    self.peek() and not ps_ends_word(self.peek()) and self.peek() not in ".[=":
                 self.i = at                 # (`@scope/package`: a word)
                 return self.generic()
             if self.peek() and not ps_ends_word(self.peek()):

@@ -33,6 +33,7 @@ const SUITE = [
   ["gate", ["scripts/test-gate.mjs"]],
   ["gate-powershell", ["scripts/test-gate-powershell.mjs"]],
   ["gate-powershell-fuzz", ["scripts/test-gate-powershell-fuzz.mjs"]],
+  ["gate-powershell-run", ["scripts/test-gate-powershell-run.mjs"]],
   ["gate-launcher", ["scripts/test-gate-launcher.mjs"]],
   ["portable", ["scripts/test-portable.mjs"]],
   ["profile-commands", ["scripts/test-profile-commands.mjs"]],

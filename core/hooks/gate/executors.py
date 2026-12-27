@@ -4,8 +4,10 @@ is written there; code the gate has no reading for is unsure, unless it plainly 
 """
 
 import base64
+import os
 import re
 
+from .runtime import expand_home
 from .shell import DYN, static_word
 from .options import OptSpec, read_options, tail_word
 from .indirect import STDIN_FILES
@@ -207,6 +209,10 @@ class Executors(object):
                 else:
                     self.powershell_words([static_word(code)], seg, state, depth)
                 return
+            if v == "-wd" or len(v) > 3 and "-workingdirectory".startswith(v):
+                state = self.child_of(state, args[k + 1] if k + 1 < len(args) else None)
+                k += 2
+                continue
             if v in ("-help", "-h", "-?") or (v in ("-version", "-v") and inv.name != "powershell"):
                 return
             k += 2 if v in PS_VALUED else 1
@@ -217,6 +223,16 @@ class Executors(object):
                 self.opaque("`%s` runs what its input holds" % inv.name, src.raw)
             else:
                 self.powershell_words([static_word(text)], seg, state, depth)
+
+    def child_of(self, state, w):
+        """The state of a process started in the folder `w`."""
+        state = state.copy()
+        d = None if w is None else self.classify_dynamic_dir(w, state) if w.dynamic else os.path.join(state.cwd or "/", expand_home(w.value))
+        if d is None or not os.path.isdir(d) or not (os.path.isabs(d) and (state.cwd_known or os.path.isabs(expand_home(w.value)))):
+            state.cwd_known = False
+        else:
+            state.cwd, state.cwd_known = os.path.realpath(d), True
+        return state
 
     def make_text(self, inv, seg, state, depth):
         """`make --eval='…'`, `make -f -`: makefile text given by the call, whose recipes are

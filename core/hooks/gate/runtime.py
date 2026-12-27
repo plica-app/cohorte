@@ -5,10 +5,13 @@ The hook is registered with onFailure "block", so every git call draws on one gl
 and `BUDGET_S` are computed when the gate starts, which is why this module comes first.
 """
 
+import _thread
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 
@@ -34,6 +37,31 @@ def remaining():
     return BUDGET_S - (time.monotonic() - _START)
 
 
+# …and one limit holds for the whole call, whatever takes the time: past it the call is refused, long
+# before the launcher (gate.cjs, 25 s) or Claude Code stops waiting for an answer.
+LIMIT_S = 10.0
+
+
+class TooSlow(BaseException):       # (no `except Exception` on the way may keep it)
+    pass
+
+
+def _too_slow(*_):
+    raise TooSlow()
+
+
+def watch():
+    """Raises TooSlow in the main thread once LIMIT_S is over. The function returned calls it off."""
+    try:
+        signal.signal(signal.SIGINT, _too_slow)
+        t = threading.Timer(max(LIMIT_S - (time.monotonic() - _START), 0.1), _thread.interrupt_main)
+        t.daemon = True
+        t.start()
+        return t.cancel
+    except Exception:                # (no thread to be had: the launcher's limit is left)
+        return lambda: None
+
+
 _GIT_ENV = None
 
 
@@ -53,12 +81,18 @@ def git_env(extra=None):
     return _GIT_ENV
 
 
+GIT_SAID = {}           # what git answered in this call: nothing changes while the gate looks
+
+
 class TimedOut(Exception):
     pass
 
 
 def run_git(args, cwd, timeout=3.0, env=None, raise_timeout=False):
     """(returncode, stdout) — or None when git can't run here or the budget is spent."""
+    asked = (tuple(args), cwd) if env is None else None
+    if asked in GIT_SAID:
+        return GIT_SAID[asked]
     left = remaining()
     if left <= 0.05:
         if raise_timeout:
@@ -75,6 +109,8 @@ def run_git(args, cwd, timeout=3.0, env=None, raise_timeout=False):
         return None
     except Exception:
         return None
+    if asked:
+        GIT_SAID[asked] = p.returncode, p.stdout
     return p.returncode, p.stdout
 
 

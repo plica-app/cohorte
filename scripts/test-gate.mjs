@@ -3106,7 +3106,7 @@ console.log("gate.py — where a git command works and which branch is checked o
     ["env -C . git merge feat", "deny"], ["env --chdir=. git merge feat", "deny"], ["GIT_DIR=.git git cherry-pick feat", "deny"],
     ["git -C . merge origin/main", "allow"], ["git -C . pull", "allow"], ["git -C . merge --abort", "allow"],
     // a place the gate can't resolve: unsure, unless the revision is the default branch's own history
-    ["pushd . && git merge feat", "ask"], ['cd "$D" && git merge feat', "ask"], ['git -C "$D" cherry-pick feat', "ask"],
+    ["pushd . && git merge feat", "deny"], ['pushd "$D" && git merge feat', "ask"], ['cd "$D" && git merge feat', "ask"], ['git -C "$D" cherry-pick feat', "ask"],
     ['cd "$D" && git branch -m trunk', "ask"], ['cd "$D" && git pull origin feat', "ask"],
     ["export GIT_DIR=.git; git merge feat", "ask"], ['cd "$D" && git cherry-pick --stdin', "ask"],
     ['cd "$D" && git merge origin/main', "allow"], ['cd "$D" && git rebase main', "allow"], ['cd "$D" && git pull origin main', "allow"],
@@ -4220,6 +4220,48 @@ modes("values", familyRepo(), [
   ["x=.claude/settings.json; printf x; rm \"$x\"", "deny"], ["x=$(date); x=.claude/settings.json; rm \"$x\"", "ask"],
   ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
 ]);
+
+console.log("gate.py — a folder told at run time, git's variables as state, py, pushd, npm exec -c, findstr");
+modes("found through PowerShell", familyRepo(), [
+  ["rm \"$PWD/.claude/\"*", "deny"],
+  ["rm -rf \"$PWD\"/.claude/*", "deny"],
+  ["rm \"$PWD/.claude/settings\"*", "deny"],
+  ["rm \"$PWD/dist/\"*", "allow"],
+  ["cp src/settings.json \"$PWD/.claude\"", "deny"],
+  ["cp src/*.json \"$PWD/.claude\"", "deny"],
+  ["cp src/*.ts \"$PWD/dist\"", "allow"],
+  ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/.claude\"", "ask"],
+  ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/dist\"", "allow"],
+  ["export GIT_SSH_COMMAND='git push --force origin main'; git fetch", "deny"],
+  ["export GIT_EDITOR='git push --force origin main' ; git commit", "deny"],
+  ["GIT_EXTERNAL_DIFF='git push --force origin main'; export GIT_EXTERNAL_DIFF; git diff", "deny"],
+  ["export GIT_EDITOR=true; git rebase --continue", "allow"],
+  ["export GIT_PAGER=cat; git log", "allow"],
+  ["export EDITOR='code --wait'; git status", "allow"],
+  ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='push -f origin main'; git x", "ask"],
+  ["py -3 -c \"import os; os.system('git push --force origin main')\"", "deny"],
+  ["echo \"import os; os.system('git push --force origin main')\" | py -", "deny"],
+  ["py -3.12 -m pytest", "allow"],
+  ["py -c \"print(1)\"", "allow"],
+  ["pushd .; rm .claude/settings.json", "deny"],
+  ["pushd .; npx prettier --write .claude/settings.json", "ask"],
+  ["pushd .claude && rm *", "deny"],
+  ["pushd .claude; popd; rm .claude/settings.json", "deny"],
+  ["pushd src; popd; rm a.ts", "allow"],
+  ["npm exec -c \"git push --force origin main\"", "deny"],
+  ["npm exec --call=\"git push --force origin main\"", "deny"],
+  ["npm exec -c \"eslint src\"", "allow"],
+  ["tasklist | findstr node", "allow"],
+  ["npm ls | findstr python", "allow"],
+  ["pushd src && npm test && popd", "allow"],
+  ["pwsh -wd .claude -c 'ri settings.json'", "deny"],
+]);
+{
+  // a wildcard that names half a disk: read for a second at most, and in doubt a question
+  const slow = "rm /System/Library/*/*/*/*/*/*.log /usr/*/*/*/*/*/*.log", t = Date.now();
+  const r = run(bash(slow, familyRepo()), ISOLATED_USER);
+  check("a wildcard over a whole disk ⇒ an answer within seconds", ["ask", "deny", "allow"].includes(r.decision) && Date.now() - t < 6000, `${r.decision} in ${Date.now() - t} ms`);
+}
 
 console.log("gate.py — shell start-up files and descriptors");
 modes("start-up", familyRepo(), [

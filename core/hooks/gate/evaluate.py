@@ -10,7 +10,7 @@ import os
 import re
 import time
 
-from .runtime import expand_home
+from .runtime import expand_home, GIT_SAID
 from .shell import parse_command, ParseError
 from .ownership import Ownership
 from .approve import ps_allows, ps_granted, ps_spellings, rule_matches
@@ -289,6 +289,7 @@ def added_dir_write(ctx, tool, targets):
 
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
+    GIT_SAID.clear()
     tool = payload.get("tool_name")
     if not isinstance(tool, str):
         raise PayloadError("tool_name is missing or not a string")

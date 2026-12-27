@@ -44,7 +44,7 @@ and environment. It adds about 20 ms to a call, the time Node takes to start.
 - The gate runs with the standard library only: a `json.py` in the project, `PYTHONPATH` or a site-packages does not
   reach it.
 - Which Python was found is not remembered anywhere: a file that says so could be written by an agent.
-- No Python, a gate that crashes, that does not answer within 60 s, or an answer cut short: the call is **denied**,
+- No Python, a gate that crashes, that does not answer within 25 s, or an answer cut short: the call is **denied**,
   with what to install or run. Only in a folder that is no Cohorte project does the call go through then.
 
 A project synced by an older cohorte has `python3 "$CLAUDE_PROJECT_DIR/…/cohorte-gate.py"` there, or the same with
@@ -148,7 +148,7 @@ remote's copy (`origin/main`). So `git checkout main && git pull`, `git merge or
 
 **Unsure (a prompt; refused in an unattended mode):** what the gate cannot determine.
 
-- The branch can't be known — a `cd` it can't follow, `pushd`, `git -C "$DIR"`, an exported
+- The branch can't be known — a `cd` or a `pushd` it can't follow, `git -C "$DIR"`, an exported
   `GIT_DIR` — and the command would bring commits in: `cd "$D" && git merge feat`. Revisions that
   are the default branch's own history whatever is checked out stay free: `origin/main`, `main`,
   `HEAD~1`, `@{u}` (`cd "$D" && git pull origin main`, `git rebase main`).
@@ -174,7 +174,8 @@ remote's copy (`origin/main`). So `git checkout main && git pull`, `git merge or
   git run hooks the gate does not read.
 
 **Commands git itself runs are judged as commands:** `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
-`GIT_SSH_COMMAND`, `GIT_PAGER` and the like; a `-c` key that names a program (`core.pager=…`,
+`GIT_SSH_COMMAND`, `GIT_PAGER` and the like, before the command or exported earlier in the call (so are
+`GIT_CONFIG_COUNT` and its keys); a `-c` key that names a program (`core.pager=…`,
 `core.sshCommand`, a credential helper); `git rebase --exec '…'`, `git bisect run …`,
 `git submodule foreach '…'`, `git for-each-repo`, `--upload-pack=…` / `--receive-pack=…`. One
 built at run time is **unsure**.
@@ -528,7 +529,8 @@ The gate follows indirection when the inner text is static:
 - `eval "…"`, `eval -- "…"`, `trap -- '…' EXIT`
 - `ssh host [options] [--] '…'`, and what `ssh host` or `ssh host bash -s` reads from a heredoc
   or a pipe
-- inline code: `python -c`, `node -e`/`--eval=`, `perl -e`, `ruby -e`, `php -r`, `deno eval`,
+- `npm exec -c '…'`, `--call='…'`, `pnpm exec -c '…'`
+- inline code: `python -c`, `py -3 -c`, `node -e`/`--eval=`, `perl -e`, `ruby -e`, `php -r`, `deno eval`,
   found behind each interpreter's own options (`ruby -rfileutils -e …`, `python3 -X dev -c …`,
   `node --stack-size 2000 -e …`), and code read from the input (`python3 - <<'PY'`). Code that
   starts processes is **unsure** — a call, not a word: `platform.system()`, `/v(\d+)/.exec(s)` and
@@ -816,7 +818,9 @@ of this page, the same as a Bash one, and so is `pwsh -c` inside a Bash call.
 
 The gate parses the text as PowerShell does, 5.1 and 7 (a suite compares it with PowerShell's own parser), works out
 what is static in it — variables, `$env:X`, arrays, hashtables and splatting, text operators and methods, functions,
-aliases, scopes, branches and loops — and writes down the plain commands it amounts to. The rules then judge those:
+aliases, scopes, branches and loops — and writes down the plain commands it amounts to. A value counts as static only when
+the gate works it out exactly (a second suite runs generated snippets in PowerShell and compares the arguments); any other
+is computed at run time, and asked about in a program's arguments or a path. The rules then judge those commands:
 there is no second copy of them. `git push -f`, `& "C:\Program Files\Git\cmd\git.exe" push -f`,
 `$a = 'push','-f'; git @a` and `iex 'git push -f'` are the same command.
 
@@ -824,7 +828,10 @@ there is no second copy of them. `git push -f`, `& "C:\Program Files\Git\cmd\git
 | --- | --- |
 | a program (`git`, `gh`, `npm`, `node`…) | itself, with the arguments PowerShell gives it |
 | `Set-Content`, `Out-File`, `Tee-Object`, `>`, `New-Item`, `Copy-Item`, `Move-Item`, `Remove-Item`, `Expand-Archive`, `Invoke-WebRequest -OutFile`, `[IO.File]::WriteAllText`… and their aliases | a write, a copy, a move or a deletion of the same files; the reason names the cmdlet |
-| `Set-Location`, `Push-Location`, `$env:PATH = …`, `$env:GIT_DIR = …` | `cd`, `export`: what follows is judged from there |
+| `Set-Location`, `Push-Location`, `Pop-Location`, `$env:PATH = …`, `$env:GIT_DIR = …` | `cd`, `pushd`, `popd`, `export`: what follows is judged from there |
+| `icacls`, `attrib`, `takeown`, `robocopy`, `xcopy`, `fc.exe`, `tree`, `.Kill()` | `chmod`, `cp` and `rm`, `diff`, `ls`, `kill` |
+| `Invoke-WebRequest`, `.DownloadString(…)`, `Resolve-DnsName`, `Test-Connection`, `[Net.Dns]`, `-ComputerName` | `curl`, `ping`: allowed without asking for this machine only. So is a file of `\\server\share` |
+| `A; if ($?) { B }`, `A; if ($LASTEXITCODE -eq 0) { B }` | `A && B`, which Windows PowerShell 5.1 does not have |
 | `cmd /c`, `bash -c`, `wsl`, `Start-Process`, `Invoke-Expression`, `Start-Job`, `ForEach-Object { … }`, `& { … }`, a function or an alias of the call | what it runs |
 | `Get-Content`, `Get-ChildItem`, `Select-String`, `Test-Path`, `Where-Object`, `git status`, the profile's commands, the pipeline scripts… | allowed without asking, like `cat` or `ls` |
 
@@ -838,10 +845,14 @@ as the same words may be another command there, but a `deny` or an `ask` of eith
 with the text as Claude Code does — its quotes and slashes included, whatever the letter case, an alias as its cmdlet — and never
 approves a name the call gave another meaning.
 
+A script without a byte-order mark and with letters outside ASCII is read twice, as PowerShell 7 does (UTF-8) and as 5.1
+does (Windows' code page).
+
 **Unsure**, among what the gate does not follow: a command name or a text computed at run time (`& $x`, `iex $x`), a
-downloaded script, `Add-Type`, `New-Object -ComObject`, a remote session (`Invoke-Command -ComputerName`), `Import-Module` of
+downloaded script, `Add-Type` (but for `-AssemblyName System.…`), `New-Object -ComObject`, a remote session (`Invoke-Command -ComputerName`), `Import-Module` of
 a file, a method that starts a process, a cmdlet given parameters it does not have, `class`, `using`, `data`, and
-whatever the parser does not accept. A text that cannot be parsed is still denied when a piece of it would be. What a
+whatever the parser does not accept. The reason says how to write it instead: quote the word, write the value itself, use an
+operator, the Edit tool or several calls. A text that cannot be parsed is still denied when a piece of it would be. What a
 script file (`.ps1`, `.cmd`, `.bat`) holds is read under [the same conditions](#scripts-the-agent-may-have-written) as any script.
 
 ### Expansions in a command the gate allows
@@ -949,7 +960,8 @@ In an active project, these cases are **denied** with a reason (JSON, exit 0):
 - unparseable stdin that still looks like a tool call
 
 Stdin that is not a tool call at all is ignored. Every git call draws on one time budget
-(6 s), and an exhausted budget answers **ask**, never allow. The installer registers the hook
+(6 s), and an exhausted budget answers **ask**, never allow. A call that takes more than 10 s to check is **denied**, with a
+reason that says so: before 2.1.295, Claude Code lets a call through when its hook is too slow to answer. The installer registers the hook
 with `"onFailure": "block"`, so a hook that cannot start blocks too (from Claude Code 2.1.295; an older client lets
 the call through when `node` or `cohorte-gate.cjs` is missing). Without a Python, the launcher answers in the gate's
 place: a denial that says how to install one. `cohorte doctor` reports each of these.
@@ -974,13 +986,13 @@ only read before the command (or before `--`): a `--cwd=` or `--unattended` insi
 is part of the command. Pass the command as one quoted string; several arguments are re-quoted.
 
 **The chain's directory.** A `cd` into a folder of the project (or of one of its worktrees) moves
-the chain there, and what follows is judged from that folder (`cd src && npm test`). Three
+the chain there, and what follows is judged from that folder (`cd src && npm test`); so does `pushd`, which `popd` undoes. Three
 run-time folders are known to the gate and followed when they are inside the project, written
 in double quotes: `cd "$PWD"`, `cd "$CLAUDE_PROJECT_DIR"` and `cd "$(git rev-parse
 --show-toplevel)"` — and a folder that exists under one of them, named in plain letters
 (`cd "$CLAUDE_PROJECT_DIR/apps/api"`). Any other `cd` — home, `-`, another tree, any other path
 computed at run time, `$CLAUDE_PROJECT_DIR` unquoted (unset, it is the home folder), a `..` or a
-variable after them — and `pushd`/`popd` end what is the project's: from there on only reads and writes to an absolute temporary path are allowed
+variable after them — ends what is the project's: from there on only reads and writes to an absolute temporary path are allowed
 outright (`cd /etc && echo x > specs/reports/a.txt` and `cd ~ && npx prettier --write .` are
 Claude Code's to decide).
 
