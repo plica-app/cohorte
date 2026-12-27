@@ -805,6 +805,9 @@ Some builtins read a word as an expression, or set a variable. `printf` is allow
 `%n`, its `%d` with a number as above; `[`/`test` with `-eq` and the like between two such numbers, or with a text test on
 quoted words.
 
+A `\` at the end of a line goes on with the command only after a blank. Glued to something (`"$HOME\` and the rest on the
+next line) it can build an expansion the gate did not read: the call is not allowed.
+
 Anything else ends the approval of the whole call, not only of the command that holds it: a name in an expression
 (`$((n + 1))`, `((i++))`), `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `${x@Q}`, `${a[$i]}`, zsh flags (`${(f)x}`), `=(…)`, `<(…)`.
 The gate does not deny these: with a person there, Claude Code's own permissions decide; in a background run the call is

@@ -2035,7 +2035,7 @@ console.log("gate.py — the pipeline scripts, called with node");
     "cat <<'E'\n$((PATH=1)) ${(e)x}\nE\n:", "cat <<E\nPATH=1 ((HOME=1)) $((1+1)) $HOME\nE\n:", "printf '%d %s\\n' 3 'PATH=1'", "printf '%-10s %5d\\n' foo 3", "CI=1 git log -1", "echo {a,b} {x}", "[ -n \"$x\" ]", "[ \"$x\" = y ]", "[ ! -f f.txt ]", "test -d src", "[ 3 -eq 3 ]", "[ $? -ne 0 ]",
     // a number printed by a command that prints nothing else may be counted with
     "echo $(( $(wc -l < f.txt) + 1 ))", "echo $(( $(git log --oneline | wc -l | tr -d ' ') + 1 ))", "echo $(( $(date +%s) - 5 ))", "echo $(( $(git rev-list --count main..HEAD) * 2 ))", "echo $(( `grep -c x f.txt` + $(grep -c y f.txt || echo 0) ))", "[ \"$(git rev-list --count HEAD)\" -gt 0 ]", "printf '%d\\n' \"$(wc -l < f.txt)\"",
-    "ls *(.)", "ls *(om[1])", "echo $'a\\tb'"];
+    "ls *(.)", "ls *(om[1])", "echo $'a\\tb'", "git log \\\n  --oneline \\\n  -3", "cat <<E\na \\\nb\nE\n:"];
   const RUN = "$(touch P)", EV = `a[${RUN}]`;
   const not = [
     // zsh's special parameters, flags and forms of assignment
@@ -2051,7 +2051,10 @@ console.log("gate.py — the pipeline scripts, called with node");
     // code inside a pattern or a default
     "ls ${x:-src(e:'touch P':)}", `ls \${x:-"src(e:'touch P':)"}`, `cat \${x:-=(touch P)}`, "cat ${x:-<(touch P)}", `echo \${x:-${RUN}}`, "ls *(e.touch.)", "ls *(+touch)", "ls *(.+touch)", "echo =(git log)", "ls ~[x]", "echo hi {x}>/dev/null",
     // `$'…'`: bash keeps a backslash zsh drops
-    "echo $'\\q'", "bash -c $'echo \\$\\(touch P\\)'"];
+    "echo $'\\q'", "bash -c $'echo \\$\\(touch P\\)'",
+    // a line continuation: gone before the shell reads its tokens, so it can make one
+    `echo "$\\\n(touch P)"`, "echo $\\\n{functions[ls]::=touch P}; ls", `echo $argv\\\n['${EV}']`, "cat <<E\n$\\\n(touch P)\nE", "cat <<EF\nE\\\nF\ntouch P\nEF", "cat <<E\\\nF\nE\necho '$(touch P)'\nEF",
+    "cat <\\\n(touch P)", "cat =\\\n(touch P)", "ls *\\\n(e:'touch P':)", "ls *(\\\ne:'touch P':)", "cat <<<\"$\\\n(touch P)\"", "echo a &\\\n& touch P", `echo "$HOME\\\n/x"`];
   for (const extra of [{}, { COHORTE_DETACHED: "1" }]) {
     const env = { ...base, ...extra }, where = extra.COHORTE_DETACHED ? "in a background run" : "in a session", bad = [];
     const at = (cmd) => got(run(bash(cmd, d), { projectDir: d, env }));

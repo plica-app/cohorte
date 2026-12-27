@@ -7,7 +7,7 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
-## 1.13.0 — 2026-12-26
+## 1.13.0 — 2026-12-27
 
 - **In a team, everyone on a project updates before `/cohorte-update` is committed there.** The new gate and agents call
   scripts that 1.12.0 does not have, and its `cohorte doctor` would advise a sync that commits the older gate. From this
@@ -48,8 +48,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   another way that the disk reads as the same one was approved without its commands being judged. The files the gate
   protects are compared the same way everywhere. Earlier versions have this problem too: update.
 - **Security: the gate approves a call by itself only when it knows what each of its expansions does, in bash and in zsh.**
-  Some forms of `${…}`, `$((…))`, `printf` and `[` run code or set a variable while the shell reads them, and calls that
-  held one were approved, in a session and in a background run. Earlier versions have this problem too: update.
+  Some forms of `${…}`, `$((…))`, `printf` and `[` run code or set a variable while the shell reads them, and a `\` at the end
+  of a line could hide one. Calls that held one were approved, in a session and in a background run. Earlier versions have
+  this problem too: update.
 - **So a few ordinary forms are no longer approved without asking:** arithmetic on a variable (`$((n + 1))`, `((i++))`),
   `[ "$n" -eq 1 ]`, `${x:=…}`, `${!x}`, `printf -v`. In a session Claude Code's own permissions decide; a background run
   refuses the call. `$((1 + 2))` and `$(( $(wc -l < file) + 1 ))` still pass. The list is in `docs/reference/gate.md`.

@@ -1085,6 +1085,8 @@ class Lexer(object):
             # it. One that holds `$` or a backtick is not followed (`<<$X` ends at a line `$X`).
             if DYN in target.value or "$" in target.raw or "`" in target.raw:
                 raise ParseError("a heredoc delimiter with `$` or a backtick")
+            if "\\\n" in target.raw:
+                raise ParseError("a line continuation in a heredoc's delimiter")
             quoted = target.quoted or any(ch in target.raw for ch in "'\"\\")
             self.pending.append((target.value, op == "<<-", quoted, seg))
             seg.redirs.append(Redir(op, fd, target))
@@ -1106,11 +1108,18 @@ class Lexer(object):
                 j = self.s.find("\n", self.i)
                 line = self.s[self.i:] if j < 0 else self.s[self.i:j]
                 nxt = self.n if j < 0 else j + 1
+                # the shell joins continued lines before it looks for the delimiter
+                while not quoted and j >= 0 and (len(line) - len(line.rstrip("\\"))) % 2:
+                    j = self.s.find("\n", nxt)
+                    line = line[:-1] + (self.s[nxt:] if j < 0 else self.s[nxt:j])
+                    nxt = self.n if j < 0 else j + 1
                 cmp = line.lstrip("\t") if strip else line
                 if cmp == delim:
                     self.i = nxt
                     break
                 if self.depth and cmp.startswith(delim) and cmp[len(delim):].lstrip().startswith(")"):
+                    if not self.s.startswith(line, self.i):
+                        raise ParseError("a line continuation before a heredoc's delimiter")
                     # `EOF)` closing a $( … ) on the delimiter line — bash accepts it
                     self.i += len(line) - len(cmp) + len(delim)
                     break
@@ -1487,6 +1496,8 @@ class Lexer(object):
     def _read_dollar(self, w, buf, in_dq):
         s = self.s
         nx = self.peek(1)
+        if CUT_DOLLAR_RE.match(s, self.i):      # `$\<newline>(cmd)`: the shell reads `$(cmd)`
+            raise ParseError("a line continuation inside an expansion")
         if nx == "(":
             self.i += 3
             if self.peek(-1) != "(" or not self._scan_arith(w):
@@ -1665,10 +1676,17 @@ PLAIN_NUMBER_RE = re.compile(r"\$(?:[?#$]|\{(?:[?#$]|#[A-Za-z_][A-Za-z0-9_]*(?:\
 PLAIN_MATH_RE = re.compile(r"[\s0-9()+\-*/%&|^~?:,<>!=]*\Z")
 
 
+# A line continuation is removed before the shell reads its tokens: after a blank it only goes on with the
+# command; glued to something it can make one (`<\<newline>(cmd)`, `*\<newline>(e:'cmd':)`, `&\<newline>&`).
+GLUED_LINE_RE = re.compile(r"(?<![ \t])\\\n")
+CUT_DOLLAR_RE = re.compile(r"\$[@*#?$!-]?\\\n")
+
+
 def parse_plain(text):
     """(the segments of `text`, whether every expansion in it is plain)."""
     budget = [0, 0, True]
-    return parse_command(text, None, budget), budget[2]
+    segs = parse_command(text, None, budget)
+    return segs, budget[2] and not GLUED_LINE_RE.search(text)
 
 
 def plain_math(s, start, end, cuts):
