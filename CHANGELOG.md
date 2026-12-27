@@ -9,9 +9,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 
 ## 1.13.2 — 2026-12-27
 
-- **One `printf` command could freeze the gate.** With `%0A` repeated a few dozen times in the format, each repeat doubled the
-  time the gate took to read it. Claude Code then waited for the hook to time out: from 2.1.295 on the command was
-  refused, before that it went through unjudged. The same commands get the same answers, at once.
+- **A `printf` command could freeze the gate,** with `%0A` repeated a few dozen times in its format, or thousands of zeros in
+  one conversion. The hook then timed out: Claude Code 2.1.295 and later refused the command, older versions ran it
+  unjudged, a forced push behind the zeros included. The gate now answers at once, with the same rules.
 - **Run `cohorte sync` in each project and commit it:** the gate is a file of the project.
 
 ## 1.13.1 — 2026-12-27

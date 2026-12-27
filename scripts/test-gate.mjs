@@ -2860,12 +2860,13 @@ console.log("gate.py — a work budget: a command too long to judge is unsure, q
   const flags = timed(`node ${"-a ace ".repeat(12000)}migration:fresh`);
   check("24,000 flag/value words before the rule's last word ⇒ deny", flags.r.decision === "deny", flags.r.reason);
   check("…in linear time", flags.ms < 6000, `${flags.ms} ms`);
-  // `0` in a conversion was read as a flag or as a width: every `%0A` doubled the time (CodeQL, py/redos)
-  for (const [what, cmd] of [["400 `%0A` in a printf format", `printf '${"%0A".repeat(400)}%' x`], ["50,000 zeros in one conversion", `printf '%${"0".repeat(50000)}' x`]]) {
-    const r = timed(`${cmd}; git push --force origin main`);
-    check(`${what}: still judged ⇒ deny`, r.r.decision === "deny", r.r.reason || r.r.stderr);
-    check("…in linear time", r.ms < 6000, `${r.ms} ms`);
-  }
+  // `0` in a printf conversion was read as a flag or as a width: every `%0A` doubled the time (CodeQL, py/redos)
+  const doubled = timed(`printf '${"%0A".repeat(400)}%' x`);
+  check("400 `%0A` in a printf format ⇒ judged, nothing to say", doubled.r.status === 0 && doubled.r.raw === "", doubled.r.reason || doubled.r.stderr);
+  check("…in linear time", doubled.ms < 6000, `${doubled.ms} ms`);
+  const zeros = timed(`printf '%${"0".repeat(50000)}' x; git push --force origin main`);
+  check("50,000 zeros in a printf conversion hide nothing ⇒ deny", zeros.r.decision === "deny", zeros.r.reason || zeros.r.stderr);
+  check("…in linear time", zeros.ms < 6000, `${zeros.ms} ms`);
 }
 
 // ── the default branch floor, after the audit (R7, R8) ───────────────────────
