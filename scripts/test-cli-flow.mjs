@@ -933,3 +933,5 @@ try {
 
 if (failures) { console.error(`\ncli flow: ${failures} check(s) failed`); process.exit(1); }
 console.log("\ncli flow: all checks passed");
+// (as in test-tui.mjs: a handle that stays open is named, and does not hold the suite)
+setTimeout(() => { console.log(`cli flow: still open 5 s after the end: ${process.getActiveResourcesInfo().join(", ")}`); process.exit(0); }, 5000).unref();
