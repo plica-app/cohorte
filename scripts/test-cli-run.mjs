@@ -521,15 +521,18 @@ try {
     const out = { line: (x) => lines.push(String(x)), prompt: () => {}, result: () => {} };
     const { restOf, parked, whatOf } = require(join(root, "bin/flow.js"));
     const runVerb = require(join(root, "bin/flow-run.js")).runVerb;
-    const go = (exit) => Promise.race([
+    const go = (exit, log = "") => Promise.race([
       runVerb({ pos: [t.id], o: {}, eng, p: eng.flow.project(pid), out, ask: { interactive: false }, reader: { next: async () => "" }, ctx: {}, drives: join(home, "drives-refused"), history, confirm: async () => {}, UsageError: Error,
-        detach: async ({ args }) => { takes.push(args.join(" ")); return exit; }, drive: async () => ({}), restOf, parked, whatOf }),
+        detach: async ({ args, id, drives }) => { takes.push(args.join(" ")); if (log) { mkdirSync(drives, { recursive: true }); writeFileSync(join(drives, `${id}.log`), log); } return exit; }, drive: async () => ({}), restOf, parked, whatOf }),
       new Promise((res) => setTimeout(() => res("still looping"), 8000))]);
     const c1 = await go(1);
     check("a take that failed and left no feature: tried once, the run exits 1", c1 === 1 && takes.length === 1, JSON.stringify({ c1, takes: takes.length }));
     takes.length = 0;
     const c5 = await go(5);
     check("a take the gate asks a person for (exit 5): tried once, said, the run exits 1", c5 === 1 && takes.length === 1 && lines.some((l) => /take needs you at a terminal/.test(l)), JSON.stringify({ c5, takes: takes.length, last: lines.slice(-3) }));
+    lines.length = 0;
+    await go(5, `error: the project's gate asks before \`node scripts/new-feature.cjs ${t.id}\` (gate: ask — Cohorte gate: \`node scripts/new-feature.cjs\` runs \`scripts/new-feature.cjs\` (untracked), whose content is checked like a command: this worktree script is not on the default branch yet: confirm, or merge it) is a person's decision — a background drive never takes one\n`);
+    check("…with the gate's reason and the command to type, whole", lines.some((l) => l.includes(`cohorte take ${t.id} — the project's gate asks: this worktree script is not on the default branch yet: confirm, or merge it`) && !l.includes("person's decision")), JSON.stringify(lines.slice(-3)));
   }
 
   console.log("COH-33: an answer that leaves a ticket at the same checkpoint is not asked again");

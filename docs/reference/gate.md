@@ -254,13 +254,12 @@ command line:
   `gh`, `cohorte` or a command a gate rule names (an argv list the gate can't follow;
   `node:child_process` names a module, not the command `node`). A script larger than 256 KB
   gets **ask**;
-- a project's `scripts/new-feature.cjs` and `remove-feature.cjs` start no process themselves: they hand commands to
-  cohorte's library. They are judged on what that runs — its own git commands, each command a stanza gives to `w.run` (a
-  string, a template, a list of words), `install` — with the verdict the same lines got in a `.sh`. A command the file
-  computes is **unsure**, and so is a library found anywhere but in the installed core (a path of the project's own is
-  read like any script; `CLAUDE_CONFIG_DIR=… node scripts/new-feature.cjs` asks unless the folder holds an install). So a
-  freshly rendered `remove-feature.cjs` asks until it is reviewed, as the `.sh` did: it deletes a branch whose name is
-  computed;
+- a project's `scripts/new-feature.cjs` and `remove-feature.cjs` start no process themselves: they hand their commands to
+  cohorte's isolation library. Until they are on the default branch, running one gets **ask** ("this worktree script is
+  not on the default branch yet: confirm, or merge it"; refused in a background run), and **deny** when a forbidden
+  command is written in it as a string. A script of the project's own that does not use the library is judged like any
+  other. `CLAUDE_CONFIG_DIR=…` or `HOME=…` in front of one, reviewed or not, asks unless that folder holds an install:
+  the library is loaded from there;
 - a file the same call wrote is judged on the text the call gave it, when the gate knows that
   text to the letter: a quoted heredoc (`cat > /tmp/t.py <<'EOF' … EOF` then `python3 /tmp/t.py`),
   an `echo` or a `printf` of literal words. `echo 'ls' > run.sh; source run.sh` is free,
