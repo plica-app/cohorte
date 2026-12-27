@@ -136,7 +136,8 @@ binary on `PATH`. Deterministic and idempotent (a second run prints `already in 
    committed there, from any machine, are moved to it: commit that change. Only a rule in the exact form sync writes, for
    a folder named `.claude…`, is moved; any other stays. A `settings.local.json` that is not valid JSON, or a `permissions.allow` that is not a list, is
    left as it is, and sync says so. A run of the autopilot gets these rules on its command line, so a
-   teammate who has not synced yet, or a feature's worktree, is not stopped by their absence.
+   teammate who has not synced yet, or a feature's worktree, is not stopped by their absence. On Windows the same rules are
+   written there for the `PowerShell` tool too ([Windows](/guide/windows)).
 
 Commit `.claude/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/pipeline.json`,
 `.claude/profile.json` and `.gitignore` — a teammate who clones is protected before installing anything.

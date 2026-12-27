@@ -15,7 +15,7 @@ the frozen contract as the only cross-surface channel**. So specialization means
 **Rules when splitting (non-negotiable — they preserve the invariant):**
 
 - **One owner per tree is a convention, not a sandbox.** Nothing mechanical enforces it: an agent's
-  `tools:` frontmatter names tools, not paths, and implementers have Write/Edit/Bash on the whole
+  `tools:` frontmatter names tools, not paths, and implementers have Write/Edit and a shell on the whole
   repo. It holds because each dispatch names one tree ("Touch only `<surface.path>`"), the rendered
   agent says the same, and review reads the diff per surface — so a stray write shows up there.
 - **Shared code gets its own surface with a single owner.** Anything two slices both touch — routing,
@@ -36,6 +36,6 @@ and `/cohorte-fix`.
 fields. Anything put inside `surfaces` is read
 as a surface: `cohorte doctor` renders it as a row in the per-surface table and scores a non-`ok`
 value as that surface failing. Always the main checkout, never the feature worktree (which dies at teardown while
-metrics must accumulate across features) — resolve from anywhere with
-`$(dirname "$(git rev-parse --git-common-dir)")/<state>/pipeline-metrics.jsonl`. Read it before
+metrics must accumulate across features) — `<state>/pipeline-metrics.jsonl` in
+the folder that holds the directory `git rev-parse --git-common-dir` prints. Read it before
 proposing a split: split the surface that actually dominates wall-clock, not the one that feels big.

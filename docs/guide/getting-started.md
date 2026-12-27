@@ -9,7 +9,7 @@
 - **Node ≥ 20 + npm** — for the `cohorte` CLI. Every install route needs it, the shell scripts
   included.
 - **Python ≥ 3.9 as `python3`** — the gate hook every project commits runs on it. The hook is
-  registered fail-closed: without a working `python3`, Claude Code refuses every Bash call in a
+  registered fail-closed: without a working `python3`, Claude Code refuses every shell call in a
   Cohorte project.
 - Optional: [`uv`](https://docs.astral.sh/uv/) to install **Serena** (the default code-retrieval
   provider): `uv tool install -p 3.13 serena-agent`, and make sure `~/.local/bin` is on PATH
@@ -17,6 +17,8 @@
   `/cohorte-setup` and init wires it in one pass.
 - Optional: `gh` (GitHub CLI) — `/cohorte-ship` uses it to open PRs and watch CI; without it you get a
   compare URL + drafted PR body instead.
+
+On Windows, no Git Bash is needed: see [Windows](/guide/windows).
 
 ## Install once per machine
 

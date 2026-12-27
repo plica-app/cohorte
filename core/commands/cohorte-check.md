@@ -18,7 +18,7 @@ fix only with the human's go-ahead (or hand them the command).
 1. **Core & pointer.** The machine-wide core exists (`<core>/pipeline/VERSION`) and its
    `<core>/manifest.json` too (absent ⇒ ⚠️ a copied-by-hand core; fix `cohorte update`).
    `<state>/pipeline.json` names a `core_version`; one lagging the VERSION file is ⚠️ ⇒ run `<sync>`
-   and commit the pointer; one newer than it is ⚠️ ⇒ `npm i -g @plica/cohorte@latest && cohorte update`, never
+   and commit the pointer; one newer than it is ⚠️ ⇒ `npm i -g @plica/cohorte@latest`, then `cohorte update`, never
    `<sync>` (it would commit an older gate). Compare against `npm view @plica/cohorte version` —
    behind ⇒ suggest `cohorte update`. Read `<core>/pipeline/CHANGELOG.md` for what they're missing.
    The router commands' step files are present — `<core>/templates/steps/setup/`
@@ -30,7 +30,7 @@ fix only with the human's go-ahead (or hand them the command).
    missing one. The `<name>.sh` files beside them are deprecated wrappers: a rendered agent
    (`<agents>/*.md`) that still calls one is ⚠️ ⇒ `/cohorte-update` renders it again
    (`cohorte doctor` says it in the row *Surfaces ↔ agents*).
-   Kanban callers chain with `|| true`, so an absent `kanban-move.cjs` is a **silent**
+   Kanban callers go on when it fails, so an absent `kanban-move.cjs` is a **silent**
    no-op (no card moves, no error anywhere) — this check is the only thing that sees it;
    an absent `feature-diff.cjs` stops every review and ship (they refuse to fall back to a
    bare `git diff`, which misses untracked files).
@@ -50,7 +50,7 @@ fix only with the human's go-ahead (or hand them the command).
    each carry their `model:` line too (sonnet/haiku/haiku).
    **Command pins:** every mechanical command file
    (`build`, `review`, `fix`, `ship`, `audit`, `check`,
-   `update`, `fleet`, `journal`, `product` — `cohorte-<name>.md` in `~/.claude/commands/`) carries `model: sonnet` in
+   `update`, `fleet`, `journal`, `product` — `cohorte-<name>.md` in the `commands/` folder beside `<fixed-agents>`) carries `model: sonnet` in
    its frontmatter — ⚠️ if missing (the lead's orchestration turn then bills at the session model,
    e.g. Opus/Fable). `spec`, `setup`, `ticket`, `plan` and `learn` are intentionally unpinned
    (interactive — they inherit the session model).
@@ -61,7 +61,7 @@ fix only with the human's go-ahead (or hand them the command).
    registers it exactly once per matcher group — `Bash|Task|Agent` (shell + subagent dispatches; the
    preflight phase gate keys off dispatches, and `Agent` is the tool's name since Claude Code 2.1.63)
    and `Write|Edit|MultiEdit|NotebookEdit` (self-protection of the gate's own files). A registration whose file is
-   missing is ❌ — with `onFailure: block` it refuses every Bash call; fix: `<sync>`.
+   missing is ❌ — with `onFailure: block` it refuses every shell call; fix: `<sync>`.
    Test the evaluator too: `python3 .claude/hooks/cohorte-gate.py --check "<a pattern from the ask list>"`
    must return a non-`allow` verdict (exit 1 ask / 2 deny).
    Then the **preflight stamp is local, never versioned**: `git ls-files --error-unmatch
@@ -103,7 +103,7 @@ fix only with the human's go-ahead (or hand them the command).
    has an opt-in variant; the core cycle works without them, so failures here are ⚠️ at most, never ❌ — but say
    plainly that the audit is unavailable). Report which path this machine will
    take and why:
-   - **Claude Code version** ≥ 2.1.154 (`claude --version 2>/dev/null | head -1`) — older or no CLI
+   - **Claude Code version** ≥ 2.1.154 (`claude --version`) — older or no CLI
      on PATH ⇒ conversational only. This is the **workflow** floor and the only one that gates this
      check; do NOT raise it to match a newer feature's floor, or every install between the two
      versions reads as broken while its workflows run fine.
@@ -137,7 +137,7 @@ fix only with the human's go-ahead (or hand them the command).
    are set for this repo (conditional includes count). Unset ⇒ ❌: git falls back to `<os user>@<hostname>`
    and the code host cannot link the commits; an email whose domain has no dot or ends in
    `.local`/`.lan`/`.localdomain` ⇒ ⚠️ (a hostname, not a mailbox). fix:
-   `git config user.name "<name>" && git config user.email "<email>"` (repo-local; with `gh` signed in,
+   `git config user.name "<name>"`, then `git config user.email "<email>"` (repo-local; with `gh` signed in,
    `<id>+<login>@users.noreply.github.com` from `gh api user`). Never invent the values.
    In CI (`CI` set) the row is skipped: a runner authors no commit.
 

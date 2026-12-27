@@ -17,17 +17,18 @@ both.
 ## 2. Run the update
 
 ```sh
-npm i -g @plica/cohorte@latest && cohorte update     # refresh the CLI, then the machine-wide core
+npm i -g @plica/cohorte@latest     # refresh the CLI
+cohorte update                     # then the machine-wide core
 ```
 
 If `cohorte` is not on PATH, `npx @plica/cohorte@latest update` does the same. If `$ARGUMENTS` is a path to a
 local checkout of the cohorte repo (it contains `bin/cli.js`), run `node <path>/bin/cli.js update`
 instead — useful when iterating on the pipeline itself. `cohorte update` exits non-zero and changes
-nothing if `~/.claude/settings.json` is not valid JSON: show the error and stop.
+nothing if the `settings.json` beside `<config>` is not valid JSON: show the error and stop.
 
 ## 2b. Re-wire this repo — run `<sync>`
 
-Always, from the repo root (one Bash call), and show its output. It refreshes the committed gate
+Always, from the repo root (one shell call), and show its output. It refreshes the committed gate
 (`.claude/hooks/cohorte-gate.py`) and its registration, bumps the `<state>/pipeline.json` pointer,
 writes `<state>/profile.json` from the current `PIPELINE.md`, and keeps the `.gitignore` entries. Tell the
 human to commit the result.
@@ -112,7 +113,7 @@ Five of the §Reconcile steps matter specifically here, after the profile's own 
   `/cohorte-update` inside each (it will skip the already-done core update and just reconcile).
 - **Commit** the reconciled files (`PIPELINE.md`, `.claude/` — including `.claude/profile.json` —,
   `.mcp.json` if added) so teammates get them. Say it first: everyone who works on this project updates their machine
-  (`npm i -g @plica/cohorte@latest && cohorte update`) before that commit reaches them — an older core cannot use it.
+  (`npm i -g @plica/cohorte@latest`, then `cohorte update`) before that commit reaches them — an older core cannot use it.
 - The kanban config is global and user-scoped
   (`<config>`) — never committed. The core update never touches it; only the
   reconcile above seeds the file and writes kanban board links (into that global file, not the repo).

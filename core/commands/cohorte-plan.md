@@ -11,7 +11,7 @@ verify **without needing them** — every question you leave open now becomes an
 > **Where you run.** When the flow runs you (`cohorte take`, then `cohorte lead` for each reply) you run in the
 > feature's own worktree, the ticket is inlined in a context block at the end of this prompt, the flow moves
 > its card and tells you when the developer approves — the plain-session steps below do not apply. In a
-> **plain Claude Code session** (no context block), you do it with the CLI — one plain command per Bash call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole:
+> **plain Claude Code session** (no context block), you do it with the CLI — one plain command per shell call — no `&&`, `;`, `|`, redirect or `$(…)`: the gate and the permission rules read it whole:
 >
 > 1. Read the ticket: `cohorte ticket show $ARGUMENTS --json`. `cohorte: command not found` ⇒ the binary is not installed (the curl and `npx` install routes leave none): ask the developer to run `npm i -g @plica/cohorte`, and wait — do not work around it. Not found ⇒ ask the developer for the
 >    ticket id (`cohorte ticket list` shows them), or to paste the ticket, and wait.
@@ -33,7 +33,7 @@ verify **without needing them** — every question you leave open now becomes an
 
 Read the code the ticket touches (retrieval tools first when the profile has them, then Glob/Grep/Read —
 bounded: you are locating, not surveying). Read files with the Read/Grep/Glob tools, never with `cat`/`ls`
-through Bash: each Bash call can stop the conversation on a permission ask the developer has to click. Then open the conversation with:
+in the shell: each shell call can stop the conversation on a permission ask the developer has to click. Then open the conversation with:
 
 1. what you understood the ticket asks, in two lines, and anything in it that contradicts a standing
    decision or the existing code;

@@ -31,7 +31,7 @@ command as an argument, exactly as the profile spells it, and handles the proces
   else's server.
 - It never touches git: no checkout, commit, push or merge.
 
-The lead never starts, probes or kills a process by hand. Run the call with the Bash timeout at
+The lead never starts, probes or kills a process by hand. Run the call with the tool's timeout at
 600000 ms. The script's own `--deadline` (540 s) sits below that, so the deadline fires before the
 tool timeout. That deadline covers the WHOLE run — migrations, the server start, every check — and no
 profile key sets it: each check gets `min(verify.check_timeout_seconds, what is left of the 540 s)`. A check

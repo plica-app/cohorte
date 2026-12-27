@@ -76,7 +76,7 @@ phase runs after a `/clear`) decided there was no board without ever opening the
 stopped moving mid-pipeline while every command still reported success.
 
 **Fallback when the script is absent** (older core): do it by hand, but never read the whole board
-into context — it grows with every feature ever tracked: `grep -n` for `#<id>` and the `## ` headings
+into context — it grows with every feature ever tracked: search it for `#<id>` and the `## ` headings
 to locate lines, then use offset-limited Reads + targeted Edits around the matches. Either way: one
 card per `#<id>`, whole line moved tag-preserved, card created in the target column if missing.
 

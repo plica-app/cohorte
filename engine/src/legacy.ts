@@ -46,6 +46,8 @@ export interface Doctor {
 export const doctor: Doctor = load('lib/doctor.js');
 /** The permission rules for the machine's cohorte core (its scripts, commands, spill files) — lib/project.js. `oldGate`: the scripts by their .sh names. */
 export const machineAllow: (coreDir: string, oldGate?: boolean) => string[] = load('lib/project.js').machineAllow;
+/** The rules for the PowerShell tool, with the project's own commands and denials: empty off Windows, or while the project's gate does not see that tool. */
+export const powershellRules: (root: string, coreDir: string) => { allow: string[]; deny: string[]; ask: string[] } = load('lib/project.js').powershellRules;
 export const parseProfileBlock: (text: string) => Record<string, any> | null = load('lib/yaml.js').parseProfileBlock;
 
 

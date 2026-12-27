@@ -120,7 +120,7 @@ const EXISTING = {
   type: 'object', required: ['exists', 'domains'], additionalProperties: false,
   properties: {
     exists: { type: 'boolean' },
-    lineCount: { type: 'integer', description: "the output of `grep -c '^- \\[' specs/refactor-backlog.md` (0 when absent)" },
+    lineCount: { type: 'integer', description: 'how many lines of specs/refactor-backlog.md start with `- [` (0 when absent)' },
     domains: {
       type: 'array',
       items: {
@@ -170,7 +170,8 @@ const surfaces = Array.isArray(profile.surfaces) ? profile.surfaces : []
 if (!surfaces.length) {
   return { error: 'profile has no surfaces — nothing would be audited. the `yaml pipeline-profile` block in PIPELINE.md is empty or unparseable, or the profile-reader mis-returned; run /cohorte-check' }
 }
-const quiet = (q, full) => (q && !String(q).startsWith('<') ? q : full ? `${full} 2>&1 | tail -40` : '')
+// (no `| tail` here, unlike the review's: these are run by the agent's own shell, which has no `tail` on Windows)
+const quiet = (q, full) => (q && !String(q).startsWith('<') ? q : full || '')
 const scope = target || 'the whole repo'
 
 // ── Phase 1 — mechanical gates, staged to disk ───────────────────────────────
@@ -184,11 +185,10 @@ const gateCmds = [
 const gates = await agent(
   `Run the cohorte audit's mechanical gates, scoped to ${scope}. Commands (adapt the format one to the ` +
   `project's check mode if --check is wrong): ${gateCmds.map(c => JSON.stringify(c)).join(' · ')}.\n` +
-  'FIRST truncate the report (`mkdir -p specs/reports && : > specs/reports/audit-gates.txt`) — a previous run\'s ' +
-  'output must not be read as this one\'s — then for each command append a header and its output ' +
-  '(`printf \'\\n$ %s\\n\' "<cmd>" >> specs/reports/audit-gates.txt; <cmd> >> specs/reports/audit-gates.txt 2>&1`) — ' +
-  'never print it — and keep going after failures (this is an inventory, not a gate to pass). Then grep ' +
-  'the file and return each failure as file/line/kind/one-line summary, capped at 40 (set overflow for the rest).',
+  'Run each one alone, exactly as written — one shell call per command, no pipe, redirect or `&&` — and keep going after ' +
+  'failures (this is an inventory, not a gate to pass). Then Write specs/reports/audit-gates.txt, replacing what a previous ' +
+  'run left: per command a `$ <command>` line, its exit status, and its failure lines verbatim (at most 200 per command, ' +
+  'then how many more). Return each failure as file/line/kind/one-line summary, capped at 40 (set overflow for the rest).',
   { model: 'haiku', label: 'gates', schema: GATES, effort: 'low' },
 )
 // A dead gates agent is NOT "zero mechanical failures" — silence would read as the
@@ -238,8 +238,8 @@ if (deadDomains.length) log(`Auditor died on: ${deadDomains.join(', ')} — thos
 // verbatim, write the result in one exact write.
 phase('Backlog')
 const existing = await agent(
-  'Read specs/refactor-backlog.md (mechanical — no judgment). Return exists; lineCount = the output of ' +
-  "`grep -c '^- \\[' specs/refactor-backlog.md`; and per `## <domain>` heading (in file order) every list " +
+  'Read specs/refactor-backlog.md (mechanical — no judgment). Return exists; lineCount = the number of lines ' +
+  'that start with `- [` (a search count, not a guess); and per `## <domain>` heading (in file order) every list ' +
   'line under it VERBATIM — both `- [ ]` and `- [x]` lines, nothing else. ' +
   'File missing ⇒ exists=false, lineCount=0 and an empty domains array.',
   { model: 'haiku', label: 'read-backlog', schema: EXISTING, effort: 'low' },

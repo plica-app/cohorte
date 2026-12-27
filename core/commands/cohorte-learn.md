@@ -17,8 +17,8 @@ which is cheaper than any number of review rounds catching it.
 
 ## 1. Collect — mechanical, redirected, no judgment yet
 
-Scope: `all` (default), or `last <n>` features by spec mtime. In as few Bash calls as possible,
-**always redirected to `specs/reports/retro-scan.txt` and grepped — never into your context**:
+Scope: `all` (default), or `last <n>` features by spec mtime. In as few calls as possible,
+**with Grep and offset-limited Reads — never a whole file into your context**:
 
 - `specs/reports/*.verdict.json` — per feature: `blocking_items` (normalized identities),
   `severity`, per-surface counts. The freshest machine record, one per feature.
@@ -28,7 +28,7 @@ Scope: `all` (default), or `last <n>` features by spec mtime. In as few Bash cal
 - `specs/refactor-backlog.md` — the `deferred:<id>` tagged items: debt reviews kept finding
   but no feature owned.
 - **The learning journal** (`<core>/pipeline/schema/learning.md`) — this machine's unprocessed entries,
-  `<main>/specs/journal/*.md` and, written before 1.5.2, `<main>/.claude/journal/*.md` (not `processed/`; `<main>` = `$(dirname "$(git rev-parse --git-common-dir)")`),
+  `<main>/specs/journal/*.md` and, written before 1.5.2, `<main>/.claude/journal/*.md` (not `processed/`; `<main>` = the folder that holds the directory `git rev-parse --git-common-dir` prints),
   one file per feature written by `/cohorte-journal`, **and** the team's committed history
   `<main>/specs/_journal/*.md` (pull first) — so a motif counts across every developer's features. It is the
   richest source: besides review findings it carries red CI and preflight checks, **corrections the developer

@@ -515,7 +515,7 @@ console.log("review.js verdict contract");
 }
 {
   // A red preflight still lands the degraded verdict.json — written by the workflow, not
-  // as a printf glued onto the preflight's Bash call (a compound call prompts every time).
+  // as a printf glued onto the preflight's shell call (a compound call prompts every time).
   let verdictPrompt = "";
   const { prompts } = await run("review.js", (prompt, opts) => {
     if (opts.label === "stage-verdict") { verdictPrompt = prompt; return "done"; }
@@ -523,8 +523,8 @@ console.log("review.js verdict contract");
   });
   check("red preflight ⇒ verdict.json written with aborted: preflight",
     /"aborted":"preflight"/.test(verdictPrompt), verdictPrompt.slice(-160));
-  check("the preflight prompt asks for one plain command per Bash call (no printf chained on)",
-    !/printf '\{/.test(prompts.preflight) && /One plain command per Bash call/.test(prompts.preflight), prompts.preflight.slice(0, 200));
+  check("the preflight prompt asks for one plain command per shell call (no printf chained on)",
+    !/printf '\{/.test(prompts.preflight) && /One plain command per shell call/.test(prompts.preflight), prompts.preflight.slice(0, 200));
 }
 {
   // ZERO checks: the profile has no runnable command. preflight.cjs would exit 2 ("no
@@ -605,7 +605,7 @@ for (const [name, pre] of [
     /feature-diff\.cjs --default main --numstat/.test(prompts["stage-diff"]) && !/git diff main/.test(prompts["stage-diff"]),
     prompts["stage-diff"].slice(0, 240));
   check("the freshness stamp is computed by feature-diff.cjs too",
-    /feature-diff\.cjs --base \$BASE --digest/.test(prompts["stage-report"]), prompts["stage-report"].slice(-400));
+    /feature-diff\.cjs --base <that base> --digest`/.test(prompts["stage-report"]), prompts["stage-report"].slice(-400));
 }
 {
   // commands.security: run by the same preflight, after the tests, behind a marker.
@@ -684,23 +684,31 @@ for (const [name, pre] of [
   });
   check("refuted CRITICAL ⇒ the surface's verdict in verdict.json is SHIP, not the reviewer's REVISE",
     result.verdict === "SHIP" && /"backend":\{"verdict":"SHIP"/.test(stagePrompt), stagePrompt.match(/"surfaces":\{[^}]*\}/)?.[0]);
-  check("…and the metrics line agrees", /"backend":"SHIP:0"/.test(stagePrompt), stagePrompt.slice(-300));
+  check("…and the metrics line agrees", / backend=SHIP:0 /.test(stagePrompt), stagePrompt.slice(-300));
 }
 {
-  // D13: `seconds` is measured in Bash from the preflight's epoch — never a hardcoded 0 —
-  // and omitted outright when no epoch came back.
+  // D13: `seconds` is measured by phase-clock.cjs from the preflight's epoch — never a hardcoded 0,
+  // never the start an earlier round left on disk: unknown (null) when no epoch came back.
   const withEpoch = await run("review.js", replier([
     ["preflight", { pass: true, epoch: 1700000000 }],
     ["review:", { verdict: "SHIP", findings: [] }], ...BASE_REVIEW,
   ]));
-  check("metrics seconds = $(date +%s) minus the preflight epoch",
-    /"seconds":\$\(\(\$\(date \+%s\)-1700000000\)\)/.test(withEpoch.prompts["stage-report"]),
+  check("the metrics line is one plain phase-clock call, its start the preflight's epoch",
+    /`node <core>\/pipeline\/scripts\/phase-clock\.cjs metrics \S+ review \S+=SHIP:0[^`]* --tokens \d+ --since 1700000000`/.test(withEpoch.prompts["stage-report"]),
     withEpoch.prompts["stage-report"].slice(-300));
+  // …and nothing the agents are told to type belongs to one shell (scripts/test-prompts.mjs reads the static prompts)
+  const POSIX_ONLY = /\$\(|\$\{|\bdate [+-]|sha256sum|shasum|\bawk\b|\bprintf\b|>>|mkdir -p|2>\/dev/;
+  const crit = await run("review.js", replier([["preflight", { pass: true, epoch: 1700000000 }],
+    ["review:", { verdict: "BLOCK", findings: [finding({ severity: "CRITICAL", kind: "security" })], deferred: [{ ...finding({}), outOfScope: "elsewhere" }] }], ["verify:", { refuted: false, reason: "holds" }], ...BASE_REVIEW]));
+  const audit = await run("audit.js", replier([["profile", PROFILE], ["gates", { failures: [] }], ["audit:", { items: [] }], NO_BACKLOG, ["write-backlog", "done"]]));
+  const typed = Object.entries({ ...withEpoch.prompts, ...crit.prompts, ...audit.prompts });
+  check("no agent of a workflow is given a command only a POSIX shell reads", typed.length > 5 && typed.every(([, p]) => !POSIX_ONLY.test(p)),
+    typed.filter(([, p]) => POSIX_ONLY.test(p)).map(([l, p]) => `${l}: ${p.match(POSIX_ONLY)[0]}`).join(" · "));
   const noEpoch = await run("review.js", replier([
     ["review:", { verdict: "SHIP", findings: [] }], ...BASE_REVIEW,
   ]));
-  check("no epoch ⇒ no seconds field at all (never a fake 0)",
-    !/"seconds"/.test(noEpoch.prompts["stage-report"]), noEpoch.prompts["stage-report"].slice(-300));
+  check("no epoch ⇒ an unknown start (never a fake 0)",
+    / --since unknown`/.test(noEpoch.prompts["stage-report"]), noEpoch.prompts["stage-report"].slice(-300));
 }
 {
   // blocking = CRITICAL + security counted once; blocking_items = identity, not wording:
@@ -720,8 +728,8 @@ for (const [name, pre] of [
   check("blockingItems: surface|file-no-line|8-word normalized problem",
     (result.blockingItems || [])[0] === "backend|apps/api/a.ts|missing auth check on post orders endpoint here",
     JSON.stringify(result.blockingItems));
-  check("verdict.json is staged, fingerprint computed in Bash (sha256), never by hand",
-    /verdict\.json/.test(stagePrompt) && /sha256sum/.test(stagePrompt), stagePrompt.slice(0, 200));
+  check("verdict.json is staged, its date and fingerprint filled in by phase-clock.cjs, never by hand",
+    /verdict\.json/.test(stagePrompt) && /phase-clock\.cjs seal \S+`/.test(stagePrompt) && /"fingerprint":""/.test(stagePrompt), stagePrompt.slice(0, 200));
 }
 {
   // The cross-check exists so a refuted CRITICAL cannot force a fix loop — and so an

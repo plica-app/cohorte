@@ -230,14 +230,20 @@ Exit: `0` PASS · `1` FAIL · `2` usage, or a command that needs a shell where t
 
 ```sh
 node <core>/pipeline/scripts/phase-clock.cjs start   <feature-id> <phase>
-node <core>/pipeline/scripts/phase-clock.cjs metrics <feature-id> <phase> '<surfaces-json>'
+node <core>/pipeline/scripts/phase-clock.cjs metrics <feature-id> <phase> <surface>=<result> … [--tokens <n>] [--since <epoch>]
+node <core>/pipeline/scripts/phase-clock.cjs seal    <feature-id>
+node <core>/pipeline/scripts/phase-clock.cjs clear   <feature-id>
 node <core>/pipeline/scripts/phase-clock.cjs fingerprint ['<blocking item>' ...]
+node <core>/pipeline/scripts/phase-clock.cjs now
 ```
 
 `start` writes the current epoch to `specs/reports/<feature-id>.<phase>.start` and prints it; `metrics` appends one
 line to the main checkout's `.claude/pipeline-metrics.jsonl` — one plain command each, so no agent improvises the
 clock arithmetic. `fingerprint` prints the `fingerprint` of the review's `verdict.json`: the first 16 hex chars of
 sha256 over the blocking items, sorted, one per line (an empty line for an empty list).
+`seal` writes that fingerprint and the date (`ts`) into the `specs/reports/<feature-id>.verdict.json` just written; `now`
+prints such a date. `clear` removes a merged feature's reports. The surfaces may still be one JSON object
+(`'{"backend":"ok"}'`), except in Windows PowerShell 5.1, which takes the double quotes out of a program's argument.
 
 ## `journal-count.cjs` — the journal's motifs, for `/cohorte-learn`
 
@@ -316,6 +322,9 @@ Node 20–24 and Python 3.9–3.13.
   `cohorte specs`: the block-YAML parser (against the real `PIPELINE.template.md` and real-world
   profile shapes — indentless lists, `- db:wipe` staying a string, block scalars) and the JS port
   of `/cohorte-check` (each check green, then each one made to fail).
+- `scripts/test-prompts.mjs` — every command line the prompts give reads the same in bash and in PowerShell: constructs only
+  one of them has are refused (the exceptions carry their reason), and each PowerShell of the machine must pass the
+  arguments a POSIX shell passes.
 - `scripts/test-workflows.mjs` — **behavioural** tests for `core/workflows/*.js`: runs each script
   with stub agents and asserts the returned verdict object. Structural checks cannot see verdict
   logic, and one failure mode needs exactly this — `agent()` returns `null` when a subagent dies,

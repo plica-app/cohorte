@@ -90,7 +90,7 @@ with the same `ref`.
 ## Filing in a plain session
 
 Only without the host's context block, and only once the person confirmed the ticket after reading
-it. One Bash call per ticket, one plain command per call — no `;`, `&&`, `|`, redirect or `$(…)`: the
+it. One shell call per ticket, one plain command per call — no `;`, `&&`, `|`, redirect or `$(…)`: the
 gate and the permission rules read it whole. File epics first (their id is the children's `--parent`):
 
 `cohorte ticket create --status validate --title "<title>" --type <epic|feature|bug|tech> --need "<need>" --value "<value>" --criteria "<criterion 1>" --criteria "<criterion 2>" --out-of-scope "<what it does not do>" --priority <high|medium|low> --size <S|M|L|?> --parent <epic id> --depends-on <id> --requester "<the person>" --json`

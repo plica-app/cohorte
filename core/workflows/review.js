@@ -121,7 +121,7 @@ const PREFLIGHT = {
   type: 'object', required: ['pass'], additionalProperties: false,
   properties: {
     pass: { type: 'boolean' },
-    epoch: { type: 'integer', description: 'the `date +%s` printed by the first Bash call — the run\'s wall-clock origin' },
+    epoch: { type: 'integer', description: 'the number printed by step 1 — the run\'s wall-clock origin' },
     rc: { type: 'integer', description: 'the exit status of preflight.cjs (0 green, 1 a check failed, 2 nothing was verified: no command, one the script refused, or files that changed while the checks ran)' },
     denied: { type: 'boolean', description: 'true when the preflight call never ran: refused by a hook, the gate or the permission system' },
     tail: { type: 'string', description: 'on failure: the raw last lines the script printed (or the denial message)' },
@@ -234,16 +234,21 @@ const checks = [cmds.typecheck, quiet(cmds.lint_quiet, cmds.lint), quiet(cmds.te
   .concat(security.length ? [SECURITY_MARKER, ...security] : [])
 // Each check is one argument of the preflight call. Double quotes would let the CALLING shell
 // expand a `$VAR` meant for the check itself (preflight.cjs reads $NAME from the environment), so a
-// command with shell syntax in it is single-quoted instead.
-const shq = c => /[$`\\]/.test(c) ? `'${String(c).replace(/'/g, "'\\''")}'` : JSON.stringify(c)
+// command with shell syntax in it is single-quoted instead — one with double quotes too: PowerShell
+// does not read `\"`.
+const shq = c => /["$`\\]/.test(c) ? `'${String(c).replace(/'/g, "'\\''")}'` : JSON.stringify(c)
+// Where the shipped scripts are: the installer writes this machine's path here (lib/install.js) — an agent asked to look
+// it up needs a shell expression no two shells share. Between quotes when a shell would split it.
+const CORE = '<core>'
+const script = name => { const p = `${CORE}/pipeline/scripts/${name}.cjs`; return `node ${/[^\w.:/~<>+-]/.test(p) ? `"${p}"` : p}` }
 const preflightReport = `specs/reports/${feature}.preflight.txt`
 
 // Every abort from here on overwrites verdict.json too: a stale SHIP left on disk from
 // an earlier round is exactly what /cohorte-ship (and a driver) would read.
 const writeAborted = why => agent(
-  `Write EXACTLY this to specs/reports/${feature}.verdict.json (overwrite), substituting <ISO now> ` +
-  'with `date -u +%Y-%m-%dT%H:%M:%SZ`, then return the single word done:\n' +
-  JSON.stringify({ id: feature, phase: 'review', ts: '<ISO now>', aborted: why, verdict: 'BLOCK', blocking: null }),
+  `Write EXACTLY this to specs/reports/${feature}.verdict.json (overwrite), run \`${script('phase-clock')} seal ${feature}\` ` +
+  '(it fills in `ts`), then return the single word done:\n' +
+  JSON.stringify({ id: feature, phase: 'review', ts: '', aborted: why, verdict: 'BLOCK', blocking: null }),
   { model: 'haiku', label: 'stage-verdict', effort: 'low' },
 )
 // `pipeline-misconfigured`: the project's checks never RAN — zero commands reached preflight,
@@ -263,14 +268,14 @@ if (!checks.length) {
   return misconfigured('the profile declares no typecheck/lint/test command (PIPELINE.md `commands`, or .claude/profile.json is stale)')
 }
 const preflight = label => agent(
-  `Run the cohorte deterministic pre-flight for feature ${feature}. One plain command per Bash call — no ` +
+  `Run the cohorte deterministic pre-flight for feature ${feature}. One plain command per shell call — no ` +
   '`&&`, `;` or pipes joining them:\n' +
-  '1. `date +%s` — return that number as `epoch` (the run\'s wall-clock origin for the metrics line).\n' +
+  `1. \`${script('phase-clock')} start ${feature} review\` — return the number it prints as \`epoch\` (the run's wall-clock origin for the metrics line).\n` +
   '2. the preflight itself, this exact command on its own:\n' +
-  `node <core>/pipeline/scripts/preflight.cjs ${preflightReport} ` +
+  `${script('preflight')} ${preflightReport} ` +
   checks.map(shq).join(' ') + '\n' +
-  '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any step below), then write the path out literally in every command: the gate denies a command name held in a variable. ' +
-  'Script absent: run the quoted commands yourself, each appended to the same report file, stopping at the first failure.) ' +
+  // Not "run the commands yourself": only the script writes the stamp the gate asks for before a reviewer starts.
+  '(Script absent: set denied=true, pass=false, and say so in `tail`.) ' +
   'Return `rc` = the exit status of step 2. Return pass=true only on a fully green run (rc 0). On failure set pass=false and put ' +
   'the raw last 40 lines it printed in `tail` — verbatim, no summarizing. If step 2 was refused before it ran (a hook, the gate ' +
   'or the permission system denied it), set denied=true, pass=false, and put the denial message in `tail`; do not retry it another way.',
@@ -315,7 +320,7 @@ if (pre && !pre.pass && (pre.denied === true || pre.rc === 2 || NOTHING_RAN.test
   }
 }
 if (!pre || !pre.pass) {
-  // Written here, not by the preflight agent "in the same Bash call": a compound call is
+  // Written here, not by the preflight agent "in the same shell call": a compound call is
   // what the permission layer prompts on, and the degraded verdict must land regardless —
   // an automated driver gets a diagnosis rather than silence (conversational /cohorte-review §0).
   await writeAborted('preflight')
@@ -338,13 +343,13 @@ const surfaceList = surfaces.map(s => `${s.key} → ${s.path}`).join(' · ') || 
 // dropped every new module, and an adds-only feature staged an empty diff that scored SHIP),
 // against the MERGE-BASE with the default branch (its tip blamed the feature for every file
 // main gained since). The human's real index is never touched.
-const FD = `node <core>/pipeline/scripts/feature-diff.cjs --default ${base}`
+const FD = `${script('feature-diff')} --default ${base}`
 const staged = await agent(
   `Stage the review inputs for cohorte feature ${feature}. Surfaces: ${surfaceList}. ` +
-  '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any "one Bash call" below), then write the path out literally in every command: the gate denies a command name held in a variable.) Never use a bare `git diff` — it misses untracked files.\n' +
+  'Never use a bare `git diff` — it misses untracked files.\n' +
   `1. ONE call: ${FD} --numstat --out specs/reports/${feature}.stat.txt — never print it. Non-zero exit or script ` +
   'absent ⇒ return `error` with its stderr line and an empty surfaces array, and do nothing else.\n' +
-  '2. Group the changed paths (3rd tab-separated column) by surface path prefix with one awk; paths under no surface are the `shared` remainder — attach them to the most relevant surface.\n' +
+  '2. Group the changed paths (3rd tab-separated column) by surface path prefix; paths under no surface are the `shared` remainder — attach them to the most relevant surface.\n' +
   `3. Per surface that has changed paths (ONLY those): ${FD} --patch --out specs/reports/${feature}.<key>.diff -- <surface.path> [<remainder paths>]\n` +
   '4. Return the touched surfaces with their staged diff path and changed-file list. No changed paths at all ⇒ return an empty surfaces array.',
   { model: 'haiku', label: 'stage-diff', schema: STAGE, effort: 'low' },
@@ -504,10 +509,10 @@ const reportBody = [
 ].join('\n')
 // The machine-readable verdict the conversational /cohorte-review §3 guarantees — the
 // ONLY contract between the pipeline and an automated driver (the loop workflow), which
-// parses no prose. Composed HERE so the staging agent substitutes two tokens and can
-// invent nothing; the sha256 fingerprint is computed in its Bash (scripts have no crypto).
+// parses no prose. Composed HERE so the staging agent can invent nothing;
+// `phase-clock.cjs seal` fills in the date and the sha256 fingerprint (scripts have no clock, no crypto).
 const verdictJson = JSON.stringify({
-  id: feature, phase: 'review', ts: '<ISO now>', verdict,
+  id: feature, phase: 'review', ts: '', verdict,
   findings: kept.length, blocking: blockingFindings.length,
   security: kept.filter(f => f.kind === 'security').length,
   deferred: deferredAll.length, unreviewed,
@@ -518,40 +523,29 @@ const verdictJson = JSON.stringify({
     verdict: verdictOf(r.kept, false), findings: r.kept.length,
     blocking: r.kept.filter(f => f.severity === 'CRITICAL' || f.kind === 'security').length,
   }])),
-  blocking_items: blockingItems, out_of_reach: outOfReach, fingerprint: '<FP>',
+  blocking_items: blockingItems, out_of_reach: outOfReach, fingerprint: '',
 })
 const staging = await agent(
-  `Stage a cohorte review report and its metrics, mechanically ` +
-  '(<core> = the absolute path printed by `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/cohorte"`. Run that lookup alone first (it does not count as any "one Bash call" below), then write the path out literally in every command: the gate denies a command name held in a variable):\n' +
+  'Stage a cohorte review report and its metrics, mechanically — each command below is one shell call, on its own:\n' +
   `1. Write EXACTLY this content to specs/reports/${feature}.md (overwrite):\n<<<REPORT\n${reportBody}\nREPORT\n` +
-  `2. Write EXACTLY this to specs/reports/${feature}.verdict.json (overwrite), substituting <ISO now> with ` +
-  '`date -u +%Y-%m-%dT%H:%M:%SZ` and <FP> with the fingerprint — computed in Bash, never by hand: ' +
-  (blockingItems.length
-    // POSIX-escape embedded quotes ('\'') rather than stripping them: a stripped quote
-    // makes the fingerprint disagree with the blocking_items in the same file, and with
-    // a conversational re-run computing it per the §3 contract.
-    ? `printf '%s\\n' ${blockingItems.map(i => `'${i.replace(/'/g, "'\\''")}'`).join(' ')} | LC_ALL=C sort | sha256sum | cut -c1-16 ` +
-      '(`shasum -a 256` then first 16 hex chars where there is no sha256sum):\n'
-    : 'the blocking list is empty, so <FP> is the empty string "":\n') +
-  `${verdictJson}\n` +
+  `2. Write EXACTLY this to specs/reports/${feature}.verdict.json (overwrite):\n${verdictJson}\n` +
+  `then run \`${script('phase-clock')} seal ${feature}\` — it fills in \`ts\` and \`fingerprint\` (a sha256), never by hand.\n` +
   // Per-surface verdicts (not the merged one stamped on every row — one BLOCK used to
   // mark ALL surfaces failed), and dead reviewers logged as "dead"
   // per profile/schema/dead-agents.md — an incomplete batch is the batch worth recording.
-  `3. Append one line to $(dirname "$(git rev-parse --git-common-dir)")/.claude/pipeline-metrics.jsonl: ` +
-  // seconds: the clock lives in Bash (scripts have none) — elapsed since the preflight's
-  // `date +%s`. No epoch came back ⇒ the field is OMITTED, never a made-up 0.
-  `{"ts":"<ISO now>","feature":"${feature}","phase":"review",${
-    Number.isInteger(pre.epoch) && pre.epoch > 0 ? `"seconds":$(($(date +%s)-${pre.epoch})),` : ''
-  }"tokens":${Math.max(0, spentNow() - spentStart)},"surfaces":{${
-    results.map(r => `"${r.key}":"${verdictOf(r.kept, false)}:${r.kept.length}"`)
-      .concat(unreviewed.map(k => `"${k}":"dead"`)).join(',')}}}\n` +
+  // --since: the preflight's own epoch. None came back ⇒ the duration is unknown, never a made-up 0
+  // nor the start an earlier round left on disk.
+  `3. Append the metrics line: \`${script('phase-clock')} metrics ${feature} review ${
+    results.map(r => `${r.key}=${verdictOf(r.kept, false)}:${r.kept.length}`).concat(unreviewed.map(k => `${k}=dead`))
+      .map(w => (/^[\w.:=-]+$/.test(w) ? w : shq(w))).join(' ')
+  } --tokens ${Math.max(0, spentNow() - spentStart)} --since ${Number.isInteger(pre.epoch) && pre.epoch > 0 ? pre.epoch : 'unknown'}\`\n` +
   // Deferred findings must land in the backlog on EVERY verdict — parked only on a
   // SHIP is parked nowhere the rest of the time, which is the leak this closes.
   (deferredAll.length
     ? `4. Route the deferred findings to specs/refactor-backlog.md (create it if absent): for each line below, ` +
-      `insert it directly under the \`## <domain>\` heading named in its prefix with one awk pass (heading absent ⇒ ` +
-      `append a new \`## <domain>\` block at the end with \`>>\`; a bare \`>>\` under another domain's heading files it ` +
-      `in the wrong section) — never by reading the file back and rewriting it, and skip any whose file path + first words already appear there (grep -F first, ` +
+      `insert it directly under the \`## <domain>\` heading named in its prefix with the Edit tool (heading absent ⇒ ` +
+      `add a new \`## <domain>\` block at the end; under another domain's heading it is filed ` +
+      `in the wrong section) — never by rewriting the whole file, and skip any whose file path + first words already appear there (search first, ` +
       `they may be left from a prior round or an /cohorte-audit):\n` +
       deferredAll.map(f =>
         `${f.surface}||- [ ] ${f.severity} · ${f.file}:${f.line} · ${f.kind} · ${f.fix} · deferred:${feature}`).join('\n') +
@@ -563,8 +557,8 @@ const staging = await agent(
   // reviewer already forced the verdict off SHIP, so `clean` covers that too.
   (clean
     ? `5. Stamp the freshness gate in specs/${feature}.md's front-matter, exactly as the conversational /cohorte-review §3 does ` +
-      `(so /cohorte-ship can prove the reviewed code is what ships): BASE=$(${FD} --base-only); set reviewed_base: $BASE and ` +
-      'reviewed_digest: $(node <core>/pipeline/scripts/feature-diff.cjs --base $BASE --digest) — never a bare git diff (it misses untracked files). ' +
+      `(so /cohorte-ship can prove the reviewed code is what ships): reviewed_base: is what \`${FD} --base-only\` prints; ` +
+      `reviewed_digest: is what \`${script('feature-diff')} --base <that base> --digest\` prints — never a bare git diff (it misses untracked files). ` +
       '6. Tick the spec DoD boxes this run verified (spec conformance + copy language — review SHIP; tests/lint/typecheck — green preflight); leave the rest unticked.\n'
     : '') +
   'Return the single word: done.',

@@ -43,6 +43,7 @@ const SUITE = [
   ["ci-scripts", ["scripts/test-ci-scripts.mjs"], null, WIN && "scripts/ci/*.sh run on the Linux runners only"],
   ["lib", ["scripts/test-lib.mjs"]],
   ["workflows", ["scripts/test-workflows.mjs"]],
+  ["prompts", ["scripts/test-prompts.mjs"]],
   ["kanban-move", ["scripts/test-kanban-move.mjs"]],
   ["journal-count", ["scripts/test-journal-count.mjs"]],
   ["metrics", ["scripts/test-metrics.mjs"]],

@@ -33,7 +33,7 @@ Gather evidence, then summarize what you found. Look for:
   that fails a PR lacking a note (grep `.github/workflows/*` for `changeset`). Also note the root
   `version`: a `0.y.z` product usually forbids `major`. None of these ⇒ `release_notes.enabled: false`.
 - **Security scanners:** which dependency auditor fits each lockfile or manifest (`npm`/`pnpm`/`yarn`
-  audit, `pip-audit`, `govulncheck`, `cargo audit`), and whether each is installed (`command -v`).
+  audit, `pip-audit`, `govulncheck`, `cargo audit`), and whether each is installed (`command -v`, `Get-Command` in PowerShell).
   Also check for a secret scanner on PATH (`gitleaks`, `trufflehog`). Match them against the
   detected-defaults table in `<core>/pipeline/schema/preflight.md` §Security scans. They feed
   `commands.security` (the scanner is run through `secret-scan.cjs`, never on its own).
@@ -43,7 +43,7 @@ Gather evidence, then summarize what you found. Look for:
   server already in this repo's `.mcp.json` (an entry whose url is `mcp.figma.com`, say), or none. A design
   tool you have in THIS session through a claude.ai connector (`mcp__claude_ai_Figma__…`) proves nothing:
   the pipeline's stages never load a connector (`<core>/pipeline/schema/design.md`).
-- **Code retrieval:** is the `serena` CLI resolvable (`command -v serena`)? If not, does
+- **Code retrieval:** is the `serena` CLI resolvable, the same way? If not, does
   `~/.local/bin/serena` exist anyway — installed but PATH-broken (see `<core>/pipeline/schema/retrieval.md`)?
   `graphify`? Is either already registered in this repo's `.mcp.json` or `claude mcp list`? (Feeds
   the retrieval question + Phase 4 wiring — default provider is `serena`.)

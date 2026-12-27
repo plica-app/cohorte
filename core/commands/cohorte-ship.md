@@ -19,7 +19,7 @@ You are the **lead**. Ship feature **$ARGUMENTS**. This is the outward-facing ga
 
 ## 0. Re-entry — a spec already past this command
 
-`grep '^status:' specs/$ARGUMENTS.md` first. `shipped` means a PR is (or was) open — reconcile it
+Read the `status:` line of `specs/$ARGUMENTS.md` first. `shipped` means a PR is (or was) open — reconcile it
 instead of shipping twice: `gh pr view <the branch §1 resolves> --json state,mergedAt,url` (no `gh` /
 not github ⇒ ask the human what happened to the PR):
 - `MERGED` ⇒ set `status: merged` (`<core>/pipeline/schema/spec-status.md`) and say so; go straight to §5's teardown.
@@ -201,12 +201,10 @@ under the `shipped` heading — never re-read the whole board into context.
   now** runs `/cohorte-product`, which applies the queue with their review · **Later** leaves it queued, and
   the product owner and the next `/cohorte-product` see it). Under the autopilot ⇒ only queue it.
 - **Clear the report buffer** once the merge is confirmed and the journal is written (never before —
-  `/cohorte-fix`, a re-review and `/cohorte-journal` read it): in the main checkout, three
-  Bash calls, each one plain command (no `;`, no redirect — a chained cleanup waits on a permission nobody
-  is there to give): `rm -f specs/reports/$ARGUMENTS.verify/*`, then `rmdir specs/reports/$ARGUMENTS.verify`,
-  then `rm -f specs/reports/$ARGUMENTS.* specs/reports/$ARGUMENTS-brainstorm.md`
-  (plain `rm -f` + `rmdir`, never `rm -rf`, which many profiles' gate denies; "no such file" or "no matches"
-  from one of them means there was nothing to remove — go on).
+  `/cohorte-fix`, a re-review and `/cohorte-journal` read it): in the main checkout, one plain command:
+  `node <core>/pipeline/scripts/phase-clock.cjs clear $ARGUMENTS` — it removes `specs/reports/$ARGUMENTS.*`, the
+  `$ARGUMENTS.verify/` folder and `$ARGUMENTS-brainstorm.md`, and prints how many files went (never `rm -rf`, which
+  many profiles' gate denies).
   These are gitignored, derived files: the spec, its `## Remediation` history and the merged code keep
   everything worth keeping. Say how many files went.
 - Feature closed — **recommend a `/clear`** before starting the next one; nothing from this session

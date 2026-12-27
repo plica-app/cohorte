@@ -128,6 +128,16 @@ console.log("install — a fresh machine");
   const build = read(join(sb.g, "commands/cohorte-build.md"));
   check("a rendered command keeps its model pin", /^model: sonnet$/m.test(build));
   check("a rendered command resolves its tokens in a preamble", build.includes("> - `<core>` =") && build.includes("<sync>"));
+  // On Windows the shell tool may be PowerShell: 5.1 does not expand `~`, and Claude Code refuses `$HOME` in an argument
+  const full = join(sb.g, "cohorte").split("\\").join("/");
+  const legend = (f, token) => (read(join(sb.g, f)).match(new RegExp(`^> - \`<${token}>\` = \`([^\`]+)\``, "m")) || [])[1];
+  check(`the paths a rendered command gives are ones this OS's shells take: ${WIN ? "in full" : "from the home folder"}`,
+    legend("commands/cohorte-build.md", "core") === (WIN ? full : "~/.claude/cohorte") && legend("agents/cohorte-release.md", "core") === legend("commands/cohorte-build.md", "core")
+      && legend("commands/cohorte-build.md", "sync") === (WIN ? `node "${full}/lib/project.js" sync .` : 'node "$HOME/.claude/cohorte/lib/project.js" sync .'), legend("commands/cohorte-build.md", "sync"));
+  check("…the surface agents' template names no folder of this machine: they are committed with a project",
+    legend("cohorte/pipeline/implementer.template.md", "core") === "~/.claude/cohorte" && !read(join(sb.g, "cohorte/pipeline/implementer.template.md")).includes(full));
+  check("…and the review workflow holds the core's path: nothing for an agent to look up in a shell",
+    read(join(sb.g, "workflows/cohorte-review.js")).includes(`const CORE = "${WIN ? full : "~/.claude/cohorte"}"`));
   check("no capability conditional survives a render", !walk(sb.g).some((f) => /\.md$/.test(f) && read(f).includes("<!-- cohorte:")));
   check("the implementer template stays a template (no agent of that name)",
     !existsSync(join(sb.g, "agents/implementer.template.md")));
@@ -593,7 +603,7 @@ console.log("sync — never puts an older gate in a project");
   for (const [how, r] of [["cohorte sync", cli(sb, "sync", d)],
     ["project.js sync", (() => { const x = spawnSync(process.execPath, [join(sb.g, "cohorte/lib/project.js"), "sync", d], { encoding: "utf8", env: { ...process.env, HOME: sb.home, USERPROFILE: sb.home, CLAUDE_CONFIG_DIR: sb.g } }); return { status: x.status, out: x.stdout + x.stderr }; })()]]) {
     check(`${how}: the project's pointer is newer ⇒ exit 1, nothing written, how to update`,
-      r.status === 1 && treeHash(join(d, ".claude")) === before && r.out.includes(next) && r.out.includes("npm i -g @plica/cohorte@latest && cohorte update"), r.out);
+      r.status === 1 && treeHash(join(d, ".claude")) === before && r.out.includes(next) && r.out.includes(`npm i -g @plica/cohorte@latest${WIN ? ";" : " &&"} cohorte update`), r.out);
   }
   write(join(d, ".claude/pipeline.json"), JSON.stringify({ pipeline: "cohorte", core_version: "1.0.0" }));
   check("…an older pointer is moved up, as before", cli(sb, "sync", d).status === 0 && JSON.parse(read(join(d, ".claude/pipeline.json"))).core_version === pkg.version);

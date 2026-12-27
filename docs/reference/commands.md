@@ -331,7 +331,7 @@ draft, posts the CP1 plan, and on approval freezes the spec and starts the autop
 
 ## `/cohorte-update [path]`
 
-§1 reads the core version and this repo's pointer. §2 runs `npm i -g @plica/cohorte@latest && cohorte update` (or `node <path>/bin/cli.js update`
+§1 reads the core version and this repo's pointer. §2 runs `npm i -g @plica/cohorte@latest`, then `cohorte update` (or `node <path>/bin/cli.js update`
 from a local checkout). §2b runs `cohorte sync` for this repo — refreshes the committed gate and the
 pointer. §3 prints old → new and the CHANGELOG delta.
 §3.5 **reconciles** this repo's generated files: profile top-up (new fields at defaults, one batched

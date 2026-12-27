@@ -74,8 +74,46 @@ try {
   const badPhase = pc(wt, "start", "feat-x", "Fix It");
   check("a phase that is not a lowercase word ⇒ exit 2", badPhase.status === 2 && badPhase.stderr === "phase-clock: phase must be a lowercase word: 'Fix It'\n", badPhase.stderr);
   const notObj = pc(wt, "metrics", "feat-x", "fix", "ok");
-  check("surfaces that are not a JSON object ⇒ exit 2", notObj.status === 2 && /surfaces must be a JSON object/.test(notObj.stderr), notObj.stderr);
+  check("surfaces that are not a JSON object ⇒ exit 2", notObj.status === 2 && /surfaces must be .*JSON object/.test(notObj.stderr), notObj.stderr);
   check("no surfaces at all ⇒ exit 2", pc(wt, "metrics", "feat-x", "fix").status === 2);
+  const last = () => JSON.parse(read(sink).trim().split("\n").pop());
+  // PowerShell 5.1 takes the double quotes out of a program's argument: '{"backend":"ok"}' arrives as {backend:ok}
+  const words = pc(wt, "metrics", "feat-x", "fix", "backend=ok", "web app=SHIP:3", "api=a=b");
+  check("surfaces as `<surface>=<result>` words, the form both shells pass whole", words.status === 0
+    && JSON.stringify(last().surfaces) === '{"backend":"ok","web app":"SHIP:3","api":"a=b"}' && !("tokens" in last()), words.stdout + words.stderr);
+  check("…a word that is not a pair, or a broken JSON object ⇒ exit 2, nothing written", ["backend", "=ok", "{backend:a=b}"].every((w) => pc(wt, "metrics", "feat-x", "fix", "a=b", w).status === 2
+    && pc(wt, "metrics", "feat-x", "fix", w).status === 2) && last().surfaces.api === "a=b");
+  const counted = pc(wt, "metrics", "feat-x", "review", "backend=dead", "--tokens", "120", "--since", String(Math.floor(Date.now() / 1000) - 30));
+  check("--tokens and --since: the caller's own count and start", counted.status === 0 && last().tokens === 120 && last().seconds >= 30 && last().seconds < 90 && last().surfaces.backend === "dead", counted.stdout + counted.stderr);
+  pc(wt, "start", "feat-x", "review");
+  check("…an unknown start is null, never the file an earlier round left", pc(wt, "metrics", "feat-x", "review", "a=b", "--since", "unknown").status === 0 && last().seconds === null, read(sink));
+  check("…a token count that is not a number ⇒ exit 2", pc(wt, "metrics", "feat-x", "review", "a=b", "--tokens", "many").status === 2);
+
+  const iso = pc(wt, "now");
+  check("now prints the date the lines hold", iso.status === 0 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/.test(iso.stdout) && Math.abs(Date.parse(iso.stdout.trim()) - Date.now()) < 60000, iso.stdout);
+
+  const verdictFile = join(wt, "specs", "reports", "feat-x.verdict.json");
+  const blocking = ["web|b.ts|it's $HOME", "api|a.ts|one"];
+  writeFileSync(verdictFile, JSON.stringify({ id: "feat-x", ts: "", verdict: "BLOCK", blocking_items: blocking, fingerprint: "" }, null, 2));
+  const sealed = pc(wt, "seal", "feat-x");
+  const after = JSON.parse(read(verdictFile));
+  check("seal writes verdict.json's ts and fingerprint, the same as fingerprint's, and keeps the rest and its order", sealed.status === 0 && Object.keys(after).join() === "id,ts,verdict,blocking_items,fingerprint"
+    && /^\d{4}-.*Z$/.test(after.ts) && `${after.fingerprint}\n` === pc(wt, "fingerprint", ...blocking).stdout && after.verdict === "BLOCK" && read(verdictFile).includes('\n  "id"'), read(verdictFile) + sealed.stderr);
+  writeFileSync(verdictFile, '{"id":"feat-x","ts":"","aborted":"preflight","verdict":"BLOCK","blocking":null}');
+  check("…an aborted verdict has no items: the date only", pc(wt, "seal", "feat-x").status === 0 && !("fingerprint" in JSON.parse(read(verdictFile))) && JSON.parse(read(verdictFile)).ts.length === 20);
+  writeFileSync(verdictFile, "{not json");
+  check("…no verdict.json, or one that does not parse ⇒ exit 2, left as it is", pc(wt, "seal", "feat-x").status === 2 && read(verdictFile) === "{not json" && pc(wt, "seal", "feat-y").status === 2 && !existsSync(join(wt, "specs", "reports", "feat-y.verdict.json")));
+
+  const reports = join(wt, "specs", "reports");
+  mkdirSync(join(reports, "feat-z.verify"), { recursive: true });
+  const mine = ["feat-z.md", "feat-z.verdict.json", "feat-z-brainstorm.md", "feat-z.verify/smoke.log"];
+  const others = ["feat-z2.md", "feat.md", "feat-z-notes.md", "pr-1.md"];
+  for (const f of [...mine, ...others]) writeFileSync(join(reports, f), "x");
+  const cleared = pc(wt, "clear", "feat-z");
+  check("clear removes the feature's own reports and its .verify folder, nobody else's", cleared.status === 0 && cleared.stdout === "cleared 4 file(s) of feat-z from specs/reports/\n"
+    && !mine.some((f) => existsSync(join(reports, f))) && !existsSync(join(reports, "feat-z.verify")) && others.every((f) => existsSync(join(reports, f))), cleared.stdout + cleared.stderr);
+  check("…nothing to clear is not an error; an id that is a path is refused", pc(wt, "clear", "feat-z").stdout.startsWith("cleared 0 ") && pc(wt, "clear", "../x").status === 2);
+
   const usage = pc(wt, "stop", "feat-x", "fix");
   check("an unknown mode, or none ⇒ the usage on stderr, exit 2", usage.status === 2 && /^usage: phase-clock\.cjs start <feature-id> <phase>\n/.test(usage.stderr) && pc(wt).status === 2, usage.stderr);
 

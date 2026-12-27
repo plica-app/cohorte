@@ -50,20 +50,20 @@ so there is nothing to verify (and `/cohorte-ship` will not ask)" and stop.
 
 ## 2. One call
 
-Build it from the profile and leave out each bracketed part whose input is `""` or absent. Run it
-in one Bash call with the **timeout at 600000 ms**:
+Build it from the profile, on one line, and leave out each bracketed part whose input is `""` or absent. Run it
+in one shell call with the **timeout at 600000 ms**:
 
 ```
-node <core>/pipeline/scripts/verify-run.cjs run $ARGUMENTS --digest-base <reviewed_base> \
-  [--migrate "<commands.migrate>" [--migrate-optional] [--migrate-down "<commands.migrate_down, else commands.rollback>"] \
-     --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false> \
-     --slots <isolation.registry, default .worktrees/slots.tsv>] \
-  [--dev "<verify.dev_server.command, else commands.dev>" --ready "<verify.dev_server.ready, else commands.dev_ready>"] \
-  [--port-from <verify.dev_server.port>] [--env "<KEY>=<verify.e2e_env.KEY>"]… \
-  [--check "smoke=<commands.smoke>"] [--check "smoke:<key>=<verify.surfaces.<key>.smoke>"]… \
-  [--check "e2e=<commands.e2e>"] \
-  [--screenshot "<key><route>=<base_url><route>"]… \
-  [--skip "rollback=no commands.migrate_down in the profile"] \
+node <core>/pipeline/scripts/verify-run.cjs run $ARGUMENTS --digest-base <reviewed_base>
+  [--migrate "<commands.migrate>" [--migrate-optional] [--migrate-down "<commands.migrate_down, else commands.rollback>"]
+     --db <verify.db, default local> --db-per-worktree <isolation.db_per_worktree, default false>
+     --slots <isolation.registry, default .worktrees/slots.tsv>]
+  [--dev "<verify.dev_server.command, else commands.dev>" --ready "<verify.dev_server.ready, else commands.dev_ready>"]
+  [--port-from <verify.dev_server.port>] [--env "<KEY>=<verify.e2e_env.KEY>"]…
+  [--check "smoke=<commands.smoke>"] [--check "smoke:<key>=<verify.surfaces.<key>.smoke>"]…
+  [--check "e2e=<commands.e2e>"]
+  [--screenshot "<key><route>=<base_url><route>"]…
+  [--skip "rollback=no commands.migrate_down in the profile"]
   --ready-timeout <verify.ready_timeout_seconds, 90> --check-timeout <verify.check_timeout_seconds, 600>
 ```
 
@@ -101,7 +101,7 @@ Route on the exit code:
   rewrite the script printed, have the human change that line of `PIPELINE.md` and run `<sync>` — it
   is no defect of the feature, so no `/cohorte-fix`. Or an `--env` is not in `verify.e2e_env`: pass only what the profile declares. Never improvise the steps by hand.
 - **0 / 1 / 3** (PASS / FAIL / SKIPPED): read `specs/reports/$ARGUMENTS.verify.json`. Keep only
-  `verdict`, `reason` and each check's `name · status · note` in context. On a FAIL, `tail -40` the
+  `verdict`, `reason` and each check's `name · status · note` in context. On a FAIL, Read the last 40 lines of the
   failing check's `log` and nothing else.
 
 ## 3. Tick the runtime DoD items it proved
