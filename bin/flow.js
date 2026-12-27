@@ -709,14 +709,15 @@ async function run(argv, globalDir) {
         return { code: EXIT.ok, waiting: 'elsewhere', handedOver: true, reason: `cohorte was updated to ${y.version}: a fresh drive goes on with it` };
       };
     }
-    let stopping = false;
+    let stopping = null; // once asked: the parking, then the exit code
     const onInt = () => {
       // audit orphaned-claude-never-reaped: quitting at once leaves nothing behind — the agents and jobs of this
       // process are their own process groups (no signal reaches them when we exit) and are killed first
       if (stopping) { eng.runs.stopAll(true); eng.jobs.stopAll(true); process.exit(130); }
-      stopping = true;
+      stopping = Promise.resolve();
       try { out.line('\n(stopping — Ctrl-C again to quit at once)'); } catch { /* the terminal is gone */ }
-      flow.park(p.id, id, 'stopped from the terminal — continue to resume', { cause: 'interrupted' }).then(() => finish(130)).then((c) => process.exit(c), () => process.exit(130));
+      stopping = flow.park(p.id, id, 'stopped from the terminal — continue to resume', { cause: 'interrupted' }).then(() => finish(130)).catch(() => 130);
+      stopping.then((c) => process.exit(c));
     };
     // audit orphaned-claude-never-reaped: a terminal that closes (SIGHUP: the window, an SSH session that drops) stops
     // what it drives, as Ctrl-C does — unhandled, the signal killed this process alone and its agent worked on, unseen
@@ -730,6 +731,7 @@ async function run(argv, globalDir) {
     try { rest = await drive(ctx, id, { mode }); } finally { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onInt); process.removeListener('SIGHUP', onHup); }
     if (rest.handedOver) { await mirror.stop(); return finish(EXIT.ok); } // the drive's record and log are its successor's
     if (driven) { try { fs.rmSync(path.join(drives, `${id}.json`), { force: true }); } catch { /* gone */ } }
+    if (stopping) return stopping; // the drive saw its agent end before the parking was over: the stop still says how this ends
     const t = flow.tracker(flow.project(p.id)).get(id);
     const f = flow.features.get(p.id, id);
     if (adjust) rest = adjust(rest, f);

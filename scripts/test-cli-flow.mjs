@@ -660,7 +660,7 @@ try {
     // an agent that does not stop when asked: the first Ctrl-C waits for it, the second quits at once — and kills it
     const b = await taking("Quit at once", "quit-at-once", "deaf");
     b.press("SIGINT");
-    if (process.platform === "win32") check("Ctrl-C: the agent is ended, the drive parks and exits 130", await Promise.race([b.ended, sleep(20000).then(() => "still running")]) === 130);
+    if (process.platform === "win32") { const c = await Promise.race([b.ended, sleep(20000).then(() => "still running")]); check("Ctrl-C: the agent is ended, the drive parks and exits 130", c === 130, String(c)); }
     else {
       await sleep(700);
       check("Ctrl-C: the drive waits for its agent to stop", b.driver.exitCode === null && !gone(b.agent));
