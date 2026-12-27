@@ -268,3 +268,5 @@ try {
 
 if (failures) { console.error(`\ntui: ${failures} check(s) failed`); process.exit(1); }
 console.log("\ntui: all checks passed");
+// Nothing is left to wait for: a handle that stays open (seen once, on Windows) is named, and does not hold the suite.
+setTimeout(() => { console.log(`tui: still open 5 s after the end: ${process.getActiveResourcesInfo().join(", ")}`); process.exit(0); }, 5000).unref();

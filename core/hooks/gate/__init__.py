@@ -116,6 +116,11 @@ quoted run-time word is matched by its static parts: `"$m:fresh"` may be `migrat
 quoted command name whose directory alone is computed (`"$S/smoke.sh"`) is judged by its
 basename.
 
+PowerShell. A `PowerShell` call, a `.ps1` script and `pwsh -c` are parsed as PowerShell 5.1 and 7 do (psparse.py),
+what is static in them is worked out (pseval.py), and the plain commands they amount to are written for the lexer
+above (powershell.py, pscmdlets.py): the rules that judge Bash judge them, and each finding names what was written.
+What cannot be read is "unsure". A `PowerShell(…)` permissions rule approves such a call, a `Bash(…)` one does not.
+
 A pattern that itself contains a separator (`curl | sh`) matches a run of consecutive
 commands that each match their part, joined by the same separator.
 
@@ -139,7 +144,7 @@ Permission modes. In `bypassPermissions` and `dontAsk` nobody answers a prompt, 
 "ask" becomes a "deny" with the reason attached and what a human can do to allow it. `default`, `acceptEdits` and `plan` keep
 "ask".
 
-Fail closed. If the project is active and the payload is a Bash/Task/Agent call that
+Fail closed. If the project is active and the payload is a Bash/PowerShell/Task/Agent call that
 can't be evaluated (wrong types, internal error, unparseable JSON that still looks like a
 tool call), the answer is "deny". A command the lexer can't parse (an unbalanced quote) is
 not an internal error: it is denied if its raw text contains a deny pattern, and otherwise
@@ -147,9 +152,9 @@ gets "ask" when rules exist. When gate-config.json is invalid (unparseable or wr
 the floor and self-protection still deny, and every other Bash command and every dispatch
 gets "ask" until the config is fixed.
 
-Explicit mode, for scripts and humans:
+Explicit mode, for scripts and humans (a Bash command unless `--shell` says otherwise):
 
-    node cohorte-gate.cjs --check [--cwd DIR] [--unattended] [--] <command…>
+    node cohorte-gate.cjs --check [--cwd DIR] [--unattended] [--shell bash|powershell] [--] <command…>
     node cohorte-gate.cjs --check-dispatch [--cwd DIR] [--unattended] [--] <subagent_type>
 
 It prints `gate: allow` / `gate: ask — …` / `gate: deny — …` / `gate: defer — …` and exits
@@ -201,9 +206,12 @@ Branch protection on the remote is the real boundary.
 #     record what the module uses, and may only name a module built before it;
 #   - everything after that block is copied verbatim, and all modules share one namespace:
 #     a top-level name must be defined in exactly one module;
-#   - code that runs at import time (constants, `_START`) runs in build order.
-# The Bash analyzer spans eight modules: findings, rules, protect, indirect, defaultbranch,
-# scriptfile and shipgate each hold one mixin class (methods only, no state of their own — scriptfile keeps two
+#   - code that runs at import time (constants, `_START`) runs in build order;
+#   - psparse to powershell are put in gate.py as text, compiled when a call needs them (pslazy.py). What uses one of
+#     their names calls `load_powershell` first; the builder refuses a module that never does.
+# The analyzer spans nine modules: findings, rules, protect, indirect, defaultbranch,
+# scriptfile, shipgate and pscalls each hold one mixin class (methods only, no state of their own — scriptfile keeps two
 # per-evaluation caches), and analyze — built last of them — composes
-# them into `Analyzer`. A method name must be unique across the mixins and `Analyzer`.
+# them into `Analyzer`. PowerShell is read before that, apart from the rules: psparse (the tree), pstables,
+# psvalues, pseval and pscmdlets (mixins of the translator), powershell (the plain commands). A method name must be unique across the mixins and `Analyzer`.
 # scripts/test-gate.mjs checks that the import lines are complete and accurate.

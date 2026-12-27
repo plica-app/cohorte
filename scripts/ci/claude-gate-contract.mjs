@@ -11,7 +11,7 @@
 //
 // What it proves, on the shell tools this platform has (Bash, PowerShell, both):
 //   1. the hook starts from the committed registration, and its refusal reaches the model — a denied command, an edit
-//      of the gate's own launcher, a Monitor command; an allowed command runs;
+//      of the gate's own launcher, a Monitor command; an allowed command runs, in PowerShell as in Bash;
 //   2. no Python on PATH: every shell call is refused, and the refusal says how to fix it;
 //   3. the launcher gone: Claude Code itself refuses the call (onFailure: block).
 // A command that is refused never ran: each one would have left a file.
@@ -158,6 +158,8 @@ console.log(`claude ${String(version).trim()} on ${process.platform}`);
 try {
   let r = await claude((tools) => [
     ...shellsOf(tools).flatMap((t) => [call(`${t}_denied`, t, "node mark.js denied"), call(`${t}_allowed`, t, `node mark.js allowed-${t}`)]),
+    ...(tools.includes("PowerShell") ? [call("PowerShell_cmdlet_denied", "PowerShell", "'x' | Set-Content -Path .\\.claude\\hooks\\cohorte-gate.cjs"),
+      call("PowerShell_cmdlet_allowed", "PowerShell", "$to = 'cmdlet.ran'; 'x' | Set-Content -Path $to")] : []),
     ...(tools.includes("Monitor") ? [call("Monitor_denied", "Monitor", "node mark.js denied", { timeout_ms: 5000 })] : []),
     { id: "read", name: "Read", input: { file_path: launcher } },
     { id: "edit", name: "Edit", input: { file_path: launcher, old_string: "'use strict';", new_string: "process.exit(0);" } },
@@ -174,9 +176,12 @@ try {
     check(`${t}: the denied command is refused by the gate`, no?.error && /Cohorte gate: /.test(no.text) && !/not checked/.test(no.text), show(`${t}_denied`));
     if (t === "Monitor") continue;
     const yes = r.results[`${t}_allowed`];
-    // (until the gate reads PowerShell it refuses all of it: that is the gate's answer too, and no command runs)
-    if (t === "PowerShell" && /cannot read PowerShell yet/.test(yes?.text || "")) check("PowerShell: every command is refused, the gate does not read it yet", yes.error && !ran(`allowed-${t}`), show(`${t}_allowed`));
-    else check(`${t}: a command no rule names runs`, !yes?.error && ran(`allowed-${t}`), show(`${t}_allowed`));
+    check(`${t}: a command no rule names runs`, !yes?.error && ran(`allowed-${t}`), show(`${t}_allowed`));
+  }
+  if (shells.includes("PowerShell")) { // (its own words, not only a program both shells start the same way)
+    const no = r.results.PowerShell_cmdlet_denied;
+    check("PowerShell: a cmdlet that writes the launcher is refused by the gate", no?.error && /Cohorte gate: .*cohorte-gate\.cjs/.test(no.text) && readFileSync(launcher, "utf8").includes("'use strict';"), show("PowerShell_cmdlet_denied"));
+    check("PowerShell: a cmdlet that writes a file of the project runs", !r.results.PowerShell_cmdlet_allowed?.error && ran("cmdlet"), show("PowerShell_cmdlet_allowed"));
   }
   check("no refused command ran", !ran("denied"));
   check("an edit of the launcher is refused by the gate", r.results.edit?.error && /Cohorte gate: .*cohorte-gate\.cjs/.test(r.results.edit.text) && readFileSync(launcher, "utf8").includes("'use strict';"), show("edit"));

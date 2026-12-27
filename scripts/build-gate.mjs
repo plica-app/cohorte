@@ -11,7 +11,9 @@
 //   - each module starts with its own docstring, dropped from the output, then its import
 //     block: `import <stdlib>` lines are hoisted to the top of gate.py (deduplicated, sorted),
 //     `from .<module> import …` lines are stripped — they may only name a module built earlier;
-//   - the rest of each module is copied verbatim, under a banner naming its source file.
+//   - the rest of each module is copied verbatim, under a banner naming its source file;
+//   - the modules of LAZY stand together in one raw string, `PS_SOURCE`, as they are written: pslazy.py compiles it
+//     when a PowerShell call has to be read. Compiling them on each hook cost every Bash call 40 ms.
 // No timestamps, no absolute paths, LF line endings: the same modules give the same bytes.
 //
 //   node scripts/build-gate.mjs           write core/hooks/gate.py
@@ -28,7 +30,9 @@ export const OUT = "core/hooks/gate.py";
 // `from .x import` lines may only name those.
 export const MODULES = ["runtime", "shell", "options", "git", "config", "ownership", "patterns", "approve", "context",
   "findings", "rules", "protect", "indirect", "feeds", "startup", "preload", "defaultbranch", "scriptfile", "shipgate",
-  "executors", "hostapi", "landings", "analyze", "safe", "preflight", "evaluate", "main"];
+  "pslazy", "psparse", "pstables", "psvalues", "pseval", "pscmdlets", "powershell", "pscalls", "executors", "hostapi", "landings", "analyze", "safe", "preflight", "evaluate", "main"];
+// …of which these are compiled on demand. A module outside that uses one of them calls `load_powershell` first.
+export const LAZY = ["psparse", "pstables", "psvalues", "pseval", "pscmdlets", "powershell"];
 
 const IMPORT_RE = /^import ([A-Za-z_][A-Za-z0-9_]*)$/;
 const FROM_RE = /^from \.([A-Za-z_][A-Za-z0-9_]*) import (.+)$/;
@@ -107,8 +111,9 @@ export function buildGate(root = repoRoot) {
     throw new Error(`${SRC_DIR}/__init__.py: may hold only the docstring and comments`);
 
   const imports = new Set();
+  const lazyImports = new Set();
   const owner = new Map();
-  const parts = [];
+  const parts = []; // [text, is lazy]
   MODULES.forEach((m, idx) => {
     const rel = `${SRC_DIR}/${m}.py`;
     const mod = splitModule(rel, read(`${m}.py`));
@@ -117,7 +122,11 @@ export function buildGate(root = repoRoot) {
       if (at < 0) throw new Error(`${rel}: \`from .${f}\` names no module in MODULES`);
       if (at >= idx) throw new Error(`${rel}: \`from .${f}\` — ${f} is built after ${m}; a module may only import from earlier ones`);
     }
-    mod.stdlib.forEach((s) => imports.add(s));
+    const lazy = LAZY.includes(m);
+    if (lazy && mod.body.some((l) => l.includes("'''"))) throw new Error(`${rel}: \`'''\` cannot stand in a module of LAZY`);
+    if (!lazy && mod.from.some((f) => LAZY.includes(f)) && !mod.body.some((l) => /\bload_powershell\(\)/.test(l)))
+      throw new Error(`${rel}: uses a module of LAZY and never calls load_powershell()`);
+    mod.stdlib.forEach((s) => (lazy ? lazyImports : imports).add(s));
     // One namespace: a second top-level definition of a name would silently replace the first.
     for (const l of mod.body) {
       const d = l.match(DEF_RE);
@@ -128,7 +137,7 @@ export function buildGate(root = repoRoot) {
       owner.set(name, m);
     }
     if (!mod.body.length) throw new Error(`${rel}: empty`);
-    parts.push(["", "", banner(rel), ...mod.body].join("\n"));
+    parts.push([["", "", banner(rel), ...mod.body].join("\n"), lazy]);
   });
 
   const header = [
@@ -138,7 +147,16 @@ export function buildGate(root = repoRoot) {
     ...wrap(`Build order: ${MODULES.join(", ")}.`),
   ];
   const importLines = [...imports].sort().map((s) => `import ${s}`);
-  return [...header, init.doc, "", ...importLines, ...parts].join("\n") + "\n";
+  const at = parts.findIndex(([, lazy]) => lazy);
+  const eager = (from, to) => parts.slice(from, to).map(([t]) => t);
+  const end = at + LAZY.length;
+  if (parts.slice(at, end).some(([, lazy]) => !lazy)) throw new Error("the modules of LAZY do not follow each other in MODULES");
+  const before = [...header, init.doc, "", ...importLines, ...eager(0, at), "", "",
+    "# The PowerShell reader, as text: `load_powershell` compiles it when a call needs it."].join("\n");
+  const own = [...lazyImports].filter((s) => !imports.has(s)).sort().map((s) => `import ${s}`);
+  // (the string starts on the line after PS_LINE's: as many empty lines come before it when it is compiled)
+  const line = before.split("\n").length + 1;
+  return [before, `PS_LINE = ${line}`, `PS_SOURCE = r'''${own.join("; ")}`, ...eager(at, end), "'''", ...eager(end)].join("\n") + "\n";
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

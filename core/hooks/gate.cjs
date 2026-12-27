@@ -23,7 +23,10 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const WIN = process.platform === 'win32';
-const TIMEOUT_MS = 60000; // the gate's own budget is 6 s; COHORTE_GATE_TIMEOUT_MS can only lower this one
+// The gate answers by itself within 10 s (runtime.py). This is the net for what holds the interpreter, and it must close
+// before the hook's own limit, 60 s in Claude Code: until 2.1.295 a hook that ran out of time let the call through.
+// COHORTE_GATE_TIMEOUT_MS can only lower it.
+const TIMEOUT_MS = 25000;
 
 // ── which Python ────────────────────────────────────────────────────────────────────────────────────────────────
 // Candidates are listed from PATH, by absolute path, and tried in order; the first that runs the program below is the
@@ -156,9 +159,10 @@ function runGate(gate, argv = [], o = {}) {
   const env = o.env || process.env;
   const pyEnv = pythonEnv(env);
   let old = null; let skipped = '';
+  const end = Date.now() + (o.timeout || TIMEOUT_MS); // for all of them together
   for (const { file, args } of candidates(gate, env)) {
     const r = spawnSync(file, [...args, ...PYTHON_ARGS, ...(gate ? [gate, ...argv.map(String)] : [])], {
-      cwd: o.cwd, input: o.input === undefined ? '' : o.input, timeout: o.timeout || TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: pyEnv,
+      cwd: o.cwd, input: o.input === undefined ? '' : o.input, timeout: Math.max(end - Date.now(), 1), killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: pyEnv,
     });
     const out = r.stdout || Buffer.alloc(0);
     const head = /^cohorte-gate:(old|start) (\d+\.\d+)\r?\n/.exec(out.toString('latin1', 0, 64));

@@ -177,6 +177,7 @@ console.log("a gate that does not come to its end");
     ["crashes", "raise ValueError('boom')\n", /boom/],
     ["does not parse", "def broken(:\n", /SyntaxError|invalid syntax/],
     ["is killed after an allow", `import os, sys\nsys.stdout.write('${envelope}')\nsys.stdout.flush()\nos._exit(0)\n`, /stopped before its answer/],
+    ["spins", "while True: pass\n", /did not answer in time/, { COHORTE_GATE_TIMEOUT_MS: "1500" }],
     ["hangs", "import time\ntime.sleep(60)\n", /did not answer in time/, { COHORTE_GATE_TIMEOUT_MS: "1500" }],
     ["prints half an answer", `import sys\nsys.stdout.write('${envelope.slice(0, 50)}')\nsys.exit(0)\n`, /cannot be read/],
     ["prints something else", "import sys\nprint('ok')\nsys.exit(0)\n", /cannot be read/],
@@ -195,6 +196,9 @@ console.log("a gate that does not come to its end");
     check("a crash where there is no Cohorte project ⇒ silence", quiet.status === 0 && quiet.out === "", show(quiet));
   });
   const r = hook(project({ gate: "import time\ntime.sleep(60)\n" }), "ls", { env: { COHORTE_GATE_TIMEOUT_MS: "1000" } });
+  // (a hook has 60 s in Claude Code, and before 2.1.295 the call goes through after them)
+  const ms = Number(/TIMEOUT_MS = (\d+)/.exec(readFileSync(join(root, "core", "hooks", "gate.cjs"), "utf8"))?.[1]);
+  check("the launcher gives up well before Claude Code does", ms >= 15000 && ms <= 30000, String(ms));
   check("the time allowed can only be lowered", refused(r, /in time/), show(r));
 }
 

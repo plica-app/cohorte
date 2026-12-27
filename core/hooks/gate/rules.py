@@ -231,7 +231,9 @@ class RuleChecks(object):
             if g.sub == "push" and inv.push is not None:
                 return match_push(pat_seg.git.args, g.args, inv.push)
             return match_args(pat_seg.git.args, g.args, git=True)
-        best = None
+        best = self.match_cmdlet(pat_seg, inv.seg)
+        if best == "match":
+            return best
         cands = [(inv.name, inv.args)] + ([inv.core] if inv.core else []) + inv.cores
         pcands = [(pat_seg.name, pat_seg.args)] + ([pat_seg.core] if pat_seg.core else [])
         for pn, pa in pcands:

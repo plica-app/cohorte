@@ -23,7 +23,9 @@ READ_ONLY = {"cat", "ls", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", 
              "stat", "test", "[", "diff", "cmp", "jq", "pwd", "cd", "basename", "dirname",
              "realpath", "date", "printenv", "env", "true", "false", ":", "find", "git",
              # COH-51: read-only too, and what background stages were denied for
-             "nl", "which", "lsof", "sed"}
+             "nl", "which", "lsof", "sed",
+             # Windows' own: its grep, its lists of what listens and what runs
+             "findstr", "netstat", "tasklist"}
 
 
 # ── patterns ─────────────────────────────────────────────────────────────────
@@ -132,8 +134,16 @@ class Runner(object):
         self.uncertain = False
 
 
+def py_args(name, args):
+    """The arguments of Windows' `py` that Python itself gets: without the version (`py -3 x.py`)."""
+    k = 0
+    while name in ("py", "pyw") and k < len(args) and re.match(r"-(\d|V:)", args[k].value):
+        k += 1
+    return args[k:]
+
+
 def runner_split(name, args):
-    a = list(args)
+    a = list(py_args(name, args))
     r = Runner()
     opts = RUNNER_OPTS.get(name, ())
 

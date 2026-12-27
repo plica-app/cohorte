@@ -25,6 +25,8 @@ PORT_RE = re.compile(r"(?<=:)\d{2,5}(?![0-9])")
 # COH-52: the ticket's own port in a profile's `{port}` placeholder, `--port 5183`, `--port=5183`, `PORT=5183`
 PORT_ARG_RE = re.compile(r"((?:^|\s)--port[= ]|(?:^|\s)[A-Z_]*PORT=)\d{2,5}(?![0-9])")
 RULE_RE = re.compile(r"^\s*Bash\s*(?:\((.*)\))?\s*$", re.S)
+PS_RULE_RE = re.compile(r"^\s*PowerShell\s*(?:\((.*)\))?\s*$", re.S)
+PS_QUIET_END_RE = re.compile(r"(?: (?:2>&1|2> ?\$null))+\Z", re.I)
 DUP_TARGET_RE = re.compile(r"^(\d+|-)$")
 
 
@@ -92,6 +94,43 @@ def e2e_env(prof):
     return out
 
 
+def ps_spellings(read):
+    """[(the ways one command of a PowerShell call is written, whether an allow rule may approve it,
+    how many of the ways Claude Code itself compares a rule with)]: as in the text, with the
+    cmdlet's own name for an alias, and as the plain command it is."""
+    out = []
+    for line in read.lines:
+        for cmd in line:
+            if isinstance(cmd, str):
+                continue
+            src = " ".join(read.source[cmd.at:cmd.end].split())
+            if cmd.name:
+                texts, plain = [src, " ".join([cmd.name] + src.split(" ")[1:])], ">" not in src
+            else:
+                parts = Approvals.simple_commands(cmd.text) or [("", False)]
+                src = PS_QUIET_END_RE.sub("", src)
+                texts, plain = [src] + [t for t, _ in parts], all(p for _, p in parts)
+            out.append((texts, plain, 2 if cmd.name else 1))
+    return out
+
+
+def ps_rule_matches(content, texts):
+    """A rule against the spellings of one command, whatever the letter case, as PowerShell reads it."""
+    return any(rule_matches(None if content is None else content.lower(), t.lower()) for t in texts)
+
+
+def ps_allows(read, contents):
+    """Whether each command of a PowerShell call matches one of the rule `contents`, as Claude Code
+    compares them: the text as it is written, its quotes and slashes included."""
+    parts = ps_spellings(read) if read.plain is not None else []
+    return bool(parts) and all(plain and ps_granted(read, texts, n, contents) for texts, plain, n in parts)
+
+
+def ps_granted(read, texts, n, contents):
+    # (`Set-Alias git node; git push …`: what is written is not what runs)
+    return any(ps_rule_matches(c, texts[:n]) and (not read.renamed or ps_rule_matches(c, texts[1:])) for c in contents)
+
+
 def rule_matches(content, text):
     """Claude Code's `Bash(…)` rule semantics for one simple command: no content or `*` = any
     command; `prefix:*` = the prefix as whole words; a `*` elsewhere = any run of characters;
@@ -114,6 +153,7 @@ class Approvals(object):
         self.lines = set()         # the profile's commands of several lines, each line normalized
         self.env = []              # what each profile's verify.e2e_env declares
         self.rules = {"allow": [], "ask": [], "deny": []}
+        self.ps_rules = {"allow": [], "ask": [], "deny": []}       # `PowerShell(…)` ones
         for r in roots:
             p = os.path.join(r, ".claude", "profile.json")
             prof = self._load(p)
@@ -139,6 +179,9 @@ class Approvals(object):
                     m = RULE_RE.match(rule) if isinstance(rule, str) else None
                     if m:
                         self.rules[kind].append((rule.strip(), m.group(1)))
+                    m = PS_RULE_RE.match(rule) if isinstance(rule, str) else None
+                    if m:
+                        self.ps_rules[kind].append((rule.strip(), m.group(1)))
 
     @staticmethod
     def _load(path):
@@ -216,3 +259,17 @@ class Approvals(object):
                          for t, plain in parts):
             return "allow"
         return None
+
+    def judge_powershell(self, read):
+        """`judge` for a PowerShell call (its PsReading). A `Bash(…)` rule refuses or asks here too;
+        only a `PowerShell(…)` one approves: the same words may be another command there."""
+        parts = ps_spellings(read)
+        for kind in ("deny", "ask"):
+            for texts, _, _ in parts:
+                for rule, content in self.ps_rules[kind] + self.rules[kind]:
+                    if content is not None and content.strip() not in ("", "*") and ps_rule_matches(content, texts):
+                        return kind, ("`%s` matches `%s` in permissions.%s of the Claude Code "
+                                      "settings" % (texts[0], rule, kind))
+        if read.plain is not None and self.in_profile(read.source):
+            return "allow"
+        return "allow" if ps_allows(read, [c for _, c in self.ps_rules["allow"]]) else None

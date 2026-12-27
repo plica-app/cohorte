@@ -1,6 +1,6 @@
 """The decision for one PreToolUse payload.
 
-`evaluate` routes Bash and Monitor to `Analyzer`, refuses PowerShell, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
+`evaluate` routes Bash, Monitor and PowerShell to `Analyzer`, Task/Agent to `Dispatch`, Write/Edit/MultiEdit/
 NotebookEdit to surface ownership and self-protection, and turns "ask" into "deny" in
 permission modes where nobody can answer.
 """
@@ -10,15 +10,15 @@ import os
 import re
 import time
 
-from .runtime import expand_home
-from .ownership import Ownership
-from .context import Ctx, config_dirs
-from .analyze import Analyzer, State
-from .preflight import Dispatch
-from .safe import SafeCommands
-from .approve import rule_matches
-from .findings import short
+from .runtime import expand_home, GIT_SAID
 from .shell import parse_command, ParseError
+from .ownership import Ownership
+from .approve import ps_allows, ps_granted, ps_spellings, rule_matches
+from .context import config_dirs, Ctx
+from .findings import short
+from .analyze import Analyzer, State
+from .safe import SafeCommands
+from .preflight import Dispatch
 
 # ── evaluation ───────────────────────────────────────────────────────────────
 DISPATCH_TOOLS = {"Task", "Agent"}
@@ -93,6 +93,8 @@ DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer 
                    "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
                    "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
                    "— do not retry this command.")
+# (Claude Code knows the run's grants as `Bash(…)` rules, which say nothing of its PowerShell tool)
+PS_GRANTED = ("allow", "Cohorte gate: allowed without asking (granted to this run)")
 # What an agent can do about a command the gate could not read, where nobody can confirm it.
 UNSURE_HOW = ("Write it so the gate can read it: one command per call, literal command names and paths, no "
               "code computed, downloaded or piped into a shell or an interpreter")
@@ -156,15 +158,25 @@ def is_install(text):
     return False
 
 
-def detached_deny(ctx, cmd):
+def safe_powershell(ctx, read):
+    """Why a PowerShell call is safe to run without asking, or None: the plain commands it amounts
+    to are, and no rule of the settings refuses or asks for what was written."""
+    if read.plain is None or isinstance(ctx.approvals().judge_powershell(read), tuple):
+        return None
+    return SafeCommands(ctx).judge(read.plain)
+
+
+def detached_deny(ctx, cmd, read=None):
     """1.5.4: in a detached drive (COHORTE_DETACHED=1, set by the engine on the claude child), a command the gate
     would leave to Claude Code's permission prompt is denied instead — nobody would answer the prompt, and the whole
     ticket would stop. What the Claude Code settings or the run's own grants (COHORTE_ALLOWED) allow stays allowed.
-    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics."""
+    Each denial is logged (COHORTE_DENY_LOG) for `--status` and the autonomy metrics. `read`: the
+    reading of a PowerShell call: only the grants written for that tool hold for it."""
     if not is_detached():
         return None
+    said = cmd
     try:
-        if ctx.approvals().judge(cmd) == "allow":
+        if (ctx.approvals().judge(cmd) if read is None else ctx.approvals().judge_powershell(read)) == "allow":
             return None
     except Exception:
         pass
@@ -174,13 +186,26 @@ def detached_deny(ctx, cmd):
         grants = []
     contents = []
     for g in grants if isinstance(grants, list) else []:
-        m = re.match(r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
+        m = re.match(r"^PowerShell\((.*)\)$" if read is not None else r"^Bash\((.*)\)$", g, re.S) if isinstance(g, str) else None
         if m:
             contents.append(m.group(1))
+    granted = set()             # the plain commands that match a grant as PowerShell spells them
+    if read is not None:
+        if contents and ps_allows(read, contents):
+            return PS_GRANTED
+        cmd = read.plain or ""
+        for texts, plain, n in ps_spellings(read) if contents and cmd else ():
+            if plain and ps_granted(read, texts, n, contents):
+                granted.update(" ".join(t.split()) for t in texts)
+
+    def mine(text):
+        return any(rule_matches(c, text) for c in contents) if read is None else " ".join(text.split()) in granted
     # each command of the call is granted or one the gate allows by itself (`git commit -m x
     # 2>&1 | tail -3`, `git add -A && git status`)
     try:
-        if contents and SafeCommands(ctx).covered(cmd, lambda t: any(rule_matches(c, t) for c in contents)):
+        if contents and SafeCommands(ctx).covered(cmd, mine):
+            if read is not None and all(p for _, p in ctx.approvals().simple_commands(cmd) or [("", False)]):
+                return PS_GRANTED
             return None
     except Exception:
         pass
@@ -190,7 +215,7 @@ def detached_deny(ctx, cmd):
         hit = []
 
         def ok(text):
-            if any(rule_matches(c, text) for c in contents):
+            if mine(text):
                 return True
             if is_install(text):
                 hit.append(text)
@@ -204,8 +229,9 @@ def detached_deny(ctx, cmd):
                     "the lockfile by hand" % short(hit[0], 80))
     except Exception:
         pass
-    log_denied(cmd)
-    return ("deny", DETACHED_REASON)
+    log_denied(said)
+    return ("deny", DETACHED_REASON if read is None else DETACHED_REASON.replace(
+        "(cat, grep, rg, find, ls, `sed -n`, ", "(Get-Content, Select-String, Get-ChildItem, Test-Path, "))
 
 
 def added_dirs():
@@ -263,6 +289,7 @@ def added_dir_write(ctx, tool, targets):
 
 def evaluate(payload):
     """The decision for one PreToolUse payload: None (allow) or (decision, reason)."""
+    GIT_SAID.clear()
     tool = payload.get("tool_name")
     if not isinstance(tool, str):
         raise PayloadError("tool_name is missing or not a string")
@@ -281,19 +308,20 @@ def evaluate(payload):
     if not isinstance(ti, dict):
         raise PayloadError("tool_input is not an object")
     decision = None
-    if tool in POSIX_SHELL_TOOLS or tool in EDIT_TOOLS:
+    if tool in SHELL_TOOLS or tool in EDIT_TOOLS:
         ctx.owner = Ownership.load(ctx, payload)
-    if tool == "PowerShell":
-        decision = ("deny", "the gate cannot read PowerShell yet, so no PowerShell command runs in a "
-                    "Cohorte project — use the Bash tool (on Windows it comes with Git for Windows)")
-    elif tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
+    if tool == "Monitor" and ti.get("command") is None and isinstance(ti.get("ws"), dict):
         return None                   # a WebSocket it listens to: no command runs
-    elif tool in POSIX_SHELL_TOOLS:
+    if tool in SHELL_TOOLS:
         cmd = ti.get("command")
         if not isinstance(cmd, str):
             raise PayloadError("tool_input.command is not a string")
         an = Analyzer(ctx)
-        an.analyze_text(cmd, State(ctx.cwd0), 0)
+        read = None         # what a PowerShell call was read as (powershell.py)
+        if tool == "PowerShell":
+            read = an.analyze_powershell(cmd, State(ctx.cwd0), 0)
+        else:
+            an.analyze_text(cmd, State(ctx.cwd0), 0)
         decision = an.verdict()
         if ctx.errors and (decision is None or decision[0] != "deny"):
             decision = ("ask", "gate-config.json is invalid (%s), so every command needs "
@@ -302,11 +330,11 @@ def evaluate(payload):
         if decision is None and not ctx.errors:
             # Nothing to deny or ask: allow outright what is safe (safe.py), so Claude Code
             # doesn't prompt for a read-only pipeline or a write under the temp directory.
-            why = SafeCommands(ctx).judge(cmd)
+            why = SafeCommands(ctx).judge(cmd) if read is None else safe_powershell(ctx, read)
             if why:
                 return "allow", "Cohorte gate: allowed without asking (%s)" % why
-            denied = detached_deny(ctx, cmd)
-            if denied and denied[0] == "deny":
+            denied = detached_deny(ctx, cmd, read)
+            if denied and denied[0] in ("deny", "allow"):
                 return denied
             decision = denied         # (a question: mapped below like any other)
     elif tool in DISPATCH_TOOLS:
@@ -349,7 +377,7 @@ def evaluate(payload):
             return "deny", "Cohorte gate: " + re.sub(r"\s+—\s+confirm\b", "", reason) + unsure_hint(where)
     if level == "ask" and mode in UNATTENDED_MODES:
         level = "deny"
-        reason += unattended_hint(mode, reason)
+        reason += unattended_hint(mode, reason, tool)
     return level, "Cohorte gate: " + reason
 
 
@@ -358,7 +386,7 @@ def unsure_hint(where):
     return " (refused, not asked: %s. %s.)" % (where, UNSURE_HOW)
 
 
-def unattended_hint(mode, reason):
+def unattended_hint(mode, reason, tool="Bash"):
     """What a human can do about an "ask" that became a deny because nobody can answer it. The
     gate has no allow list: a hook "ask" can't be pre-approved from settings.json."""
     how = ["run it from a session in `default` or `acceptEdits` mode, where the gate asks "
@@ -373,7 +401,8 @@ def unattended_hint(mode, reason):
     if "without a permission prompt of its own" in reason:
         how.append("or, for a command the pipeline should run unattended, declare it in the "
                    "profile (PIPELINE.md `commands`, a surface's `*_cmd`) and run `cohorte sync`, "
-                   "or add a `Bash(…)` rule to permissions.allow in .claude/settings.json")
+                   "or add a `%s(…)` rule to permissions.allow in .claude/settings.json" % (
+                       "PowerShell" if tool == "PowerShell" else "Bash"))
     if "ship-check has not passed" in reason:
         how.append("or run node <core>/pipeline/scripts/ship-check.cjs <id> (/cohorte-ship does it) so the "
                    "pushed code is the code that passed; `\"ship_check\": false` in gate-config.json "

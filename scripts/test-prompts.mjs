@@ -4,6 +4,7 @@
 //
 //   node scripts/test-prompts.mjs            the commands found in the prompts, checked
 //   node scripts/test-prompts.mjs --list     …printed
+//   node scripts/test-prompts.mjs --plain    …without the ones ALLOWED explains (test-gate-powershell puts them to the gate)
 //
 // Two passes. The first reads: a construct only one of the shells has (`&&`, `$(…)`, `2>/dev/null`, `grep`, `date +%s`, `~/`
 // in an argument…) is refused, unless ALLOWED says why it stays. The second runs each one in every PowerShell this
@@ -124,7 +125,8 @@ const RULES = [
   [/^(?:grep|sed|awk|head|tail|cut|sort|wc|xargs|find|jq|date|mkdir|rm|rmdir|cp|mv|touch|test|printf|echo|command|which|shasum|sha256sum|sh|bash|chmod|export|curl)\s/, "a program or a builtin Windows does not have (or an alias that takes other options)", (s) => s],
   [/^scripts\/[\w-]+\.sh/, "a .sh script", (s) => s],
 ];
-console.log("prompts — every command line, readable by both shells");
+const plain = process.argv.includes("--plain");
+if (!plain) console.log("prompts — every command line, readable by both shells");
 const used = new Set();
 const clean = [];
 for (const { file, cmd } of found) {
@@ -134,6 +136,7 @@ for (const { file, cmd } of found) {
   if (ok >= 0) { used.add(ok); continue; }
   check(`${file}: \`${cmd.slice(0, 140)}\``, false, hits.join(" · "));
 }
+if (plain) { for (const { file, cmd } of clean) console.log(`${file}: ${cmd}`); process.exit(failures ? 1 : 0); }
 check(`${found.length} command lines in ${new Set(found.map((x) => x.file)).size} files, ${found.length - clean.length} of them allowed with a reason`, found.length > 100);
 ALLOWED.forEach(([f, t], i) => { if (!used.has(i)) check(`ALLOWED: ${f} · ${t}`, false, "matches nothing any more — take it out"); });
 // The same asked in words: a sentence that sends the agent to one shell's tool.

@@ -2983,6 +2983,11 @@ console.log("gate.py — a work budget: a command too long to judge is unsure, q
   const zeros = timed(`printf '%${"0".repeat(50000)}' x; git push --force origin main`);
   check("50,000 zeros in a printf conversion hide nothing ⇒ deny", zeros.r.decision === "deny", zeros.r.reason || zeros.r.stderr);
   check("…in linear time", zeros.ms < 6000, `${zeros.ms} ms`);
+  // a run of blanks had several places to go: in a sed script (the cube of its length) and in front of a `.`
+  const blanks = timed(`sed -n '${" ".repeat(20000)}x' f.txt`);
+  check("20,000 blanks in a sed script ⇒ judged in linear time", blanks.r.status === 0 && blanks.ms < 6000, `${blanks.ms} ms`);
+  const lines = timed(`echo a${"\n".repeat(150000)}git push --force origin main`);
+  check("150,000 empty lines hide nothing, in linear time ⇒ deny", lines.r.decision === "deny" && lines.ms < 6000, `${lines.ms} ms ${lines.r.reason}`);
 }
 
 // ── the default branch floor, after the audit (R7, R8) ───────────────────────
@@ -3101,7 +3106,7 @@ console.log("gate.py — where a git command works and which branch is checked o
     ["env -C . git merge feat", "deny"], ["env --chdir=. git merge feat", "deny"], ["GIT_DIR=.git git cherry-pick feat", "deny"],
     ["git -C . merge origin/main", "allow"], ["git -C . pull", "allow"], ["git -C . merge --abort", "allow"],
     // a place the gate can't resolve: unsure, unless the revision is the default branch's own history
-    ["pushd . && git merge feat", "ask"], ['cd "$D" && git merge feat', "ask"], ['git -C "$D" cherry-pick feat', "ask"],
+    ["pushd . && git merge feat", "deny"], ['pushd "$D" && git merge feat', "ask"], ['cd "$D" && git merge feat', "ask"], ['git -C "$D" cherry-pick feat', "ask"],
     ['cd "$D" && git branch -m trunk', "ask"], ['cd "$D" && git pull origin feat', "ask"],
     ["export GIT_DIR=.git; git merge feat", "ask"], ['cd "$D" && git cherry-pick --stdin', "ask"],
     ['cd "$D" && git merge origin/main', "allow"], ['cd "$D" && git rebase main', "allow"], ['cd "$D" && git pull origin main', "allow"],
@@ -3380,9 +3385,9 @@ console.log("gate.py — the gate's own two files, by every way in");
   check("Monitor on a WebSocket runs no command ⇒ silent", tool("Monitor", { ws: { url: "wss://x.test/s" }, description: "x", timeout_ms: 1000 }).raw === "");
   check("Monitor with neither ⇒ deny (fail closed)", tool("Monitor", { description: "x" }).decision === "deny");
   check("Monitor with both: the command is judged", tool("Monitor", { ...watch("rm -rf build"), ws: { url: "wss://x.test/s" } }).decision === "deny");
-  const ps = tool("PowerShell", { command: "Get-ChildItem" });
-  check("PowerShell in a Cohorte project ⇒ deny, saying why", ps.decision === "deny" && /cannot read PowerShell yet/.test(ps.reason), ps.raw);
-  check("…with an input that cannot be read too", tool("PowerShell", "x").decision === "deny");
+  // (what it says of a PowerShell command: scripts/test-gate-powershell.mjs)
+  check("PowerShell: read-only ⇒ allow, a forced push ⇒ deny", tool("PowerShell", { command: "Get-ChildItem" }).decision === "allow" && tool("PowerShell", { command: "& git push -f origin main" }).decision === "deny");
+  check("…an input or a command that cannot be read ⇒ deny, or ask", tool("PowerShell", "x").decision === "deny" && tool("PowerShell", {}).decision === "deny" && tool("PowerShell", { command: "ls (" }).decision === "ask");
   const plain = scratch({ pointer: false });
   check("PowerShell and Monitor elsewhere ⇒ silent", ["PowerShell", "Monitor"].every((t) => run({ tool_name: t, tool_input: { command: "rm -rf x" }, cwd: plain }, { projectDir: plain }).raw === ""));
 }
@@ -4216,6 +4221,50 @@ modes("values", familyRepo(), [
   ["f=.claude/settings.json; cat \"$f\"; f=$(mktemp); rm \"$f\"", "allow"],
 ]);
 
+console.log("gate.py — a folder told at run time, git's variables as state, py, pushd, npm exec -c, findstr");
+modes("found through PowerShell", familyRepo(), [
+  ["rm \"$PWD/.claude/\"*", "deny"],
+  ["rm -rf \"$PWD\"/.claude/*", "deny"],
+  ["rm \"$PWD/.claude/settings\"*", "deny"],
+  ["rm \"$PWD/dist/\"*", "allow"],
+  ["cp src/settings.json \"$PWD/.claude\"", "deny"],
+  ["cp src/*.json \"$PWD/.claude\"", "deny"],
+  ["cp src/*.md ~/.claude/commands", "deny"], ["mkdir -p ~/.claude/agents; cp src/cohorte-*.md ~/.claude/agents", "deny"],
+  ["cp src/*.md ~/notes", "allow"],
+  ["cp src/*.ts \"$PWD/dist\"", "allow"],
+  ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/.claude\"", "ask"],
+  ["r=$(git rev-parse --show-toplevel); unzip x.zip -d \"$r/dist\"", "allow"],
+  ["export GIT_SSH_COMMAND='git push --force origin main'; git fetch", "deny"],
+  ["export GIT_EDITOR='git push --force origin main' ; git commit", "deny"],
+  ["GIT_EXTERNAL_DIFF='git push --force origin main'; export GIT_EXTERNAL_DIFF; git diff", "deny"],
+  ["export GIT_EDITOR=true; git rebase --continue", "allow"],
+  ["export GIT_PAGER=cat; git log", "allow"],
+  ["export EDITOR='code --wait'; git status", "allow"],
+  ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='push -f origin main'; git x", "ask"],
+  ["py -3 -c \"import os; os.system('git push --force origin main')\"", "deny"],
+  ["echo \"import os; os.system('git push --force origin main')\" | py -", "deny"],
+  ["py -3.12 -m pytest", "allow"],
+  ["py -c \"print(1)\"", "allow"],
+  ["pushd .; rm .claude/settings.json", "deny"],
+  ["pushd .; npx prettier --write .claude/settings.json", "ask"],
+  ["pushd .claude && rm *", "deny"],
+  ["pushd .claude; popd; rm .claude/settings.json", "deny"],
+  ["pushd src; popd; rm a.ts", "allow"],
+  ["npm exec -c \"git push --force origin main\"", "deny"],
+  ["npm exec --call=\"git push --force origin main\"", "deny"],
+  ["npm exec -c \"eslint src\"", "allow"],
+  ["tasklist | findstr node", "allow"],
+  ["npm ls | findstr python", "allow"],
+  ["pushd src && npm test && popd", "allow"],
+  ["pwsh -wd .claude -c 'ri settings.json'", "deny"],
+]);
+{
+  // a wildcard that names half a disk: read for a second at most, and in doubt a question
+  const slow = "rm /System/Library/*/*/*/*/*/*.log /usr/*/*/*/*/*/*.log", t = Date.now();
+  const r = run(bash(slow, familyRepo()), ISOLATED_USER);
+  check("a wildcard over a whole disk ⇒ an answer within seconds", ["ask", "deny", "allow"].includes(r.decision) && Date.now() - t < 6000, `${r.decision} in ${Date.now() - t} ms`);
+}
+
 console.log("gate.py — shell start-up files and descriptors");
 modes("start-up", familyRepo(), [
   ["BASH_ENV=evil.sh bash -c true", "deny"], ["BASH_ENV=evil.sh npm test", "deny"], ["export BASH_ENV=evil.sh; npm test", "deny"],
@@ -4257,7 +4306,7 @@ modes("executor", familyRepo(), [
   [`make --eval='x:;${FORCE}' x`, "deny"], [`make -f - x <<'E'\nx:\n\t${FORCE}\nE`, "deny"], [`make --eval='x:;$(C)' C='${FORCE}' x`, "deny"],
   ["make --eval='x:;echo ok' x", "allow"], ["make CC=gcc test", "allow"],
   [`echo '${FORCE}' | at now`, "deny"], ["at -f evil.sh now", "deny"], ["echo 'echo hi' | at now", "allow"], ["at -l", "allow"],
-  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "ask"], ["pwsh -EncodedCommand abc", "ask"],
+  [`pwsh -c '${FORCE}'`, "deny"], ["pwsh -c 'Get-ChildItem | Remove-Item'", "deny"], ["pwsh -EncodedCommand abc", "ask"],
   ["pwsh -NoProfile -Command 'Get-ChildItem | Select-Object Name'", "allow"], ["pwsh --version", "allow"],
 ]);
 

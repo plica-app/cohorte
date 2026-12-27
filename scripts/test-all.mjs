@@ -31,6 +31,9 @@ const SUITE = [
   ["validate-core", ["scripts/validate-core.mjs"]],
   ["install", ["scripts/test-install.mjs"]],
   ["gate", ["scripts/test-gate.mjs"]],
+  ["gate-powershell", ["scripts/test-gate-powershell.mjs"]],
+  ["gate-powershell-fuzz", ["scripts/test-gate-powershell-fuzz.mjs"]],
+  ["gate-powershell-run", ["scripts/test-gate-powershell-run.mjs"]],
   ["gate-launcher", ["scripts/test-gate-launcher.mjs"]],
   ["portable", ["scripts/test-portable.mjs"]],
   ["profile-commands", ["scripts/test-profile-commands.mjs"]],
@@ -156,6 +159,8 @@ if (!env.npm_config_cache) env.npm_config_cache = join(realHome, ".npm");
 // ── run ───────────────────────────────────────────────────────────────────────────────────────────────────
 const before = snapshot();
 const results = [];
+// A script that never ends is a failure with a name, not a CI job cut after an hour. (On Windows the gate suite takes 25 min.)
+const MINUTES = (name) => (name === "gate" ? 45 : 20);
 for (const [name, args, cwd, skip] of SUITE) {
   if ((only && !only.has(name)) || except?.has(name)) continue;
   if (skip) { console.log(`\n━━ ${name} — skipped on this platform (${skip})`); results.push({ name, ok: true, ms: 0, why: "skipped" }); continue; }
@@ -164,10 +169,10 @@ for (const [name, args, cwd, skip] of SUITE) {
   if (!existsSync(script)) { console.error(`  ✗ ${script} does not exist`); results.push({ name, ok: false, ms: 0, why: "missing" }); continue; }
   const mark = readFileSync(tripwire, "utf8").length;
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [script, ...args.slice(1)], { cwd: cwd || root, env, stdio: "inherit" });
+  const r = spawnSync(process.execPath, [script, ...args.slice(1)], { cwd: cwd || root, env, stdio: "inherit", timeout: MINUTES(name) * 60000, killSignal: "SIGKILL" });
   const leaked = readFileSync(tripwire, "utf8").slice(mark).trim().split("\n").filter(Boolean);
   const ok = r.status === 0 && leaked.length === 0;
-  results.push({ name, ok, ms: Date.now() - t0, why: r.status !== 0 ? `exit ${r.status ?? r.signal}` : leaked.length ? `touched the real config (${leaked.length})` : "" });
+  results.push({ name, ok, ms: Date.now() - t0, why: r.error?.code === "ETIMEDOUT" ? `did not end within ${MINUTES(name)} min` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : leaked.length ? `touched the real config (${leaked.length})` : "" });
   if (leaked.length) {
     console.error(`  ✗ ${name} touched the real Claude/cohorte folders:`);
     for (const l of leaked.slice(0, 10)) { try { const v = JSON.parse(l); console.error(`      ${v.fn} ${v.path}  (${v.where})`); } catch { console.error(`      ${l}`); } }

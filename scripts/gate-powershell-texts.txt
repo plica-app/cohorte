@@ -1,0 +1,1260 @@
+# Texts PowerShell and the gate must read alike (scripts/test-gate-powershell-fuzz.mjs), one a line; `\n` and `\uXXXX` are escapes.
+echo 'a'b "c"d a'b'c a"b"c
+echo $a/b $a.b $a[0] $a:b ${a}b $a$b $env:X\y $a-b $a+b $a::b $a.b.c $a.b(1) $a.b/c $a,b
+echo "abc".Length 'a'.b (x).y (x)y (x)/y $(x)y $(x).y @(1)y {a}b
+echo -a.b -a:b -a: b -a'b' --foo --foo=bar --foo="a b" -f"x" -a=b -a[1] -1 -1a - -- -$x -a$x -a:$x
+echo a>b 2>c 2>&1 a2>c *>d 3>>e a 2>&1b >f"g"$h
+echo a#b #c
+echo a,b c , d a,(1) ,e
+echo 1 1kb 0x1f 1.5 1..3 1a .5 .a ..\b 1.a
+--foo
+!git push
+! git push
+%x a
+? x
+@args a
+git push @args @a.b
+echo @a @{a=1} @'\nx\n'@ a@b @
+git push --% -f "a b" | cat
+git push --%
+if($x){a}else{b}
+if ($x) {a} elseif (y) {b}
+"a" | b
+a |\nb
+a\n| b
+a &&\nb
+a\n&& b
+a & b
+a &
+& "C:\x y\git.exe" push
+&git push
+. ./x.ps1
+./x.ps1 a
+.\\x.ps1
+x="a"
+x =a
+$x="a";$y=1,2
+$a,$b=1,2
+[int]$x=1
+[string[]]$x='a'
+$x.y=1;$x[0]=2;$x+=1;$x??=2
+$x = if ($a) {1} else {2}
+$x = git status
+$x = a | b
+$x = a && b
+$x=$y=1
+git push\u2013f origin
+git push \u2013f \u2014\u2014force \u2015x
+git commit -m \u201cfoo\u201d \u2018a\u2019
+git p`ush a`\nb
+git `\n push
+g`it "a`"b" 'a''b' "a""b"
+a;b;;c
+a <# c #> b<#c#>
+echo $ $$ $? $^ $x? $_ $_.a "$x.y $($x.y) ${x y} $x:y $x: $env:A $x[0] $"
+foreach ($i in 1..3) { a $i }
+1,2 | foreach { a }
+1..3 | % { $_ }
+for ($i=0;$i -lt 3;$i++) {a}
+while(1){a}
+do {a} while (1)
+do {a} until (1)
+switch ($x) { 'a' {1} default {2} {$_ -eq 1} {3} b {4} }
+try {a} catch {b} finally {c}
+try {a} catch [System.Exception],[x] {b}
+function f($a,$b=1) { git $a }
+function f { param($x) begin {a} process {b} end {c} }
+filter f { $_ }
+:lbl while (1) { break lbl }
+$x -eq 1 -and $y -ne 'a' -or !$z
+-not $x
+'a' + 'b' * 2 - 1
+'{0}{1}' -f 'a','b'
+-join ('a','b')
+'a','b' -join ' '
+$x ? 'a' : 'b'
+$x ?? 'b'
+$x?.y ${x}?.y ${x}?[0]
+[IO.File]::WriteAllText('a','b')
+[Environment]::X
+[int]'1'
+[a.b[c]]::d
+[Collections.Generic.List[string]]::new()
+$x.("a"+"b")()
+$x.'a b'
+$x."$y"
+$x.a{b}
+(a)
+(a;b)
+(a|b).c
+$(a;b)
+@(a;b)
+@{a=1;b='c'}
+@{\n a=1\n 'b'=c d\n}
+{a}
+&{a}
+&{a} 1 2
+$x | &{a}
+&$x a
+&(a) b
+&"$x" a
+return a
+return
+exit 1
+throw 'a'
+echo a}b
+echo {a
+echo a]b a[b *.txt [a] [a]b
+echo a{b}c
+echo a=b a==b a!b a%b a^b a~b ~/x
+echo a|b
+echo a||b
+echo a&b
+class A {}
+using namespace System
+param($x) a
+workflow w {}
+data {1}
+"a\n$x"
+@"\na $x "b"\n"@
+@"\na\n"@ | b
+$x | % foo
+a -b:c,d -e f,g
+a -b c -d:$true
+$x::y
+$x.y::z
+[x]::y.z()
+$a++ ; --$a ; ++$b
+!$a
+-$a
++1
+$a = {b}
+$a.b.c('x',1).d
+$a.b ('x')
+$a .b
+echo a>b
+echo a> b
+echo a >b c
+echo a<b
+echo 2>b
+echo a 2>b
+echo a2>b
+echo a 5>&1
+echo a *>&1
+echo a >>b
+echo a 3>>b
+echo a>"b c"$d
+echo a > $x.y
+echo a > a,b
+echo a 2>&1b
+echo a 2>&1>b
+$a > b
+$a/b
+$a-1
+$a-b
+$a -1
+$a.b-c
+$a"b"
+echo $a"b" $a'b' $a=b $a#b $a@b $a:b:c $a::b::c $a.b-c $a.b=c $a.b.c/d $a[0]x $a[0].b $a[0]/b $a.b"c" $a.$b $a."b" $a.'b' $a. $a.. $a.1 $a.b() $a.b()c
+echo $a.b.c(1)[0].d/x
+echo "a".b/c "a"/b "a".
+echo -a$x -a"b$c" -a`b -a* -a? -a/b -a\b -a@b -a{b} -a(b) -a, b
+echo -_a -?a -é -a.b.c -a..b -:a -.a -[a -(a) -"a" -'a' -$
+echo -a::b -a:"b" -a:$b.c -a:(b).c -a:-b -a:@(1) -a:1,2 -a:b,c d -a:\n
+echo $a?b ${a} ${a:b} ${env:X}y ${a b}.c $(a).b $(a)b $a$(b) a$(b)c a$ $ $$ $$a $? $^ $^a
+echo "$x.y $($x.y) ${x y} $x:y $env:A $x[0] $" "$$ $? $^ $(a "b") `$x `" ""
+echo "a`tb`0`u{41}`q"
+echo a`tb `u{41} `$x a`"b `'
+echo ``
+echo a`\nb c
+echo 0x1f 0b11 1e3 1e 1.5kb 1l 1u 1n 1d 1y 1.e3 1_000 1.2.3 00 1: 1a: -1.5 -.5 +1 +a -1kb
+1.5
+0x1f+2
+7z x a
+1a
+.5
+.a
++a
++ 1
+- 1
+-a
+-1
+*.txt
+,1
+@a
+[a]
+[a]b
+[a] b
+[int] 1
+(a)b
+(a) b
+(a).b c
+"a"b
+'a' b
+"a".b
+"a".b c
+%
+%{a}
+?{a}
+!{a}
+!(a)
+!"a"
+!git
+!a.b
+~/x
+/bin/ls
+\\a\b
+a:b
+a:
+C:\x\y.exe
+C:
+:a
+:a b
+:a:b
+:a while(1){}
+if a
+if (a) b
+if(a){b}c
+if (a){b}\n else {c}
+if (a){b};else {c}
+IF (a) {b} ELSEIF (c) {d} Else {e}
+ifx (a) {b}
+"if" (a) {b}
+i`f (a) {b}
+foreach($a in b){c}d
+foreach ($a in b,c) {d}
+foreach ($a in $b) {d} e
+for(;;){a}
+for (a;b;c) {d}
+for ($i=0,$j=1;$i;$i) {d}
+while (a) {b} c
+try {a}
+try {a} b
+switch (a) {}
+switch a {}
+switch -regex (a) { 'x' {b} }
+switch -file a.txt { x {b} }
+switch (a) { a* {b} $x {c} "a" {d} (e) {f} 1 {g} }
+switch (a) { a {b}; c {d}; }
+function f {a} b
+function f() {a}
+function f-b ($a) {b}
+function global:f {a}
+function git{a}
+function "f" {a}
+function f([int]$a=1, [Parameter(Mandatory)][string]$b) {c}
+return $x, 1
+return if (a) {b}
+throw
+break
+continue
+break a
+exit
+exit $x | a
+echo $a:b:c $a:b::c "$a:b:c" $a:b.c
+echo -- -a -a:b -a.b -a"b" -$x --x a
+git push -- -f:main
+git checkout -- "a b" -x
+git push --% a; b
+git push --% a && b
+git push --% a "b|c" | d
+git --% push\nls
+git --% "a\nb
+git push origin main:main
+git push origin +main
+git push origin HEAD:refs/heads/main
+git push --force-with-lease=main:abc origin
+git log --format='%H %s' -n 5
+git log --oneline -10
+git show HEAD~1:path/x.txt
+git show HEAD^
+git stash@{0}
+git stash drop 'stash@{0}'
+git stash drop stash@{0}
+git diff HEAD -- .
+git diff --stat
+git log -1
+git add .
+git add -A
+git commit -m "a`nb"
+git commit -m @'\nhello "x"\nit's\n'@
+git commit -m @"\nhello $x\n"@ --amend
+gh pr create --title "x" --body @"\na\n"@
+gh api repos/{owner}/{repo}/pulls
+npm run build -- --watch
+npm run test:unit
+npx tsc --noEmit
+node -e "console.log('a')"
+node -e 'console.log(1)' 2>&1 | Select-Object -Last 5
+Get-ChildItem -Path . -Filter *.ts -Recurse | Select-Object -ExpandProperty FullName
+Get-Content foo.txt | Select-Object -First 10
+Get-Content -Path "a b.txt" -TotalCount 5
+Select-String -Path src\*.ts -Pattern "foo|bar"
+Get-ChildItem | Where-Object { $_.Length -gt 1kb } | Sort-Object Length -Descending
+Get-ChildItem | Where-Object Length -gt 1kb
+if (Test-Path foo) { Remove-Item foo -Recurse -Force }
+if (!(Test-Path foo)) { New-Item -ItemType Directory foo }
+$env:FOO = "bar"; node x.js
+cd C:\foo; git status
+Set-Content -Path a.txt -Value "x" -Encoding utf8
+"foo" | Out-File -FilePath a.txt -Append
+"foo" > a.txt
+echo foo >> a.txt
+$content = Get-Content a.txt -Raw; $content -replace 'a','b' | Set-Content a.txt
+(Get-Content a.txt) -replace 'a','b' | Set-Content a.txt
+[System.IO.File]::WriteAllText("$PWD\a.txt", $c)
+[IO.File]::ReadAllText('a') | ConvertFrom-Json
+Get-Process | Where-Object { $_.Name -eq 'node' } | Stop-Process -Force
+Start-Process -FilePath git -ArgumentList 'push','-f' -Wait -NoNewWindow
+& { git push }
+& 'git' push
+$g = 'git'; & $g push
+try { git push } catch { Write-Host $_.Exception.Message }
+foreach ($f in Get-ChildItem *.ts) { Write-Output $f.Name }
+1..5 | ForEach-Object { "x$_" }
+Get-ChildItem -Name | ForEach-Object -Process { $_ } -End { 1 }
+$x = @{ a = 1; b = @(1,2) }; $x.a
+@{a=1}.a
+@(1,2)[0]
+"a"[0]
+$x[0][1].y
+$x[0,1]
+$x[1..3]
+$x[-1]
+$x["a b"]
+(1,2,3)[-1]
+[pscustomobject]@{a=1} | ConvertTo-Json
+[string]::Join(',', @('a','b'))
+[int]$a + 1
+[string]$a.b
+[char[]]"abc" -join ''
+-split "a b"
+-split "a b" -join ','
+"a" -f 1
+1 -shl 2
+1 + 2 * 3 - 4 / 2 % 3
+1..3 + 4
+-not $a -and $b
+!$a -and $b
+$a -and $b -or $c -xor $d
+$a -band 1 -bor 2
+$a -is [int]
+$a -is [int] -and $b
+$a -as [string]
+$a -eq $b -eq $c
+"a","b" + "c"
+,1 + 2
+-1..3
+-$a.b
+!$a.b
+$a.b++
+++$a.b
+$a+++1
+$a - -1
+$a--1
+$a+1
+$a + 1
+1+1
+1-1
+1 -1
+1,-1
+1, -$a
+(1 -gt 2) ? 'a' : 'b'
+$a ? $b ? 1 : 2 : 3
+$a ?? $b ?? $c
+$a??$b
+$x?.a
+${x}?.a
+$x = $y ?? 1
+$x = (a) + 1
+$x = a + 1
+$x += a
+$x[0] += 1
+$x.a.b = 1
+$env:PATH += ";C:\x"
+$env:PATH = "C:\x;$env:PATH"
+${env:PATH} = 'x'
+$script:x = 1
+$global:x.y = 1
+[Environment]::SetEnvironmentVariable("A","b","Process")
+$null = git push
+[void](git push)
+$x = $(git push)
+$x = @(git push)
+"$(git push)"
+"a$(git push "x$(b)")c"
+"$((1+2))"
+"$(@('a','b')[0])"
+"$x[0] $x.y $x: a"
+"`$x $`x"
+"a""b"
+"a`"b"
+'a`b'
+"a'b"
+'a"b'
+"\"
+"C:\foo\"
+"a#b" #c
+a #b\nc
+a <#b\n#> c
+<# a #> b
+<# a
+# a
+#requires -Version 7\ngit push
+a `
+a `\n  b `\n  c
+a `b
+a \nb
+a;\n\nb
+\n\n
+;
+;;a
+a\r\nb
+{ a } | b
+{ param($x) $x }
+{ param($x) $x }.Invoke(1)
+& { param($x) git $x } push
+& { param([string]$x='a', $y) git $x }
+function f { [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$x) git $x }
+function f { param([ValidateSet('a','b')]$x) }
+function f($x) { begin { a } process { b } }
+function f { begin { a } b }
+function f { begin { a }; process { b } }
+function f { process { b }\n end {c} }
+trap { a }
+trap { a } b
+trap [x.y] { a }
+do { a } while ($x); b
+do { a } while ($x) b
+switch ($x) { 1 { a } 2 { b } default { c } }
+switch ($x) {\n 'a' { a }\n 'b' { b }\n}
+switch ($x) { { $_ -gt 1 } { a } }
+switch -Wildcard ($x) { 'a*' { a; break } }
+if ($x) { a } b
+if ($x) { a } | b
+if ($x) { a } > b
+$x = foreach ($i in 1,2) { $i }
+$x = foreach ($i in 1,2) { $i } | b
+$x = switch (1) { 1 { a } }
+$x = try { a } catch { b }
+$x = { a }
+$x = {}
+()
+$()
+@()
+@{}
+{}
+&{}
+a ()
+a $()
+a @()
+a {}
+a -b:(c)
+a -b (c)
+a -b @{c=1}
+a -b{c}
+a b,(c),"d",$e
+a b, c,\nd
+a b,\nc
+a ,b
+a b,,c
+a "b","c"
+a -b:c -d
+a $x.y $x[0] $x.y() ($x)
+a $x.y,b
+a "$x"b
+a 'b'$x
+a b'c d'e
+a b"c $x"e
+a b$x.y
+a $x.y$z
+a $x$y.z
+a "$x".y
+a $x-$y
+a $x\$y
+a $x/$y.z
+a "$x\y"
+a $PWD/x
+a $PWD\x
+a ./x$y/z
+a [int]
+a [int]$x
+a [int]1
+a [IO.File]::x
+a ([IO.File]::x)
+a %x% !y! ^z
+a @b
+a @b -c
+a @{b=1}
+a 'b'c
+a (b)c
+a (b).c
+a (b).c()
+a (b).c().d
+a (b)[0]
+a (b) [0]
+a $x [0]
+a $x (1)
+a $x.y (1)
+a b(c)
+a b(c)d
+a b{c}d
+a b;c
+a b|c
+a b>c
+a b >c
+a b 2>$null
+a b 2>&1 >c
+a b >c 2>&1
+a b *>c
+a b 2>>c
+a b 1>c
+a b 9>c
+a b > c d
+a b >c >d
+a > "b c"
+a > $x
+a > $env:X\y
+a > (b)
+> b
+a >
+a |
+a | | b
+a && b || c
+a || b && c
+a && b; c
+a && $x = 1
+a && if ($x) {b}
+a | if ($x) {b}
+$x = 1 && b
+$x = 1 | b
+a & b & c
+a && b &
+$x = a &
+& a & b
+. a
+. $x
+. { a }
+.\a
+..\a
+./a
+...
+. .a
+&a
+& $x.y
+& $x.y b
+& $x[0] b
+& (a b) c
+& "a$b" c
+& 'a' 'b'
+& a.b c
+& a"b"c d
+"a b" c
+g"i"t push
+g'i't push
+gi`t push
+$x push
+git"push"
+git$x push
+g$x push
+git.exe push
+git.exe "push"
+C:\git\git.exe push
+"C:\git\git.exe" push
+\git push
+git\npush
+git;push
+git,push
+git push,origin
+git=push
+git+push
+git@push
+git#push
+git%push
+git!push
+git~push
+git^push
+git-push
+git:push
+git/push
+git\\push
+git[push
+git*push
+git?push
+%git
+?git
++git
+-git
+@git
+#git
+^git
+=git
+:git
+~git
+*git
+/git
+]git
+_git
+1git
+1.git
+1-git
+1+git
+1.5.git
+1..git
+0xg
+1e
+1kbx
+1 kb
+1kb
+1.kb
+.1kb
+.1x
+..1
+1.2.3
+1..3
+1 .. 3
+1..$x
+1.ToString()
+(1).ToString()
+1.0.ToString()
+g"$x" push
+g$x"a" push
+git$(a) push
+git${x} push
+git`$x push
+./$x/git push
+$x/git push
+~/$x push
+]a]b push
+a]b push
+a]
+1.5.git x
+1.a
+1.a b
+1.5 b
+1a.b
+1/2
+1\2
+1_a
+1$x
+1"a"
+a:$x b
+a.$x b
+.$x b
+.a$x
+-a$x b
+-a:$x
+-a.b
+-a -b
+-a:b c
+-"a"
+do {a} until (b) c
+%$x
+?$x
+a[1] b
+a@b c
+a@{b}
+a@(b)
+a@"b"
+echo a@(b) a@{b} a@
+echo $x.y$z $x.y.$z $x[0]$z $x$z.y
+echo -a-b -a_b -a=b -a+b -a,b
+echo -a:b:c -a:b.c -a:$b/c -a:'b'c -a:b,c
+echo -a -b:-c -b: -c
+echo --a:b --a.b -–a ––a
+echo -a(b) -a{b} -a[b -a]b -a@b -a#b -a`"b
+echo -a"b":c -a$x"b" -a'b'.c
+echo -1:2 -1.a -.5a -a.5
+echo $x:: $x::a::b
+echo 1,2 1,a a,1 "a",1
+echo 1 ,2
+echo @x,1
+echo 1, @x
+echo a.b.c a..b a...b ...
+echo +a +1 =a !a !1 %a
+echo ^ ^^ * ** ? ??
+echo \ \\ \" \a
+echo / // /a
+echo [] [ ] [a b]
+echo a=$x a="b c" a='b' a=(b)
+echo a:$x a:"b" a:(b)
+echo a$x[0] a$x.y a"$x[0]" "a$x.y"
+echo $x-1 $x-a $x.y-1 $x[0]-1
+echo $x+1 $x*2 $x/2
+echo $x?.y $x?[0] ${x}?.y ${x}?[0]
+echo $_ $_.a $_a $1 $1a $a1
+echo $?.a $$a $^.b
+echo $env:A.b $env:A[0] $env:A/b
+echo $x.y=1
+echo a;b
+echo a}
+echo )
+echo (
+echo '
+echo "
+echo $(
+echo @(
+echo ${
+echo ${}
+echo ${a
+echo $( )
+echo "$(a "b" 'c' $(d))"
+echo "$(")")"
+echo "$('"')"
+echo "$(a # c\n)"
+echo "a$" "$ a" "$" "$1" "$a$" "$(a)$"
+echo "$a:" x
+echo "$a::b" x
+echo "$a:b" x
+echo "$a`:b" x
+echo "${a}:b" x
+echo "$a.b.c" "$a[0]" "$a(b)" "$a?b"
+echo "`"" "`` " "``"
+echo '`' '``' '''' ''''''
+echo """" """a"""
+echo "a"" b" c
+echo a"b""c"d
+echo a'b''c'd
+& git$x push
+& ./$x/git push
+. ./$x.ps1
+& $x/git push
+& $x\git push
+& $env:X\git push
+& (a)b
+& $x"a" b
+& a.b$x c
+. "$x" b
+& -a b
+& 1.5a b
+& %x b
+echo -a`"b
+-split $x
+- b
+-bnot 1
+'a' -replace 'b'
+$a -replace 'b','c'
+$a -replace ('b','c')
+$a -split ',' -join ';'
+'a' -as [int]
+[int]-1
+[int] -1
+[int]-$a
+[int]!$a
+[int]-not $a
+[int]-split $a
+[a][b]$c
+[a]::b::c
+[a].b
+[a].b()
+[a]::b
+[a]::b().c
+[a]::$b
+[a]::$b()
+[a]::"b"()
+[a]::('b')()
+[a] ::b
+[a]:: b
+[a]::b ()
+$a. b
+$a.\nb
+$a\n.b
+$a\n.b()
+$a\n| b
+$a .b()
+$a.b -eq 1
+$a.b-eq 1
+$a-eq 1
+$a -eq1
+$a -eq'b'
+1-eq 1
+'a'-eq'b'
+"a"+"b"
+(1)+(2)
+(1)-(2)
+$a,$b -eq 1
+$a -eq 1,2
+$a -contains 1,2 -and 3
+"{0}" -f 1,2
+"{0}" -f 1 + 2
+"a" * 3
+"a" * 3 + "b"
+"a" + "b" -f 1
+1,2+3,4
+1,2 -join ','
+,(1,2)
+,,1
+1,,2
+1,
+@(1\n2)
+@(1,\n2)
+@(\n1\n)
+@{a=1\nb=2}
+@{a=1 b=2}
+@{'a b'=1;$c=2;"d$e"=3;1=4;(f)=5;[int]=6}
+@{a=if ($x) {1} else {2}}
+@{a=b|c;d=e}
+@{a.b=1}
+@{a=1}.a.b
+@{a=@{b=1}}
+@{ a = { b } }
+{ a }.b
+{ a }.Invoke()
+({ a }).Invoke()
+"a".b("c").d
+$a.b("c", 'd', $e, (f), 1+2)
+$a.b(1,2)[0]
+$a.b((1,2))
+$a.b({ c })
+$a.b(\n1,\n2\n)
+$a.b(1\n,2)
+$a.b([int]1, -1, !$c, $d -eq 1)
+$a.b(c)
+$a.b(1 2)
+$a.b(,1)
+$a[1]\n[2]
+$a [1]
+$a[ 1 ]
+$a[\n1\n]
+$a['b'].c
+$a[$b[1]]
+$a[1,2]
+$a[b]
+$a.b = 'c'
+$a.b.c += 1
+$a[0].b = 1
+($a) = 1
+$a.b() = 1
+$a, $b = $c, $d
+$a = 1, 2
+$a = ,1
+$a = -1
+$a = - 1
+$a = !$b
+$a = 'a' | b
+$a = 'a' + 'b'
+$a = 'a'; b
+$a=b
+$a =b c
+$a= 'b'
+$a==b
+$a -= 1
+$a *= 2
+$a /= 2
+$a %= 2
+$a –= 1
+$a ??= 1
+$a= \n 1
+$a\n= 1
+$a = $b = $c
+$a = ($b = 1)
+$a = $b += 1
+$a = return 1
+$a = while (1) { 2 }
+$a = function f {}
+$a = & b
+$a = . b
+$a = & { b }
+$a = "$b"
+$a = "b" c
+$a = b > c
+$a = $b > c
+$a = $b 2>&1
+[a]$b = 1
+[a][c]$b = 1
+[a]$b.c = 1
+[a] $b = 1
+${a b} = 1
+$a:b = 1
+$env:a = 1
+$env:a += 'b'
+$env:a -eq 1
+$env:a
+$env:a,1
+"$env:a"
+"$env:a.b"
+"${env:a}b"
+$function:a = { b }
+${function:a} = { b }
+$a = @'\nb\n'@
+$a = @"\nb $c\nd "e"\n"@ + 'f'
+$a = @'\n'@
+$a = @'\n\n'@
+$a = @'\nb'@\n'@
+$a = @'\nb\n '@\n'@
+$a = @' \nb\n'@
+$a = @'x\nb\n'@
+$a = @'\r\nb\r\n'@; c
+$a = @"\nb`"c ""d"" $(e "f")\n"@
+$a = @"\n$(@'\nb\n'@)\n"@
+"$(@'\nb\n'@)"
+"a $(if ($b) { 'c' }) d"
+"a $($b | c) d"
+"a $(b; c) d"
+"a $(b\nc) d"
+"a $(b) $($c) $d.e"
+"$(a" "b)"
+return 1
+return a b
+return $a, $b
+return; a
+return\na
+throw "a $b"
+exit; a
+exit $LASTEXITCODE
+break; a
+if ($a) { break }
+if ($a) { continue } else { return 1 }
+if ($a) {} else {}
+if ($a -eq 1) { b }
+if (-not (a b)) { c }
+if (a | b) { c }
+if ((a) -and (b)) { c }
+if ($a = b) { c }
+if ($a) { b }\n\nelse { c }
+if ($a) { b } # d\nelse { c }
+if ($a) { b }elseif($c){d}else{e}
+if ($a)\n{\nb\n}
+if\n($a) { b }
+if ( $a ) { b } if ( $c ) { d }
+if () { a }
+if ($a;) { b }
+while ($true) { a; break }
+while ($a) { b } while ($c) { d }
+for ($i = 0; $i -lt 1; $i++) { a $i }
+for (;$i;) { a }
+for ($i=0\n$i -lt 3\n$i++) { a }
+for ($i=0;$i -lt 3) { a }
+for ($i=0) { a }
+for () { a }
+foreach ($a in @(1,2)) { b }
+foreach ($a in 1,2,3) { b }
+foreach ($a in (b c)) { d }
+foreach ($a in b | c) { d }
+foreach ($a in $b.c) { d }
+foreach($a in$b){c}
+foreach ($a in 1..3) { b } c
+foreach ($a in ) { b }
+foreach a in b { c }
+foreach a { b }
+foreach { a }
+try { a } catch { b } c
+try { a }\ncatch { b }\nfinally { c }
+try { a } catch [b] { c } catch { d }
+try { a } catch [b], [c.d] { e }
+try { a } finally { b } catch { c }
+function f { a }; f
+function f { a } f
+function f\n{ a }
+function f ($a, $b) { c }
+function f([a]$b) { c }
+function f([a][c]$b = 'd', $e) { f }
+function f { param($a = (b)) c }
+function f { param([Parameter(Position=0, ValueFromPipeline)]$a) c }
+function f { param([ValidateScript({ a })]$b) c }
+function f { param($a) }
+function f { }
+function f.g { a }
+function f-g-h { a }
+function a:b { c }
+function a/b { c }
+function a { function b { c } b }
+param($a) b
+param($a, [int]$b = 1)\nc
+param() a
+[CmdletBinding()]param() a
+begin { a } end { b }
+begin { a }
+process { a }
+process a
+end
+end { a } b
+begin a
+param
+class
+data
+data x { 'a' }
+enum E { a }
+from
+var
+define
+using module x
+dynamicparam { a }
+in a
+until a
+else a
+elseif a
+catch a
+finally a
+static a
+hidden a
+clean a
+clean { a }
+base a
+configuration a { b }
+configuration
+workflow
+parallel a
+parallel { a }
+sequence { a }
+inlinescript { a }
+assembly a
+interface a
+module a
+namespace a
+type a
+public a
+private a
+command a
+if
+for
+foreach
+while
+do
+switch
+function
+filter
+try
+trap
+RETURN 1
+Function F { A }
+$x.b[int](1)
+$x.b[int, string](1)
+$x.b[0](1)
+$x.b[0]
+[a]::b[c[d]](1).e
+2>f git x
+>f git x
+2>&1 git x
+*>f a
+a | >f b
+a | 2>f b
+"a\u201d"b"
+"a"\u201db"
+\u201ca""b\u201d
+echo a > -b
+echo a > -b.c
+echo a > -b:c
+echo a > -b:$x
+echo a > --b.c
+echo a > -$x
+echo a > -b$x
+echo a > -b"x"
+echo a > -.b
+echo a > -1.b
+echo b,-a
+echo b,-a.b
+echo b,-a:c
+echo b,-a:$x
+echo b,-a$x
+echo b,-a=b
+echo b,-a(1)
+echo b,-a[1]
+echo b,--a.b
+echo b,-
+echo b,-:c
+echo b,-1a
+echo b,-a/b
+echo b,-a,c
+echo b,-a.b,c
+echo -a,b
+0x git
+0xzz a
+0x.a b
+0x1g
+1kbx a
+echo .$x
+echo .$x/b
+echo .$x.y
+echo ."x"
+echo .'x'
+echo .(x)
+echo .[x]
+echo .`a
+echo ..$x
+echo .{x}
+echo .
+echo . a
+echo .,a
+echo a,.$x
+echo -$x
+echo =$x
+echo $x=b
+echo ${x}=b
+echo ${x y}=b
+echo $x.y=b
+echo $x[0]=b
+echo $x=$y
+echo ${x}=$y
+echo ${x}.y
+echo ${x}a
+echo ${x}[0]
+echo ]
+echo ]a
+echo ]$x
+echo ]"a"
+echo ]]
+echo ].a
+echo ],b
+echo b,]a
+echo > ]a
+echo a]b
+echo `]a
+echo ` a
+echo a` b
+echo a `  b
+echo a ` 
+echo a,` b
+$x = ` 1
+$x = 1 ` + 2
+` git push
+& ` git push
+git ` | cat
+"a" `  | cat
+!1
+!1a
+!1 -eq 2
+!0x1
+!.5
+!-1
+!a
+! 1
+$:x
+echo $:x
+echo "$:x"
+$::x
+a --% "b “ | c
+a --% “ | c
+a --% ' | c
+a --% " & c
+a --% b && c
+a --% b ; c
+a --% b & c
+a --% b > c
+a --% b\nc
+a --% b # c
+a;` b
+a | ` b
+echo $x. a
+echo $x.
+echo $x.,b
+echo $x.y. a
+echo $x::
+echo $x::,b
+echo $x:: a
+echo $x.y.
+echo $x./b
+echo $x."a"
+echo $x.*
+echo $x.y.*
+echo (a).
+echo (a). b
+echo (a)::b
+echo (a).b
+echo (a).*
+echo "a".b
+echo "a".
+echo $x[0].
+echo $x[0]. b
+echo $x[0].*
+& $x. a
+& $x.y. a
+& (a). b
+echo -a:$x. b
+echo $x.;a
+echo $x..3
+echo $x..y
+echo $x.y..z
+echo (a)..b
+echo "a"..b
+[int] - 1
+[int] + 1
+[int] -$x
+[int] - $x
+[int] -eq 1
+[int]-eq 1
+[int] -not 1
+[int] * 1
+[int]\n$x = 1
+[int]\n1
+[int]\r\n1
+[int]\n-1
+[int] ,1
+[int] !1
+[int] ++$x
+1 ?? 2 + 3
+1 + 2 ?? 3
+1 -eq 2 ?? 3
+1 ?? 2 -eq 3
+1 ?? 2 ?? 3
+1 -and 2 ?? 3
+1,2 ?? 3
+1..2 ?? 3
+echo $x.y{a}
+echo $x.y {a}
+echo $x.y{a}.b
+echo --%PATH%
+echo --%x
+echo --%"x"
+echo --%-f
+echo --%/b
+echo --%.b
+echo --%$x
+echo --%
+echo --% 
+echo --%|b
+echo --%;b
+echo "a"--% b
+echo a--% b
+git a`\r\nb
+git a`\nb
+git `\r\nb
+git "a`\r\nb"
+git \r\nb
+:a`b c
+:"a" b
+& :a`b c
+0>f
+7>f
+7<f
+-1>f
+echo -?a.b
+echo a,-?.b
+echo -?:b
+echo a,-?:b
+$ a
+$` a
+echo a$(echo """")
+echo a$(echo """" b)
+echo "$(echo """")"
+echo "$(echo """a""")"
+echo a$(echo """a""")
+echo a$(echo "a""b")
+echo a$(echo 'a''b')
+echo a$(echo a""b)
+echo a$(echo "")
+echo -$(echo """")
+echo a$(echo """a" b)
+echo "$(echo "a""b")"
+echo $(echo """")
+[a] 2>f
+[a] 2>&1
+[a] 1 2>f
+[a]2>f
+echo '--%' -x=1 b
+echo '--%' b c
+echo '--%' b -c d
+echo "--%" b c
+echo ${a}::b
+echo ${a}:: b
+echo $a:: b
+echo ${a}:b
+echo ${a}.b
+@"\n$(echo "")\n"@
+@"\n$(echo """a""")\n"@
+@"\n$(echo """")\n"@
+echo "$(echo '""')"
+echo "$(echo "x")"
+echo "$(echo "x" "y")"
+echo "$(echo \u201c\u201d)"
+echo "a""b $(c)"

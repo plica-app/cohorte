@@ -337,6 +337,13 @@ Node 20–24 and Python 3.9–3.13.
   the preflight phase gate (missing/stale/digest-mismatch/unreadable stamp), and worktree-aware HEAD
   matching. The gate is the only component that can block a user's command; `py_compile` proves
   only that it parses.
+- `scripts/test-gate-powershell.mjs` — the same gate on PowerShell calls: the cases of
+  `gate-powershell-cases.txt` (forced pushes, writes on the gate's files, what cannot be read, ordinary commands), a run's
+  grants, ownership, long repeats of each token, and `gate-powershell-values.txt`: what PowerShell gives for a text, which
+  the gate must find too or say it does not know. `scripts/test-gate-powershell-fuzz.mjs` compares the gate's PowerShell
+  parser with PowerShell's own on generated texts (parsed, never run; `--n`, `--seed`; skipped without `pwsh`).
+  `scripts/test-gate-powershell-run.mjs` runs generated harmless snippets in PowerShell (`pwsh`, and 5.1 on Windows), where
+  a stand-in program notes its arguments, and compares those with what the gate says they are.
 - `scripts/test-lib.mjs` — tests for `lib/*.js`, the shipped code behind `cohorte doctor` and
   `cohorte specs`: the block-YAML parser (against the real `PIPELINE.template.md` and real-world
   profile shapes — indentless lists, `- db:wipe` staying a string, block scalars) and the JS port
@@ -393,13 +400,20 @@ hidden-text judgement), `rules` (the push floor, config rules, branch awareness)
 (self-protection, Bash-side ownership), `indirect` (`sh -c`, `eval`, inline code, xargs, …) —
 `defaultbranch` (the default branch moves only through a PR), `scriptfile` (a script the agent may have written is
 read before it runs), `shipgate` (a feature branch leaves only once ship-check passed) —
-mixins that `analyze` composes into `Analyzer` with the command walk and chain state — `safe` (the commands allowed
+mixins that `analyze` composes into `Analyzer` with the command walk and chain state — `pslazy`, `psparse`, `pstables`,
+`psvalues`, `pseval`, `pscmdlets`, `powershell` and `pscalls` (PowerShell: the tree, the values, the plain commands they
+amount to, [the rules put to them](gate.md#powershell)) — `safe` (the commands allowed
 outright, once nothing was found), `preflight` (the stamp/digest phase gate), `evaluate` (one payload's decision), `main` (output
 envelope, hook and `--check` entry points); `__init__.py` holds the gate's docstring. The builder concatenates them in that fixed order: each module's
 `import <stdlib>` lines are hoisted to the top (deduplicated, sorted), its `from .<module> import …`
 lines are stripped (they may only name a module built earlier), and the rest is copied
 verbatim. It fails on an unlisted or missing module, an unsupported import form, or a top-level
 name defined in two modules. The output is deterministic (no timestamps, LF).
+
+The PowerShell reader (`LAZY` in the builder: `psparse` to `powershell`) stands in `gate.py` as its source text, in one
+raw string: `load_powershell` (`pslazy`) compiles it when a PowerShell call, or `pwsh` inside a Bash call, has to be read.
+A Bash call would otherwise pay 40 ms for it. A traceback still names the line of `gate.py`, and a reader that does not
+compile refuses the call.
 
 **Edit the modules, then rebuild, and commit both** — `core/hooks/gate.py` stays committed
 because the installers and the npm package read it directly (nothing is built at install time).

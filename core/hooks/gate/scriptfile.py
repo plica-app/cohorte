@@ -39,6 +39,7 @@ SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/nix/", "/Library/", "/
                    "/Applications/", "/snap/")
 BINARY_MAGIC = {b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
                 b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+BATCH_RE = re.compile(r"\.(cmd|bat)\Z", re.I)
 # A project's worktree scripts, as /cohorte-setup renders them. They start nothing themselves: they
 # hand their commands to a library of the installed core, `require(lib).start('new-feature', …)`.
 WORKTREE_SCRIPTS = {"new-feature.cjs", "remove-feature.cjs"}
@@ -61,7 +62,7 @@ def lang_of_interp(name):
         return "pl"
     if re.match(r"^lua(jit|u)?[0-9.-]*$", n):
         return "lua"
-    return {"rscript": "r", "osascript": "as", "pwsh": "ps"}.get(n)
+    return {"rscript": "r", "osascript": "as", "pwsh": "ps", "powershell": "ps"}.get(n)
 
 
 class ScriptFiles(object):
@@ -126,6 +127,12 @@ class ScriptFiles(object):
             word = static_word(t)
         if not word.value:
             return
+        if self.ps_open and lang is None and "." not in os.path.basename(word.value):
+            # (Windows runs `.\build` from `build.ps1`, `build.cmd` or `build.bat`)
+            for ext in (".ps1", ".cmd", ".bat"):
+                full = static_word(word.value + ext)
+                if self.was_written(full, state) or os.path.isfile(self.path_key(full, state)):
+                    self.judge_script(full, state, depth, "ps" if ext == ".ps1" else None, how)
         if self.was_written(word, state):
             # written, copied or downloaded by this same call: what is on disk now is not
             # what will run
@@ -181,9 +188,13 @@ class ScriptFiles(object):
     def judge_text(self, text, lang, word, state, depth, how):
         """Text the call itself wrote into the script `word`, known to the letter."""
         n = len(self.findings)
-        if lang == "sh":
+        if self.ps_open and BATCH_RE.search(word.value):
+            self.analyze_batch(text, state.copy(), depth + 1)
+        elif lang == "sh":
             self.analyze_text(text.split("\n", 1)[1] if text.startswith("#!") and "\n" in text
                               else ("" if text.startswith("#!") else text), state.copy(), depth + 1)
+        elif lang == "ps":
+            self.analyze_powershell(text, state.copy(), depth + 1)
         elif self.worktree_script(lang, text, word.value):
             self.script_code_check(lang, text, state, depth, True)
         else:
@@ -234,15 +245,27 @@ class ScriptFiles(object):
                      % (how, label, why, size // 1024))
             return
         try:
-            with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+            # (a `.ps1` written by Windows PowerShell's `>` is UTF-16)
+            wide = self.ps_open and head[:2] in (b"\xff\xfe", b"\xfe\xff")
+            with open(p, "rb") as fh:
+                raw = fh.read()
         except OSError:
             return
+        text = raw.decode("utf-16" if wide else "utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        if self.ps_open or lang == "ps":
+            text = text.lstrip("\ufeff")
         n = len(self.findings)
-        if lang == "sh":
+        if self.ps_open and BATCH_RE.search(word.value):
+            self.analyze_batch(text, state.copy(), depth + 1)
+        elif lang == "sh":
             if text.startswith("#!"):
                 text = text.split("\n", 1)[1] if "\n" in text else ""
             self.analyze_text(text, state.copy(), depth + 1)
+        elif lang == "ps":
+            self.analyze_powershell(text, state.copy(), depth + 1)
+            if not wide and not raw.isascii() and not raw.startswith(b"\xef\xbb\xbf"):
+                # (without a mark, Windows PowerShell 5.1 reads the code page of Windows: a `–` holds a quote there)
+                self.analyze_powershell(raw.decode("cp1252", "replace"), state.copy(), depth + 1)
         else:
             self.script_code_check(lang, text, state, depth, self.worktree_script(lang, text, p))
         for i in range(n, len(self.findings)):

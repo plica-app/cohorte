@@ -111,7 +111,8 @@ SYS_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin
 SED_OK_FLAGS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-s",
                 "--separate", "-u", "--unbuffered", "-z", "--null-data"}
 SED_ADDR = r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/I?)"
-SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?)?\s*!?\s*[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
+# (each run of blanks has one place to go: three in a row took a minute on 4,000 spaces)
+SED_CMD_RE = re.compile(r"^\s*(?:%s(?:\s*,\s*(?:%s|\+\d+))?\s*)?(?:!\s*)?[pq=ldQ]\s*$" % (SED_ADDR, SED_ADDR))
 GIT_BRANCH_OK = {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
                  "--show-current", "--contains", "--merged", "--no-merged", "--no-color",
                  "--color", "--format", "--sort", "--points-at"}
@@ -480,7 +481,7 @@ class SafeCommands(object):
             segs, plain = parse_plain(cmd)
             if not plain or not any(s.words for s in segs):
                 return None
-            self.scripts = []
+            self.scripts, self.dirs = [], []
             self.cwd, self.cwd_known = self.ctx.cwd0, True
             self.segs(segs)
         except (ParseError, NotSafe):
@@ -503,7 +504,7 @@ class SafeCommands(object):
             return False
         if not plain:
             return False
-        self.scripts = []
+        self.scripts, self.dirs = [], []
         self.cwd, self.cwd_known = self.ctx.cwd0, True
         n = 0
         for seg in segs:
@@ -693,18 +694,28 @@ class SafeCommands(object):
 
     def chdir(self, name, args):
         """`cd <a folder of the project or of one of its worktrees>` moves the chain there:
-        what follows is judged from that folder. Any other `cd` (home, `-`, another tree, a
-        path computed at run time), `pushd` and `popd` lose it: from there on only reads and
+        what follows is judged from that folder, and so does `pushd`, which `popd` undoes. Any
+        other one (home, `-`, another tree, a path computed at run time) loses it: from there on only reads and
         writes to an absolute temporary path are allowed without asking."""
         vals = [w for w in args if not (w.value in ("-L", "-P", "-e", "-@", "--") and not w.dynamic)]
         target = None
-        if name == "cd" and len(vals) == 1 and vals[0].dynamic and self.cwd_known:
+        if name == "popd":
+            if not args and self.dirs:
+                self.cwd, self.cwd_known = self.dirs.pop()
+            else:
+                self.cwd_known = False
+            return
+        if name == "pushd":
+            self.dirs.append((self.cwd, self.cwd_known))
+        if len(vals) == 1 and vals[0].dynamic and self.cwd_known:
             target = self.known_dir(vals[0])
-        elif name == "cd" and len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
+        elif len(vals) == 1 and not vals[0].dynamic and not vals[0].glob \
                 and re.match(r"(?:~(?:/|\Z)|[^-+=~])", vals[0].value):
             # (`cd -`, zsh's `cd +1`, `cd ~2`, `cd ~name`: a folder of the stack, or of someone)
             p = expand_home(vals[0].value)
-            if not (os.path.isabs(p) or p.startswith("/")):
+            if re.match(r"[A-Za-z]:", p) and not os.path.isabs(p):
+                p = None                 # (`D:\\x`, away from Windows)
+            elif not (os.path.isabs(p) or p.startswith("/")):
                 p = os.path.join(self.cwd, p) if self.cwd_known and self.cwd else None
             if p:
                 p = os.path.normpath(p)
