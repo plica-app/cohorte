@@ -8,8 +8,8 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -22,7 +22,13 @@ const check = (name, cond, detail = "") => {
   if (cond) console.log(`  ✓ ${name}`);
   else { failures++; console.error(`  ✗ ${name}${detail ? ` — ${String(detail).slice(0, 900)}` : ""}`); }
 };
-const outer = realpathSync(mkdtempSync(join(tmpdir(), "gate launcher é "))); // a space and an accent, as home folders have
+// The search for a Cohorte project goes up to the root of the disk. Windows' temp folder is below the home folder, whose
+// ~/.claude is the developer's: a scratch folder elsewhere, and without one the checks that search upwards are skipped.
+const belowHome = (d) => { const to = relative(realpathSync(userInfo().homedir), realpathSync(d)); return !to.startsWith("..") && !isAbsolute(to); };
+const bases = [tmpdir(), process.env.RUNNER_TEMP].filter((d) => d && existsSync(d));
+const base = bases.find((d) => !belowHome(d));
+const outer = realpathSync(mkdtempSync(join(base || bases[0], "gate launcher é "))); // a space and an accent, as home folders have
+const upwards = (what, f) => (base ? f() : console.log(`  (skipped, the temp folder is below the home folder: ${what})`));
 let n = 0;
 const fresh = (name = "p") => { const d = join(outer, `${name}${++n}`); mkdirSync(d); return d; };
 const write = (p, s, mode) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, s, mode ? { mode } : {}); return p; };
@@ -143,15 +149,17 @@ console.log("no Python at all");
   check("…a payload cut short too", refused(r, /no Python/), show(r));
   r = hook(d, "", { path: [none], args: ["--check", "ls"] });
   check("…--check ⇒ deny, exit 2", r.status === 2 && /^gate: deny — no Python/.test(r.out), show(r) + r.out);
-  r = hook(project({ active: false }), "ls", { path: [none] });
-  check("a folder that is no Cohorte project ⇒ silence", r.status === 0 && r.out === "", show(r));
-  // the hook of one folder, a call made in a Cohorte project
-  const plain = project({ active: false }); mkdirSync(join(d, "src", "deep"), { recursive: true });
-  r = hook(plain, "", { path: [none], input: JSON.stringify({ tool_name: "Bash", cwd: join(d, "src", "deep"), tool_input: { command: "ls" } }) });
-  check("…a call from a folder below a Cohorte project ⇒ refused", refused(r, /no Python/), show(r));
-  const wt = fresh("wt"); write(join(wt, ".git"), `gitdir: ${join(d, ".git", "worktrees", "wt")}\n`);
-  r = hook(plain, "", { path: [none], input: JSON.stringify({ tool_name: "Bash", cwd: wt, tool_input: { command: "ls" } }) });
-  check("…from a worktree of one too", refused(r, /no Python/), show(r));
+  upwards("no Cohorte project, no Python", () => {
+    r = hook(project({ active: false }), "ls", { path: [none] });
+    check("a folder that is no Cohorte project ⇒ silence", r.status === 0 && r.out === "", show(r));
+    // the hook of one folder, a call made in a Cohorte project
+    const plain = project({ active: false }); mkdirSync(join(d, "src", "deep"), { recursive: true });
+    r = hook(plain, "", { path: [none], input: JSON.stringify({ tool_name: "Bash", cwd: join(d, "src", "deep"), tool_input: { command: "ls" } }) });
+    check("…a call from a folder below a Cohorte project ⇒ refused", refused(r, /no Python/), show(r));
+    const wt = fresh("wt"); write(join(wt, ".git"), `gitdir: ${join(d, ".git", "worktrees", "wt")}\n`);
+    r = hook(plain, "", { path: [none], input: JSON.stringify({ tool_name: "Bash", cwd: wt, tool_input: { command: "ls" } }) });
+    check("…from a worktree of one too", refused(r, /no Python/), show(r));
+  });
   const f = findPython({ env: { PATH: none } });
   check("findPython says it is missing, and what to do", f.missing === true && /no Python/.test(f.why) && /install Python/.test(f.fix), JSON.stringify(f));
 }
@@ -176,8 +184,10 @@ console.log("a gate that does not come to its end");
     const c = hook(project({ gate }), "", { env, args: ["--check", "ls"] });
     if (!/something else|exits 1|half/.test(what)) check("…--check ⇒ deny, exit 2", c.status === 2 && /^gate: deny/.test(c.out), show(c) + c.out);
   }
-  const quiet = hook(project({ active: false, gate: "raise ValueError('boom')\n" }), "ls");
-  check("a crash where there is no Cohorte project ⇒ silence", quiet.status === 0 && quiet.out === "", show(quiet));
+  upwards("no Cohorte project, a crash", () => {
+    const quiet = hook(project({ active: false, gate: "raise ValueError('boom')\n" }), "ls");
+    check("a crash where there is no Cohorte project ⇒ silence", quiet.status === 0 && quiet.out === "", show(quiet));
+  });
   const r = hook(project({ gate: "import time\ntime.sleep(60)\n" }), "ls", { env: { COHORTE_GATE_TIMEOUT_MS: "1000" } });
   check("the time allowed can only be lowered", refused(r, /in time/), show(r));
 }
