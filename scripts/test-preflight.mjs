@@ -320,6 +320,12 @@ try {
       writeFileSync(f, "six\n"); utimesSync(f, at, at);
       agree("an edit of the same size in the second of a `git add`", t);
     }
+    {
+      const t = tree("staged then edited"); const clean = L.treeDigest(t);
+      for (const f of ["specs/s.md", ".claude/c.md"]) { writeFileSync(join(t, f), "two\n"); g(t, "add", f); writeFileSync(join(t, f), "three\n"); }
+      check("digest: specs/ and .claude/ staged, then edited again, stay out of it, on both sides", L.treeDigest(t) === clean && pyDigest(t) === clean, `js ${L.treeDigest(t)} py ${pyDigest(t)} was ${clean}`);
+      check("…and what was staged stays staged", g(t, "diff", "--cached", "--name-only").stdout.trim().split("\n").sort().join() === ".claude/c.md,specs/s.md");
+    }
     for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
       const t = tree(`flag ${flag}`);
       g(t, "update-index", flag, "a.txt", "apps/api/x é.txt", "libs/z.txt");

@@ -240,7 +240,7 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
     if (opts.rev) {
       if (git(['read-tree', opts.rev], { cwd: top, env }).status !== 0) return null;
     } else if (copyIndex(top, env.GIT_INDEX_FILE) && opts.hidden !== false && !unhide(top, env, dir)) return null;
-    git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...DIGEST_EXCLUDES, ...extra], { cwd: top, env });
+    git(['rm', '--cached', '-f', '-r', '-q', '--ignore-unmatch', '--', ...DIGEST_EXCLUDES, ...extra], { cwd: top, env });
     if (!opts.rev && !addAll(top, env, [...DIGEST_EXCLUDES, ...extra])) return null;
     if (!opts.rev && opts.hidden !== false && !pinSubmodules(top, env, dir)) return null;
     const w = git(['write-tree'], { cwd: top, env });

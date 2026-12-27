@@ -296,7 +296,9 @@ describe('the digest and the checks are the pipeline\'s own', () => {
       git(t.wt, 'update-index', '--assume-unchanged', 'dir/é.txt'); write(path.join(t.wt, 'dir', 'é.txt'), 'two\n'); moved();
       git(t.wt, 'update-index', '--no-assume-unchanged', 'dir/é.txt'); git(t.wt, 'update-index', '--skip-worktree', 'far/z.txt'); write(path.join(t.wt, 'far', 'z.txt'), 'two\n'); moved();
       git(t.wt, 'update-index', '--no-skip-worktree', 'far/z.txt'); git(t.wt, 'add', '-A'); git(t.wt, 'commit', '-qm', 'more');
-      const whole = contentTree(t.wt);
+      const whole = contentTree(t.wt); const note = path.join(t.wt, 'specs', 'note.md');
+      write(note, 'one\n'); git(t.wt, 'add', 'specs/note.md'); write(note, 'two\n');
+      expect(contentTree(t.wt)).toBe(whole); git(t.wt, 'rm', '-q', '-f', 'specs/note.md'); // staged, then edited again
       git(t.wt, 'sparse-checkout', 'set', 'dir', 'specs', '.claude');
       expect(fs.existsSync(path.join(t.wt, 'far', 'z.txt'))).toBe(false); expect(contentTree(t.wt)).toBe(whole);
       write(path.join(t.wt, 'far', 'z.txt'), 'six\n'); moved();

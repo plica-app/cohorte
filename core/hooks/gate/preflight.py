@@ -125,7 +125,7 @@ def tree_digest(top, excludes, depth=0):
         else:
             os.unlink(tmp)
         if excludes:
-            run_git(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
+            run_git(["rm", "--cached", "-f", "-r", "-q", "--ignore-unmatch", "--"] + list(excludes),
                     top, timeout=10, env=env, raise_timeout=True)
 
         def add(names):

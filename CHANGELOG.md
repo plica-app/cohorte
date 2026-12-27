@@ -16,6 +16,8 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   Commit and push inside the submodule, then record its new commit in your project.
 - **If a submodule of your project has uncommitted work when you update,** run the preflight again, and the review of a
   feature that was already reviewed. A clean submodule changes nothing.
+- **A spec staged and then edited again no longer voids the preflight.** git refused to leave such a file of `specs/` or
+  `.claude/` out, so it counted as code.
 
 ## 1.13.0 — 2026-12-27
 

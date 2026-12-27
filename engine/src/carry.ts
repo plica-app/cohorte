@@ -145,7 +145,7 @@ export function featureDiff(wt: string, base: string): FeatureDiff | null {
 /** The tree id scripts/preflight stamps in `.claude/preflight.ok`: the working tree without .claude and specs (a submodule's own count). */
 export function contentTree(wt: string): string | null {
   return withIndex(wt, (git) => {
-    if (git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', '.claude', 'specs']) === null) return null;
+    if (git(['rm', '--cached', '-f', '-r', '-q', '--ignore-unmatch', '--', '.claude', 'specs']) === null) return null;
     const t = git(['write-tree'])?.toString('utf8').trim() || '';
     return SHA.test(t) ? t : null;
   });
