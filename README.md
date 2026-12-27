@@ -65,7 +65,7 @@ in `specs/_product-updates.md`, proposed by `/cohorte-product` and `/cohorte-upd
 
 ## Install
 
-Prerequisites: Node ≥ 20, Python ≥ 3.9 as `python3` (the gate hook), Claude Code.
+Prerequisites: Node ≥ 20, Python ≥ 3.9 (the gate hook), Claude Code.
 
 ```sh
 npm i -g @plica/cohorte && cohorte install
@@ -78,7 +78,7 @@ Then, in Claude Code, in each project, once:
 ```
 
 It detects the stack, asks only the gaps (surfaces, commands, ticket provider…), and writes `PIPELINE.md`,
-one agent per surface in `.claude/agents/`, the gate (`.claude/hooks/cohorte-gate.py`) and its settings.
+one agent per surface in `.claude/agents/`, the gate (`.claude/hooks/cohorte-gate.{py,cjs}`) and its settings.
 Restart Claude Code after installing or updating. Update with `npm i -g @plica/cohorte@latest && cohorte update`,
 then `/cohorte-update` in each project. Remove with `cohorte uninstall` (`--project` for one repo).
 

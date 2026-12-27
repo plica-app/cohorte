@@ -305,6 +305,11 @@ Node 20–24 and Python 3.9–3.13.
   assertion is a postcondition on disk, and several pin regressions that once shipped: install deleting a user's
   own `~/.claude/commands/review.md`, an unparseable `settings.json` being replaced, any hook
   ending in `gate.py` being treated as ours, no uninstall.
+- `scripts/test-gate-launcher.mjs` — `hooks/gate.cjs`, which starts the gate: the Python it picks and those it must not
+  (a stub, an old one, one inside the project), and a refusal for every way the gate can fail to answer.
+- `scripts/ci/claude-gate-contract.mjs` — the gate under the real `claude -p`, against a Messages API played on
+  127.0.0.1 (no key, no model call), in a synced project: what the gate refuses did not run, a missing Python or a
+  missing launcher blocks the call. `ci-claude-gate.yml` runs it on Ubuntu and on Windows with and without Git Bash.
 - `scripts/test-gate.mjs` — **behavioural** tests for `hooks/gate.py`, driving its real
   stdin→stdout contract with PreToolUse payloads: the deny/ask tiers, chained-command splitting
   (`&&`, `;`, `|`, `||`, newlines), branch-conditional gating resolved at the *payload's* cwd,
@@ -351,7 +356,9 @@ node scripts/build-gate.mjs --check   # exit 1 if core/hooks/gate.py is stale (w
 ```
 
 The gate ships as **one** stdlib-only file, `core/hooks/gate.py`: `lib/install.js` copies it to
-`<core>/hooks/gate.py` and `cohorte sync` into each project as `.claude/hooks/cohorte-gate.py`.
+`<core>/hooks/gate.py` and `cohorte sync` into each project as `.claude/hooks/cohorte-gate.py`. Beside it,
+`core/hooks/gate.cjs` (`cohorte-gate.cjs` in a project), written by hand, finds the Python and runs the gate; the
+scripts, `cohorte doctor` and the engine ask the gate through it too (`scripts/lib/python.cjs`).
 Its source is split into modules under `core/hooks/gate/` — `runtime` (time budget, git runner),
 `shell` (lexer, prefix stripping), `options` (one option parser: a table per command), `git` (global
 options, push semantics, the option tables of the subcommands the floor reads), `config`

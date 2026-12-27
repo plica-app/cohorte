@@ -13,7 +13,7 @@ import shlex
 import sys
 
 from .context import Ctx
-from .evaluate import default_cwd, DISPATCH_TOOLS, evaluate, UNATTENDED_MODES
+from .evaluate import default_cwd, DISPATCH_TOOLS, evaluate, SHELL_TOOLS, UNATTENDED_MODES
 
 # ── entry points ─────────────────────────────────────────────────────────────
 def emit(decision, reason):
@@ -51,7 +51,7 @@ def hook(raw):
     try:
         decision = evaluate(payload)
     except Exception as e:
-        if (not isinstance(tool, str) or tool in ("Bash",) or tool in DISPATCH_TOOLS) \
+        if (not isinstance(tool, str) or tool in SHELL_TOOLS or tool in DISPATCH_TOOLS) \
                 and is_active_fallback(payload):
             emit("deny", "Cohorte gate failed closed: this call could not be evaluated "
                  "(%s: %s). Refused for safety." % (type(e).__name__, e))
@@ -84,7 +84,7 @@ def check_cli(argv):
         i += 1
     words = rest[i:]
     if not words:
-        sys.stderr.write("usage: cohorte-gate.py %s [--cwd DIR] [--unattended] [--] <%s>\n"
+        sys.stderr.write("usage: cohorte-gate.cjs %s [--cwd DIR] [--unattended] [--] <%s>\n"
                          % (mode, "command" if mode == "--check" else "subagent_type"))
         return 2
     subject = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)

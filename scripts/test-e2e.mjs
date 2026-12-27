@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CLI = join(root, "bin", "cli.js");
 if (process.platform === "win32") {
-  // The shipped scripts are POSIX sh and the committed hook command assumes a POSIX shell.
+  // The steps below are written as sh lines.
   console.log("test-e2e: skipped on Windows (POSIX shell scripts)");
   process.exit(0);
 }
@@ -121,29 +121,31 @@ check("a green run stamps .claude/preflight.ok", green.status === 0 && existsSyn
 // ── 5. the committed gate, as Claude Code runs it ─────────────────────────────
 console.log("5. the gate");
 const reg = Object.fromEntries(JSON.parse(read(join(repo, ".claude/settings.json"))).hooks.PreToolUse
-  .filter((h) => h.hooks.some((x) => x.command.includes("cohorte-gate.py"))).map((h) => [h.matcher, h.hooks[0].command]));
+  .filter((h) => h.hooks.some((x) => String(x.args).includes("cohorte-gate.cjs"))).map((h) => [h.matcher, h.hooks[0]]));
+// no shell: the executable and its arguments, the placeholder substituted
+const start = (h, o) => spawnSync(h.command, h.args.map((a) => a.replace("${CLAUDE_PROJECT_DIR}", repo)), o);
 const hook = (matcher, tool_name, tool_input) => {
-  const r = spawnSync("sh", ["-c", reg[matcher]], {
+  const r = start(reg[matcher], {
     input: JSON.stringify({ tool_name, tool_input, cwd: repo, hook_event_name: "PreToolUse", permission_mode: "default" }),
     env: { ...env, CLAUDE_PROJECT_DIR: repo }, encoding: "utf8",
   });
   const o = (r.stdout || "").trim();
   return o ? JSON.parse(o).hookSpecificOutput.permissionDecision : (r.status === 0 ? "allow" : `rc=${r.status}`);
 };
-const review = () => hook("Bash|Task|Agent", "Agent", { subagent_type: "cohorte-review", prompt: "review mul" });
+const review = () => hook("Bash|PowerShell|Monitor|Task|Agent", "Agent", { subagent_type: "cohorte-review", prompt: "review mul" });
 check("a review dispatch with a fresh stamp goes through", review() === "allow", review());
 write(join(repo, "apps/api/mul.js"), "module.exports = (a, b) => a * b; // edited after preflight\n");
 check("…and asks once the tree changed after the stamp", review() === "ask", review());
-check("a force-push to main is denied", hook("Bash|Task|Agent", "Bash", { command: "git push origin main --force" }) === "deny");
-check("…including the refspec form", hook("Bash|Task|Agent", "Bash", { command: "git push origin +feature/mul:main" }) === "deny");
-check("a commit on the feature branch is free", hook("Bash|Task|Agent", "Bash", { command: "git commit -m mul" }) === "allow");
+check("a force-push to main is denied", hook("Bash|PowerShell|Monitor|Task|Agent", "Bash", { command: "git push origin main --force" }) === "deny");
+check("…including the refspec form", hook("Bash|PowerShell|Monitor|Task|Agent", "Bash", { command: "git push origin +feature/mul:main" }) === "deny");
+check("a commit on the feature branch is free", hook("Bash|PowerShell|Monitor|Task|Agent", "Bash", { command: "git commit -m mul" }) === "allow");
 check("the agent cannot rewrite the gate config from the shell",
-  hook("Bash|Task|Agent", "Bash", { command: "echo {} > .claude/gate-config.json" }) === "deny");
+  hook("Bash|PowerShell|Monitor|Task|Agent", "Bash", { command: "echo {} > .claude/gate-config.json" }) === "deny");
 check("an Edit of the gate config needs the human",
   hook("Write|Edit|MultiEdit|NotebookEdit", "Edit", { file_path: join(repo, ".claude/gate-config.json"), old_string: "a", new_string: "b" }) === "ask");
 // preflight.cjs runs what it is handed and Claude Code approves the call (the scripts folder is
 // allowlisted): the profile's own command goes through, anything else needs the human.
-const pre = (c) => hook("Bash|Task|Agent", "Bash", { command: `node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt ${c}` });
+const pre = (c) => hook("Bash|PowerShell|Monitor|Task|Agent", "Bash", { command: `node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt ${c}` });
 check("preflight.cjs with the profile's own command (synced into profile.json) goes through", pre('"npm test --silent"') === "allow", pre('"npm test --silent"'));
 check("…and its quiet fallback too", pre('"npm test --silent 2>&1 | tail -40"') === "allow");
 check("preflight.cjs handed a command the profile does not declare ⇒ ask", pre(`"node -e 'require(1)'"`) === "ask", pre(`"node -e 'require(1)'"`));
@@ -153,7 +155,7 @@ check("an ordinary Write passes", hook("Write|Edit|MultiEdit|NotebookEdit", "Wri
 check("sync wrote .claude/profile.json with the surfaces", existsSync(join(repo, ".claude/profile.json"))
   && JSON.parse(read(join(repo, ".claude/profile.json"))).surfaces.map((s) => s.agent).join() === "api,web");
 const asAgent = (agent_type, file) => {
-  const r = spawnSync("sh", ["-c", reg["Write|Edit|MultiEdit|NotebookEdit"]], {
+  const r = start(reg["Write|Edit|MultiEdit|NotebookEdit"], {
     input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: join(repo, file), content: "x" }, cwd: repo,
       hook_event_name: "PreToolUse", permission_mode: "default", agent_id: "a-1", agent_type }),
     env: { ...env, CLAUDE_PROJECT_DIR: repo }, encoding: "utf8",
@@ -178,7 +180,7 @@ check("kanban-move.cjs moves the card", mv.status === 0 && /## Review\n\n- \[ \]
 // ── 7. uninstall ──────────────────────────────────────────────────────────────
 console.log("7. uninstall");
 const up = cli("uninstall", "--project", repo);
-check("uninstall --project removes the wiring", up.status === 0 && !existsSync(join(repo, ".claude/hooks/cohorte-gate.py")), up.out);
+check("uninstall --project removes the wiring", up.status === 0 && !existsSync(join(repo, ".claude/hooks")), up.out);
 check("…and keeps the project's own files", existsSync(join(repo, "PIPELINE.md")) && existsSync(join(repo, ".claude/agents/api.md")));
 const um = cli("uninstall", "--purge");
 const left = existsSync(g) ? readdirSync(g, { recursive: true }) : [];

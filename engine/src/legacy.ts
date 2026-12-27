@@ -46,6 +46,9 @@ export interface Doctor {
 export const doctor: Doctor = load('lib/doctor.js');
 /** The permission rules for the machine's cohorte core (its scripts, commands, spill files) — lib/project.js. `oldGate`: the scripts by their .sh names. */
 export const machineAllow: (coreDir: string, oldGate?: boolean) => string[] = load('lib/project.js').machineAllow;
+export type GateRun = { ok: true; status: number; stdout: Buffer; stderr: Buffer } | { ok: false; why: string; fix: string };
+/** Asks a project's gate, on the Python its own hook would find — core/hooks/gate.cjs. */
+export const runGate: (gate: string, argv: string[], o?: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number }) => GateRun = load('core/hooks/gate.cjs').runGate;
 export const parseProfileBlock: (text: string) => Record<string, any> | null = load('lib/yaml.js').parseProfileBlock;
 
 
