@@ -156,7 +156,7 @@ function repoOf(dir) {
   const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8' });
   if (r.status !== 0 || !r.stdout.trim()) return dir;
   const common = r.stdout.trim();
-  return path.basename(common) === '.git' ? path.dirname(common) : dir;
+  return path.basename(common) === '.git' ? path.resolve(path.dirname(common)) : dir; // (git prints forward slashes on Windows)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -33,6 +33,7 @@ def inner(args):
     con_out = open("CONOUT$", "wb", 0)
     import msvcrt
     import signal
+    k.SetConsoleCtrlHandler(None, False)  # what started us may have Ctrl-C ignored (a CI runner does), and that is inherited
     signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl-C is the command's (a handler is not inherited, "ignore" is)
     h = w.HANDLE(msvcrt.get_osfhandle(con_in.fileno()))
     mode = w.DWORD()

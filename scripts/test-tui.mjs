@@ -39,8 +39,8 @@ const cli = (args, extra = {}) => {
   try { json = JSON.parse(r.stdout); } catch { /* not --json */ }
   return { code: r.status, out: r.stdout, err: r.stderr, json };
 };
-const onTerminal = (cwd, args = [], extra = {}) => {
-  const [cmd, argv] = terminalFor([process.execPath, cliPath, ...args], { screen: true });
+const onTerminal = (cwd, args = [], extra = {}, screen = true) => {
+  const [cmd, argv] = terminalFor([process.execPath, cliPath, ...args], { screen });
   const c = spawn(cmd, argv, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
   const t = { raw: "", code: null, at: 0 };
   c.stdout.on("data", (d) => { t.raw += d; });
@@ -48,7 +48,9 @@ const onTerminal = (cwd, args = [], extra = {}) => {
   // eslint-disable-next-line no-control-regex
   t.text = () => t.raw.slice(t.at).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   t.press = async (keys) => { t.at = t.raw.length; c.stdin.write(keys); await sleep(150); };
-  t.sees = async (re, ms = 20000) => { const end = Date.now() + ms; while (Date.now() < end) { if (re.test(t.text())) return true; await sleep(60); } return false; };
+  // Windows sends what changed: a key that leads to the screen already there draws nothing, and then that screen counts
+  const still = (from) => process.platform === "win32" && Date.now() - from > 2000 && t.raw.length === t.at ? t.raw.split("\r\n").slice(-31).join("\n") : "";
+  t.sees = async (re, ms = 20000) => { const from = Date.now(); while (Date.now() < from + ms) { if (re.test(t.text()) || re.test(still(from))) return true; await sleep(60); } return false; };
   t.ends = async (ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end && t.code === null) await sleep(50); return t.code; };
   t.kill = () => c.kill();
   return t;
@@ -66,10 +68,10 @@ try {
     const p = cli([]);
     check("`cohorte` in a pipe prints the usage, as before", p.code === 0 && /Usage:/.test(p.out) && !p.out.includes("\x1b[?1049h"), p.out.slice(0, 200));
     check("`cohorte tui` in a pipe is refused", cli(["tui"]).code === 1);
-    const ag = onTerminal(proj, [], { COHORTE_RUN_ID: "x" });
+    const ag = onTerminal(proj, [], { COHORTE_RUN_ID: "x" }, false);
     check("an agent of a run never gets it, even with a terminal", (await ag.ends()) === 0 && /Usage:/.test(ag.raw) && !ag.raw.includes("\x1b[?1049h"), ag.raw.slice(0, 200));
     const nowhere = join(home, "nowhere"); mkdirSync(nowhere);
-    const no = onTerminal(nowhere);
+    const no = onTerminal(nowhere, [], {}, false);
     check("outside any project, with none known: the usage", (await no.ends()) === 0 && /Usage:/.test(no.raw), no.raw.slice(0, 200));
   }
 
@@ -137,7 +139,7 @@ try {
 
     console.log("closing the screen stops nothing");
     await t.press("q");
-    check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), t.code);
+    check("q quits, exit 0, the terminal and its mouse are given back", (await t.ends()) === 0 && t.raw.includes("\x1b[?1049l") && t.raw.includes("\x1b[?1000l"), JSON.stringify([t.code, t.raw.slice(t.at).match(/\x1b\[\?\d+[hl]/g)])); // eslint-disable-line no-control-regex
     check("the feature is where it was", feature()?.phase === "cp3");
     t = onTerminal(proj);
     await t.sees(/Ship · ready/); await t.press("a"); await t.sees(/opens the PR/); await t.press("y"); await sleep(400);
@@ -253,7 +255,8 @@ try {
     check("…it is done there", cli(["autopilot", "second-one", "--status", "--json"]).json?.feature.phase === "abandoned");
     await t.press("\n"); check("…and the screen comes back", await t.sees(/To do[\s\S]*Second one/), t.text());
     await t.press("?"); check("…with its keyboard", await t.sees(/this help/), t.text()); await t.press("?");
-    await t.press("\x03"); check("Ctrl-C quits cleanly", (await t.ends()) === 0 && t.raw.endsWith("\x1b[?25h"), JSON.stringify(t.raw.slice(-60)));
+    await t.press("\x03"); const shown = () => t.raw.match(/\x1b\[\?25[hl]/g)?.at(-1) === "\x1b[?25h" && (process.platform === "win32" || t.raw.endsWith("\x1b[?25h")); // eslint-disable-line no-control-regex
+    check("Ctrl-C quits cleanly", (await t.ends()) === 0 && shown(), JSON.stringify(t.raw.slice(-60)));
   }
 } catch (e) {
   failures++;
