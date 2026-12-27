@@ -303,6 +303,42 @@ describe('the digest and the checks are the pipeline\'s own', () => {
     } finally { t.done(); }
   });
 
+  it('what a submodule holds is part of the tree and of the digest, as in the scripts and in the gate', async () => {
+    const lib = await import(path.join(SCRIPTS, 'lib', 'index.cjs')) as { treeDigest: (d: string, o?: { rev?: string }) => string | null };
+    const python = ['python3', 'python'].find((c) => spawnSync(c, ['--version']).status === 0);
+    const gate = (at: string): string => spawnSync(python!, ['-B', '-c', "import sys, importlib.util as u; s = u.spec_from_file_location('g', sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g); print(g.tree_digest(sys.argv[2], g.DIGEST_EXCLUDES))",
+      path.join(SCRIPTS, '..', 'core', 'hooks', 'gate.py'), at], { encoding: 'utf8' }).stdout.trim().replace('None', 'null');
+    const t = reviewed();
+    try {
+      const who = ['-c', 'user.name=T', '-c', 'user.email=t@t.t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', '-c', 'protocol.file.allow=always'];
+      const add = (at: string, from: string, name: string): void => { git(at, ...who, 'submodule', 'add', '-q', from.split('\\').join('/'), name); git(at, ...who, 'commit', '-qm', name); };
+      const repo = (name: string): string => { const d = path.join(t.wt, '..', name); write(path.join(d, 'code.txt'), 'one\n'); write(path.join(d, 'specs', 's.md'), 'one\n'); git(d, 'init', '-q'); git(d, 'add', '-A'); git(d, ...who, 'commit', '-qm', 'x'); return d; };
+      const mid = repo('mid'); add(mid, repo('deep'), 'in side');
+      git(t.wt, 'add', '-A'); add(t.wt, mid, 'vendor/my lib'); git(t.wt, ...who, 'submodule', 'update', '-q', '--init', '--recursive');
+      const my = path.join(t.wt, 'vendor', 'my lib'); const b = git(t.wt, 'rev-parse', 'HEAD'); const s = script('feature-diff');
+      const trees = new Set<string | null>(); const digests = new Set<string>();
+      const agree = (at = t.wt): string | null => {
+        const tree = contentTree(at); const r = spawnSync(s.file, [...s.args, '--base', git(at, 'rev-parse', 'HEAD'), '--digest'], { cwd: at, encoding: 'utf8' });
+        expect(tree).toBe(lib.treeDigest(at)); if (python) expect(gate(at)).toBe(String(tree)); expect(featureDiff(at, git(at, 'rev-parse', 'HEAD'))?.digest ?? '').toBe(r.stdout.trim());
+        return tree;
+      };
+      const moved = (): void => { const tree = agree(); const d = featureDiff(t.wt, b)!.digest; expect(tree).toMatch(/^[0-9a-f]{40}$/); expect(trees.has(tree)).toBe(false); expect(digests.has(d)).toBe(false); trees.add(tree); digests.add(d); };
+      moved(); const clean = contentTree(t.wt); expect(clean).toBe(lib.treeDigest(t.wt, { rev: 'HEAD' }));
+      write(path.join(my, 'code.txt'), 'two\n'); moved();
+      const index = path.join(git(my, 'rev-parse', '--absolute-git-dir'), 'index'); fs.utimesSync(path.join(my, 'specs', 's.md'), 1e9, 1e9);
+      const was = fs.readFileSync(index); contentTree(t.wt); expect(fs.readFileSync(index).equals(was)).toBe(true);
+      git(my, 'add', 'code.txt'); expect(trees.has(agree())).toBe(true); // staged: the same content
+      write(path.join(my, 'new é.txt'), 'new\n'); moved();
+      write(path.join(my, 'specs', 's.md'), 'two\n'); moved();
+      write(path.join(my, 'in side', 'code.txt'), 'two\n'); moved();
+      git(my, ...who, 'submodule', 'foreach', '-q', 'git reset -q --hard'); git(my, 'reset', '-q', '--hard'); git(my, 'clean', '-qfd'); expect(agree()).toBe(clean);
+      write(path.join(t.wt, 'a repo', 'f.txt'), 'one\n'); git(path.join(t.wt, 'a repo'), 'init', '-q'); git(path.join(t.wt, 'a repo'), 'add', '-A'); git(path.join(t.wt, 'a repo'), ...who, 'commit', '-qm', 'x'); moved();
+      write(path.join(t.wt, 'a repo', 'f.txt'), 'two\n'); moved();
+      const bare = path.join(t.wt, '..', 'bare'); git(t.wt, 'clone', '-q', t.wt, bare); expect(agree(bare)).toBe(clean);
+      write(path.join(my, '.git'), 'gitdir: ../nowhere\n'); expect(agree()).toBeNull();
+    } finally { t.done(); }
+  }, 180000);
+
   it('checkCommands: the quiet forms, no placeholder, the security scans behind their marker', () => {
     expect(checkCommands({ commands: { typecheck: 'tsc', lint: 'eslint .', lint_quiet: 'eslint --quiet .', test: 'vitest', test_quiet: '<none>', security: ['gitleaks', ''] } }))
       .toEqual(['tsc', 'eslint --quiet .', 'vitest', ': cohorte-security-scans', 'gitleaks']);

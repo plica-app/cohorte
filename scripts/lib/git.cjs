@@ -13,6 +13,8 @@
 //   hiddenEdits(top)         the changed files git was told not to look at (assume-unchanged, skip-worktree)
 //   treeDigest(cwd, opts)    the content digest preflight stamps and the gate and ship-check compare
 //   treeChanges(cwd, a, b)   the files that differ between two of those digests
+//   pinSubmodules(top, env, dir, excludes)  in the index `env` names, what a submodule holds in place of its commit → done or not
+//   submoduleEdits(cwd, a, b)               the submodules that hold what no commit of this checkout would (two digests)
 
 const fs = require('fs');
 const os = require('os');
@@ -28,6 +30,8 @@ const { tempDir, isInside, canonical } = require('./files.cjs');
 function git(args, opts = {}) {
   return run('git', args, { cwd: opts.cwd, env: { ...(opts.env || {}), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }, trim: !opts.raw, timeout: opts.timeout, stdout: opts.stdout, stdin: opts.stdin, input: opts.input });
 }
+/** What a git hook sets for its own repository: cleared to ask another one. */
+const NO_REPO = Object.fromEntries(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_CEILING_DIRECTORIES'].map((k) => [k, undefined]));
 const NO_SPARSE = ['-c', 'core.sparseCheckout=false'];
 const native = (p) => (p ? path.resolve(p) : p); // git prints forward slashes on Windows
 
@@ -82,8 +86,8 @@ const DIGEST_EXCLUDES = ['.claude', 'specs'];
  * an entry written in the same second compares against: the copy trusts exactly the entries the real index would, no
  * more. Rounded DOWN to the millisecond: an older index only makes git hash more. → false: there is no index yet
  */
-function copyIndex(top, idx) {
-  const at = git(['rev-parse', '--git-path', 'index'], { cwd: top });
+function copyIndex(top, idx, env) {
+  const at = git(['rev-parse', '--git-path', 'index'], { cwd: top, env });
   const real = at.status === 0 && at.stdout ? path.resolve(top, at.stdout) : '';
   let st = null;
   try { st = real ? fs.statSync(real) : null; } catch { st = null; }
@@ -93,14 +97,19 @@ function copyIndex(top, idx) {
   return true;
 }
 
+/** What `git ls-files <flag> -z` lists of the index `env` names, as bytes (`dir`: a scratch folder). → null when git fails */
+function listing(top, env, dir, flag) {
+  const file = path.join(dir, 'entries');
+  const fd = fs.openSync(file, 'w');
+  let ok; try { ok = git([...NO_SPARSE, 'ls-files', flag, '-z'], { cwd: top, env, stdout: fd }).status === 0; } finally { fs.closeSync(fd); }
+  return ok ? fs.readFileSync(file) : null;
+}
+
 /** The entries of an index that git was told not to look at (as written there: with core.sparseCheckout on, git hides the
  *  flag of a file that is on disk, and trusts it all the same in the next command). → { assumed: [name], skipped: [name] } (bytes) · null */
 function flagged(top, env, dir) {
-  const file = path.join(dir, 'entries');
-  const fd = fs.openSync(file, 'w');
-  let ok; try { ok = git([...NO_SPARSE, 'ls-files', '-v', '-z'], { cwd: top, env, stdout: fd }).status === 0; } finally { fs.closeSync(fd); }
-  if (!ok) return null;
-  const buf = fs.readFileSync(file);
+  const buf = listing(top, env, dir, '-v');
+  if (!buf) return null;
   const assumed = []; const skipped = [];
   for (let i = 0, end; i < buf.length; i = end + 1) { // `<tag> <name>\0`: a small letter is assume-unchanged, S skip-worktree
     end = buf.indexOf(0, i); if (end === -1) end = buf.length;
@@ -132,7 +141,7 @@ function onDisk(top, names) {
 function unhide(top, env, dir) {
   const found = flagged(top, env, dir);
   if (!found) return false;
-  const sparse = found.skipped.length > 0 && git(['config', '--bool', 'core.sparseCheckout'], { cwd: top }).stdout === 'true';
+  const sparse = found.skipped.length > 0 && git(['config', '--bool', 'core.sparseCheckout'], { cwd: top, env }).stdout === 'true';
   const skipped = sparse ? onDisk(top, found.skipped) : found.skipped;
   for (const [flag, names] of [['--no-assume-unchanged', found.assumed], ['--no-skip-worktree', skipped]]) { // (one per call: git takes only the first)
     if (!names.length) continue;
@@ -165,11 +174,62 @@ function hiddenEdits(top) {
   });
 }
 
+const SUBMODULE_DEPTH = 10; // submodules in submodules: past this, no digest
+
+/** The submodules an index holds (a repository inside this one is recorded the same way). → [{ id, name (bytes) }] · null */
+function submodules(top, env, dir) {
+  const buf = listing(top, env, dir, '-s');
+  if (!buf) return null;
+  const out = [];
+  for (let i = 0, end; i < buf.length; i = end + 1) { // `<mode> <id> <stage>\t<name>\0`
+    end = buf.indexOf(0, i); if (end === -1) end = buf.length;
+    if (buf.toString('latin1', i, i + 7) !== '160000 ') continue;
+    const tab = buf.indexOf(9, i);
+    out.push({ id: buf.toString('latin1', i + 7, buf.indexOf(0x20, i + 7)), name: buf.subarray(tab + 1, end) });
+  }
+  return out;
+}
+
+/**
+ * git records a submodule as the commit it is on, whatever its files hold. In the (throwaway) index `env` names, the
+ * entry of each submodule whose content is not that commit's gets the tree id of its content instead (git does not look
+ * an entry of that kind up). A clean one, or one that is not checked out, keeps its commit. `excludes`: folders of this
+ * checkout not looked into · `dir`: a scratch folder. → false when git fails in one: its content is not known
+ */
+function pinSubmodules(top, env, dir, excludes = [], depth = 0) {
+  const found = submodules(top, env, dir);
+  if (!found) return false;
+  const rows = [];
+  for (const { id, name } of found) {
+    const rel = name.toString('utf8');
+    if (excludes.some((e) => rel === e || rel.startsWith(`${e}/`)) || !onDisk(top, [Buffer.concat([name, Buffer.from('/.git')])]).length) continue;
+    // (a folder whose name is not UTF-8 cannot be handed to a program from here)
+    const tree = depth < SUBMODULE_DEPTH && Buffer.from(rel).equals(name) ? submoduleTree(path.join(top, rel), depth + 1) : null;
+    if (!tree) return false;
+    if (git(['rev-parse', '-q', '--verify', `${id}^{tree}`], { cwd: path.join(top, rel), env: NO_REPO }).stdout !== tree) rows.push(Buffer.from(`160000 ${tree}\t`), name, Buffer.from([0]));
+  }
+  return !rows.length || git([...NO_SPARSE, 'update-index', '-z', '--index-info'], { cwd: top, env, input: Buffer.concat(rows) }).status === 0;
+}
+
+/** The tree id of all a submodule holds. Its `.claude` and `specs` count: the pipeline writes only in those of the project. → null when git fails */
+function submoduleTree(top, depth) {
+  return scratch((dir, index) => {
+    const env = { ...NO_REPO, ...index };
+    const own = git(['rev-parse', '--show-prefix'], { cwd: top, env }); // not empty: git found no repository there, and took the one around it
+    if (own.status !== 0 || own.stdout) return null;
+    if (copyIndex(top, env.GIT_INDEX_FILE, NO_REPO) && !unhide(top, env, dir)) return null;
+    if (!addAll(top, env, []) || !pinSubmodules(top, env, dir, [], depth)) return null;
+    const w = git(['write-tree'], { cwd: top, env });
+    return w.status === 0 && w.stdout ? w.stdout : null;
+  });
+}
+
 /**
  * The git tree id of the working tree of the WHOLE checkout `cwd` is in, built in a throwaway index (the real one is
- * never touched), with `.claude` and `specs` left out. opts: rev (that commit's tree instead of the working tree) ·
- * extra (more repo-relative paths to leave out) · hidden: false (as a commit of everything would record it: without
- * the edits git was told not to look at). → the id · null when it cannot be computed.
+ * never touched), with `.claude` and `specs` left out, and submodules by what they hold (pinSubmodules). opts:
+ * rev (that commit's tree instead of the working tree) · extra (more repo-relative paths to leave out) · hidden: false
+ * (as a commit of everything would record it: without the edits git was told not to look at, a submodule by its commit).
+ * → the id · null when it cannot be computed.
  * Must stay identical to gate.py's tree_digest (core/hooks/gate/preflight.py), which recomputes it, and to the
  * engine's contentTree (engine/src/carry.ts).
  */
@@ -182,6 +242,7 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
     } else if (copyIndex(top, env.GIT_INDEX_FILE) && opts.hidden !== false && !unhide(top, env, dir)) return null;
     git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...DIGEST_EXCLUDES, ...extra], { cwd: top, env });
     if (!opts.rev && !addAll(top, env, [...DIGEST_EXCLUDES, ...extra])) return null;
+    if (!opts.rev && opts.hidden !== false && !pinSubmodules(top, env, dir)) return null;
     const w = git(['write-tree'], { cwd: top, env });
     return w.status === 0 && w.stdout ? w.stdout : null;
   });
@@ -189,7 +250,13 @@ function treeDigest(cwd = process.cwd(), opts = {}) {
 
 /** The files that differ between two digests of treeDigest. → [name] */
 function treeChanges(cwd, a, b) {
-  return git(['diff-tree', '-r', '-z', '--name-only', a, b], { cwd: repoTop(cwd) || cwd, raw: true }).stdout.split('\0').filter(Boolean);
+  return git(['diff-tree', '-r', '-z', '--name-only', '--ignore-submodules=none', a, b], { cwd: repoTop(cwd) || cwd, raw: true }).stdout.split('\0').filter(Boolean);
 }
 
-module.exports = { git, repoTop, gitCommonDir, mainCheckout, outsideCheckout, addAll, copyIndex, unhide, hiddenEdits, treeDigest, treeChanges, DIGEST_EXCLUDES };
+/** The submodules that differ between `committed` (a digest with hidden: false) and `digest`: no commit here holds their content. → [name] */
+function submoduleEdits(cwd, committed, digest) {
+  const cells = git(['diff-tree', '-r', '-z', '--raw', '--ignore-submodules=none', committed, digest], { cwd: repoTop(cwd) || cwd, raw: true }).stdout.split('\0');
+  return cells.filter((_, i) => i % 2 && /^:160000 160000 /.test(cells[i - 1])); // `:<mode> <mode> <id> <id> <letter>`, then the name
+}
+
+module.exports = { git, repoTop, gitCommonDir, mainCheckout, outsideCheckout, addAll, copyIndex, unhide, hiddenEdits, pinSubmodules, treeDigest, treeChanges, submoduleEdits, DIGEST_EXCLUDES };

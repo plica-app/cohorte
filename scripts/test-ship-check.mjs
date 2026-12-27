@@ -577,6 +577,19 @@ else {
   W(loc.d, "README.md", "local 2\n");
   check("…changed again after the review and the preflight: both say so", (() => { const x = ship(loc.d, ID, "--json"); return x.status === 1 && statusOf(x, "preflight") === "fail" && statusOf(x, "freshness") === "fail"; })());
 
+  // a submodule with work nobody committed there: the checks saw it, the commit of this branch holds only its commit
+  const lib = tmp("shipn-lib-"); git(lib, "init", "-q"); W(lib, "code.txt", "one\n"); git(lib, "add", "-A"); git(lib, "commit", "-qm", "lib");
+  const sm = fixture(); git(sm.d, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.split("\\").join("/"), "vendor/my lib"); commitAll(sm.d, "submodule");
+  const certify = () => { preflightStamp(sm.d); spec(sm.d, { reviewed_base: sm.base, reviewed_digest: JSON.parse(featureDigest(sm.d, sm.base)).stdout.trim() }); };
+  certify(); let sr = ship(sm.d, ID, "--json");
+  check("a clean submodule: ship-check passes and has nothing to say of it", sr.status === 0 && statusOf(sr, "submodule-edits") === undefined, sr.out + sr.err);
+  W(sm.d, "vendor/my lib/code.txt", "two\n"); sr = ship(sm.d, ID, "--json");
+  check("a submodule edited after the review and the preflight: both say so", sr.status === 1 && statusOf(sr, "preflight") === "fail" && statusOf(sr, "freshness") === "fail", sr.out + sr.err);
+  certify(); sr = ship(sm.d, ID, "--json");
+  check("…reviewed with that edit: ship-check passes, names the submodule and what to do", sr.status === 0 && statusOf(sr, "submodule-edits") === "skip" && /vendor\/my lib/.test(detailOf(sr, "submodule-edits")) && /commit and push inside the submodule/.test(detailOf(sr, "submodule-edits")), sr.out + sr.err);
+  commitAll(sm.d);
+  is("…committed without it", sm.d, `git push -u origin ${BRANCH}`, "allow");
+
   const g = fixture(); spec(g.d, { status: "draft" });
   is("a draft spec (nothing frozen yet)", g.d, `git push -u origin ${BRANCH}`, "allow");
   spec(g.d, { status: "merged" });

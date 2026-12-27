@@ -67,7 +67,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { git, addAll, copyIndex, unhide, hiddenEdits, DIGEST_EXCLUDES, repoTop, tempDir, listNames, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
+const { git, addAll, copyIndex, unhide, pinSubmodules, hiddenEdits, DIGEST_EXCLUDES, repoTop, tempDir, listNames, caseInsensitive, canonical, deviceInPath, helpAsked, runMain } = require('./lib/index.cjs');
 
 const USAGE = 'usage: feature-diff.cjs (--default <branch> | --base <sha>) (--base-only|--numstat|--name-only|--patch|--digest) [--out <specs/reports/file>] [-- <pathspec>...]\n';
 const MODES = ['--base-only', '--numstat', '--name-only', '--patch', '--digest'];
@@ -163,7 +163,8 @@ function mergeBase(top, branch) {
 /**
  * The throwaway index at `idx`: the real one copied, then the WHOLE working tree added to the copy. The caller's
  * pathspec only narrows the diff afterwards (adding just the pathspec fails outright on a surface path that does
- * not exist yet). `hidden`: with the edits git was told not to look at. → null · the message and exit code on failure
+ * not exist yet). `hidden`: with the edits git was told not to look at, and what submodules hold.
+ * → null · the message and exit code on failure
  */
 function seedIndex(top, idx, { hidden, excludes }) {
   const env = { GIT_INDEX_FILE: idx };
@@ -179,6 +180,7 @@ function seedIndex(top, idx, { hidden, excludes }) {
   if (!addAll(top, env, excludes)) {
     return { code: 3, message: 'feature-diff: git add into the temporary index failed\n' };
   }
+  if (hidden && !pinSubmodules(top, env, path.dirname(idx), excludes)) return { code: 3, message: 'feature-diff: cannot read what a submodule holds\n' };
   return null;
 }
 

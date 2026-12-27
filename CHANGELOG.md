@@ -7,6 +7,16 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.13.1 — 2026-12-27
+
+- **An edit inside a submodule is no longer missed after the preflight or the review.** A submodule counted only as the commit
+  it is on, so a file changed there and not committed left both stamps valid. What it holds now counts: edited, staged and
+  untracked files, and submodules inside it. The same goes for a git repository inside yours that nobody recorded.
+- **`ship-check` names a submodule with work not committed there** (row *submodule-edits*): what ships does not hold it.
+  Commit and push inside the submodule, then record its new commit in your project.
+- **If a submodule of your project has uncommitted work when you update,** run the preflight again, and the review of a
+  feature that was already reviewed. A clean submodule changes nothing.
+
 ## 1.13.0 — 2026-12-27
 
 - **In a team, everyone on a project updates before `/cohorte-update` is committed there.** The new gate and agents call

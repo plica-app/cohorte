@@ -352,6 +352,69 @@ try {
       writeFileSync(join(t, "a.txt"), "two\n");
       check("gate.py: …then a file edited at the top ⇒ ask, from the subfolder too", gate(api, t).decision === "ask" && gate(t, t).decision === "ask", gate(api, t).decision);
     }
+    {
+      // a submodule: its commit while it is clean, its content as soon as that differs
+      const fwd = (p) => p.split("\\").join("/");
+      const addSub = (at, from, name) => { const x = g(at, "-c", "protocol.file.allow=always", "submodule", "add", "-q", fwd(from), name); if (x.status !== 0) throw new Error(`git submodule add: ${x.stderr}`); g(at, "commit", "-qm", `add ${name}`); };
+      const lib = (name) => { const s = repo(join(outer, name)); for (const f of ["code.txt", "specs/s.md", ".claude/c.md"]) { mkdirSync(dirname(join(s, f)), { recursive: true }); writeFileSync(join(s, f), "one\n"); } g(s, "add", "-A"); g(s, "commit", "-qm", "files"); return s; };
+      const deep = lib("lib deep"); const mid = lib("lib mid"); addSub(mid, deep, "in side/deep");
+      const t = tree("with submodules"); addSub(t, mid, "vendor/my lib"); addSub(t, deep, "plain");
+      g(t, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive");
+      const my = join(t, "vendor", "my lib"); const inner = join(my, "in side", "deep");
+      // the content of a folder hashed from nothing, `pins` (path → tree) in place of its submodules' commits
+      const plain = (at, pins = {}, out = []) => { const idx = join(outer, "plain-idx"); rmSync(idx, { force: true }); const x = (...a) => spawnSync("git", ["-C", at, ...a], { env: { ...env, GIT_INDEX_FILE: idx }, encoding: "utf8" }); x("read-tree", "HEAD"); x("add", "-A"); for (const [p, id] of Object.entries(pins)) x("update-index", "--cacheinfo", `160000,${id},${p}`); if (out.length) x("rm", "-rq", "--cached", "--ignore-unmatch", ...out); return x("write-tree").stdout.trim(); };
+      const top = (pins) => plain(t, pins, [".claude", "specs"]);
+      const same = (what, want, at = t) => { const a = L.treeDigest(at); const b = pyDigest(at); check(`digest, ${what}`, a === want && b === want && /^[0-9a-f]{40}$/.test(want), `js ${a} py ${b} want ${want}`); return a; };
+      const clean = same("submodules checked out and clean: their commits, as a commit of everything records", top());
+      check("…the digest of HEAD", existsSync(join(inner, "code.txt")) && clean === L.treeDigest(t, { rev: "HEAD" }), clean);
+      const index = () => ["vendor/my lib", "vendor/my lib/in side/deep"].map((p) => readFileSync(join(L.git(["rev-parse", "--absolute-git-dir"], { cwd: join(t, p) }).stdout, "index")).toString("hex")).join();
+      const seen = new Set([clean]);
+      const moved = (what, pins) => { const d = same(what, top(pins)); check("…another digest", !seen.has(d), d); seen.add(d); };
+      writeFileSync(join(my, "code.txt"), "two\n"); moved("a file edited in a submodule", { "vendor/my lib": plain(my) });
+      check("…hidden: false is what a commit of everything records", L.treeDigest(t, { hidden: false }) === clean);
+      check("…treeChanges and submoduleEdits name the submodule", [L.treeChanges(t, clean, L.treeDigest(t)), L.submoduleEdits(t, clean, L.treeDigest(t))].every((x) => x.join() === "vendor/my lib"));
+      g(t, "config", "submodule.vendor/my lib.ignore", "all");
+      check("…also one whose changes git is told to ignore", L.treeChanges(t, clean, L.treeDigest(t)).join() === "vendor/my lib" && !seen.has(null) && L.treeDigest(t) === pyDigest(t) && L.treeDigest(t) !== clean);
+      g(t, "config", "--unset", "submodule.vendor/my lib.ignore");
+      writeFileSync(join(my, "code.txt"), "one\n"); same("…put back: the digest it had", clean);
+      writeFileSync(join(my, "new é.txt"), "new\n"); moved("an untracked file in a submodule", { "vendor/my lib": plain(my) });
+      rmSync(join(my, "new é.txt")); writeFileSync(join(my, "ran-x.txt"), "x\n"); same("a file the submodule's .gitignore ignores is no change", clean);
+      writeFileSync(join(my, "specs", "s.md"), "two\n"); moved("specs/ and .claude/ of a submodule are its content", { "vendor/my lib": plain(my) }); writeFileSync(join(my, "specs", "s.md"), "one\n");
+      writeFileSync(join(inner, "code.txt"), "two\n"); moved("a file edited in a submodule of a submodule", { "vendor/my lib": plain(my, { "in side/deep": plain(inner) }) });
+      { const was = index(); L.treeDigest(t); pyDigest(t); check("…the indexes of the submodules are untouched", index() === was); }
+      { const b = L.treeDigest(t); process.env.GIT_DIR = join(t, ".git"); const a = L.treeDigest(t); delete process.env.GIT_DIR; check("…the same from a git hook (GIT_DIR set)", a === b, `${a} ${b}`); }
+      writeFileSync(join(inner, "code.txt"), "one\n");
+      writeFileSync(join(t, "plain", "code.txt"), "six\n"); g(join(t, "plain"), "add", "code.txt"); moved("a file staged in a submodule", { plain: plain(join(t, "plain")) });
+      g(join(t, "plain"), "commit", "-qm", "six"); moved("committed there: that commit", {});
+      g(join(t, "plain"), "update-index", "--assume-unchanged", "code.txt"); writeFileSync(join(t, "plain", "code.txt"), "ten\n"); moved("an edit git was told not to look at, in a submodule", { plain: plain(join(t, "plain")) });
+
+      const bare = join(outer, "not checked out"); g(outer, "clone", "-q", t, bare);
+      same("submodules not checked out: their commits", plain(bare, {}, [".claude", "specs"]), bare);
+      check("…the digest of HEAD", !existsSync(join(bare, "plain", "code.txt")) && L.treeDigest(bare) === L.treeDigest(bare, { rev: "HEAD" }));
+
+      const own = lib("holds a repo"); const inn = repo(join(own, "a repo")); const at = plain(own, {}, [".claude", "specs"]);
+      same("a repository nobody recorded, clean: its commit", at, own);
+      writeFileSync(join(inn, "f.txt"), "two\n"); same("…edited: its content", plain(own, { "a repo": plain(inn) }, [".claude", "specs"]), own);
+
+      for (const [what, breakIt] of [["whose git folder is gone", () => writeFileSync(join(t, "plain", ".git"), "gitdir: ../nowhere\n")], ["with an empty .git folder", () => { rmSync(join(t, "plain", ".git")); mkdirSync(join(t, "plain", ".git")); }]]) {
+        breakIt(); check(`digest, a submodule ${what}: none`, L.treeDigest(t) === null && pyDigest(t) === "None", `js ${L.treeDigest(t)} py ${pyDigest(t)}`);
+      }
+    }
+    {
+      // the whole way: the stamp, an edit in the submodule, the gate
+      const s = repo(join(outer, "lib gated")); const t = tree("gated submodule");
+      g(t, "-c", "protocol.file.allow=always", "submodule", "add", "-q", s.split("\\").join("/"), "my lib");
+      writeFileSync(join(t, ".claude", "pipeline.json"), '{"pipeline":"cohorte"}');
+      writeFileSync(join(t, ".claude", "gate-config.json"), JSON.stringify({ default_branch: "main", preflight: { enabled: true, agents: ["cohorte-review"], max_age_minutes: 30 } }));
+      writeFileSync(join(t, "my lib", "f.txt"), "wip\n");
+      r = pf(t, [R, "node ok.js"]);
+      check("a submodule with uncommitted work is stamped ⇒ a dispatch passes", r.status === 0 && gate(t, t).decision === "allow", `${r.status} ${r.stderr} ${gate(t, t).reason}`);
+      writeFileSync(join(t, "my lib", "f.txt"), "wip 2\n"); v = gate(t, t);
+      check("…edited again after the stamp ⇒ ask, code changed", v.decision === "ask" && /code changed/.test(v.reason), v.reason);
+      writeFileSync(join(t, "write-sub.js"), "require('fs').writeFileSync('my lib/out.txt', String(process.hrtime.bigint()));\n");
+      unstamp(t); r = pf(t, [R, "node write-sub.js"]);
+      check("a check that writes in a submodule ⇒ not stamped, the submodule named", r.status === 2 && stampOf(t) === null && /: my lib\n/.test(r.stderr), `${r.status} ${r.stderr}`);
+    }
   } else console.log("  - the gate.py cases skipped (no python on PATH)");
 
   // ── files that change while the checks run ───────────────────────────────────────────────────────────────────

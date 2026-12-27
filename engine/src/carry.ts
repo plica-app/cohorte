@@ -65,16 +65,51 @@ function unhide(git: Git, top: string): boolean {
   return true;
 }
 
-/** Runs `fn` with a throwaway index holding the whole working tree (untracked files too, ignored ones never). */
-function withIndex<T>(wt: string, fn: (git: Git) => T | null): T | null {
+/** Submodules in submodules: past this, no digest. */
+const SUBMODULE_DEPTH = 10;
+/** What a git hook sets for its own repository: left out to ask another one. */
+const NO_REPO = Object.fromEntries(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_CEILING_DIRECTORIES'].map((k) => [k, undefined]));
+
+/**
+ * git records a submodule as the commit it is on, whatever its files hold. In the throwaway index, the entry of each one
+ * whose content is not that commit's gets the tree id of its content (git does not look an entry of that kind up). A clean
+ * one, or one that is not checked out, keeps its commit (scripts/lib/git.cjs pinSubmodules). False: git failed, in one too.
+ */
+function pinSubmodules(git: Git, top: string, depth: number): boolean {
+  const listed = git([...NO_SPARSE, 'ls-files', '-s', '-z']);
+  if (!listed) return false;
+  const rows: Buffer[] = [];
+  for (let i = 0, end = 0; i < listed.length; i = end + 1) { // `<mode> <id> <stage>\t<name>`
+    end = listed.indexOf(0, i); if (end === -1) end = listed.length;
+    if (listed.toString('latin1', i, i + 7) !== '160000 ') continue;
+    const name = listed.subarray(listed.indexOf(9, i) + 1, end); const rel = name.toString('utf8');
+    if ((!depth && /^(?:\.claude|specs)(?:\/|$)/.test(rel)) || !onDisk(top, [Buffer.concat([name, Buffer.from('/.git')])]).length) continue;
+    // (a folder whose name is not UTF-8 cannot be handed to a program from here)
+    const sub = depth < SUBMODULE_DEPTH && Buffer.from(rel).equals(name) ? withIndex(path.join(top, rel), (g) => {
+      const tree = g(['write-tree'])?.toString('utf8').trim();
+      return tree ? { tree, was: g(['rev-parse', '-q', '--verify', `${listed.toString('latin1', i + 7, listed.indexOf(0x20, i + 7))}^{tree}`])?.toString('utf8').trim() } : null;
+    }, depth + 1) : null;
+    if (!sub) return false;
+    if (sub.was !== sub.tree) rows.push(Buffer.from(`160000 ${sub.tree}\t`), name, NUL);
+  }
+  return !rows.length || git([...NO_SPARSE, 'update-index', '-z', '--index-info'], Buffer.concat(rows)) !== null;
+}
+
+/**
+ * Runs `fn` with a throwaway index holding the whole working tree (untracked files too, ignored ones never), submodules by
+ * what they hold. `depth`: how many submodules `wt` is in.
+ */
+function withIndex<T>(wt: string, fn: (git: Git) => T | null, depth = 0): T | null {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-diff-'));
   const idx = path.join(dir, 'index');
-  const run = (args: string[], env = process.env, input?: Buffer): Buffer | null => {
+  const base: NodeJS.ProcessEnv = { ...process.env, ...(depth ? NO_REPO : {}), GIT_OPTIONAL_LOCKS: '0' }; // (no lock: a look never refreshes a real index)
+  const run = (args: string[], env = base, input?: Buffer): Buffer | null => {
     const r = spawnSync('git', args, { cwd: wt, env, input, timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : null;
   };
-  const env = { ...process.env, GIT_INDEX_FILE: idx };
+  const env = { ...base, GIT_INDEX_FILE: idx };
   try {
+    if (depth && run(['rev-parse', '--show-prefix'])?.toString('utf8').trim() !== '') return null; // git found no repository there, and took the one around it
     const top = run(['rev-parse', '--show-toplevel'])?.toString('utf8').trim();
     const real = run(['rev-parse', '--path-format=absolute', '--git-path', 'index'])?.toString('utf8').trim();
     if (!top) return null;
@@ -85,9 +120,9 @@ function withIndex<T>(wt: string, fn: (git: Git) => T | null): T | null {
       fs.copyFileSync(real, idx);
       fs.utimesSync(idx, st.atime, new Date(Math.floor(st.mtimeMs)));
       if (!unhide(at, top)) return null;
-    } else if (at(['read-tree', 'HEAD']) === null) return null;
+    } else if (!depth && at(['read-tree', 'HEAD']) === null) return null;
     // no `:(exclude)` here: naming a folder .gitignore ignores whole makes `git add` fail. The reads below leave both out
-    if (at([...NO_SPARSE, 'add', '-A', '--', '.']) === null) return null;
+    if (at([...NO_SPARSE, 'add', '-A', '--', '.']) === null || !pinSubmodules(at, top, depth)) return null;
     return fn(at);
   } catch { return null; } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ } }
 }
@@ -107,7 +142,7 @@ export function featureDiff(wt: string, base: string): FeatureDiff | null {
   });
 }
 
-/** The tree id scripts/preflight stamps in `.claude/preflight.ok`: the working tree without .claude and specs. */
+/** The tree id scripts/preflight stamps in `.claude/preflight.ok`: the working tree without .claude and specs (a submodule's own count). */
 export function contentTree(wt: string): string | null {
   return withIndex(wt, (git) => {
     if (git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', '.claude', 'specs']) === null) return null;
