@@ -231,10 +231,18 @@ function startProgramSync(cmd, args = [], options = {}) {
   if (plan.missing) asNamed(r.error, cmd);
   return r;
 }
-/** `child.kill(sig)` — on Windows with all it started: there a kill ends one process, and a shim's program is another. */
+/**
+ * `child.kill(sig)` — on Windows with all it started: there a kill ends one process, and a shim's program is another.
+ * A program of Git Bash (a `sleep` its shell started) has no living parent to be found by, and may outlive this: it still
+ * holds the output, so the output is closed here — else the child's `close` waits for a program nobody waits for.
+ */
 function endProgram(child, sig = 'SIGTERM') {
   if (!child || !child.pid || child.exitCode !== null || child.signalCode) return;
-  if (WIN) { winKill(child.pid); return; }
+  if (WIN) {
+    child.once('exit', () => setTimeout(() => { for (const s of [child.stdout, child.stderr]) if (s) s.destroy(); }, 300));
+    winKill(child.pid);
+    return;
+  }
   try { child.kill(sig); } catch { /* gone */ }
 }
 

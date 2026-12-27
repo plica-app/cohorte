@@ -29,8 +29,8 @@ k = ctypes.WinDLL("kernel32", use_last_error=True)
 
 def inner(args):
     """On the pseudo-console: echo off, then the command on it."""
-    con_in = open("CONIN$", "r+b", 0)
-    con_out = open("CONOUT$", "r+b", 0)
+    con_in = open("CONIN$", "rb", 0)  # (Python opens a console for both, whatever is asked: Node needs both)
+    con_out = open("CONOUT$", "wb", 0)
     import msvcrt
     import signal
     signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl-C is the command's (a handler is not inherited, "ignore" is)
