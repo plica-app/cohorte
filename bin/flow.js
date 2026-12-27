@@ -40,7 +40,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { startProgramSync: spawnSync } = require('../scripts/lib/proc.cjs');
+const { readShared } = require('../scripts/lib/files.cjs');
 const schemas = require('../lib/schemas.js');
 
 const EXIT = { ok: 0, error: 1, waiting: 2, parked: 3, elsewhere: 4, person: 5 };
@@ -166,7 +167,10 @@ function lineReader() {
   const start = () => {
     if (rl) return;
     rl = require('readline').createInterface({ input: process.stdin, terminal: false });
-    rl.on('line', (l) => { if (waiter) { const w = waiter; waiter = null; w(l); } else queue.push(l); });
+    rl.on('line', (l) => {
+      if (process.platform === 'win32' && l.startsWith('\x1a')) { rl.close(); return; } // ^Z then Enter ends an input at a Windows console; Node hands it over as text
+      if (waiter) { const w = waiter; waiter = null; w(l); } else queue.push(l);
+    });
     rl.on('close', () => { closed = true; if (waiter) { const w = waiter; waiter = null; w(null); } });
   };
   return {
@@ -607,8 +611,9 @@ async function run(argv, globalDir) {
   const { flow } = eng;
   // the env can be scrubbed (`env -u`): the ancestry cannot — a cohorte run's `claude` among our ancestors is a run
   if (!readOnly && !driven) {
-    const up = history.ancestors();
-    const run = [...eng.runs.runs.values()].find((r) => r.status === 'running' && r.childPid && up.some((a) => a.pid === r.childPid && (a.start == null || r.childStart == null || Math.abs(a.start - r.childStart) <= 5)));
+    const live = [...eng.runs.runs.values()].filter((r) => r.status === 'running' && r.childPid);
+    const up = live.length ? history.ancestors() : [];
+    const run = live.find((r) => up.some((a) => a.pid === r.childPid && (a.start == null || r.childStart == null || Math.abs(a.start - r.childStart) <= 5)));
     if (run) throw new PersonError(`cohorte ${verb} is not available inside a cohorte run (run ${run.id}, ${run.command}) — moving the flow is the developer's`);
   }
   const reader = lineReader();
@@ -1008,7 +1013,7 @@ async function detach({ args, id, p, eng, out, drives, history, again = false })
   return EXIT.ok;
 }
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
+function readJson(f) { try { return JSON.parse(readShared(f)); } catch { return null; } }
 
 /** The questions a run of the feature parked, in whichever process drives it (read from the run files). */
 function parked(eng, p, id) {

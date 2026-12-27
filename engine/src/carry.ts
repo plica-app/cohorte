@@ -19,7 +19,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { spawnSync } from './system';
 
 export interface Certificate { base: string; digest: string }
 export interface FeatureDiff extends Certificate { /** `diff --git` header → sha256 of that file's patch */ files: Map<string, string> }

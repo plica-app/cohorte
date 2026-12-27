@@ -17,6 +17,8 @@ import { policyOf, POLICY } from './settings';
 import { EXCERPT_CHARS, EXCERPT_LINES, excerpt, firstError, fixable, redReason, reportText, secondLook, surveyChecks, type ChecksReport } from './prchecks';
 import type { StageRecord } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const run = (name: string, conclusion: string, job = 0): Record<string, unknown> => ({ __typename: 'CheckRun', name, workflowName: 'CI', status: 'COMPLETED', conclusion,
   detailsUrl: job ? `https://github.com/o/r/actions/runs/900/job/${job}` : '' });
 
@@ -154,15 +156,16 @@ const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cw
 const write = (f: string, s: string): void => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 const iso = (): string => new Date().toISOString();
 
-describe.skipIf(process.platform === 'win32')('a PR whose checks are red leaves the silent `pr` rest', () => {
+describe('a PR whose checks are red leaves the silent `pr` rest', () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-prchecks-')));
   const PATH = process.env.PATH;
   const calls = path.join(tmp, 'gh-calls');
   beforeAll(() => {
     const bin = path.join(tmp, 'bin');
-    fs.mkdirSync(bin);
     // `gh run view …` prints $GH_LOG (exit 1 without one); anything else prints $GH_OUT (the answer of `gh pr list`)
-    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> '${calls}'\nif [ "$1" = run ]; then [ -n "$GH_LOG" ] || { echo "log not found" >&2; exit 1; }; printf '%s' "$GH_LOG"; exit 0; fi\nprintf '%s' "$GH_OUT"\n`, { mode: 0o755 });
+    standIn(bin, 'gh', `const a = process.argv.slice(2); const e = process.env; require('fs').appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');
+if (a[0] === 'run' && !e.GH_LOG) { console.error('log not found'); process.exit(1); }
+process.stdout.write((a[0] === 'run' ? e.GH_LOG : e.GH_OUT) || '');`);
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
   });
   afterAll(() => { process.env.PATH = PATH; delete process.env.GH_OUT; delete process.env.GH_LOG; fs.rmSync(tmp, { recursive: true, force: true }); });

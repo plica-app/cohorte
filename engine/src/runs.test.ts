@@ -9,11 +9,11 @@ import { textsOf } from './agents';
 import { proposalsOf } from '../shared/blocks';
 import type { RunEvent } from '../shared/api';
 
+const { standIn } = require('../../scripts/ci/stand-in.cjs') as { standIn: (dir: string, name: string, source: string) => string };
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohorte-runs-'));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-const fake = path.join(dir, 'fake-claude.js');
-fs.writeFileSync(fake, `#!/usr/bin/env node
-const fs = require('fs');
+const fake = standIn(dir, 'fake-claude', `const fs = require('fs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const steps = JSON.parse(fs.readFileSync(process.env.FAKE_STEPS, 'utf8'));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
@@ -46,7 +46,6 @@ rl.on('close', () => { closed = true; for (const w of waiting.values()) w('close
   process.exit(0);
 })();
 `);
-fs.chmodSync(fake, 0o755);
 
 const lead = (content: unknown[]) => ({ type: 'assistant', parent_tool_use_id: null, session_id: 's1', message: { role: 'assistant', content } });
 const fromSub = (parent: string, content: unknown[]) => ({ type: 'assistant', parent_tool_use_id: parent, session_id: 's1', message: { role: 'assistant', content } });
@@ -70,10 +69,7 @@ function play(steps: unknown[], opts: { quietMs?: number; stallMs?: number; stri
 const closedAsks = (evs: RunEvent[]) => evs.filter((e) => e.kind === 'tool_result' && /Stream closed/.test(e.text));
 const ticket = (i: number) => `\`\`\`cohorte-ticket\n${JSON.stringify({ ref: `t${i}`, title: `Ticket ${i}`, need: 'x'.repeat(3000), criteria: ['a', 'b'] })}\n\`\`\``;
 
-// The stand-in CLI is a shebang script: Windows cannot spawn it (same as scripts/test-flow.mjs).
-const onPosix = describe.skipIf(process.platform === 'win32');
-
-onPosix('runs: background subagents keep the permission channel open', () => {
+describe('runs: background subagents keep the permission channel open', () => {
   it('holds input open past the lead\'s result until its async agent reports, and through the turn that follows', async () => {
     const { run } = await play([
       lead([{ type: 'tool_use', id: 'ta', name: 'Agent', input: { subagent_type: 'frontend', description: 'fix lint', run_in_background: true } }]),
@@ -173,7 +169,7 @@ onPosix('runs: background subagents keep the permission channel open', () => {
   });
 });
 
-onPosix('runs: what the lead said is parsed whole, and only what the lead said', () => {
+describe('runs: what the lead said is parsed whole, and only what the lead said', () => {
   it('a strict run says at its first line which of its servers did not connect, and keeps it for the flow', async () => {
     const init = { type: 'system', subtype: 'init', session_id: 's1', mcp_servers: [{ name: 'serena', status: 'connected', source: 'dynamic' }, { name: 'figma', status: 'needs-auth', source: 'dynamic' }], tools: ['Read'] };
     const strict = await play([init, lead([{ type: 'text', text: 'ok' }]), result('ok')], { strictMcp: true });

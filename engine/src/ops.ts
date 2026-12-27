@@ -8,9 +8,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { spawnSync } from 'child_process';
 import { parseProfileBlock, type Project } from './legacy';
 import type { Jobs, Job } from './jobs';
+import { spawnSync } from './system';
 
 export const FEATURE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export class OpError extends Error {

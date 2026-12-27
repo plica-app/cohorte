@@ -2,18 +2,22 @@
 // Processes, the same on macOS, Linux and Windows.
 //
 //   run(cmd, args, opts)            run to completion (sync) → { status, stdout, stderr, signal, timedOut, error }
+//   startProgram / startProgramSync  child_process.spawn / spawnSync for a program given by NAME (the engine, bin, lib)
 //   spawnTree(cmd, args, opts)      start in the background as the root of its own tree → handle
 //   killTree(pid, opts)             stop a whole tree (async) · killTreeSync for exit handlers
 //   resolveCommand(cmd, opts)       `command -v`: the file a command name runs, PATHEXT and .cmd shims included
+//   npmShim(file, opts)             what a .cmd written by npm or pnpm runs: the .exe, or the script and its node
 //   parseCommandLine / runSteps     a command the profile spells as ONE string, read and run without a shell
 //   readCommand / runCommandLine    the same, and on macOS and Linux bash for the lines that need it
-//   procStart / sameProcess / pidAlive  who a pid is (a pid alone is not an identity)
+//   procStart / sameProcess / pidAlive  who a pid is (a pid alone is not an identity) · processes  every one there is
 //   sleepSync / sleep
 //
 // Windows: Node refuses to spawn a `.cmd`/`.bat` without a shell (CVE-2024-27980), and `npm`, `pnpm`, `gh` shims,
 // `node_modules/.bin/*` are exactly that. Such a file is run through `cmd.exe /d /s /c "<line>"` with the line
 // escaped here, argument by argument (the cross-spawn rules), and `windowsVerbatimArguments` so Node adds nothing.
-// A `.exe`/`.com` is spawned directly. The one other interpreter is bash, for a profile line written for a shell
+// A `.exe`/`.com` is spawned directly — and so is what a shim npm or pnpm wrote runs (npmShim): no cmd.exe between us
+// and the program, so any argument arrives as it is (a line break, a quote beside a `%`), and the pid we hold is the
+// program's own. The one other interpreter is bash, for a profile line written for a shell
 // (readCommand), and never on Windows.
 
 const fs = require('fs');
@@ -108,23 +112,130 @@ function winCommandLine(file, args) {
   return `"${[winEscapeCommand(file), ...args.map((a) => winEscapeArg(a, twice))].join(' ')}"`;
 }
 
-/** How to spawn (cmd, args) on this platform: { file, args, options } or { error }. */
+// ── what an npm shim runs ───────────────────────────────────────────────────────────────────────────────────────
+// `npm i -g` and node_modules/.bin hold a `<name>.cmd` that only starts a program: npm's cmd-shim (three layouts over
+// the years) and pnpm's. Every line of such a file is one of these; a file with any other line does something we do not
+// know (npm.cmd itself, Volta's, a project's own) and is left to cmd.exe.
+const SHIM_DIR = '(?:%~dp0|%dp0%)\\\\';
+const SHIM_LINE = [
+  /^@?ECHO off$/i, /^GOTO start$/i, /^:find_dp0$/, /^SET dp0=%~dp0$/i, /^EXIT \/b$/i, /^:start$/, /^@?SETLOCAL$/i, /^CALL :find_dp0$/i,
+  new RegExp(`^@?IF EXIST "${SHIM_DIR}node\\.exe" \\($`, 'i'), new RegExp(`^SET "_prog=(?:${SHIM_DIR}node\\.exe|node)"$`, 'i'),
+  /^\) ELSE \($/i, /^\)$/, /^@?SET PATHEXT=%PATHEXT:;\.JS;=;%$/i, /^@IF NOT DEFINED NODE_PATH \($/, /^@SET "NODE_PATH=[^"%]*(?:;%NODE_PATH%)?"$/,
+];
+const SHIM_AT = `"(${SHIM_DIR}|[A-Za-z]:\\\\)([^"%]+)"`;
+const SHIM_EXE = new RegExp(`^@?${SHIM_AT}\\s+%\\*$`);
+const SHIM_NODE = new RegExp(`^(?:@|endLocal & goto #_undefined_# 2>NUL \\|\\| title %COMSPEC% & )?(?:"%_prog%"|"${SHIM_DIR}node\\.exe"|node)\\s+((?:--?[\\w=.:-]+\\s+)*)${SHIM_AT}\\s+%\\*$`, 'i');
+/**
+ * What `file` (a .cmd) starts → { script, file, args } — `file` an .exe, or (`script`) what node runs with `args`
+ * before it — with `nodePath` when the shim sets NODE_PATH · null when it is not such a shim, or its program is gone.
+ * `read`, `exists` are injectable for tests.
+ */
+function npmShim(file, opts = {}) {
+  const exists = opts.exists || isFile;
+  let text;
+  try { text = opts.read ? opts.read(file) : fs.readFileSync(file, 'utf8'); } catch { return null; }
+  if (typeof text !== 'string' || text.length > 20000) return null;
+  let found = null; let nodePath = null;
+  for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const np = /^@SET "NODE_PATH=([^"%]*)"$/.exec(line);
+    if (np) nodePath = np[1];
+    if (SHIM_LINE.some((re) => re.test(line))) continue;
+    const exe = SHIM_EXE.exec(line);
+    const js = exe ? null : SHIM_NODE.exec(line);
+    if (!exe && !js) return null;
+    const [base, rest] = exe ? [exe[1], exe[2]] : [js[2], js[3]];
+    const at = path.win32.normalize(base.startsWith('%') ? path.win32.join(path.win32.dirname(file), rest) : base + rest);
+    const one = { script: !exe, file: at, args: exe ? [] : js[1].split(/\s+/).filter(Boolean) };
+    if (exe && !/\.(exe|com)$/i.test(at)) return null;
+    if (found && JSON.stringify(found) !== JSON.stringify(one)) return null; // its two branches run the same program
+    found = one;
+  }
+  return found && exists(found.file) ? { ...found, ...(nodePath ? { nodePath } : {}) } : null;
+}
+
+// Windows takes one string as the command line: 32 767 characters with its closing NUL (CreateProcess), 8 191 through
+// cmd.exe. Past that the start fails with a code that says nothing (ENAMETOOLONG, or cmd's own localized sentence).
+const WIN_LINE_MAX = 32766;
+const CMD_LINE_MAX = 8191;
+/** The length of the line Node builds from these: each quoted, a quote and the backslashes before it escaped. */
+const winLineLength = (file, args) => [file, ...args].reduce((n, a) => n + String(a).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').length + 3, 0);
+const tooLong = (file, n, max) => ({ error: Object.assign(new Error(`the command line of ${path.win32.basename(file)} is ${n} characters long, Windows takes ${max} at most`), { code: 'E2BIG' }) });
+const winDirect = (file, args, options = {}) => {
+  const n = winLineLength(file, args);
+  return n > WIN_LINE_MAX ? tooLong(file, n, WIN_LINE_MAX) : { file, args, options: { windowsHide: true, ...options } };
+};
+const NODE_SCRIPT = /\.[cm]?js$/i;
+
+/** How to spawn (cmd, args) on this platform: { file, args, options } or { error }. `missing`: no such program. */
 function spawnPlan(cmd, args, opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform !== 'win32') return { file: cmd, args, options: {} };
   const env = opts.env || process.env;
-  const resolved = resolveCommand(cmd, { ...opts, platform, env });
-  if (!resolved) return { file: cmd, args, options: { windowsHide: true } }; // spawn reports ENOENT itself
+  const exists = opts.exists || isFile;
+  let resolved = resolveCommand(cmd, { ...opts, platform, env });
+  if (!resolved && /[\\/]/.test(cmd) && NODE_SCRIPT.test(cmd)) { // a script given by its path: `#!` means nothing here
+    const at = path.win32.resolve(opts.cwd || process.cwd(), cmd);
+    if (exists(at)) resolved = at;
+  }
+  if (!resolved) {
+    // Spawned as given, a bare name would be looked for in the current folder first (a `gh.exe` planted in a checkout):
+    // it is asked of a folder that is on PATH, where it was just not found — spawn reports ENOENT itself.
+    const file = /[\\/]/.test(cmd) ? cmd : path.win32.join(envGet(env, 'SystemRoot') || 'C:\\Windows', 'System32', cmd);
+    return { file, args, options: { windowsHide: true }, missing: true };
+  }
+  const node = (from) => {
+    const beside = from && path.win32.join(path.win32.dirname(from), 'node.exe'); // as the shim does
+    if (beside && exists(beside)) return beside;
+    const found = resolveCommand('node', { ...opts, platform, env });
+    return found && /\.exe$/i.test(found) ? found : process.execPath;
+  };
+  if (NODE_SCRIPT.test(resolved)) return winDirect(node(null), [resolved, ...args]);
   if (/\.(cmd|bat)$/i.test(resolved)) {
+    const shim = npmShim(resolved, opts);
+    if (shim) {
+      const more = shim.nodePath ? { env: { ...env, NODE_PATH: [shim.nodePath, envGet(env, 'NODE_PATH')].filter(Boolean).join(';') } } : {};
+      return shim.script ? winDirect(node(resolved), [...shim.args, shim.file, ...args], more) : winDirect(shim.file, args, more);
+    }
     const why = winBatchRefusal(resolved, args);
     if (why) return { error: Object.assign(new Error(why), { code: 'EINVAL' }) };
+    const line = winCommandLine(resolved, args);
+    if (line.length + 40 > CMD_LINE_MAX) return tooLong(resolved, line.length, CMD_LINE_MAX);
     return {
       file: envGet(env, 'ComSpec') || 'cmd.exe',
-      args: ['/d', '/s', '/c', winCommandLine(resolved, args)],
+      args: ['/d', '/s', '/c', line],
       options: { windowsVerbatimArguments: true, windowsHide: true },
     };
   }
-  return { file: resolved, args, options: { windowsHide: true } };
+  return winDirect(resolved, args);
+}
+
+// ── the engine's, bin's and lib's way to start a program ────────────────────────────────────────────────────────
+// Node's own spawn and spawnSync, with the same arguments and the same answer: on macOS and Linux nothing else. On
+// Windows the name is resolved as above, a shim is seen through, no console window opens (a background drive has none to
+// lend: each git would flash one). What cannot be passed throws (startProgram), as spawn does for an argument it refuses,
+// or is the result's `error` (startProgramSync).
+const asNamed = (e, cmd) => { if (e && e.code === 'ENOENT') { e.path = cmd; e.message = `spawn ${cmd} ENOENT`; } return e; };
+function startProgram(cmd, args = [], options = {}) {
+  if (!WIN) return spawn(cmd, args, options);
+  const plan = spawnPlan(cmd, args.map(String), { env: options.env, cwd: options.cwd });
+  if (plan.error) throw plan.error;
+  const child = spawn(plan.file, plan.args, { ...options, ...plan.options });
+  if (plan.missing) child.prependListener('error', (e) => asNamed(e, cmd));
+  return child;
+}
+function startProgramSync(cmd, args = [], options = {}) {
+  if (!WIN) return spawnSync(cmd, args, options);
+  const plan = spawnPlan(cmd, args.map(String), { env: options.env, cwd: options.cwd });
+  if (plan.error) return { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error: plan.error };
+  const r = spawnSync(plan.file, plan.args, { ...options, ...plan.options });
+  if (plan.missing) asNamed(r.error, cmd);
+  return r;
+}
+/** `child.kill(sig)` — on Windows with all it started: there a kill ends one process, and a shim's program is another. */
+function endProgram(child, sig = 'SIGTERM') {
+  if (!child || !child.pid || child.exitCode !== null || child.signalCode) return;
+  if (WIN) { winKill(child.pid); return; }
+  try { child.kill(sig); } catch { /* gone */ }
 }
 
 const mergedEnv = (opts) => (opts.fullEnv ? { ...opts.fullEnv } : { ...process.env, ...(opts.env || {}) });
@@ -163,14 +274,23 @@ function run(cmd, args = [], opts = {}) {
 }
 
 // ── who a pid is ────────────────────────────────────────────────────────────────────────────────────────────────
-// The same rules as engine/src/proc.ts (the engine is a bundle the installed scripts cannot require): a holder is
-// its pid AND its start time. `kill -0` alone says "alive" for a recycled pid and for another user's process.
+// The same rules as engine/src/proc.ts, which asks Windows through the functions here (the installed scripts cannot
+// require the engine: it is in the npm package only): a holder is its pid AND its start time. `kill -0` alone says "alive" for a recycled pid and for another user's process.
 const SLACK_S = 3;
 const selfProc = { pid: process.pid, start: Math.round(Date.now() / 1000 - process.uptime()) };
 
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+// Windows PowerShell is part of Windows, at a known place; PowerShell 7 where an image left it out. 0.3 to 1 s a call, more
+// on a loaded machine: a short timeout would read as "the OS will not say", which keeps a dead holder's lock.
+function powershell(command) {
+  const args = ['-NoProfile', '-NonInteractive', '-Command', command];
+  const sys = process.env.SystemRoot || process.env.windir;
+  const own = sys ? path.win32.join(sys, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
+  const r = run(own, args, { timeout: 20000, trim: true });
+  return r.status === 127 ? run('pwsh', args, { timeout: 20000, trim: true }) : r;
 }
 let bootS;
 /** When this Linux started, in epoch seconds · null. */
@@ -196,7 +316,7 @@ function procStart(pid) {
     return boot && Number.isFinite(ticks) ? Math.round(boot + ticks / 100) : null;
   }
   const r = WIN
-    ? run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)}).StartTime.ToUniversalTime().ToString('o')`], { timeout: 5000, trim: true })
+    ? powershell(`(Get-Process -Id ${Number(pid)}).StartTime.ToUniversalTime().ToString('o')`)
     : run('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { LC_ALL: 'C' }, timeout: 3000, trim: true });
   const t = Date.parse(r.stdout);
   return r.status === 0 && Number.isFinite(t) ? Math.round(t / 1000) : null;
@@ -210,7 +330,20 @@ function sameProcess(pid, start) {
 }
 
 // ── process trees ───────────────────────────────────────────────────────────────────────────────────────────────
-/** Every process there is: { pid, ppid, pgid, start (epoch seconds), zombie } (POSIX) · [] when the OS will not say. */
+/**
+ * Windows never gives a dead parent's children another parent, and gives its number to a new process: the `ppid` of a
+ * process may name a stranger. One that started after its child is not its parent: `ppid` 0, and the number it was
+ * given in `orphanOf`. Windows has no process groups: `pgid` 0. (Pure, for the tests: `rows` { pid, ppid, ms }.)
+ */
+function winFamily(rows) {
+  const at = new Map(rows.map((p) => [p.pid, p]));
+  return rows.map(({ pid, ppid, ms }) => {
+    const up = at.get(ppid);
+    const own = !!up && ppid !== pid && (up.ms === null || ms === null || up.ms <= ms);
+    return { pid, ppid: own ? ppid : 0, orphanOf: own ? null : ppid, pgid: 0, start: ms === null ? null : Math.round(ms / 1000), zombie: false };
+  });
+}
+/** Every process there is: { pid, ppid, pgid, start (epoch seconds), zombie } · [] when the OS will not say. */
 function processes() {
   const out = [];
   if (process.platform === 'linux') {
@@ -222,7 +355,11 @@ function processes() {
       const f = linuxStat(n);
       if (f) out.push({ pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), start: boot ? Math.round(boot + Number(f[19]) / 100) : null, zombie: f[0] === 'Z' });
     }
-  } else if (!WIN) {
+  } else if (WIN) {
+    const r = powershell("Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { '-' }) }");
+    const rows = r.stdout.split('\n').map((l) => /^(\d+) (\d+) (\d+|-)\s*$/.exec(l)).filter((m) => m && m[1] !== '0');
+    return winFamily(rows.map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), ms: m[3] === '-' ? null : Number(m[3]) })));
+  } else {
     const r = run('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart='], { env: { LC_ALL: 'C' }, timeout: 5000 });
     for (const l of r.stdout.split('\n')) {
       const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)/.exec(l);
@@ -231,7 +368,7 @@ function processes() {
   }
   return out;
 }
-/** Every live descendant pid of `root` (POSIX; on Windows taskkill walks the tree itself). */
+/** Every live descendant pid of `root`. (To stop a tree on Windows, taskkill walks it itself.) */
 function descendants(root, all = processes()) {
   const kids = new Map();
   for (const { pid, ppid } of all) { if (!kids.has(ppid)) kids.set(ppid, []); kids.get(ppid).push(pid); }
@@ -255,6 +392,19 @@ function winKill(pid) {
   const sys = process.env.SystemRoot || process.env.windir;
   const exe = sys ? path.win32.join(sys, 'System32', 'taskkill.exe') : 'taskkill';
   return run(isFile(exe) ? exe : 'taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 15000 });
+}
+/**
+ * Windows: stops `pid` and its tree, or — `pid` ended without them — what it had started and left behind, which nothing
+ * but the number of their dead parent tells: `since` (epoch seconds) is when that parent started, and a process of that
+ * number there now started after them. Blocking. `all`: a listing just made. → whether there was anything to stop.
+ */
+function winEndTree(pid, since = null, all = null) {
+  if (!validPid(pid)) return false;
+  if (pidAlive(pid) && (since === null || sameProcess(pid, since))) return winKill(pid).status === 0;
+  if (since === null) return false;
+  const left = (all || processes()).filter((p) => p.orphanOf === pid && p.start !== null && p.start >= since - SLACK_S);
+  for (const p of left) winKill(p.pid);
+  return left.length > 0;
 }
 /**
  * `pid`, what it started and what is left in its group, each with its start time: the pids of a tree are signalled
@@ -862,6 +1012,7 @@ async function runCommandLine(text, opts = {}) {
 }
 
 module.exports = {
+  startProgram, startProgramSync, endProgram, npmShim, processes, winFamily, winEndTree,
   WIN, run, spawnTree, killTree, killTreeSync, finishTree, descendants, resolveCommand, spawnPlan, winCommandLine, winEscapeArg, winBatchRefusal,
   parseCommandLine, readCommand, hasBash, runCommandLine, runSteps, COMMAND_BUILTINS, pidAlive, procStart, sameProcess, selfProc, sleepSync, sleep, timerMs,
 };

@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { spawn, spawnSync } = require('child_process');
+const { startProgram: spawn, startProgramSync: spawnSync } = require('../scripts/lib/proc.cjs');
 const flowCli = require('./flow.js');
 const registry = require('../lib/registry.js');
 const trackerMirror = require('./tracker-mirror.js');
@@ -104,7 +104,10 @@ function logOf(run, worktree) {
   const out = [];
   const home = require('os').homedir();
   // the paths every line repeats: the worktree's is dropped, cohorte's own scripts keep their name, home is ~
-  const short = (s) => { let t = s; if (worktree) t = t.split(`${worktree}/`).join(''); return t.replace(/(?:~|\/)[^\s"']*\/cohorte\/pipeline\/scripts\//g, '').split(`${home}/`).join('~/'); };
+  // (Windows: an agent writes them with either separator, and a drive in front)
+  const both = (dir) => [`${dir}/`, `${dir}\\`, `${dir.replace(/\\/g, '/')}/`];
+  const cut = (t, dir, by) => both(dir).reduce((x, d) => x.split(d).join(by), t);
+  const short = (s) => cut((worktree ? cut(s, worktree, '') : s).replace(/(?:~|[A-Za-z]:|\/)[^\s"']*[\\/]cohorte[\\/]pipeline[\\/]scripts[\\/]/g, ''), home, '~/');
   for (const e of (run ? run.events : []).slice(-LOG_LINES * 3)) {
     if (e.kind === 'text') out.push({ kind: 'text', text: String(e.text).trim() });
     else if (e.kind === 'tool') out.push({ kind: 'tool', text: short(`${e.name}${e.summary ? ` ${e.summary}` : ''}`).replace(/\s+/g, ' ').slice(0, 300) });

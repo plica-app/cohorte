@@ -10,11 +10,11 @@
 
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
 import type { Ticket, TicketProposal, TicketStatus, TrackerInfo } from '../shared/api';
 import { repo } from './legacy';
 import { PRIORITIES, SIZES, TYPES, slug } from '../shared/blocks';
 import { readProfile } from './ops';
+import { readState, rename, spawn } from './system';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml: { parse(text: string): any } = require(path.join(repo, 'lib', 'yaml.js'));
@@ -177,14 +177,14 @@ export class Tracker {
     try { names = fs.readdirSync(this.info.dir).filter((n) => n.endsWith('.md')); } catch { return []; }
     const out: Ticket[] = [];
     for (const n of names) {
-      try { const t = parse(fs.readFileSync(path.join(this.info.dir, n), 'utf8'), n.slice(0, -3)); if (t) out.push(t); } catch { /* unreadable note */ }
+      try { const t = parse(readState(path.join(this.info.dir, n)), n.slice(0, -3)); if (t) out.push(t); } catch { /* unreadable note */ }
     }
     return out.sort((a, b) => b.updated.localeCompare(a.updated));
   }
 
   get(id: string): Ticket | null {
     if (!isTicketId(id)) return null;
-    try { return parse(fs.readFileSync(this.file(id), 'utf8'), id); } catch { return null; }
+    try { return parse(readState(this.file(id)), id); } catch { return null; }
   }
 
   private freeId(title: string): string {
@@ -199,7 +199,7 @@ export class Tracker {
     const f = this.file(t.id);
     const tmp = `${f}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, serialize(t));
-    fs.renameSync(tmp, f);
+    rename(tmp, f);
     return t;
   }
 

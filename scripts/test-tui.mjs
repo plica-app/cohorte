@@ -6,16 +6,17 @@
 //   node scripts/test-tui.mjs        (needs engine/dist: npm run build:engine)
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
+import { onTerminal as terminalFor } from "./ci/terminal.mjs";
 
-if (process.platform === "win32") { console.log("tui: skipped on Windows (shebang stand-ins)"); process.exit(0); }
+const { standIn } = createRequire(import.meta.url)("./ci/stand-in.cjs");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = join(root, "bin", "cli.js");
-const PTY = join(root, "scripts", "ci", "pty-run.py");
 let failures = 0;
 const check = (name, cond, detail = "") => {
   if (cond) console.log(`  ✓ ${name}`);
@@ -26,10 +27,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { home, globalDir, proj, gh } = standIns("cohorte-tui-");
 // Ink draws only its last frame under CI, and the screen does not open there
 // the developer's own terminal never gets a notification of the test: only the stand-in herdr below, when asked for
-const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
+const env = Object.fromEntries(Object.entries({ ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: globalDir, COHORTE_NO_VERSION_CHECK: "1", TERM: "xterm-256color", COHORTE_NOTIFY: "off" })
   .filter(([k]) => k !== "CI" && k !== "CONTINUOUS_INTEGRATION" && !k.startsWith("CI_") && !k.startsWith("HERDR_") && k !== "TERM_PROGRAM"));
 const told = join(home, "herdr-told");
-const herdr = join(home, "herdr"); writeFileSync(herdr, `#!/bin/sh\nprintf '%s|' "$@" >> "${told}"; echo >> "${told}"\n`); chmodSync(herdr, 0o755);
+const herdr = standIn(join(home, "herdr-bin"), "herdr", `require("fs").appendFileSync(${JSON.stringify(told)}, process.argv.slice(2).map((a) => a + "|").join("") + "\\n");`);
 const toldLines = (n) => { try { const l = readFileSync(told, "utf8").split("\n").filter(Boolean); return l.length >= n && l; } catch { return null; } };
 const inHerdr = { COHORTE_NOTIFY: "", HERDR_ENV: "1", HERDR_BIN_PATH: herdr };
 const cli = (args, extra = {}) => {
@@ -39,7 +40,8 @@ const cli = (args, extra = {}) => {
   return { code: r.status, out: r.stdout, err: r.stderr, json };
 };
 const onTerminal = (cwd, args = [], extra = {}) => {
-  const c = spawn("python3", [PTY, process.execPath, cliPath, ...args], { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
+  const [cmd, argv] = terminalFor([process.execPath, cliPath, ...args], { screen: true });
+  const c = spawn(cmd, argv, { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
   const t = { raw: "", code: null, at: 0 };
   c.stdout.on("data", (d) => { t.raw += d; });
   c.on("close", (code) => { t.code = code; });

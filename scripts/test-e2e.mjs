@@ -17,17 +17,17 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const CLI = join(root, "bin", "cli.js");
-if (process.platform === "win32") {
-  // The shipped scripts are POSIX sh and the committed hook command assumes a POSIX shell.
-  console.log("test-e2e: skipped on Windows (POSIX shell scripts)");
-  process.exit(0);
-}
+// The lines below are the ones the commands' prose and the project's settings hold: read by the pipeline's own reader and
+// started as programs, so this walk needs no shell on any OS.
+const { readCommand, startProgramSync } = createRequire(import.meta.url)("./lib/proc.cjs");
+const argvOf = (line, vars) => { const c = readCommand(line, vars, { cwd: root, bash: false }); if (!c.ok || c.steps.length !== 1) throw new Error(`not one plain command: ${line} (${c.reason})`); return c.steps[0].pipeline[0].argv; };
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -41,13 +41,14 @@ const read = (p) => readFileSync(p, "utf8");
 
 const home = scratch("cohorte-e2e-home-");
 const g = join(home, ".claude");
-const env = { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: g, COHORTE_NO_VERSION_CHECK: "1", CI: "1" };
+const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: g, COHORTE_NO_VERSION_CHECK: "1", CI: "1" };
 const cli = (...a) => {
   const r = spawnSync(process.execPath, [CLI, ...a], { env, encoding: "utf8", input: "" });
   return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
 };
-const sh = (cmd, cwd, extra = {}) => {
-  const r = spawnSync("sh", ["-c", cmd], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
+const line = (cmd, cwd, extra = {}) => {
+  const [file, ...args] = argvOf(cmd, { ...env, ...extra });
+  const r = startProgramSync(file, args, { cwd, env: { ...env, ...extra }, encoding: "utf8" });
   return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
 };
 
@@ -92,41 +93,44 @@ check("doctor reports no bad check on the wired, committed repo", doc.status ===
 console.log("3. a feature that only adds a file");
 git("switch", "-q", "-c", "feature/mul");
 write(join(repo, "apps/api/mul.js"), "module.exports = (a, b) => a * b;\n");
-const numstat = sh(`node "${script("feature-diff.cjs")}" --default main --numstat`, repo);
+const numstat = line(`node "${script("feature-diff.cjs")}" --default main --numstat`, repo);
 check("feature-diff.cjs sees the untracked file (2.x reviewed an empty diff here)",
   numstat.status === 0 && /apps\/api\/mul\.js/.test(numstat.out), numstat.out);
 check("…and leaves the real index untouched", !/mul\.js/.test(git("diff", "--cached", "--name-only").stdout));
-const outTo = sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out specs/reports/n.txt`, repo);
+const outTo = line(`node "${script("feature-diff.cjs")}" --default main --numstat --out specs/reports/n.txt`, repo);
 check("feature-diff.cjs --out writes the same answer under specs/reports/ and prints only its path (COH-58)",
   outTo.status === 0 && /^specs\/reports\/n\.txt · \d+ lines$/.test(outTo.out.trim()) && readFileSync(join(repo, "specs/reports/n.txt"), "utf8") === numstat.out, JSON.stringify(outTo));
 for (const bad of ["x.txt", "specs/reports/../../x.txt", "/tmp/x.txt", "specs/reports/"]) {
-  check(`…--out ${bad} is refused`, sh(`node "${script("feature-diff.cjs")}" --default main --numstat --out ${bad}`, repo).status === 2);
+  check(`…--out ${bad} is refused`, line(`node "${script("feature-diff.cjs")}" --default main --numstat --out ${bad}`, repo).status === 2);
 }
-const digest1 = sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim();
+const digest1 = line(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim();
 check("the freshness digest is a stable hash", /^[0-9a-f]{16}$/.test(digest1)
-  && sh(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim() === digest1, digest1);
+  && line(`node "${script("feature-diff.cjs")}" --default main --digest`, repo).out.trim() === digest1, digest1);
 
 // ── 4. preflight: red aborts, green stamps ────────────────────────────────────
 console.log("4. preflight");
 mkdirSync(join(repo, "specs/reports"), { recursive: true });
-const red = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
+const red = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)'"`, repo);
 check("a red check exits 1 and writes no stamp", red.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), red.out);
 // A quiet variant piped into tail: without pipefail the pipeline's status is tail's and a red run
 // stamped GREEN — found by the real-model run (scripts/ci/llm-e2e.sh).
-const redTail = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
+const redTail = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "node -e 'process.exit(3)' 2>&1 | tail -5"`, repo);
 check("a red check piped into `| tail` is still red (pipefail)", redTail.status === 1 && !existsSync(join(repo, ".claude/preflight.ok")), redTail.out);
-const green = sh(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
+const green = line(`node "${script("preflight.cjs")}" specs/reports/mul.preflight.txt "npm test --silent"`, repo);
 check("a green run stamps .claude/preflight.ok", green.status === 0 && existsSync(join(repo, ".claude/preflight.ok")), green.out);
 
 // ── 5. the committed gate, as Claude Code runs it ─────────────────────────────
 console.log("5. the gate");
 const reg = Object.fromEntries(JSON.parse(read(join(repo, ".claude/settings.json"))).hooks.PreToolUse
-  .filter((h) => h.hooks.some((x) => x.command.includes("cohorte-gate.py"))).map((h) => [h.matcher, h.hooks[0].command]));
+  .filter((h) => h.hooks.some((x) => [x.command, ...(x.args || [])].join(" ").includes("cohorte-gate.py"))).map((h) => [h.matcher, h.hooks[0]]));
+/** A registered hook, started as Claude Code starts it: its program and arguments, or its command line. */
+const runHook = (h, payload) => {
+  const vars = { ...env, CLAUDE_PROJECT_DIR: repo };
+  const [file, ...args] = h.args ? [h.command, ...h.args].map((a) => a.split("${CLAUDE_PROJECT_DIR}").join(repo)) : argvOf(h.command, vars);
+  return startProgramSync(file, args, { input: JSON.stringify(payload), env: vars, encoding: "utf8" });
+};
 const hook = (matcher, tool_name, tool_input) => {
-  const r = spawnSync("sh", ["-c", reg[matcher]], {
-    input: JSON.stringify({ tool_name, tool_input, cwd: repo, hook_event_name: "PreToolUse", permission_mode: "default" }),
-    env: { ...env, CLAUDE_PROJECT_DIR: repo }, encoding: "utf8",
-  });
+  const r = runHook(reg[matcher], { tool_name, tool_input, cwd: repo, hook_event_name: "PreToolUse", permission_mode: "default" });
   const o = (r.stdout || "").trim();
   return o ? JSON.parse(o).hookSpecificOutput.permissionDecision : (r.status === 0 ? "allow" : `rc=${r.status}`);
 };
@@ -153,11 +157,8 @@ check("an ordinary Write passes", hook("Write|Edit|MultiEdit|NotebookEdit", "Wri
 check("sync wrote .claude/profile.json with the surfaces", existsSync(join(repo, ".claude/profile.json"))
   && JSON.parse(read(join(repo, ".claude/profile.json"))).surfaces.map((s) => s.agent).join() === "api,web");
 const asAgent = (agent_type, file) => {
-  const r = spawnSync("sh", ["-c", reg["Write|Edit|MultiEdit|NotebookEdit"]], {
-    input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: join(repo, file), content: "x" }, cwd: repo,
-      hook_event_name: "PreToolUse", permission_mode: "default", agent_id: "a-1", agent_type }),
-    env: { ...env, CLAUDE_PROJECT_DIR: repo }, encoding: "utf8",
-  });
+  const r = runHook(reg["Write|Edit|MultiEdit|NotebookEdit"], { tool_name: "Write", tool_input: { file_path: join(repo, file), content: "x" }, cwd: repo,
+    hook_event_name: "PreToolUse", permission_mode: "default", agent_id: "a-1", agent_type });
   const o = (r.stdout || "").trim();
   return o ? JSON.parse(o).hookSpecificOutput.permissionDecision : "allow";
 };
@@ -172,7 +173,7 @@ console.log("6. kanban");
 const board = join(scratch("cohorte-e2e-vault-"), "Tasks.md");
 write(board, ["---", "", "kanban-plugin: board", "", "---", "", "## Ready to build", "", "- [ ] mul #mul", "",
   "## Review", "", "## Shipped", "", ""].join("\n"));
-const mv = sh(`node "${script("kanban-move.cjs")}" "${board}" mul Review`, repo);
+const mv = line(`node "${script("kanban-move.cjs")}" "${board}" mul Review`, repo);
 check("kanban-move.cjs moves the card", mv.status === 0 && /## Review\n\n- \[ \] mul #mul/.test(read(board)), mv.out + read(board));
 
 // ── 7. uninstall ──────────────────────────────────────────────────────────────

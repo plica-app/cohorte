@@ -1,0 +1,35 @@
+# TEMPORARY (branch feat/win-engine): the suites this branch opens on Windows, one job each. Removed before the merge.
+name: win-loop
+on:
+  push:
+    branches: [feat/win-engine]
+permissions:
+  contents: read
+concurrency:
+  group: win-loop
+  cancel-in-progress: true
+jobs:
+  win:
+    name: ${{ matrix.suites }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suites: ['portable,lib,install,json', 'engine-unit', 'cli-flow', 'cli-run', 'tui', 'e2e,talks,tui-host,jira-provider']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with: { node-version: 24 }
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: { python-version: '3.13' }
+      - shell: pwsh
+        run: |
+          if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+            $py = (Get-Command python).Source
+            Copy-Item $py (Join-Path (Split-Path $py) 'python3.exe')
+          }
+      - shell: bash
+        run: npm run build:engine
+      - shell: bash
+        run: node scripts/test-all.mjs --only "${{ matrix.suites }}"

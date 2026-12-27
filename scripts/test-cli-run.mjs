@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { standIns } from "./ci/flow-standins.mjs";
+import { stoppable } from "./ci/terminal.mjs";
 import { loadSchema, schemaName, validate } from "./ci/json-schema-lite.mjs";
 
 const require = createRequire(import.meta.url);
@@ -25,8 +26,6 @@ const registry = require(join(root, "lib/registry.js"));
 const { createEngine } = require(join(root, "engine/dist/src/engine.js"));
 const mirror = require(join(root, "bin/tracker-mirror.js"));
 const history = require(join(root, "engine/dist/src/proc.js"));
-
-if (process.platform === "win32") { console.log("cli run: skipped on Windows (shebang stand-ins)"); process.exit(0); }
 
 let failures = 0;
 const check = (name, cond, detail = "") => {
@@ -379,10 +378,10 @@ try {
     const hang = join(home, "hang-plan"); writeFileSync(hang, "");
     const i1 = make({ title: "Interrupted one", type: "tech" });
     const i2 = make({ title: "Interrupted two", type: "tech", dependsOn: [i1.id] });
-    const fg = spawn(process.execPath, [cliPath, "run", i1.id, i2.id, "--parallel", "1", "--project", proj], { env, stdio: "ignore" });
+    const { child: fg, press } = stoppable([process.execPath, cliPath, "run", i1.id, i2.id, "--parallel", "1", "--project", proj], { env, stdio: "ignore" });
     const ended = new Promise((r) => fg.on("exit", r));
     await wait(() => eng.flow.features.get(pid, i1.id)?.driver?.pid);
-    fg.kill("SIGINT");
+    press("SIGINT");
     const code = await ended;
     const si = cli(["run", i1.id, i2.id, "--status", "--json"]).json?.run;
     check("Ctrl-C: the run is said stopped from its terminal, and no decision starts it", code === 130 && si?.orchestrator?.state === "interrupted" && si.orchestrator.auto === false && /it was stopped from its terminal \(Ctrl-C\)/.test(cli(["run", i1.id, i2.id, "--status"]).out), `${code} ${JSON.stringify(si?.orchestrator)}`);

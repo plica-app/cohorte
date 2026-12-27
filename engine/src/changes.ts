@@ -9,8 +9,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
 import type { ChangedFile, ChangeGroup, ChangesView, DiffLine, FileDiff } from '../shared/decide';
+import { endProgram, spawn } from './system';
 
 export const MAX_FILES = 2000;
 export const MAX_LINES = 4000;
@@ -35,8 +35,8 @@ function git(cwd: string, args: string[], max: number, ms = 15_000): Promise<Out
     const parts: Buffer[] = []; let size = 0; let err = ''; let done = false; let cut = false;
     let child: ReturnType<typeof spawn>;
     const end = (ok: boolean): void => { if (done) return; done = true; clearTimeout(timer); resolve({ ok, out: Buffer.concat(parts).subarray(0, max), cut, err: err.trim().split('\n')[0].slice(0, 200) }); };
-    try { child = spawn('git', [...SAFE, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env, windowsHide: true }); } catch (e) { resolve({ ok: false, out: Buffer.alloc(0), cut: false, err: String((e as Error).message) }); return; }
-    const kill = (): void => { try { child.kill('SIGKILL'); } catch { /* gone */ } };
+    try { child = spawn('git', [...SAFE, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env }); } catch (e) { resolve({ ok: false, out: Buffer.alloc(0), cut: false, err: String((e as Error).message) }); return; }
+    const kill = (): void => { endProgram(child, 'SIGKILL'); };
     const timer = setTimeout(() => { err = 'git did not answer in time'; kill(); end(false); }, ms);
     child.stdout?.on('data', (d: Buffer) => { if (cut) return; parts.push(d); size += d.length; if (size > max) { cut = true; kill(); end(true); } });
     child.stderr?.on('data', (d: Buffer) => { if (err.length < 4000) err += d; });
