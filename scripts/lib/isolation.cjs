@@ -14,7 +14,7 @@
 // project: { from (the rendered script's folder), slug, branchPrefix, defaultBranch, ports: { api, web, … }, install,
 //   migrate, dev, env(w), createDb(w), dropDb(w) } — `w` is what context() returns. The commands are the profile's: run
 //   without a shell where the subset of lib/proc.cjs reads them, by bash for the others where there is one (never on
-//   Windows, which refuses them before anything is created).
+//   Windows: there an install command of that kind is refused before anything is created, a stanza's when it is reached).
 //
 // Exit codes: 0 done · 1 usage, or it cannot be done (the worktree exists, not a checkout) · 2 an id that is not
 // kebab-case, a command this machine cannot run · else the code of the git or project command that failed.

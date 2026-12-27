@@ -51,8 +51,9 @@ node scripts/remove-feature.cjs <feature_id> --drop-db   # also drop the feature
 Both scripts are rendered from templates by `/cohorte-setup` with your project's slug, DB
 pattern, port bases, and compose file substituted in. They are Node files, the same on macOS, Linux and Windows, and
 what they do is in the installed core: `cohorte update` brings its fixes. A project set up when they were bash scripts
-(`.sh`) keeps working on macOS and Linux; `/cohorte-update` renders the Node ones, which Windows needs. `/cohorte-ship` proposes the teardown once you
-confirm the merge — never before.
+(`.sh`) keeps working on macOS and Linux; `/cohorte-update` renders the Node ones, which Windows needs.
+
+`/cohorte-ship` proposes the teardown once you confirm the merge — never before.
 
 ### Open features follow the default branch (1.5.4)
 

@@ -294,13 +294,13 @@ a fix arrives with `cohorte update`. Without a core that has it, the script says
   the slot; keeps the DB unless `--drop-db`.
 
 Exit codes: 0 done · 1 usage, or it cannot be done · 2 an id that is not kebab-case, or a command this machine cannot run
-(refused before anything is created) · else the code of the git or project command that failed. The commands run as the
-profile's others do ([Profile commands](#commands)): no shell in the subset, bash for the rest on macOS and Linux, refused on
-Windows.
+(the install command is checked before anything is created) · 3 no core · else the code of the git or project command that
+failed. The commands run as the profile's others do ([Profile commands](#commands)): no shell in the subset, bash for the
+rest on macOS and Linux, refused on Windows.
 
-A project set up when these were bash scripts has `scripts/new-feature.sh` / `remove-feature.sh`. They still run on macOS and Linux, from
-the terminal and from the flow; `cohorte doctor` warns about them, and on Windows `cohorte take` refuses them.
-`/cohorte-update` renders them again.
+A project set up when these were bash scripts has `scripts/new-feature.sh` / `remove-feature.sh`. They still run on macOS
+and Linux, from the terminal and from the flow; `cohorte doctor` warns about them, and on Windows `cohorte take` refuses
+them. `/cohorte-update` renders them again.
 
 ## Repo-side helpers (not installed)
 
