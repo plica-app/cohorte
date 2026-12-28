@@ -508,7 +508,7 @@ function asker(reader, out, interactive, flow, p) {
         more('still asked by the lead (approving leaves them open)', f.plan.questions);
       }
       if (cp.kind === 'cp3') {
-        const by = f.decisions.filter((d) => d.by !== 'human' && !d.contested);
+        const by = require(path.join(__dirname, '..', 'engine', 'dist', 'src', 'decide.js')).toSignOff(f.decisions);
         if (by.length) lines.push('  decided on your behalf (shipping confirms them):', ...by.map((d) => `    ${d.question} → ${d.chosen}${d.by === 'remote' ? ' (answered from elsewhere)' : ''}`));
         // COH-37: what the review deferred — each may become a ticket (cohorte ticket create --type tech) before it ships
         try {

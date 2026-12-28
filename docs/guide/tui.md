@@ -30,7 +30,7 @@ At CP2, at CP3 and on a PR whose checks are red, the details open on a first tab
 | CP2, points the spec left open | each point, where it is, what it needs from you, and what each key does |
 | CP2, something no stage can do | each item, why no run can do it, what it needs; the findings of the review that are still open |
 | another CP2 | the reason in full when it is too long for the top of the screen, the findings still open, what each key does |
-| CP3 | the criteria **not proven**, each with its reason, then those proven and by what, the findings left aside, the size of the changes, the cost, the time it worked and the time it waited on you |
+| CP3 | the criteria **not proven**, each with its reason, what was **decided on your behalf** (each choice, its answer and what settled it: shipping confirms them), then the criteria proven and by what, the findings left aside, the size of the changes, the cost, the time it worked and the time it waited on you |
 | a red PR | the jobs that failed with their first errors, what passed, the tickets that cannot start before it is merged, what `o` does |
 
 The errors of a red PR are there before you press anything: while the screen is open it asks the forge about the open

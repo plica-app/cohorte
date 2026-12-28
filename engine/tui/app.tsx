@@ -276,7 +276,7 @@ function sizeRows(ch: ChangesView | null | undefined, tabNo: number, w: number):
   return out;
 }
 /** What is to be decided, and all it takes: the points, what is proven and what is not, what each key does. */
-function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: number, whole: string, press: (key: string) => void): Row[] {
+function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: number, activityNo: number, whole: string, press: (key: string) => void): Row[] {
   const f = r.feature; const x = f?.decide; const out: Row[] = [];
   if (!f) return out;
   const gap = () => { if (out.length) out.push(BLANK); };
@@ -294,6 +294,13 @@ function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: 
     if (x.unproven.length) {
       gap(); out.push(heading('Not proven', open ? `${open} of ${all}${more ? ` + ${more} more` : ''}` : counted(more, 'point'), 'warn'));
       for (const u of x.unproven) out.push(...para(clean(u.text, true), w, 'strong', { indent: seg('○  ', 'warn', true) }), ...para(`${clean(u.why, true)}${u.deferred ? ' · you deferred it at CP2' : ''}`, w, 'text', { indent: seg('   ') }));
+    }
+    // a ship signs these off: read before what is proven, so that they are seen without scrolling
+    const { choices, steps } = x.decided;
+    if (choices.length || steps) {
+      gap(); out.push(heading('Decided on your behalf', 'shipping confirms them'));
+      for (const c of choices) out.push(...para(cut(clean(c.question, true), w * 2 - 8), w, 'strong', { indent: seg('·  ', 'muted') }), ...para(`${clean(c.chosen, true)} · ${clean(c.why, true)}`, w, 'text', { indent: seg('   ') }));
+      if (steps) out.push(...para(`${counted(steps, 'step')} ${steps === 1 ? 'was' : 'were'} ${choices.length ? 'also ' : ''}answered outside this screen: ${activityNo} lists ${steps === 1 ? 'it' : 'them'}`, w, 'muted'));
     }
     const { n, ids, by } = x.proven;
     if (n) {
@@ -655,7 +662,7 @@ export function App({ host, onExit, everyMs = 1000, bg = null }: { host: Host; o
     if (!tight) head.push(BLANK);
     if (tab === 'Tickets') body = epicRows(row, snap, DW, goTo);
     else if (tab === 'Question' && ask) ({ rows: body, marks } = questionRows(ask, now, detail, DW, choose));
-    else if (tab === 'Decide') body = decideRows(row, detail, snap, DW, tabs.indexOf('Changes') + 1, (isRed(row) ? row.feature?.checkpoint && !row.feature.red?.failed.length : whyCut) ? row.feature?.checkpoint?.reason || why.text : '', (k) => { const a = actions.find((y) => y.key === k); if (a) start(a); });
+    else if (tab === 'Decide') body = decideRows(row, detail, snap, DW, tabs.indexOf('Changes') + 1, tabs.indexOf('Activity') + 1, (isRed(row) ? row.feature?.checkpoint && !row.feature.red?.failed.length : whyCut) ? row.feature?.checkpoint?.reason || why.text : '', (k) => { const a = actions.find((y) => y.key === k); if (a) start(a); });
     else if (tab === 'Changes') ({ rows: body, marks } = changesRows(detail?.changes, fileAt, DW, openFile));
     else body = tab === 'Plan' ? planRows(detail, DW) : tab === 'Ticket' ? ticketRows(row, detail, snap, DW) : activityRows(row, detail, DW);
     if (whyCut && tab === 'Activity') body = [...body, BLANK, { l: [seg('Why it stopped', 'strong', true)] }, ...prose(why.text, DW, 'warn')];

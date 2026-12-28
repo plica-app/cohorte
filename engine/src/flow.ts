@@ -370,7 +370,7 @@ export class Flow {
     if (before.phase === 'pr' && f.phase === 'merging' && !this.human.has(f.projectId, f.id, 'merge', { since: before.updatedAt }))
       why.push('it moved to merging with no merge decision on file');
     for (const d of f.decisions) {
-      if (before.decisions.has(d.id) || d.by !== 'human') continue;
+      if (before.decisions.has(d.id) || (d.by !== 'human' && !d.typed)) continue;
       if (!this.human.has(f.projectId, f.id, 'answer', { ref: d.id })) why.push(`"${d.question}" is recorded as your answer, but you did not give it`);
     }
     if (f.pending && !this.human.has(f.projectId, f.id, Flow.pendingKind(f.pending), { since: f.pending.at }))
@@ -2834,9 +2834,9 @@ export class Flow {
       if (typed) this.prefs.add(r.projectId, { feature: r.meta.featureId, question: q.question, header: q.header, answer: a, kind: 'answer' });
       const origin = by === 'remote' ? 'answered from another process (a host, or a terminal following the run)' : '';
       const did = FeatureStore.newId();
-      if (by === 'human' && f) this.noteHuman(r.projectId, f, 'answer', did);
+      if (typed && f) this.noteHuman(r.projectId, f, 'answer', did); // under its own id too: what checkIntegrity looks for
       if (f && r.meta.role === 'stage') this.features.addDecision(f, { id: did, runId: r.id, stage: r.meta.stage || '', question: q.question, header: q.header, options: q.options.map((x) => x.label),
-        chosen: a, by, agreement: null, category: p.advice?.category || null, source: null, rationale: [origin, p.advice ? `the decider handed it over: ${p.advice.escalated}` : ''].filter(Boolean).join(' — ') });
+        chosen: a, by, ...(typed && by !== 'human' ? { typed: true as const } : {}), agreement: null, category: p.advice?.category || null, source: null, rationale: [origin, p.advice ? `the decider handed it over: ${p.advice.escalated}` : ''].filter(Boolean).join(' — ') });
     }
   }
 

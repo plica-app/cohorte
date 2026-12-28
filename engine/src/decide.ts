@@ -5,8 +5,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import type { Checkpoint, FeatureCounters, StageRecord } from '../shared/api';
-import type { DecideFindings, DecideItem, DecideView, Unproven } from '../shared/decide';
+import type { Checkpoint, DecisionRecord, FeatureCounters, StageRecord } from '../shared/api';
+import type { Decided, DecideFindings, DecideItem, DecideView, Unproven } from '../shared/decide';
 import { parseReviewReport } from './findings';
 import { outOfReachOf, type OutOfReach } from './outofreach';
 import { reservationsOf, rollbackCheck } from './reservations';
@@ -73,6 +73,17 @@ function provedBy(profile: Json, verdict: Json | null, verify: Json | null): str
   return by;
 }
 
+/** The decisions a ship signs off: not the developer's own, not contested, not signed off at an earlier CP3. */
+export const toSignOff = (xs: DecisionRecord[] | undefined): DecisionRecord[] => (xs || []).filter((d) => d.by !== 'human' && !d.typed && !d.contested && !d.confirmed);
+const SETTLED: Record<string, string> = { spec: 'the spec settles it', design: 'the design brief settles it', plan: 'the plan settles it', decision: 'a decision of the project settles it',
+  convention: 'a convention of the project settles it', preference: 'you answered it that way before', code: 'the code already does it that way', recommendation: "nothing written settles it: the agent's own recommendation" };
+/** A checkpoint answered from elsewhere is a step taken, no choice about the product: counted, the activity lists it. */
+export function decidedOf(xs: DecisionRecord[] | undefined): Decided {
+  const all = toSignOff(xs); const steps = all.filter((d) => d.header === 'checkpoint').length;
+  return { steps, choices: all.filter((d) => d.header !== 'checkpoint').map((d) => ({ question: str(d.question), chosen: str(d.chosen).replace(/\s*\(Recommended\)$/i, ''),
+    why: d.by === 'remote' ? 'answered outside this screen' : SETTLED[d.source?.kind || ''] || NO_REASON })) };
+}
+
 export interface DecideInput {
   checkpoint: Checkpoint; readiness: Json | null; fix: Json | null; verdict: Json | null; verify: Json | null;
   /** unproven.json, only when it is as recent as verify.json. */
@@ -83,7 +94,7 @@ export interface DecideInput {
   /** The report says what the code is now: nothing was built or fixed since that review (reviewStands). */
   standing: boolean;
   /** Why the spec could not be read; '' when it was. */
-  unread: string;
+  unread: string; decisions?: DecisionRecord[];
 }
 
 /**
@@ -95,7 +106,7 @@ export function reviewStands(stages: Pick<StageRecord, 'stage' | 'status'>[], ep
   return last?.stage === 'review';
 }
 
-const EMPTY = { points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, time: null };
+const EMPTY = { points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, decided: { choices: [], steps: 0 }, time: null };
 
 export function decideOf(o: DecideInput): DecideView {
   const report = parseReviewReport(o.standing ? o.review : '');
@@ -124,8 +135,8 @@ export function decideOf(o: DecideInput): DecideView {
   // CP3: what is proven, what is not
   const workMs = o.stages.reduce((n, s) => { const ms = Date.parse(s.endedAt || '') - Date.parse(s.startedAt); return n + (Number.isFinite(ms) && ms > 0 ? ms : 0); }, 0);
   const kind = /^(review and verification are clean|the review is clean)/.test(reason) ? 'ready' as const : 'held' as const;
-  const aside = findingsOf([...report.deferred, ...report.findings]); const time = { workMs, waitedMs: o.waitedMs };
-  if (o.unread) return { ...EMPTY, kind, unread: o.unread, findings: aside, time };
+  const aside = findingsOf([...report.deferred, ...report.findings]); const time = { workMs, waitedMs: o.waitedMs }; const decided = decidedOf(o.decisions);
+  if (o.unread) return { ...EMPTY, kind, unread: o.unread, findings: aside, decided, time };
   const why = new Map<string, { why: string; rests: string }>();
   for (const u of o.unproven && Array.isArray(o.unproven.unproven) ? o.unproven.unproven.slice(0, 100) : []) {
     if (u && typeof u === 'object' && str(u.item)) why.set(norm(str(u.item, 1000)), { why: str(u.why), rests: norm(str(u.out_of_reach, 1000)) });
@@ -153,7 +164,7 @@ export function decideOf(o: DecideInput): DecideView {
   const ids = [...new Set(done.map((d) => idOf(d.text)).filter((x) => x && !openIds.has(x)))];
   return { ...EMPTY, kind,
     criteria: { total: criteria.length, open, more: unproven.length - open }, unproven, proven: { n: done.length, ids: ids.slice(0, 4), by: provedBy(o.profile, o.verdict, o.verify) },
-    findings: aside, time };
+    findings: aside, decided, time };
 }
 
 const MAX = 2_000_000;
@@ -164,7 +175,7 @@ const json = (file: string): Json | null => { try { const v = JSON.parse(read(fi
 
 export interface DecideFeature {
   id: string; worktree: string | null; checkpoint: Checkpoint | null; stages: StageRecord[]; epoch?: number; counters?: FeatureCounters;
-  outOfReachOpen?: unknown; outOfReachAck?: number;
+  outOfReachOpen?: unknown; outOfReachAck?: number; decisions?: DecisionRecord[];
 }
 const REPORTS = ['readiness.json', 'fix.json', 'verdict.json', 'verify.json', 'unproven.json', 'md'];
 const filesOf = (f: DecideFeature): string[] => (f.worktree ? [path.join(f.worktree, 'specs', `${f.id}.md`), ...REPORTS.map((x) => path.join(f.worktree as string, 'specs', 'reports', `${f.id}.${x}`))] : []);
@@ -183,7 +194,7 @@ export function decideFor(f: DecideFeature, profile: Json, dodOf: (spec: string)
     const left = Array.isArray(f.outOfReachOpen) ? outOfReachOf({ out_of_reach: f.outOfReachOpen }) : null;
     return decideOf({ checkpoint: f.checkpoint, readiness: readiness ? json(readiness) : null, fix: fix ? json(fix) : null, verdict: verdict ? json(verdict) : null, verify: v,
       unproven: fresh ? json(unproven) : null, spec: text, dod: dodOf(text), review: review ? read(review) : '', profile: profile || {}, left, leftSome: !left && (f.outOfReachAck || 0) > 0,
-      stages: f.stages, waitedMs: f.counters?.humanWaitMs || 0, standing: reviewStands(f.stages, f.epoch || 0),
+      stages: f.stages, waitedMs: f.counters?.humanWaitMs || 0, standing: reviewStands(f.stages, f.epoch || 0), decisions: f.decisions,
       unread: text.trim() ? '' : f.worktree && fs.existsSync(f.worktree) ? 'the spec could not be read' : 'its worktree is gone' });
-  } catch { return f.checkpoint.kind === 'cp3' ? { ...EMPTY, kind: 'held', unread: 'its reports could not be read' } : { ...EMPTY, kind: 'stopped' }; }
+  } catch { return f.checkpoint.kind === 'cp3' ? { ...EMPTY, kind: 'held', unread: 'its reports could not be read', decided: decidedOf(f.decisions) } : { ...EMPTY, kind: 'stopped' }; }
 }

@@ -3,16 +3,36 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { decideFor, decideOf, decideStamp, NEEDS_OK, NEEDS_GIVEN, NO_REASON, type DecideInput } from './decide';
+import { decidedOf, decideFor, decideOf, decideStamp, NEEDS_OK, NEEDS_GIVEN, NO_REASON, type DecideInput } from './decide';
 import { reservationsReason, substantiveReservations } from './reservations';
 import { outOfReachReason } from './outofreach';
 import { Flow } from './flow';
-import type { StageRecord } from '../shared/api';
+import type { DecisionRecord, StageRecord } from '../shared/api';
 
 const at = '2026-12-26T10:00:00.000Z';
 const base = (o: Partial<DecideInput>): DecideInput => ({ checkpoint: { kind: 'cp2', reason: '', openedAt: at }, readiness: null, fix: null, verdict: null, verify: null, unproven: null, spec: '', dod: [], review: '', profile: {},
   left: null, leftSome: false, stages: [], waitedMs: 0, standing: true, unread: '', ...o });
 const REVIEW = '# REVIEW REPORT\nVerdict: REVISE\n\n## Findings\n\n- **[LOW]** `a.ts:1` · quality · naming → **Fix:** rename\n- **[HIGH]** `b.ts:2` · security · one dead `share` blocks the list → **Fix:** cap it\n- **[LOW]** `c.ts` · quality · unused → **Fix:** drop\n\n## Deferred\n\nNone.\n';
+
+describe('CP3: what was decided on the developer\'s behalf', () => {
+  const d = (o: Partial<DecisionRecord>): DecisionRecord => ({ id: 'x', at, runId: 'r', stage: 'build', question: 'Which?', header: 'visible', options: [], chosen: 'B (Recommended)', by: 'decider', agreement: 1, category: 'visible',
+    source: { kind: 'spec', ref: '', quote: '' }, rationale: '', contested: null, confirmed: false, ...o });
+  it('the choices with what settled them; a checkpoint answered from elsewhere is a step, counted', () => {
+    expect(decidedOf([d({}), d({ by: 'remote', source: null, question: 'Which\n  colour?', chosen: 'Green' }), d({ source: null }), d({ source: { kind: 'recommendation', ref: '', quote: '' } }),
+      d({ by: 'remote', header: 'checkpoint', source: null, question: 'CP1 · the plan is ready', chosen: 'approve' })])).toEqual({ steps: 1, choices: [
+      { question: 'Which?', chosen: 'B', why: 'the spec settles it' }, { question: 'Which colour?', chosen: 'Green', why: 'answered outside this screen' },
+      { question: 'Which?', chosen: 'B', why: NO_REASON }, { question: 'Which?', chosen: 'B', why: "nothing written settles it: the agent's own recommendation" }] });
+  });
+  it('nothing the developer decided, typed, contested or already signed off is asked again', () => {
+    expect(decidedOf([d({ by: 'human' }), d({ by: 'remote', typed: true }), d({ contested: { at, note: '' } }), d({ confirmed: true })])).toEqual({ steps: 0, choices: [] });
+    expect(decidedOf(undefined)).toEqual({ steps: 0, choices: [] });
+  });
+  it('it is said even when the spec cannot be read, and never at CP2', () => {
+    const cp3 = { kind: 'cp3' as const, reason: 'review and verification are clean — ready to ship', openedAt: at };
+    expect(decideOf(base({ checkpoint: cp3, unread: 'its worktree is gone', decisions: [d({})] })).decided.choices).toHaveLength(1);
+    expect(decideOf(base({ decisions: [d({})] })).decided.choices).toHaveLength(0);
+  });
+});
 
 describe('CP2: the points the spec left open', () => {
   const readiness = { verdict: 'RESERVATIONS', gaps: ['risk|core|the paid quota has no cap', 'contract|POST /x|no 409', 'ambiguity|web|which date | the first or the last'],

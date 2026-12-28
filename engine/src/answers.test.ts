@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Runs, remoteAnswerable, type Run } from './runs';
 import { RunStore } from './history';
 import { Flow } from './flow';
+import { toSignOff } from './decide';
 import { Jobs } from './jobs';
 import { registry } from './legacy';
 import { Leases } from './lease';
@@ -96,6 +97,7 @@ describe('answers across processes', () => {
     spawnSync('git', ['init', '-q', proj]);
     const { project } = registry.add(globalDir, proj);
     const store = path.join(dataDir, 'runs');
+    new Flow({ globalDir, runs: runs(store), jobs: new Jobs(), dataDir, by: 'cli' }).features.create(project.id, 'f1', 'F1');
     const side = () => { const r = runs(store); return { r, flow: new Flow({ globalDir, runs: r, jobs: new Jobs(), dataDir, by: 'cli' }) }; };
     const learned = async (typed: boolean) => {
       const drive = side();
@@ -115,6 +117,11 @@ describe('answers across processes', () => {
     };
     expect(await learned(false)).toEqual([]);
     expect(await learned(true)).toMatchObject([{ feature: 'f1', question: 'Which?', answer: 'B', kind: 'answer' }]);
+    // the typed one is theirs: not among what a ship signs off, and on their log under its own id
+    const seen = side().flow; const f = seen.features.get(project.id, 'f1');
+    expect(f?.decisions.map((d) => [d.by, d.typed])).toEqual([['remote', undefined], ['remote', true]]);
+    expect(toSignOff(f?.decisions).map((d) => d.id)).toEqual([f?.decisions[0].id]);
+    expect(seen.human.has(project.id, 'f1', 'answer', { ref: f?.decisions[1].id })).toBe(true); expect(f?.integrity ?? null).toBeNull();
   });
 
   it('a question the decider holds is out of reach of another process', async () => {

@@ -7,6 +7,14 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.15.0 — 2026-12-28
+
+- **Before you ship, the screen shows what was decided on your behalf.** Shipping signs those choices off, and only the
+  activity listed them. `Decide` now gives each one with its answer and what settled it (the spec, a convention, an answer of
+  yours, the agent's own recommendation). The checkpoints answered from elsewhere take one line: the activity lists them.
+- **An answer you type while a ticket runs in the background is yours.** Cohorte listed it among what was decided for you.
+- **Once signed off, a choice is not listed again** when the ticket comes back to its last checkpoint.
+
 ## 1.14.1 — 2026-12-28
 
 - **Cohorte's files no longer fail your project's lint.** Since 1.14.0 a project holds `.cjs` files of cohorte's, which a
