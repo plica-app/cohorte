@@ -7,6 +7,14 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.15.2 — 2026-12-28
+
+- **A finished conversation with the product owner is no longer said to be lost.** Cohorte keeps the last 120 runs of a
+  project; once the conversation's own was deleted, it was listed as "lost" among what waits for you, though its ticket was
+  there, even delivered. It is now found through its ticket.
+- **What still waits for you is not deleted with age.** A conversation with no ticket yet, or whose ticket is still to
+  validate, and the lead of a feature in progress are kept however many runs come after them.
+
 ## 1.15.1 — 2026-12-28
 
 - **Pulling a large Jira project works, and takes far less time.** The session copied every description into its reply: 68

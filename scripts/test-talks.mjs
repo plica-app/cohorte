@@ -77,6 +77,12 @@ try {
   check("dropping it takes it off the list", cli("ticket", "ask", "--drop", b.json.talk).code === 0 && !talk(b.json.talk));
   await until("watch says it is dropped", () => seen(b.json.talk).some((e) => e.talk.state === "dropped" && e.previous === "lost"));
 
+  console.log("a conversation whose run is no longer on file");
+  const runsDir = join(globalDir, "cohorte-ui", "runs", readdirSync(join(globalDir, "cohorte-ui", "runs"))[0]);
+  rmSync(join(runsDir, `${id}.json`));
+  const old = talk(id);
+  check("it is still filed, with the ticket it wrote", old?.state === "filed" && old.tickets.join() === filed.tickets.join(), JSON.stringify(old));
+
   const bad = events.map((e) => validate(loadSchema("watch-event"), e)).find((x) => x.length);
   check("every watch line conforms to its schema", !bad, bad?.join("; "));
   const once = spawnSync(process.execPath, [cliPath, "watch", "--once", "--json", "--project", proj], { env, encoding: "utf8" });

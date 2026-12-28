@@ -56,7 +56,7 @@ them from there and keeps no copy: they survive its restart, and one started in 
 | Field | What it is |
 |---|---|
 | `runId`, `need`, `at` | the conversation, the person's first words, when it began |
-| `state` | `writing` a turn runs · `asks` it asks `questions` · `waits` its turn ended with neither a question nor a ticket: read `message` · `filed` it wrote `tickets` · `failed` · `lost` the process that ran its turn died |
+| `state` | `writing` a turn runs · `asks` it asks `questions` · `waits` its turn ended with neither a question nor a ticket: read `message` · `filed` it wrote `tickets` · `failed` · `lost` the process that ran its turn died, or its run is no longer on file and it wrote no ticket |
 | `since` | when that state began |
 | `questions[]` | `requestId`, `at`, `questions[]` (`question`, and `header`, `multiSelect`, `options[]` when it gave them) — only while it `asks` |
 | `message` | the product owner's last words without the ticket blocks: the last 8,000 characters, or null |
