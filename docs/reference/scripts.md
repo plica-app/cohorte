@@ -336,7 +336,8 @@ Node 20–24 and Python 3.9–3.13.
   the `bypassPermissions` ask⇒deny escalation, config robustness (an invalid config ⇒ every command asks, the floor still denies),
   the preflight phase gate (missing/stale/digest-mismatch/unreadable stamp), and worktree-aware HEAD
   matching. The gate is the only component that can block a user's command; `py_compile` proves
-  only that it parses.
+  only that it parses. Each section runs in a process of its own, several at a time; the ones that time the gate run alone
+  at the end. `--list` numbers the sections, `--section <n>` runs one.
 - `scripts/test-gate-powershell.mjs` — the same gate on PowerShell calls: the cases of
   `gate-powershell-cases.txt` (forced pushes, writes on the gate's files, what cannot be read, ordinary commands), a run's
   grants, ownership, long repeats of each token, and `gate-powershell-values.txt`: what PowerShell gives for a text, which

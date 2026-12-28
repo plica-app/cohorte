@@ -159,8 +159,8 @@ if (!env.npm_config_cache) env.npm_config_cache = join(realHome, ".npm");
 // ── run ───────────────────────────────────────────────────────────────────────────────────────────────────
 const before = snapshot();
 const results = [];
-// A script that never ends is a failure with a name, not a CI job cut after an hour. (On Windows the gate suite takes 25 min.)
-const MINUTES = (name) => (name === "gate" ? 45 : 20);
+// A script that never ends is a failure with a name, not a CI job cut after an hour. (On a Windows runner the gate suite is the longest.)
+const MINUTES = (name) => (name === "gate" ? 30 : 20);
 for (const [name, args, cwd, skip] of SUITE) {
   if ((only && !only.has(name)) || except?.has(name)) continue;
   if (skip) { console.log(`\n━━ ${name} — skipped on this platform (${skip})`); results.push({ name, ok: true, ms: 0, why: "skipped" }); continue; }
