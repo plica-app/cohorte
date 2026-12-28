@@ -2440,14 +2440,10 @@ if (section("gate.py — surface ownership")) {
 if (section("gate.py — cross-worktree stamps")) {
   const d = scratch({ config: AUDIT_CFG });
   gitRepo(d, "main");
-  const wt = join(d, "..", `${d.split("/").pop()}-wt`);
-  let ok = false;
-  try {
-    execFileSync("git", ["worktree", "add", "-q", "-b", "feature/w", wt], { cwd: d, stdio: "ignore" });
-    tmps.push(wt);
-    ok = true;
-  } catch { /* worktree unsupported */ }
-  if (ok) {
+  const wt = join(d, "..", `${basename(d)}-wt`);
+  tmps.push(wt);
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feature/w", wt], { cwd: d, stdio: ["ignore", "ignore", "inherit"] });
+  {
     mkdirSync(join(wt, ".claude"), { recursive: true });
     mkdirSync(join(wt, "specs", "reports"), { recursive: true });
     writeFileSync(join(wt, "new.ts"), "green feature work\n");      // diverge the content
@@ -2462,8 +2458,6 @@ if (section("gate.py — cross-worktree stamps")) {
       fromMain.decision === "ask" && /another checkout|code changed/.test(fromMain.reason || ""), fromMain.reason);
     writeFileSync(join(wt, "new.ts"), "red edit\n");
     check("…nor the worktree once its own code changes", run(dispatch("cohorte-review", wt), { projectDir: wt }).decision === "ask");
-  } else {
-    console.log("  – skipped (git worktree unavailable)");
   }
 }
 
