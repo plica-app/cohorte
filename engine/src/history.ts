@@ -34,6 +34,9 @@ export class RunStore {
   private stamps = new Map<string, string | null>();
   /** The process each file was last written by, as read here. */
   private writers = new Map<string, { pid: unknown; start: unknown }>();
+  /** The runs of a project still needed whatever their age (the flow says which): pruned by age alone, a conversation left
+   *  waiting was deleted by the runs of the others. */
+  keep: ((projectId: string) => Set<string>) | null = null;
   constructor(private dir: string) {}
 
   private fileOf(run: Pick<Run, 'projectId' | 'id'>): string | null {
@@ -61,12 +64,13 @@ export class RunStore {
         startedAt: run.startedAt, endedAt: run.endedAt, result: run.result, sessionId: run.sessionId, dropped: run.dropped + cut, events: run.events.slice(cut),
         pid: self.pid, pidStart: self.start, meta: run.meta, model: run.model, disallowedTools: run.disallowedTools, allowedTools: run.allowedTools, seen: run.seen, tickets: run.tickets, strictMcp: run.strictMcp, mcpConfig: run.mcpConfig, mcpDown: run.mcpDown || [], systemNote: run.systemNote, addDirs: run.addDirs || [], childPid: run.childPid ?? null, childStart: run.childStart ?? null,
         pending: [...run.pending.values()].map(({ input: _i, ...x }) => x) };
+      const added = !fs.existsSync(f);
       const tmp = `${f}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(body));
       rename(tmp, f);
       this.stamps.set(f, stamp(f));
       this.writers.delete(f);
-      this.prune(path.dirname(f));
+      if (added) this.prune(path.dirname(f));
     } catch (e) {
       // A run is not stopped over its history, but nobody may think it is saved: once per run, on stderr.
       if (!run.historyError) { run.historyError = String((e as Error)?.message || e); process.stderr.write(`cohorte: the run file ${f} could not be written (${run.historyError}) — other processes will not see this run's questions\n`); }
@@ -76,7 +80,10 @@ export class RunStore {
   private prune(projectDir: string): void {
     try {
       const rows = fs.readdirSync(projectDir).filter((n) => n.endsWith('.json')).map((n) => ({ n, t: fs.statSync(path.join(projectDir, n)).mtimeMs })).sort((a, b) => b.t - a.t);
-      for (const old of rows.slice(KEEP_PER_PROJECT)) fs.rmSync(path.join(projectDir, old.n), { force: true });
+      const over = rows.slice(KEEP_PER_PROJECT);
+      if (!over.length) return;
+      const kept = this.keep?.(path.basename(projectDir)); // it could not say (it throws): nothing is deleted this time
+      for (const old of over) if (!kept?.has(old.n.slice(0, -5))) fs.rmSync(path.join(projectDir, old.n), { force: true });
     } catch { /* ignore */ }
   }
 

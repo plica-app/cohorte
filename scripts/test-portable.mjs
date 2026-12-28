@@ -607,13 +607,13 @@ check("a script without a `#!` line is run as bash runs it", ns.status === 0 && 
       // …without trusting it for ever: the waiter runs in its own process (acquireLock blocks its thread)
       const waiter = join(d, "waiter.cjs");
       writeFileSync(waiter, `const L=require(${JSON.stringify(join(root, "scripts", "lib", "index.cjs"))});const t=Date.now();
-const l=L.acquireLock(process.argv[2],{timeoutMs:20000});process.stdout.write(JSON.stringify({got:!!l,ms:Date.now()-t,probes:L.lockStats.startProbes}));if(l)l.release();\n`);
+const l=L.acquireLock(process.argv[2],{timeoutMs:60000});process.stdout.write(JSON.stringify({got:!!l,ms:Date.now()-t,probes:L.lockStats.startProbes}));if(l)l.release();\n`);
       const waitFor = () => { const w = spawn(NODE, [waiter, lock], { stdio: ["ignore", "pipe", "inherit"] }); let o = ""; w.stdout.on("data", (x) => { o += x; }); return new Promise((res) => w.on("close", () => { try { res(JSON.parse(o)); } catch { res({ got: false, o }); } })); };
       let w = waitFor();
       await wait(700); // the waiter has identified the holder by now
       writeFileSync(join(lock, "owner.json"), JSON.stringify({ ...owner, start: owner.start - 86400 })); // "that pid is another process now"
       let res = await w;
-      check("a pid recycled WHILE a waiter waits is still found (at the next re-check), and the lock taken", res.got === true && res.ms < 12000 && res.probes >= 2, res);
+      check("a pid recycled WHILE a waiter waits is still found (at the next re-check), and the lock taken", res.got === true && (WIN || res.ms < 12000) && res.probes >= 2, res); // the re-check waits 20× what the probe cost: over 20 s where a PowerShell takes more than one
       plant(owner);
       w = waitFor();
       await wait(700);

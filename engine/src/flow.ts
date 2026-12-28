@@ -169,6 +169,7 @@ export class Flow {
     this.leases = new Leases(path.join(o.dataDir, 'leases'));
     this.talksDir = path.join(o.dataDir, 'talks');
     this.human = new HumanLog(path.join(o.dataDir, 'human'));
+    if (this.runs.store) this.runs.store.keep = (projectId) => this.runsInUse(projectId);
     this.features.onExternal = (before, f) => this.checkIntegrity(before, f);
     this.runs.hooks = {
       onEnd: (r) => { this.inflight += 1; setImmediate(() => { void this.onEnd(r).catch((e) => this.fail(r, e)).finally(() => { this.inflight -= 1; if (r.meta.featureId) this.release(r.projectId, r.meta.featureId); }); }); },
@@ -653,15 +654,33 @@ export class Flow {
   talk(projectId: string, runId: string): Talk | null {
     try { return JSON.parse(fs.readFileSync(this.talkFile(projectId, runId), 'utf8')) as Talk; } catch { return null; }
   }
+  /** The tickets each conversation wrote, read on the tickets themselves: its run is one of many, and is deleted with age. */
+  private ticketsByTalk(projectId: string): Map<string, Ticket[]> {
+    const out = new Map<string, Ticket[]>();
+    for (const t of this.tracker(this.project(projectId)).list()) if (t.conversation) out.set(t.conversation, [...(out.get(t.conversation) || []), t]);
+    return out;
+  }
+  /** The runs a person or the flow may still go back to: a conversation with the PO that is not settled (no ticket yet, or
+   *  one that waits for CP0 — a reply corrects it), and the lead and the current run of a feature in progress. */
+  private runsInUse(projectId: string): Set<string> {
+    const filed = this.ticketsByTalk(projectId);
+    const talks = this.talks(projectId).filter((t) => !t.dropped).map((t) => t.runId)
+      .filter((id) => !filed.has(id) || filed.get(id)!.some((t) => t.status === 'discussion' || t.status === 'validate'));
+    const features = this.features.list(projectId).filter((f) => f.phase !== 'done' && f.phase !== 'abandoned').flatMap((f) => [f.leadRunId, f.currentRunId]);
+    return new Set([...talks, ...features].filter((id): id is string => !!id));
+  }
   /** The conversations not dropped, newest first, as they stand — for a tool that reads them (`ticket list`, `watch`). */
   talkViews(projectId: string): TalkView[] {
-    return this.talks(projectId).filter((t) => !t.dropped).map((t) => {
+    const talks = this.talks(projectId).filter((t) => !t.dropped);
+    // only asked when a run is gone: this is read at every tick
+    const written = talks.some((t) => !this.runs.get(t.runId)) ? this.ticketsByTalk(projectId) : null;
+    return talks.map((t) => {
       const run = this.runs.get(t.runId);
       const texts = run ? textsOf(run.events) : [];
-      const tickets = [...new Set(Object.values(run?.tickets || {}))];
+      const tickets = run ? [...new Set(Object.values(run.tickets || {}))] : (written?.get(t.runId) || []).map((x) => x.id);
       const ended = run?.endedAt || t.at;
       const unfiled = !!run && run.status === 'done' && Date.now() - Date.parse(ended) < FILING_MS && proposalsOf(texts).some((x) => !run.tickets[x.ref]);
-      const state: TalkView['state'] = !run ? 'lost' : run.status === 'running' || unfiled ? 'writing' : t.questions.length ? 'asks'
+      const state: TalkView['state'] = !run ? (tickets.length ? 'filed' : 'lost') : run.status === 'running' || unfiled ? 'writing' : t.questions.length ? 'asks'
         : run.status === 'failed' ? 'failed' : run.status === 'stopped' ? 'lost' : tickets.length ? 'filed' : 'waits';
       // a run whose process died has no end of its own on file: its last event is when it was last seen
       const last = run?.events[run.events.length - 1];
