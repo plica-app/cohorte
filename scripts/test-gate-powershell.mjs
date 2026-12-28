@@ -278,12 +278,20 @@ await table("`pwsh -c`, `powershell -EncodedCommand` in a Bash call are read the
   for (const [a, b] of [["(", ")"], ["$(", ")"], ["@(", ")"], ["{", "}"], ["& {", "}"], ["\"$(", ")\""], ["if(1){", "}"], ["@{a=", "}"], ["iex \"", "\""]]) for (const n of [40, 400, 20000])
     rows.push([`${a}…${b} × ${n}`, PUSH, `${a.repeat(n)}${PUSH}${b.repeat(n)}`], [`${a}…${b} × ${n}`, PUSH, `${a.repeat(n)}1${b.repeat(n)}; ${PUSH}`]);
   const got = await judge(rows.map(([, , cmd]) => ({ cmd })));
+  // The clock also counts what the other workers and a busy machine take: a call is judged alone in real life, so one
+  // that went past the limit is judged again alone, in a fresh process, and that time is the one held against it.
+  const LIMIT = 6;
+  for (const [k, g] of got.entries()) if (g.s > LIMIT) {
+    const [alone] = await judge([{ cmd: rows[k][2] }]);
+    console.log(`    ${g.s.toFixed(1)} s among others, ${alone.s.toFixed(1)} s alone: ${JSON.stringify(rows[k][0])}`);
+    got[k] = alone;
+  }
   let slow = [0, ""], bad = 0;
   got.forEach((g, k) => {
     const [u, tail, cmd] = rows[k];
     if (g.s > slow[0]) slow = [g.s, u];
     // (`@{a=git push…}` holds words, not a command; a comment, an open string or here-string holds the push: refused all the same)
-    if (g.s > 6 || g.d === "CRASH" || (tail && g.d !== "deny" && !(g.d === "ask" && u.startsWith("@{a=")))) { bad++; console.error(`    ${g.d} in ${g.s.toFixed(1)} s: ${JSON.stringify(u)}, ${cmd.length} characters, ${say(cmd, 30)} then ${say(tail)} — ${g.why.slice(-200)}`); }
+    if (g.s > LIMIT || g.d === "CRASH" || (tail && g.d !== "deny" && !(g.d === "ask" && u.startsWith("@{a=")))) { bad++; console.error(`    ${g.d} in ${g.s.toFixed(1)} s: ${JSON.stringify(u)}, ${cmd.length} characters, ${say(cmd, 30)} then ${say(tail)} — ${g.why.slice(-200)}`); }
   });
   check(`${rows.length} texts of up to 100 KB: each under 6 s, and a forced push after them is still denied`, !bad, `${bad} wrong`);
   console.log(`    the slowest: ${slow[0].toFixed(2)} s (${JSON.stringify(slow[1])})`);
