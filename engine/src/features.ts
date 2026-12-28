@@ -173,7 +173,7 @@ export class FeatureStore {
       for (const d of f.decisions) {
         const src = d.source && d.source.kind !== 'none' ? ` · source: ${d.source.kind}${d.source.ref ? ` (${d.source.ref})` : ''}` : '';
         const state = d.contested ? ` · CONTESTED by the developer: ${d.contested.note || '(no note)'}` : d.confirmed ? ' · confirmed at CP3' : '';
-        lines.push(`- [${d.by}] ${d.stage} · ${d.header ? `${d.header} · ` : ''}${d.question} → **${d.chosen}**${src}${state}`);
+        lines.push(`- [${d.typed ? 'human' : d.by}] ${d.stage} · ${d.header ? `${d.header} · ` : ''}${d.question} → **${d.chosen}**${src}${state}`);
       }
       lines.push('');
     }

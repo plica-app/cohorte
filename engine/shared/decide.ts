@@ -12,6 +12,11 @@ export interface Unproven { text: string; why: string; /** the developer already
 /** `ids`: the first ones proven, when the criteria carry ids; `by`: what proved them, from the reports. */
 export interface Proven { n: number; ids: string[]; by: string[] }
 
+/** A choice made without the developer and not signed off yet; `why`: what settled it. */
+export interface DecidedChoice { question: string; chosen: string; why: string }
+/** What shipping signs off: the choices, and how many steps (a checkpoint) were answered outside this screen. */
+export interface Decided { choices: DecidedChoice[]; steps: number }
+
 /**
  * `reservations`, `out-of-reach`: those CP2s, read into their parts. `stopped`: any other CP2 (its reason says it).
  * `ready`: a CP3 on a clean review. `held`: a CP3 for another reason (the ship failed, the branch was not pushed).
@@ -23,6 +28,8 @@ export interface DecideView {
   criteria: { total: number; open: number; more: number }; unproven: Unproven[]; proven: Proven;
   /** What the review still holds open (CP2), or left aside (CP3). */
   findings: DecideFindings | null;
+  /** CP3: what was decided on the developer's behalf. */
+  decided: Decided;
   /** CP3: the time the stages worked, and the time the developer was waited on before this checkpoint. */
   time: { workMs: number; waitedMs: number } | null;
   /** CP3: why nothing can be said of the criteria (`its worktree is gone`): no count above means anything then. */

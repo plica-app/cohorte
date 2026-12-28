@@ -305,7 +305,7 @@ describe('one project at a time (COH-65)', () => {
   });
 });
 
-const view = (o: Partial<DecideView>): DecideView => ({ kind: 'stopped', points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, time: null, ...o });
+const view = (o: Partial<DecideView>): DecideView => ({ kind: 'stopped', points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, decided: { choices: [], steps: 0 }, time: null, ...o });
 const red = (o: Partial<RedView> = {}): RedView => ({ pr: 7, failed: [{ name: 'rust (windows)', tookMs: 206_000, errors: ['error: unused import'], why: '' }], other: [], passed: 15, reading: false, next: 'start', cap: 2, rounds: 0, note: '', ...o });
 const point = { kind: 'risk', where: 'core', what: 'w', needs: 'n' }; const item = { item: 'i', why: 'w', needs: 'n' };
 

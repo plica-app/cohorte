@@ -127,7 +127,7 @@ function createHost({ globalDir, version, scope }) {
   const dist = path.join(__dirname, '..', 'engine', 'dist');
   const lib = (n) => require(path.join(dist, 'src', `${n}.js`));
   const { parseReviewReport } = lib('findings');
-  const { decideFor, decideStamp } = lib('decide');
+  const { decideFor, decideStamp, toSignOff } = lib('decide');
   const { redNext, redOfReport } = lib('prred');
   const { headSha } = lib('basesync');
   const { changesOf, fileDiff } = lib('changes');
@@ -320,7 +320,7 @@ function createHost({ globalDir, version, scope }) {
         log: logOf(run, f.worktree), plan: f.plan || null, worktree: f.worktree || null,
         stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '', startedAt: s.startedAt, endedAt: s.endedAt || null })),
         findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
-        decided: f.decisions.filter((d) => d.by !== 'human' && !d.contested).map((d) => ({ question: d.question, chosen: d.chosen })),
+        decided: toSignOff(f.decisions).map((d) => ({ question: d.question, chosen: d.chosen })),
         ...(f.worktree && ((f.checkpoint && f.checkpoint.kind !== 'cp1') || (p && pullOf(p, f).red)) ? { changes: changesFor(p || { id: pid, root: f.worktree }, f).view } : {}),
       };
     },

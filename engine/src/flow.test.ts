@@ -1103,6 +1103,9 @@ describe('audit T03-integrity-positive-branches — a record another process rew
       expect(forge(s, 'b', (r) => { r.decisions.push(decision('d-decider', 'decider')); }).integrity ?? null).toBeNull();
       s.flow.human.record(s.project.id, { feature: 'c', kind: 'answer', by: 'cli', ref: 'd-given' }); // answered at another terminal
       expect(forge(s, 'c', (r) => { r.decisions.push(decision('d-given', 'human')); }).integrity ?? null).toBeNull();
+      // one said to be typed by them, which keeps it off the list they sign off at CP3
+      const t = s.feature('t'); s.flow.features.phase(t, 'autopilot');
+      expect(forge(s, 't', (r) => { r.decisions.push({ ...decision('d-typed', 'decider'), by: 'remote', typed: true }); }).integrity?.reason).toMatch(/you did not give it/);
       // an answer on file for another decision does not cover this one
       expect(forge(s, 'c', (r) => { r.decisions.push(decision('d-other', 'human')); }).integrity?.reason).toMatch(/you did not give it/);
     } finally { s.done(); }

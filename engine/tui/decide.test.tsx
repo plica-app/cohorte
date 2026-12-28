@@ -22,7 +22,7 @@ const feature = (id: string, o: Partial<TuiFeature>): TuiFeature => ({ id, title
   driven: false, lost: false, pausing: null, asks: [], permission: null, pr: null, pendingStage: null, sessionLead: false, leadBusy: false, ...o });
 const row = (id: string, title: string, f: Partial<TuiFeature> | null, t: object = {}): TuiRow => ({ projectId: 'p', project: 'app', id, feature: f && feature(id, f),
   ticket: { id, title, type: 'feature', status: 'backlog', requester: '', priority: 'medium', size: 'S', created: '', updated: '', parent: null, pr: null, conversation: null, need: '', value: '', criteria: [], outOfScope: [], notes: '', feedback: [], dependsOn: [], ...t } as TuiRow['ticket'] });
-const view = (o: Partial<DecideView>): DecideView => ({ kind: 'stopped', points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, time: null, ...o });
+const view = (o: Partial<DecideView>): DecideView => ({ kind: 'stopped', points: [], items: [], criteria: { total: 0, open: 0, more: 0 }, unproven: [], proven: { n: 0, ids: [], by: [] }, findings: null, decided: { choices: [], steps: 0 }, time: null, ...o });
 const file = (path: string, o = {}) => ({ path, status: 'M' as const, plus: 40, minus: 12, binary: false, untracked: false, ...o });
 const CHANGES: ChangesView = { base: 'abc', files: 4, more: 0, error: '', groups: [
   { name: 'contract', plus: 70, minus: 0, files: [file(`contract/a${EVIL}.ts`, { status: 'A', plus: 70, minus: 0 })] },
@@ -179,6 +179,23 @@ describe('any width', () => {
     const t = await screen([row('a', 'Read tickets', READY)], { cols: 80 }); await t.press(RIGHT, '4');
     for (const cols of [30, 22, 21, 10, 4, 1, 80]) await t.size(cols);
     expect(t.text()).toContain('src/app/AppBar.tsx'); expect(t.error()).toBe('');
+  });
+});
+
+describe('what was decided on your behalf', () => {
+  const choice = (n: number, o = {}) => ({ question: `Which date${EVIL} for case ${n}?`, chosen: `the last${EVIL}`, why: 'the spec settles it', ...o });
+  const ready = (decided: DecideView['decided']) => [row('a', 'Read tickets', { ...READY, decide: { ...READY.decide, decided } })];
+  it.each([[120], [80]])('at %i columns: each choice with its reason, before what is proven, and the steps in one line', async (cols) => {
+    const t = await at(cols)(ready({ choices: [choice(1), choice(2, { why: 'answered outside this screen' })], steps: 4 })); t.sound();
+    expect(t.said()).toMatch(/Not proven .*Decided on your behalf shipping confirms them · Which date for case 1\? the last · the spec settles it · Which date for case 2\? the last · answered outside this screen 4 steps were also answered outside this screen: 2 lists them Proven/);
+  });
+  it('steps alone, one of them; nothing decided: no heading', async () => {
+    expect((await screen(ready({ choices: [], steps: 1 }))).said()).toContain('shipping confirms them 1 step was answered outside this screen: 2 lists it Proven');
+    expect((await screen(ready({ choices: [], steps: 0 }))).text()).not.toContain('on your behalf');
+  });
+  it('a question as long as a page takes two lines, its answer stays in sight; many of them scroll', async () => {
+    const t = await screen(ready({ choices: Array.from({ length: 12 }, (_, i) => choice(i, { question: `case ${i}: ${'a long question '.repeat(40)}` })), steps: 0 })); t.sound();
+    expect(t.said()).toMatch(/case 0: (?:a long question ){5,9}[a-z ]*… the last/); expect(t.error()).toBe('');
   });
 });
 

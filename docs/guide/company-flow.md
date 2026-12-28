@@ -159,7 +159,8 @@ The autonomy level (the project's settings, `~/.claude/cohorte-ui/settings/<proj
 written decision), **balanced** (also visible ones, unanimous — the default), **autonomous** (also a
 precedent in the code, 2 votes out of 3).
 
-At CP3 every decision taken on your behalf is listed with its source. Shipping **confirms** them;
+At CP3 every decision taken on your behalf is listed with its source, on the screen's **Decide** tab. An answer you
+typed yourself is not among them, nor one you signed off at an earlier CP3. Shipping **confirms** them;
 **"I would not have done that"** contests one. Both are remembered: the decider reads your answers,
 confirmations and contests the next time, wherever you typed them (the TUI, a terminal, `--follow`) — the more features go through, the fewer questions reach you.
 

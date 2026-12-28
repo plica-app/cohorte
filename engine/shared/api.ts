@@ -159,6 +159,8 @@ export interface DecisionRecord {
    *  at the run's own screen: listed at CP3 with the decider's, never learned as a preference. */
   by: 'decider' | 'human' | 'remote'; agreement: number | null; category: string | null; source: DecisionSource | null; rationale: string;
   contested: { at: string; note: string } | null; confirmed: boolean;
+  /** A `remote` answer the developer typed (the screen, a terminal following the run): theirs, nothing to sign off. */
+  typed?: true;
 }
 export interface Correction { at: string; checkpoint: CheckpointKind | 'pr'; text: string }
 export interface FeatureView {
