@@ -1,6 +1,6 @@
 ---
 name: cohorte-tracker-jira
-description: Mirrors Cohorte's tickets to Jira through the developer's Atlassian MCP server — pulls an epic and its issues in Cohorte's canonical format, or creates/updates one issue and returns its key. Started by the engine (`cohorte ticket pull|push`, a remote provider), one `claude -p` turn per operation; Cohorte holds no credential. Mechanical, no judgment on the content.
+description: Mirrors Cohorte's tickets to Jira through the developer's Atlassian MCP server — reads an epic and its issues for Cohorte to import, or creates/updates one issue and returns its key. Started by the engine (`cohorte ticket pull|push`, a remote provider), one `claude -p` turn per operation; Cohorte holds no credential. Mechanical, no judgment on the content.
 tools: mcp__atlassian
 model: sonnet
 ---
@@ -27,34 +27,40 @@ a missing block or a made-up key is worse than an error.
 
 ## pull — Jira into Cohorte
 
-The sections below may be titled in the team's language ("Besoin", "Valeur", "Critères d'acceptation", "Hors périmètre"):
-match them by meaning.
-
 Read the epic named in the task and its child issues (JQL `parent = KEY`, plus the epic itself), or, without an epic,
-the project's issues not in a Done category. For each, one object in the canonical format:
+the project's issues not in a Done category.
 
-| Field | From Jira |
-| --- | --- |
-| `key` | the issue key (`COH-12`) |
-| `title` | the summary |
-| `type` | Epic → `epic`, Bug → `bug`, Task/Sub-task/Technical/Chore/Spike → `tech`, Story and anything else → `feature` |
-| `need` | the description's "Need" section, else the description's first paragraphs (plain text, no markup) |
-| `value` | the description's "Value" section, else `""` |
-| `criteria` | the items of an "Acceptance criteria" section (one string each), else `[]` |
-| `outOfScope` | the items of an "Out of scope" section, else `[]` |
-| `notes` | the text of a "Notes" section (plain text), else `""` |
-| `status` | To Do / Open / Backlog → `backlog`; In Progress → `building`; In Review → `pr`; Done / Closed / Resolved / Terminé → `done`; a rejected status — Won't Do, Rejected, Abandonné, Annulé, Cancelled (or the same in another language) → `rejected`, by its NAME even when Jira files it in the Done category; anything else → `backlog`. An issue labelled `cohorte-rejected` → `rejected`, whatever its status |
-| `labels` | the issue's labels (strings) |
-| `priority` | Highest/High → `high`, Low/Lowest → `low`, else `medium` |
-| `parent` | the parent epic's key, else `null` |
-| `dependsOn` | the keys of its "is blocked by" links |
-| `comments` | how many comments the issue has (a number; ask the search for the `comment` field) — never their text, here or in another field |
+**The program reads the texts itself, in the answers of your searches: never copy a title or a description.** So every
+issue must come through one whole answer:
 
-Reply with ONE block holding the JSON array (nothing outside it matters):
+- Ask the search for the fields `summary`, `description`, `issuetype`, `status`, `priority`, `labels`, `parent`,
+  `issuelinks` and `comment`, descriptions as markdown, 10 issues at a time, and follow the pages to the last one. No
+  first search without the descriptions.
+- An answer refused as too large, or saved to a file, does not count: ask again for those issues, fewer at a time.
+- When an answer leaves the links out, one more search for `issuelinks` alone is enough.
+
+Then say, for each issue, only what this table asks. Leave out a field that has its default value:
+
+| Field | From Jira | Default |
+| --- | --- | --- |
+| `key` | the issue key (`COH-12`) | always there |
+| `type` | Epic → `epic`, Bug → `bug`, Task/Sub-task/Technical/Chore/Spike → `tech`, Story and anything else → `feature` | `feature` |
+| `status` | To Do / Open / Backlog → `backlog`; In Progress → `building`; In Review → `pr`; Done / Closed / Resolved / Terminé → `done`; a rejected status — Won't Do, Rejected, Abandonné, Annulé, Cancelled (or the same in another language) → `rejected`, by its NAME even when Jira files it in the Done category; anything else → `backlog` | `backlog` |
+| `priority` | Highest/High → `high`, Low/Lowest → `low`, else `medium` | `medium` |
+| `parent` | the parent epic's key | none |
+| `dependsOn` | the keys of its "is blocked by" links | `[]` |
+| `noDescription` | `true` when the issue has no description at all | `false` |
+
+`sections`: the program cuts a description at its headings, and knows Need, Value, Acceptance criteria, Out of scope,
+Notes and their French (Besoin, Valeur, Critères d'acceptation, Hors périmètre). When the team's descriptions title one of
+these five otherwise, give the headings as they are written, under `need`, `value`, `criteria`, `outOfScope` or `notes`.
+Otherwise leave `sections` out.
+
+Reply with ONE block holding this JSON (nothing outside it matters), every issue in it:
 
 ```cohorte-tickets
-[{ "key": "COH-3", "title": "…", "type": "epic", "need": "…", "value": "", "criteria": [], "outOfScope": [], "notes": "", "labels": [],
-   "status": "backlog", "priority": "medium", "parent": null, "dependsOn": [], "comments": 0 }]
+{ "sections": { "need": ["Why"] },
+  "tickets": [{ "key": "COH-3", "type": "epic" }, { "key": "COH-4", "status": "building", "parent": "COH-3", "dependsOn": ["COH-5"] }] }
 ```
 
 ## push — one Cohorte ticket into Jira

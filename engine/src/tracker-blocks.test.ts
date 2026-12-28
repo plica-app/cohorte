@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { lastOf, proposalsOf, remoteTicketsOf, stripBlocks, ticketKeyOf, toPlan, toRemoteTicket, trackerFailureOf } from '../shared/blocks';
+import { lastOf, proposalsOf, stripBlocks, ticketKeyOf, toPlan, toRemoteTicket, trackerFailureOf, trackerReplyOf, type RemoteTicket } from '../shared/blocks';
 
+const remoteTicketsOf = (text: string): RemoteTicket[] | null => trackerReplyOf(text)?.entries.map(toRemoteTicket).filter((t): t is RemoteTicket => !!t) ?? null;
 const fence = (kind: string, body: string): string => '```' + kind + '\n' + body + '\n```';
 
 describe('the tracker agent blocks', () => {
@@ -23,6 +24,10 @@ describe('the tracker agent blocks', () => {
     expect(remoteTicketsOf(fence('cohorte-tickets', '[{"key":"A-1","title":"x"}]') + fence('cohorte-tickets', '[{"key":"B-2","title":"y"}]'))!.map((t) => t.key)).toEqual(['B-2']);
     expect(toRemoteTicket(undefined)).toBeNull();
     expect(remoteTicketsOf(undefined as unknown as string)).toBeNull();
+  });
+  it('reads the headings a reply names, with its tickets', () => {
+    expect(trackerReplyOf(fence('cohorte-tickets', '{"sections":{"need":["Why"],"value":"Gain","x":3},"tickets":[{"key":"COH-1"},null]}'))).toEqual({ entries: [{ key: 'COH-1' }], sections: { need: ['Why'], value: ['Gain'], x: [] } });
+    expect(trackerReplyOf(fence('cohorte-tickets', '[{"key":"COH-1"}]'))).toEqual({ entries: [{ key: 'COH-1' }], sections: {} });
   });
   it('reads the key of a push, the last valid one', () => {
     expect(ticketKeyOf(fence('cohorte-ticket-key', '{"key":"COH-12"}'))).toBe('COH-12');

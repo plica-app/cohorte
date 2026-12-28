@@ -7,6 +7,15 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.15.1 — 2026-12-28
+
+- **Pulling a large Jira project works, and takes far less time.** The session copied every description into its reply: 68
+  open issues took six minutes, and Cohorte stopped it after five ("the Jira session took longer than 300s"). It now only
+  classifies the issues, and Cohorte reads their texts in Jira's own answers: the same pull takes about a minute.
+- **A pulled ticket has the whole text of its issue.** A section longer than 4,000 characters was cut, and the session could
+  shorten others. A part of the description that is none of Cohorte's sections goes to the notes.
+- An issue whose text did not come through is left as it is and named. A pull may take 15 minutes instead of 5.
+
 ## 1.15.0 — 2026-12-28
 
 - **Before you ship, the screen shows what was decided on your behalf.** Shipping signs those choices off, and only the

@@ -5,56 +5,72 @@
 // their config declares it; no --strict-mcp-config, which would need its definition) — and reads or writes Jira with
 // it. What it is to do is the installed agent sheet
 // `cohorte-tracker-jira` (core/agents/, appended to its system prompt); what it did comes back in a fenced block the
-// engine parses (shared/blocks.ts): ```cohorte-tickets```, ```cohorte-ticket-key``` or ```cohorte-tracker-error```.
+// engine parses (shared/blocks.ts): ```cohorte-tickets```, ```cohorte-ticket-key``` or ```cohorte-tracker-error```. The
+// texts of a pull are not in it: they are read in the search answers of the session's stream (jira-issues.ts).
 // No block, an error block, a timeout: a FlowError — a mirror never silently succeeds.
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Ticket } from '../../shared/api';
-import { remoteTicketsOf, ticketKeyOf, trackerFailureOf, type RemoteTicket } from '../../shared/blocks';
+import { ticketKeyOf, trackerFailureOf, trackerReplyOf, type RemoteTicket } from '../../shared/blocks';
 import { ticketProblems, type TicketDraft } from '../../shared/ticket-format';
 import { FlowError } from '../agents';
 import type { Tracker } from '../tracker';
 import type { ProviderCapabilities, TicketProvider } from '../providers';
 import { startClaude } from '../claude';
 import { endProgram } from '../system';
+import { issuesIn, ticketsOf, type ReadIssue } from './jira-issues';
 
 export const JIRA_AGENT = 'cohorte-tracker-jira';
 /** MCP server names the Atlassian server is usually registered under (`claude mcp add atlassian …`, claude.ai's connector). */
 const MCP_SERVERS = ['atlassian', 'claude_ai_Atlassian', 'atlassian-remote'];
+/** How long a session may take: a push writes one issue, a pull reads a whole project. */
+const PUSH_MS = 5 * 60_000;
+const PULL_MS = 15 * 60_000;
 /** Local statuses a pull keeps: the flow is working on the ticket, or it still waits for a person's CP0 — Jira has no such
  * status, its To Do never means "validated". */
 const KEPT = ['discussion', 'validate', 'framing', 'building', 'checkpoint', 'pr'];
 
 export interface JiraConfig { project?: string; site?: string; mcp?: string[] | string; model?: string }
-export interface AgentReply { text: string }
+/** The session's final text, and the issues its tools answered with. */
+export interface AgentReply { text: string; issues?: ReadIssue[] }
 /** Runs one tracker session: the task in, its final text out. Injected by the tests; spawns `claude -p` by default. */
 export type TrackerRunner = (task: string, system: string, opts: { cwd: string; allowed: string[]; only: string[]; model: string; timeoutMs: number }) => Promise<AgentReply>;
 
 export const claudeRunner: TrackerRunner = (task, system, { cwd, allowed, only, model, timeoutMs }) => new Promise((resolve, reject) => {
   const bin = process.env.COHORTE_CLAUDE_BIN || 'claude';
-  const args = ['-p', '--output-format', 'json', '--model', model, '--no-session-persistence', '--append-system-prompt', system,
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--no-session-persistence', '--append-system-prompt', system,
     '--allowedTools', allowed.join(' '),
     // Only what this session needs: the developer's other MCP servers, the skills and the built-in tools are some 40k
     // tokens on every call. ToolSearch stays — without it every tool of the server is loaded in full, which costs far more.
     '--disable-slash-commands', '--tools', 'ToolSearch',
     ...(only.length ? ['--settings', JSON.stringify({ allowedMcpServers: only.map((serverName) => ({ serverName })) })] : [])];
-  let out = ''; let err = ''; let timedOut = false;
+  let rest = ''; let plain = ''; let err = ''; let timedOut = false;
+  let result: { text: string; isError: boolean } | null = null;
+  const issues: ReadIssue[] = [];
+  const line = (l: string): void => {
+    let v: any = null;
+    try { v = JSON.parse(l); } catch { /* plain text */ }
+    if (!v || typeof v !== 'object') { plain += `${l}\n`; return; }
+    if (v.type === 'result') result = { text: typeof v.result === 'string' ? v.result : '', isError: v.is_error === true };
+    else issues.push(...issuesIn(v));
+  };
   let child;
   try { child = startClaude(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COHORTE_TRACKER: 'jira' } }); }
   catch (e) { reject(new FlowError(`could not start ${bin}: ${String((e as Error)?.message || e)}`)); return; }
   const timer = setTimeout(() => { timedOut = true; endProgram(child); }, timeoutMs);
-  child.stdout.on('data', (d: Buffer) => { out += d; });
+  child.stdout.setEncoding('utf8'); // a character may be cut between two reads
+  child.stdout.on('data', (d: string) => { const ls = (rest + d).split('\n'); rest = ls.pop()!; ls.forEach(line); });
   child.stderr.on('data', (d: Buffer) => { err += d; });
   child.on('error', (e: Error) => { clearTimeout(timer); reject(new FlowError(`could not start ${bin}: ${e.message}`)); });
   child.on('close', (code: number | null) => {
     clearTimeout(timer);
-    if (timedOut) { reject(new FlowError(`the Jira session took longer than ${Math.round(timeoutMs / 1000)}s — nothing was changed locally`)); return; }
-    let text = out; let isError = false;
-    try { const v = JSON.parse(out); if (typeof v.result === 'string') text = v.result; isError = v.is_error === true; } catch { /* plain text */ }
+    if (timedOut) { reject(new FlowError(`the Jira session took longer than ${Math.round(timeoutMs / 1000)}s — nothing was changed locally (COHORTE_TRACKER_TIMEOUT_MS sets that limit)`)); return; }
+    if (rest) line(rest);
+    const { text, isError } = result ?? { text: plain, isError: false };
     if ((code !== 0 || isError) && !trackerFailureOf(text)) { reject(new FlowError(`the Jira session failed (exit ${code})${err.trim() ? `: ${err.trim().split('\n').slice(-1)[0]}` : ''}`)); return; }
-    resolve({ text });
+    resolve({ text, issues });
   });
   child.stdin.on('error', () => { /* closed early */ });
   child.stdin.end(task);
@@ -121,28 +137,32 @@ export class JiraProvider implements TicketProvider {
     if (!cfg.project || !/^[A-Z][A-Z0-9_]{0,19}$/.test(cfg.project)) throw new FlowError('tickets.provider is jira but tickets.jira.project (the Jira project key, e.g. COH) is missing or not a key — run /cohorte-setup');
   }
 
-  private async ask(task: string): Promise<string> {
+  private async ask(task: string, limitMs: number): Promise<{ text: string; issues: ReadIssue[] }> {
     // `tickets.jira.mcp` is "the name(s)" of the server: one name written as a string is a one-item list, like the
     // profile's other lists — it used to throw `names.map is not a function` (audit JIRA-MCP-SCALAR-CRASH)
     const given = ([] as unknown[]).concat(this.cfg.mcp ?? []).filter((n): n is string => typeof n === 'string' && !!n.trim()).map((n) => n.trim());
     const names = given.length ? given : MCP_SERVERS;
     const allowed = names.map((s) => `mcp__${s}`);
     const only = declaredServers(this.o.globalDir, this.o.cwd, names);
-    const timeoutMs = this.o.timeoutMs ?? (Number(process.env.COHORTE_TRACKER_TIMEOUT_MS) || 300000);
-    const { text } = await (this.o.run || claudeRunner)(task, agentSheet(this.o.globalDir), { cwd: this.o.cwd, allowed, only, model: this.cfg.model || 'sonnet', timeoutMs });
+    const timeoutMs = this.o.timeoutMs ?? (Number(process.env.COHORTE_TRACKER_TIMEOUT_MS) || limitMs);
+    const { text, issues = [] } = await (this.o.run || claudeRunner)(task, agentSheet(this.o.globalDir), { cwd: this.o.cwd, allowed, only, model: this.cfg.model || 'sonnet', timeoutMs });
     const failure = trackerFailureOf(text);
     if (failure) {
       throw new FlowError(failure.error === 'not-connected'
         ? `the Atlassian MCP server is not connected in Claude Code — connect it (claude mcp add, or the claude.ai connector), then retry${failure.message ? ` (${failure.message})` : ''}`
         : `Jira: ${failure.error}${failure.message ? ` — ${failure.message}` : ''}`);
     }
-    return text;
+    return { text, issues };
   }
 
   async pull(scope: { epic?: string }): Promise<{ pulled: Ticket[] }> {
-    const text = await this.ask(pullTask(this.cfg, scope.epic));
-    const remote = remoteTicketsOf(text);
-    if (!remote) throw new FlowError('the Jira session gave no ```cohorte-tickets``` block — nothing was pulled');
+    const { text, issues } = await this.ask(pullTask(this.cfg, scope.epic), PULL_MS);
+    const reply = trackerReplyOf(text);
+    if (!reply) throw new FlowError('the Jira session gave no ```cohorte-tickets``` block — nothing was pulled');
+    const { tickets: remote, unread, unlisted } = ticketsOf(reply, issues);
+    if (unread.length && !remote.length) throw new FlowError(`the Jira session read none of the ${unread.length} issue(s) it lists — nothing was pulled`);
+    if (unread.length) process.stderr.write(`cohorte: not pulled, their text did not come through — pull again: ${unread.join(', ')}\n`);
+    if (unlisted.length) process.stderr.write(`cohorte: read in Jira but left out by the session, not pulled — pull again if they belong here: ${unlisted.join(', ')}\n`);
     const pulled = upsert(this.tr, remote);
     const commented = remote.filter((r) => r.comments > 0 && !['done', 'rejected'].includes(r.status) && pulled.some((t) => t.key === r.key));
     if (commented.length) process.stderr.write(`cohorte: comments are not pulled — read them in Jira, and put what matters in the description: ${commented.map((r) => `${r.key} (${r.comments})`).join(', ')}\n`);
@@ -151,7 +171,7 @@ export class JiraProvider implements TicketProvider {
 
   async push(t: Ticket): Promise<{ key: string | null }> {
     const keyOfId = (id: string | null): string | null => (id ? this.tr.get(id)?.key || null : null);
-    const text = await this.ask(pushTask(this.cfg, t, { parent: keyOfId(t.parent), blockedBy: t.dependsOn.map(keyOfId).filter((k): k is string => !!k) }));
+    const { text } = await this.ask(pushTask(this.cfg, t, { parent: keyOfId(t.parent), blockedBy: t.dependsOn.map(keyOfId).filter((k): k is string => !!k) }), PUSH_MS);
     const key = ticketKeyOf(text);
     if (!key) throw new FlowError(`the Jira session gave no \`\`\`cohorte-ticket-key\`\`\` block — ${t.key ? `${t.key} may not be updated` : 'no issue key to keep'}`);
     return { key };

@@ -115,7 +115,7 @@ export function proposalsOf(texts: string[]): TicketProposal[] {
 // The tracker agent's blocks (providers/jira.ts): what it read on the team's tracker, the key of what it wrote, or
 // why it could not. Same rules: pure, total — anything malformed is dropped, never thrown.
 //
-//   ```cohorte-tickets        the tickets it read, in the canonical format, each with its `key`   → RemoteTicket[]
+//   ```cohorte-tickets        what it says of each ticket it read, by `key`                         → TrackerReply
 //   ```cohorte-ticket-key     the key of the issue it created or updated: { "key": "COH-12" }      → string
 //   ```cohorte-tracker-error  it could not do it: { "error": "not-connected" | …, "message": "…" } → TrackerFailure
 
@@ -162,13 +162,22 @@ export function toRemoteTicket(v: unknown): RemoteTicket | null {
   };
 }
 
-/** The tickets of the LAST parseable ```cohorte-tickets``` array (a key seen twice: its last entry); null when none. */
-export function remoteTicketsOf(text: string): RemoteTicket[] | null {
-  const arrays = rawBlocks(text, 'cohorte-tickets').filter(Array.isArray) as unknown[][];
-  if (!arrays.length) return null;
-  const byKey = new Map<string, RemoteTicket>();
-  for (const v of arrays[arrays.length - 1].slice(0, 500)) { const t = toRemoteTicket(v); if (t) byKey.set(t.key, t); }
-  return [...byKey.values()];
+/** A pull's reply: an entry per issue, and the headings that hold each section when they are not the usual ones. */
+export interface TrackerReply { entries: Record<string, unknown>[]; sections: Record<string, string[]> }
+
+/** The LAST parseable ```cohorte-tickets``` block: `{ sections, tickets: […] }`, or the array alone; null when none. */
+export function trackerReplyOf(text: string): TrackerReply | null {
+  const of = (v: unknown): TrackerReply | null => {
+    const o = v as { tickets?: unknown; sections?: unknown } | null;
+    const all = Array.isArray(v) ? v : Array.isArray(o?.tickets) ? o.tickets : null;
+    if (!all) return null;
+    const named = !Array.isArray(v) && o?.sections && typeof o.sections === 'object' ? Object.entries(o.sections) : [];
+    return {
+      entries: all.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object'),
+      sections: Object.fromEntries(named.map(([k, n]) => [k, list(typeof n === 'string' ? [n] : n)])),
+    };
+  };
+  return rawBlocks(text, 'cohorte-tickets').map(of).filter((r): r is TrackerReply => !!r).pop() ?? null;
 }
 
 /** The key of the last parseable ```cohorte-ticket-key``` block; null when none. */
