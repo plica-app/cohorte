@@ -596,7 +596,7 @@ console.log("sync — a project whose lint may read cohorte's files; an install 
   write(join(d, "eslint.config.js"), "export default [];\n");
   write(join(d, "package.json"), JSON.stringify({ devDependencies: { prettier: "3" } }));
   const first = cli(sb, "sync", d);
-  check("sync says once, when it adds the .cjs, which tools to tell", first.status === 0 && /ESLint and Prettier: if it reads the whole repository/.test(first.out), first.out);
+  check("sync says once, when it adds the .cjs, which tools to tell", first.status === 0 && /ESLint and Prettier: a check that reads the whole repository/.test(first.out), first.out);
   check("…and not again", !/whole repository/.test(cli(sb, "sync", d).out));
   const plain = gitRepo().d;
   check("…nor in a project that has none", !/whole repository/.test(cli(sb, "sync", plain).out));
