@@ -2411,16 +2411,12 @@ if (section("gate.py — surface ownership")) {
     run(edit("Write", join(single, "src/contract/x.ts"), single, as("app")), { projectDir: single }).decision === "deny");
 
   // Linked worktrees: surface paths resolve against the target's own checkout.
-  const wt = join(d, "..", `${d.split("/").pop()}-own-wt`);
+  const wt = join(d, "..", `${basename(d)}-own-wt`);
   const nested = join(d, ".worktrees", "n");
-  let ok = false;
-  try {
-    execFileSync("git", ["worktree", "add", "-q", "-b", "feature/o", wt], { cwd: d, stdio: "ignore" });
-    tmps.push(wt);
-    execFileSync("git", ["worktree", "add", "-q", "-b", "feature/n", nested], { cwd: d, stdio: "ignore" });
-    ok = true;
-  } catch { /* worktree unsupported */ }
-  if (ok) {
+  tmps.push(wt);
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feature/o", wt], { cwd: d, stdio: ["ignore", "ignore", "inherit"] });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "feature/n", nested], { cwd: d, stdio: ["ignore", "ignore", "inherit"] });
+  {
     for (const [base, label] of [[wt, "sibling worktree"], [nested, "worktree nested under the main checkout"]]) {
       const inW = run(edit("Write", join(base, "apps/api/src/n.ts"), d, as("backend")), at);
       check(`${label}, lead session in main: its apps/api ⇒ allow`, inW.raw === "", inW.reason);
@@ -2431,8 +2427,6 @@ if (section("gate.py — surface ownership")) {
     check("session opened in the worktree (profile.json only in main) ⇒ still enforced, in-tree allow", fromWt.raw === "", fromWt.reason);
     const fromWtOut = run(edit("Write", join(wt, "apps/web/src/n.tsx"), wt, as("backend")), { projectDir: wt });
     check("…and out-of-tree deny", fromWtOut.decision === "deny", fromWtOut.reason);
-  } else {
-    console.log("  – skipped (git worktree unavailable)");
   }
 }
 
