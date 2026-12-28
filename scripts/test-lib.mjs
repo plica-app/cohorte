@@ -294,6 +294,18 @@ console.log("doctor.js — the /cohorte-check port");
   eq("…the node form, or the project's own script of that name, says nothing", by(s.checks, "agents").status, "ok");
   writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
 
+  // an agent rendered from an install in another Claude folder, before 1.14.1
+  const core = (at) => writeFileSync(join(d, ".claude", "agents", "backend.md"), `> - \`<core>\` = \`${at}\` — the assets\n`);
+  core("~/.claude-work/cohorte");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  check("an agent that names one machine's cohorte folder ⇒ warn, named, /cohorte-update",
+    by(s.checks, "agents").status === "warn" && /backend\.md: cohorte's folder is written in there/.test(by(s.checks, "agents").detail) && /cohorte-update/.test(by(s.checks, "agents").fix),
+    JSON.stringify(by(s.checks, "agents")));
+  core("~/.claude/cohorte");
+  s = await state({ projectRoot: d, globalDir: g, cliVersion: "9.9.9", offline: true });
+  eq("…the folder every machine has says nothing", by(s.checks, "agents").status, "ok");
+  writeFileSync(join(d, ".claude", "agents", "backend.md"), "x");
+
   // Bash listed alone: a Windows machine without Git Bash gives that agent no shell at all
   const { checkAgents } = require(join(root, "lib/doctor.js"));
   const withTools = (tools, win) => { writeFileSync(join(d, ".claude", "agents", "backend.md"), `---\nname: backend\ntools: ${tools}\n---\nx\n`); return checkAgents({ surfaces: [{ key: "backend", agent: "backend" }] }, d, win); };

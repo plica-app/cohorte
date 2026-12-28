@@ -572,6 +572,12 @@ console.log("sync and doctor — agents that still call the .sh scripts");
   const allow = JSON.parse(read(join(d, ".claude/settings.local.json"))).permissions.allow;
   check("…the old allow rule is kept (with the machine's others), the new one is there", allow.includes(oldRule) && allow.includes("Bash(node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs:*)"));
   write(join(d, ".claude/agents/backend.md"), agent("cjs", "node "));
+  write(join(d, ".claude/agents/web.md"), `${agent("cjs", "node ")}> - \`<core>\` = \`~/.claude-work/cohorte\` — the assets\n`);
+  write(join(d, ".claude/agents/backend.md"), `${agent("cjs", "node ")}> - \`<core>\` = \`~/.claude/cohorte\` — the assets\n`);
+  const machine = cli(sb, "sync", d);
+  check("an agent that names the cohorte folder of one machine is named too, not the others",
+    machine.status === 0 && /web\.md — cohorte's folder is written in there/.test(machine.out) && !/backend\.md/.test(machine.out), machine.out);
+  write(join(d, ".claude/agents/web.md"), agent("cjs", "node "));
   const again = cli(sb, "sync", d);
   check("…and says nothing once they are rendered again", again.status === 0 && !/\.sh scripts/.test(again.out), again.out);
   write(join(d, "PIPELINE.md"), "```yaml pipeline-profile\nname: x\ncommands:\n  security:\n    - \"bash ~/.claude/cohorte/pipeline/scripts/feature-diff.sh --default main --patch | gitleaks stdin --redact\"\n    - \"node ~/.claude/cohorte/pipeline/scripts/secret-scann.cjs gitleaks\"\n```\n");
@@ -579,6 +585,28 @@ console.log("sync and doctor — agents that still call the .sh scripts");
   check("a command of the profile that calls one is named too, with the line to write",
     cmds.status === 0 && cmds.out.includes("commands.security[0] to `node ~/.claude/cohorte/pipeline/scripts/feature-diff.cjs --default main --patch | gitleaks stdin --redact`"), cmds.out);
   check("…and a script that does not exist", /commands\.security\[1\] calls secret-scann\.cjs, which cohorte does not ship/.test(cmds.out), cmds.out);
+}
+
+// ── H1c2. cohorte's own files under the project's lint; the agents' template of an install elsewhere ──────────
+console.log("sync — a project whose lint may read cohorte's files; an install in another Claude folder");
+{
+  const sb = sandbox();
+  cli(sb, "install");
+  const { d } = gitRepo();
+  write(join(d, "eslint.config.js"), "export default [];\n");
+  write(join(d, "package.json"), JSON.stringify({ devDependencies: { prettier: "3" } }));
+  const first = cli(sb, "sync", d);
+  check("sync says once, when it adds the .cjs, which tools to tell", first.status === 0 && /ESLint and Prettier: a check that reads the whole repository/.test(first.out), first.out);
+  check("…and not again", !/whole repository/.test(cli(sb, "sync", d).out));
+  const plain = gitRepo().d;
+  check("…nor in a project that has none", !/whole repository/.test(cli(sb, "sync", plain).out));
+
+  const other = sandbox(); other.g = join(other.home, ".claude-work");
+  check("an install in another Claude folder exits 0", cli(other, "install").status === 0);
+  const tpl = read(join(other.g, "cohorte/pipeline/implementer.template.md"));
+  check("…its template for the project's agents names ~/.claude, and where to look when the folder is another",
+    /^> - `<core>` = `~\/\.claude\/cohorte`/m.test(tpl) && !tpl.includes(".claude-work") && tpl.includes("CLAUDE_CONFIG_DIR"), tpl.slice(0, 1200));
+  check("…while its own commands name that folder", read(join(other.g, "commands/cohorte-build.md")).includes(".claude-work/cohorte"));
 }
 
 // ── H1d. sync — a project a teammate moved to a newer version ─────────────────

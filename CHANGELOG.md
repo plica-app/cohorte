@@ -7,6 +7,16 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.14.1 — 2026-12-28
+
+- **Cohorte's files no longer fail your project's lint.** Since 1.14.0 a project holds `.cjs` files of cohorte's, which a
+  check of the whole repository (`eslint .`, `prettier --check .`) refuses. `/cohorte-setup` and `/cohorte-update` now add
+  them to the ignore list and run the checks; `cohorte sync` says it when it adds the file. Already on 1.14.0: add
+  `.claude/`, `scripts/new-feature.cjs` and `scripts/remove-feature.cjs` to your ESLint `ignores` and `.prettierignore`.
+- **The project's agents name no folder of one machine.** Installed in another Claude folder (`CLAUDE_CONFIG_DIR`), cohorte
+  wrote that folder in the agents committed with the project, where a teammate does not have it. They now name `~/.claude`,
+  and say where to look otherwise. `cohorte sync` and `cohorte doctor` name the agents to render again: `/cohorte-update`.
+
 ## 1.14.0 — 2026-12-27
 
 - **Cohorte runs on native Windows, without Git Bash or WSL.** Install, sync, the gate, the worktrees and the whole flow

@@ -117,6 +117,12 @@
    parse — fix `PIPELINE.md` and re-run). If it exits non-zero (e.g. `.claude/settings.json` is not valid JSON),
    stop and show the error — never hand-write those files instead. If `<state>/preflight.ok` is
    already tracked: `git rm --cached <state>/preflight.ok`.
+8b. **Keep cohorte's files out of the project's lint and format checks.** `.claude/` and, when rendered,
+   `scripts/new-feature.cjs` and `scripts/remove-feature.cjs` are generated: they follow cohorte's style, not the project's.
+   When a lint or format check of the project reads the whole repository (`eslint .`, `prettier --check .`, `biome ci`), add
+   them to that tool's ignore list — `ignores` in the ESLint config, `.prettierignore`, `files.includes` in `biome.json` —
+   beside the project's other generated files. Then run the project's lint and format checks, the ones its CI runs, and say
+   what they answer. Never put an `eslint-disable` comment in the files: `<sync>` writes the gate again without it.
 9. **Tell the human what to commit:** `PIPELINE.md`, `<agents>/`, `scripts/new-feature.cjs` and `scripts/remove-feature.cjs` (when rendered), `.mcp.json` (the design and retrieval
    servers — a feature's worktree only has them once they are on the default branch), `<state>/gate-config.json`,
    `<state>/settings.json`, `.claude/hooks/cohorte-gate.py`, `.claude/hooks/cohorte-gate.cjs`, `<state>/pipeline.json`,
