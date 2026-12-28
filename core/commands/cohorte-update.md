@@ -64,7 +64,7 @@ before the top-up, so `<state>/profile.json` (the parsed machine block the agent
 describes the old profile; this second run regenerates it. Report what was reconciled; if nothing was
 missing, say so. This is why `/cohorte-setup` never needs re-running for a core upgrade.
 
-Six of the §Reconcile steps matter specifically here, after the profile's own commands:
+Seven of the §Reconcile steps matter specifically here, after the profile's own commands:
 
 - **Commands that need a shell**: relay `cohorte doctor`'s `Profile commands` row. If it warns, there is no
   bash here (Windows) and a command it names stops the next review or verify. If it is `ok` but names commands that
@@ -80,6 +80,9 @@ Six of the §Reconcile steps matter specifically here, after the profile's own c
 - **Isolation scripts** (§Reconcile step 4c, only if `isolation.enabled`): a project that still has
   `scripts/new-feature.sh` / `remove-feature.sh` gets them rendered again as Node files (`.cjs`), its own stanzas
   carried over. Windows cannot run the `.sh`.
+
+- **The project's lint and format checks** (§Reconcile step 4d): cohorte's `.cjs` files go in the ignore list of a check
+  that reads the whole repository. Run those checks and relay the result: the project's CI runs the same ones.
 
 - **Local-artifact hygiene** (§Reconcile step 8): gitignore + untrack the pipeline's runtime files
   (`<state>/preflight.ok`, `<state>/pipeline-metrics.jsonl`, `specs/reports/`). A tracked

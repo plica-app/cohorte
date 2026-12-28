@@ -55,6 +55,9 @@ files automatically. It works because every generated artifact is a **determinis
    and the stanzas from the project's own `.sh`** (someone may have changed them since setup), each stanza rewritten in JS by
    that step's table. Show the two files, then `git rm` the `.sh` once the human agrees. A `.cjs` that is already there is
    left alone: its logic lives in the core and is updated with it.
+4d. **The project's lint and format checks.** Do `/cohorte-setup` Phase 4 step 8b: a check that reads the whole repository
+   fails on cohorte's `.cjs` files until they are in its ignore list. The project may never have needed it while those files
+   were `.sh` and `.py`.
 5. **Global config seed.** If `<config>` is absent, seed it from the template
    (`profile/cohorte.config.template.yaml`) so the kanban + shared-vault config has a home. Never
    clobber an existing filled file; report what was seeded.
