@@ -101,13 +101,17 @@ already linked is refused.
 
 Each `pull` or `push` is one `claude -p` session (the `claude` on your PATH, or `COHORTE_CLAUDE_BIN`) that loads
 **your** MCP servers and follows the installed `cohorte-tracker-jira` agent sheet. It replies with one fenced block the
-engine parses: ` ```cohorte-tickets ` (pull: the issues in the canonical format, each with its `key`), ` ```cohorte-ticket-key `
+engine parses: ` ```cohorte-tickets ` (pull: each issue's `key`, type, status and links), ` ```cohorte-ticket-key `
 (push: `{ "key": "COH-12" }`) or ` ```cohorte-tracker-error ` (`not-connected`, `failed`) — which fails the command.
+
+On a pull, the session searches and classifies; the titles and descriptions are read by the engine in Jira's own answers,
+so they are exact and whole. An issue whose text did not come through is left as it is and named: pull again.
 
 | Jira | Cohorte |
 | --- | --- |
 | Epic · Story · Bug · Task | `epic` · `feature` · `bug` · `tech` |
 | description sections Need / Value / Acceptance criteria / Out of scope / Notes | `need` · `value` · `criteria` · `outOfScope` · `notes` |
+| any other section of the description | `notes`, under its heading |
 | parent epic · "is blocked by" links | `parent` · `dependsOn` (local ids; a key not in the local store is dropped) |
 | To Do · In Progress · In Review · Done · Won't Do (or Rejected, Abandonné, Annulé, Cancelled) | `backlog` · `building` · `pr` · `done` · `rejected` |
 | Done with the label `cohorte-rejected` (a project with no Won't Do) | `rejected` |
@@ -134,4 +138,4 @@ Each call is a `claude -p` session on your quota. When the Atlassian server is d
 (`claude mcp add`), the session loads that server only: a pull of a few tickets costs about $0.06. Through the claude.ai
 connector, your other MCP servers are loaded too, and it costs about three times more.
 
-`COHORTE_TRACKER_TIMEOUT_MS` bounds one session (default 5 minutes).
+`COHORTE_TRACKER_TIMEOUT_MS` bounds one session (default 15 minutes for a pull, 5 for a push).

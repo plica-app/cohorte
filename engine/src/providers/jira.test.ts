@@ -122,15 +122,15 @@ describe('a push to Jira', () => {
 // audit T10-jira-session-failures: "a mirror never silently succeeds" — the real runner against a stand-in `claude`
 // that fails the ways a session does. Each time the store must be as it was.
 describe('a Jira session that fails', () => {
-  const tickets = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-1', title: 'Overwritten', status: 'done' }, { key: 'COH-2', title: 'New' }]) + '\n```';
+  const tickets = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-1', title: 'Overwritten', need: '', status: 'done' }, { key: 'COH-2', title: 'New', need: '' }]) + '\n```';
   /** A `claude` that prints `result` as its JSON result (or `raw` as-is), then exits with `code` — or never answers. */
-  function session(mode: { result?: string; raw?: string; isError?: boolean; code?: number; hang?: boolean; stderr?: string }, timeoutMs?: number): { pv: JiraProvider; tr: Tracker; before: string } {
+  function session(mode: { result?: string; raw?: string; before?: unknown[]; isError?: boolean; code?: number; hang?: boolean; stderr?: string }, timeoutMs?: number): { pv: JiraProvider; tr: Tracker; before: string } {
     const bin = standIn(tmp(), 'claude', `const m = ${JSON.stringify(mode)};
 process.stdin.resume();
 process.stdin.on('end', () => {
   if (m.hang) { setTimeout(() => {}, 60000); return; }
   if (m.stderr) process.stderr.write(m.stderr);
-  process.stdout.write(m.raw !== undefined ? m.raw : JSON.stringify({ type: 'result', is_error: !!m.isError, result: m.result }), () => process.exit(m.code || 0));
+  process.stdout.write(m.raw !== undefined ? m.raw : (m.before || []).map((x) => JSON.stringify(x) + '\\n').join('') + JSON.stringify({ type: 'result', is_error: !!m.isError, result: m.result }), () => process.exit(m.code || 0));
 });
 `);
     vi.stubEnv('COHORTE_CLAUDE_BIN', bin);
@@ -193,9 +193,39 @@ process.stdin.on('end', () => {
   });
   it('one entry that is no ticket among three: the two others are pulled, that one is absent', async () => {
     // (a ticket the canonical format refuses once read is upsert's skip, pinned above with JIRA-EPIC-NEEDS-NEED)
-    const three = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-2', title: 'Two' }, { key: 'COH-4', title: '' }, { key: 'COH-3', title: 'Three', type: 'epic', need: 'goal' }]) + '\n```';
+    const three = '```cohorte-tickets\n' + JSON.stringify([{ key: 'COH-2', title: 'Two', need: '' }, { key: 'COH-4', title: '', need: '' }, { key: 'COH-3', title: 'Three', type: 'epic', need: 'goal' }]) + '\n```';
     const { pv, tr } = session({ result: three });
     expect((await pv.pull({})).pulled.map((t) => t.key)).toEqual(['COH-3', 'COH-2']);
     expect(tr.list().map((t) => t.key).sort()).toEqual(['COH-1', 'COH-2', 'COH-3']);
+  });
+
+  // PLIC, 68 open issues: copying their texts took the session more than its five minutes
+  const answer = (issues: unknown[]) => ({ type: 'user', message: { content: [{ type: 'tool_result', content: [{ type: 'text', text: JSON.stringify({ data: { issues } }) }] }] } });
+  const entries = (tickets: unknown[]) => '```cohorte-tickets\n' + JSON.stringify({ tickets }) + '\n```';
+  it("the texts come from Jira's answers, whole and exact; the reply only classifies", async () => {
+    const need = `Écrit « à la main » ${'é'.repeat(9000)} fin`;
+    const { pv, tr } = session({
+      before: [{ type: 'system', subtype: 'init' }, answer([{ key: 'COH-1', fields: { summary: 'Un', description: `## Besoin\n\n${need}\n\n## Critères d'acceptation\n\n1. un\n2. deux`, labels: ['x'] } }]), answer([{ key: 'COH-2', fields: { summary: 'Deux', description: null } }])],
+      result: entries([{ key: 'COH-1', type: 'tech', dependsOn: ['COH-2'] }, { key: 'COH-2' }]),
+    });
+    await pv.pull({});
+    const [one, two] = ['COH-1', 'COH-2'].map((k) => tr.list().find((t) => t.key === k)!);
+    expect(one).toMatchObject({ title: 'Un', type: 'tech', need, criteria: ['un', 'deux'], dependsOn: [two.id] });
+    expect(two).toMatchObject({ title: 'Deux', need: '' });
+  });
+  it('an issue whose text did not come through is left as it is and named; none at all is a failure', async () => {
+    const said: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((x) => { said.push(String(x)); return true; });
+    try {
+      const { pv, tr } = session({ before: [answer([{ key: 'COH-2', fields: { summary: 'Deux', description: 'text' } }, { key: 'COH-7', fields: { summary: 'Sept', description: 'text' } }])], result: entries([{ key: 'COH-1' }, { key: 'COH-2' }]) });
+      const kept = JSON.stringify(tr.list()[0]);
+      expect((await pv.pull({})).pulled.map((t) => t.key)).toEqual(['COH-2']);
+      expect(JSON.stringify(tr.list().find((t) => t.key === 'COH-1'))).toBe(kept);
+      expect(said.join('')).toMatch(/not pulled, their text did not come through — pull again: COH-1\n/);
+      expect(said.join('')).toMatch(/left out by the session.*: COH-7\n/);
+    } finally { spy.mockRestore(); }
+    const none = session({ result: entries([{ key: 'COH-1' }]) });
+    await expect(none.pv.pull({})).rejects.toThrow(/read none of the 1 issue\(s\)/);
+    expect(JSON.stringify(none.tr.list())).toBe(none.before);
   });
 });
