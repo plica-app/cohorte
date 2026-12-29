@@ -9,6 +9,8 @@ import {
   STEPS, actionsOf, answerOf, backgroundOf, blockedBy, childrenOf, chop, clean, codeLine, cut, cutStart, doneIn, epicOf, expected, groupOf, heldBy, isEpic, keysOf, lasted, listOf, mouseOf, paletteOf, prOf, runOf, scrollTo, settledAlerts, shortOf, spanOf, stepOf, waitsOf, whyOf, widthOf, wrap, focusOn, nextProject, titleOf,
   type Action, type ActionName, type Alert, type Detail, type Palette, type QuestionAsk, type Rgb, type Snapshot, type TuiRow,
 } from './model';
+import { inline, unmarked, type Mark, type Span } from './inline';
+import { markdown, wrapSpans } from './markdown';
 import type { ChangedFile, ChangesView, DecideFindings, FileDiff } from '../shared/decide';
 
 export interface ActionRequest { name: ActionName; text?: string; ask?: QuestionAsk; answers?: Record<string, string | string[]> }
@@ -45,6 +47,16 @@ const segsWidth = (xs: Seg[]): number => xs.reduce((n, x) => n + widthOf(x.t), 0
 const para = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; indent?: Seg; bg?: Row['bg']; run?: () => void } = {}): Row[] => {
   const pad = o.indent ? widthOf(o.indent.t) : 0;
   return wrap(clean(text), width - pad).map((t, i) => ({ l: [...(o.indent ? [i ? seg(' '.repeat(pad)) : o.indent] : []), seg(t, c, o.b)], bg: o.bg, run: o.run }));
+};
+
+const MARKS: Record<Exclude<Mark, 'plain'>, { c: Tone; b?: boolean }> = { strong: { c: 'strong', b: true }, code: { c: 'accent' }, link: { c: 'accent' }, quiet: { c: 'muted' }, line: { c: 'line' } };
+const drawn = (l: Span[], c: Tone, b = false): Seg[] => l.map((x) => (x.m === 'plain' ? seg(x.t, c, b) : seg(x.t, MARKS[x.m].c, b || MARKS[x.m].b)));
+/** What a person or an agent wrote, its Markdown drawn. */
+const prose = (text: unknown, width: number, c: Tone = 'text'): Row[] => markdown(String(text ?? ''), width).map((l) => ({ l: drawn(l, c) }));
+/** `para` of a sentence someone wrote: its bold, code and links drawn. */
+const said = (text: unknown, width: number, c: Tone = 'text', o: { b?: boolean; indent?: Seg; bg?: Row['bg']; run?: () => void } = {}): Row[] => {
+  const pad = o.indent ? widthOf(o.indent.t) : 0;
+  return wrapSpans(inline(clean(text)), width - pad).map((l, i) => ({ l: [...(o.indent ? [i ? seg(' '.repeat(pad)) : o.indent] : []), ...drawn(l, c, o.b)], bg: o.bg, run: o.run }));
 };
 
 // a confirmation, a typed text, an answer in one's own words: each remembers the ticket (`on`) it was opened for
@@ -126,13 +138,13 @@ function stepper(r: TuiRow, width: number): Row {
 function planRows(d: Detail | null, w: number): Row[] {
   const p = d?.plan;
   if (!p) return para('No plan yet: the lead writes it once the ticket is taken.', w, 'muted');
-  const out = para(p.summary, w);
+  const out = prose(p.summary, w);
   if (p.coherence && !p.coherence.length) out.push(BLANK, ...para('Consistency checked: every criterion has a task, nothing outside the scope, no clash with the conventions or the product map.', w, 'muted'));
-  const list = (t: string, xs: string[]) => { if (xs.length) { out.push(BLANK, { l: [seg(clean(t, true), 'strong', true)] }); for (const x of xs) out.push(...para(x, w, 'text', { indent: seg('·  ', 'muted') })); } };
-  if (p.criteria.length) { out.push(BLANK, { l: [seg('Criteria', 'strong', true)] }); for (const c of p.criteria) out.push(...para(c.text, w, 'text', { indent: seg(`${clean(c.id, true)}  `, 'muted') })); }
+  const list = (t: string, xs: string[]) => { if (xs.length) { out.push(BLANK, { l: [seg(clean(t, true), 'strong', true)] }); for (const x of xs) out.push(...said(x, w, 'text', { indent: seg('·  ', 'muted') })); } };
+  if (p.criteria.length) { out.push(BLANK, { l: [seg('Criteria', 'strong', true)] }); for (const c of p.criteria) out.push(...said(c.text, w, 'text', { indent: seg(`${clean(c.id, true)}  `, 'muted') })); }
   list('To look at before approving', p.coherence || []); list('Open questions', p.questions); list('Risks', p.risks); list('Assumed without asking', p.assumptions);
   for (const x of p.surfaces) list(x.key, x.tasks);
-  if (p.contract) out.push(BLANK, { l: [seg('Contract', 'strong', true)] }, ...para(p.contract, w));
+  if (p.contract) out.push(BLANK, { l: [seg('Contract', 'strong', true)] }, ...prose(p.contract, w));
   return out;
 }
 
@@ -144,10 +156,10 @@ function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] 
   const title = (x: string) => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true)] }); };
   const waits = blockedBy(r, s);
   if (waits.length) out.push(...para(`Waits for ${waits.join(', ')}`, w, 'warn'));
-  if (t.need) { title('Need'); out.push(...para(t.need, w)); }
-  if (t.value) { title('Value'); out.push(...para(t.value, w)); }
-  if (t.criteria.length) { title('Acceptance criteria'); t.criteria.forEach((c, i) => out.push(...para(c, w, 'text', { indent: seg(`${i + 1}. `.padEnd(4), 'muted') }))); }
-  if (t.outOfScope.length) { title('Out of scope'); for (const x of t.outOfScope) out.push(...para(x, w, 'text', { indent: seg('·  ', 'muted') })); }
+  if (t.need) { title('Need'); out.push(...prose(t.need, w)); }
+  if (t.value) { title('Value'); out.push(...prose(t.value, w)); }
+  if (t.criteria.length) { title('Acceptance criteria'); t.criteria.forEach((c, i) => out.push(...said(c, w, 'text', { indent: seg(`${i + 1}. `.padEnd(4), 'muted') }))); }
+  if (t.outOfScope.length) { title('Out of scope'); for (const x of t.outOfScope) out.push(...said(x, w, 'text', { indent: seg('·  ', 'muted') })); }
   title('Record');
   out.push(...para([`priority ${t.priority}`, `size ${t.size}`, t.status].join(' · '), w, 'muted'));
   if (d?.worktree) out.push(...para(d.worktree, w, 'muted'));
@@ -163,18 +175,7 @@ function epicRows(r: TuiRow, s: Snapshot, w: number, go: (r: TuiRow) => void): R
     const waits = g === 'todo' ? blockedBy(x, s) : [];
     const [mark, c]: [string, Tone] = isRed(x) ? ['◆', 'bad'] : g === 'done' ? ['✓', 'ok'] : g === 'you' ? ['◆', 'warn'] : g === 'pr' ? ['◆', 'strong'] : g === 'running' ? ['●', 'accent'] : ['○', 'muted'];
     const state = g === 'done' ? 'merged' : g === 'todo' ? (waits.length ? `waits for ${waits.length}` : 'to do') : `${label}${short ? ` · ${short}` : ''}`;
-    return { l: [seg(`${mark} `, c, true), seg(clean(x.ticket?.title || x.id, true), g === 'done' ? 'muted' : 'text')], r: [seg(state, c), seg(`  ${clean(x.ticket?.key || '', true)}`, 'muted')], run: () => go(x) };
-  });
-}
-
-/** What an agent wrote, its list items aligned under their text, its bold marks dropped. */
-function prose(text: string, w: number, c: Tone): Row[] {
-  return clean(text).split('\n').flatMap((line) => {
-    const item = /^(\s*(?:[-*•]|\d+[.)])\s+)(.*)$/.exec(line);
-    const plain = (x: string) => x.replace(/\*\*(.+?)\*\*/g, '$1');
-    const head = /^#{1,6}\s+(.*)$/.exec(line);
-    if (head) return para(plain(head[1]), w, 'strong', { b: true });
-    return item ? para(plain(item[2]), w, c, { indent: seg(item[1], 'muted') }) : para(plain(line), w, c);
+    return { l: [seg(`${mark} `, c, true), seg(titleOf(x), g === 'done' ? 'muted' : 'text')], r: [seg(state, c), seg(`  ${clean(x.ticket?.key || '', true)}`, 'muted')], run: () => go(x) };
   });
 }
 
@@ -203,10 +204,10 @@ function activityRows(r: TuiRow, d: Detail | null, w: number): Row[] {
 
   const results: Row[] = [];
   if (f.checkpoint && f.checkpoint.kind !== 'cp1') {
-    const each = (xs: Detail['findings']) => { for (const x of xs) results.push(...para(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
+    const each = (xs: Detail['findings']) => { for (const x of xs) results.push(...said(`${x.where ? `${x.where} · ` : ''}${x.problem}`, w, 'text', { indent: seg(`·  ${clean(x.severity, true)} `.padEnd(12), x.severity === 'CRITICAL' || x.severity === 'HIGH' ? 'warn' : 'muted') })); };
     if (d.deferred.length) { title(results, 'Deferred by the review', String(d.deferred.length)); each(d.deferred); }
     if (d.findings.length) { title(results, 'Findings', String(d.findings.length)); each(d.findings); }
-    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title(results, 'Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) results.push(...para(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
+    if (f.checkpoint.kind === 'cp3' && d.decided.length) { title(results, 'Decided on your behalf', 'shipping confirms them'); for (const x of d.decided) results.push(...said(`${x.question} → ${x.chosen}`, w, 'text', { indent: seg('·  ', 'muted') })); }
   }
   const parts = [f.warning ? para(f.warning, w, 'muted') : [], ...(groupOf(r) === 'running' || f.phase === 'framing' ? [stages, log] : [log, stages, results])].filter((x) => x.length);
   const out = parts.flatMap((x, k) => (k ? [BLANK, ...x] : x));
@@ -237,7 +238,7 @@ const delta = (n: number, sign: '+' | '−', w = 7): Seg => seg(`${sign}${n}`.pa
 
 /** The findings of the review: how many of each, and the first. All of them are in the activity. */
 function findingRows(t: string, x: DecideFindings, w: number): Row[] {
-  return [heading(t, x.counts.map((c) => `${c.n} ${c.severity}`).join(' · '), x.counts.some((c) => c.severity !== 'LOW') ? 'warn' : 'muted'), ...para(clean(x.first, true), w, 'text', { indent: seg('·  ', 'muted') })];
+  return [heading(t, x.counts.map((c) => `${c.n} ${c.severity}`).join(' · '), x.counts.some((c) => c.severity !== 'LOW') ? 'warn' : 'muted'), ...said(clean(x.first, true), w, 'text', { indent: seg('·  ', 'muted') })];
 }
 /** What a red PR's checks say: the jobs that failed and their first errors, what else is red, what passed. */
 function redRows(r: TuiRow, s: Snapshot, w: number): Row[] {
@@ -280,26 +281,26 @@ function decideRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number, tabNo: 
   const f = r.feature; const x = f?.decide; const out: Row[] = [];
   if (!f) return out;
   const gap = () => { if (out.length) out.push(BLANK); };
-  const labelled = (k: string, t: string) => para(clean(t, true), w, 'text', { indent: seg(`   ${k.padEnd(7)}`, 'muted') });
+  const labelled = (k: string, t: string) => said(clean(t, true), w, 'text', { indent: seg(`   ${k.padEnd(7)}`, 'muted') });
   if (whole) out.push(heading('Why it stopped'), ...prose(whole, w, 'text'));
   if (isRed(r)) { gap(); out.push(...redRows(r, s, w)); }
   x?.points.forEach((p, i) => {
     gap();
     const kind = clean(p.kind, true);
-    out.push({ l: [seg(`${i + 1}  `, 'accent', true), seg(kind.charAt(0).toUpperCase() + kind.slice(1), 'warn', true), ...(p.where ? [seg(`  ${clean(p.where, true)}`, 'muted')] : [])] }, ...para(clean(p.what, true), w, 'strong', { indent: seg('   ') }), ...labelled('Needs', p.needs));
+    out.push({ l: [seg(`${i + 1}  `, 'accent', true), seg(kind.charAt(0).toUpperCase() + kind.slice(1), 'warn', true), ...(p.where ? [seg(`  ${clean(p.where, true)}`, 'muted')] : [])] }, ...said(clean(p.what, true), w, 'strong', { indent: seg('   ') }), ...labelled('Needs', p.needs));
   });
-  x?.items.forEach((p, i) => { gap(); out.push(...para(clean(p.item, true), w, 'strong', { indent: seg(`${i + 1}  `, 'accent', true) }), ...labelled('Why', p.why), ...labelled('Needs', p.needs)); });
+  x?.items.forEach((p, i) => { gap(); out.push(...said(clean(p.item, true), w, 'strong', { indent: seg(`${i + 1}  `, 'accent', true) }), ...labelled('Why', p.why), ...labelled('Needs', p.needs)); });
   if (f.checkpoint?.kind === 'cp3' && x) {
     const { total, open, more } = x.criteria; const all = counted(total, 'criterion', 'criteria');
     if (x.unproven.length) {
       gap(); out.push(heading('Not proven', open ? `${open} of ${all}${more ? ` + ${more} more` : ''}` : counted(more, 'point'), 'warn'));
-      for (const u of x.unproven) out.push(...para(clean(u.text, true), w, 'strong', { indent: seg('○  ', 'warn', true) }), ...para(`${clean(u.why, true)}${u.deferred ? ' · you deferred it at CP2' : ''}`, w, 'text', { indent: seg('   ') }));
+      for (const u of x.unproven) out.push(...said(clean(u.text, true), w, 'strong', { indent: seg('○  ', 'warn', true) }), ...para(`${clean(u.why, true)}${u.deferred ? ' · you deferred it at CP2' : ''}`, w, 'text', { indent: seg('   ') }));
     }
     // a ship signs these off: read before what is proven, so that they are seen without scrolling
     const { choices, steps } = x.decided;
     if (choices.length || steps) {
       gap(); out.push(heading('Decided on your behalf', 'shipping confirms them'));
-      for (const c of choices) out.push(...para(cut(clean(c.question, true), w * 2 - 8), w, 'strong', { indent: seg('·  ', 'muted') }), ...para(`${clean(c.chosen, true)} · ${clean(c.why, true)}`, w, 'text', { indent: seg('   ') }));
+      for (const c of choices) out.push(...para(cut(unmarked(clean(c.question, true)), w * 2 - 8), w, 'strong', { indent: seg('·  ', 'muted') }), ...said(`${clean(c.chosen, true)} · ${clean(c.why, true)}`, w, 'text', { indent: seg('   ') }));
       if (steps) out.push(...para(`${counted(steps, 'step')} ${steps === 1 ? 'was' : 'were'} ${choices.length ? 'also ' : ''}answered outside this screen: ${activityNo} lists ${steps === 1 ? 'it' : 'them'}`, w, 'muted'));
     }
     const { n, ids, by } = x.proven;
@@ -371,17 +372,17 @@ function questionRows(ask: QuestionAsk, form: Form, d: Detail | null, w: number,
   const q = ask.questions[form.at];
   const rows: Row[] = []; const marks: number[] = [];
   if (!q) return { rows, marks };
-  rows.push(...para(q.question, w, 'strong', { b: true }), BLANK);
+  rows.push(...said(q.question, w, 'strong', { b: true }), BLANK);
   [...q.options, { label: 'Your own words…', description: '' }].forEach((o, i) => {
     const on = form.cursor === i; const own = i === q.options.length;
-    const label = clean(o.label, true); const best = / \(Recommended\)$/i.test(label);
+    const label = unmarked(clean(o.label, true)); const best = / \(Recommended\)$/i.test(label);
     const bg = on ? 'sel' as const : undefined; const run = () => pick(i);
     marks.push(rows.length);
     rows.push({ l: [seg(on ? '▸ ' : '  ', 'accent', true), seg(`${i + 1}  `, 'accent', on), ...(q.multiSelect && !own ? [seg(form.picked.includes(i) ? '[x] ' : '[ ] ', 'accent')] : []), seg(label.replace(/ \(Recommended\)$/i, ''), on ? 'strong' : 'text', on), ...(best ? [seg('  recommended', 'ok')] : [])], bg, run });
-    if (o.description) rows.push(...para(o.description, w, on ? 'text' : 'muted', { indent: seg('     '), bg, run }));
+    if (o.description) rows.push(...said(o.description, w, on ? 'text' : 'muted', { indent: seg('     '), bg, run }));
     rows.push(BLANK);
   });
-  if (ask.advice) rows.push(...para(ask.advice, w, 'muted'), BLANK);
+  if (ask.advice) rows.push(...said(ask.advice, w, 'muted'), BLANK);
   if (d?.says) rows.push({ l: [seg('─'.repeat(w), 'line')] }, { l: [seg(ask.stage === 'lead' ? 'What the lead found' : ask.stage === 'po' ? 'What the product owner said' : 'What it said before asking', 'muted')] }, ...prose(unblock(d.says), w, 'text'));
   return { rows, marks };
 }

@@ -7,6 +7,14 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.15.3 — 2026-12-29
+
+- **A ticket's Markdown is drawn, not shown as its source.** The `Ticket` and `Plan` tabs, a question and its choices, and
+  what is to decide printed `**bold**`, `## headings` and `[links](…)` as they were written. Bold, headings, lists, code,
+  tables and links now have their own look, in the activity too; a link keeps its address beside its text. Titles lose
+  their marks as well. A glob (`**/*.ts`) and a name with underscores are left alone.
+- A very long word no longer holds the screen for seconds.
+
 ## 1.15.2 — 2026-12-28
 
 - **A finished conversation with the product owner is no longer said to be lost.** Cohorte keeps the last 120 runs of a
