@@ -2,6 +2,7 @@
 // Everything a project or an agent wrote (titles, questions, log lines) goes through clean() before it is drawn:
 // an escape sequence in it would otherwise drive the developer's terminal.
 
+import { unmarked } from './inline';
 import stringWidth from 'string-width';
 import type { Checkpoint, FeatureView, KeptQuestion, PendingQuestion, Ticket } from '../shared/api';
 import type { ChangesView, DecideView, RedView } from '../shared/decide';
@@ -22,7 +23,7 @@ export interface EpicRun { state: string; running: boolean; paused: boolean; orc
 export interface TuiTalk { runId: string; title: string; need: string; writing: boolean; asks: QuestionAsk[]; error: string | null; costUsd: number }
 export interface TuiRow { projectId: string; project: string; id: string; ticket: Ticket | null; feature: TuiFeature | null; run?: EpicRun | null; talk?: TuiTalk | null }
 /** What a row is called. */
-export const titleOf = (r: TuiRow): string => clean(r.ticket?.title || r.feature?.title || r.talk?.title || r.id, true);
+export const titleOf = (r: TuiRow): string => unmarked(clean(r.ticket?.title || r.feature?.title || r.talk?.title || r.id, true));
 export interface Snapshot { rows: TuiRow[]; projects: { id: string; name: string; root: string }[]; errors: string[]; notice: string | null; /** What the screen looks at: a project's name, or a folder's. */ scope: string; /** The one project the screen is narrowed to (COH-65). */ focus?: string | null }
 
 export type LogKind = 'text' | 'tool' | 'error' | 'you' | 'info';
@@ -486,7 +487,7 @@ export function wrap(text: string, width: number): string[] {
   for (const para of text.split('\n')) {
     let line = '';
     for (let word of para.split(' ')) {
-      while (widthOf(word) > w) { if (line) { out.push(line); line = ''; } let k = word.length; while (k > 1 && widthOf(word.slice(0, k)) > w) k--; out.push(word.slice(0, k)); word = word.slice(k); }
+      while (widthOf(word) > w) { if (line) { out.push(line); line = ''; } let k = Math.min(word.length, w * 2); while (k > 1 && widthOf(word.slice(0, k)) > w) k--; out.push(word.slice(0, k)); word = word.slice(k); }
       if (!line) line = word;
       else if (widthOf(line) + 1 + widthOf(word) <= w) line += ` ${word}`;
       else { out.push(line); line = word; }

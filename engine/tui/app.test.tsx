@@ -311,7 +311,19 @@ describe('the screen', () => {
     t.host.detail = () => ({ log: [{ kind: 'text', text: `- **${'word '.repeat(20)}**` }], stages: [], says: '', plan: null, deferred: [], worktree: null,
       findings: [{ severity: 'LOW', where: 'x.ts:3', problem: 'a name' }], decided: [{ question: 'Which?', chosen: 'zod' }] });
     await t.tick(); await t.tick(); const s = t.frame().replace(/\x1b\[[0-9;]*m/g, ''); // eslint-disable-line no-control-regex
-    expect(s).toMatch(/- word word[\s\S]*│   word[\s\S]*Findings[\s\S]*Decided on your behalf[\s\S]*Which\? → zod/); expect(s).not.toContain('**');
+    expect(s).toMatch(/· word word[\s\S]*│   word[\s\S]*Findings[\s\S]*Decided on your behalf[\s\S]*Which\? → zod/); expect(s).not.toContain('**');
+  });
+
+  it('the ticket and its title are read as Markdown, in the list and in the details', async () => {
+    const r = row('m', 'Spec `mcp-manager`', 'backlog', null);
+    Object.assign(r.ticket!, { need: '**Mockup** : [Page 81](https://figma.com/x)\n\n## To do\n\n* Read `.mcp.json`', criteria: ['The **list** stays `short`'], notes: '## Later\n- From *Jira*', feedback: ['Say **why**'], requester: 'Ana', pr: '#7', created: '2026-12-25' });
+    const t = screen([r]); await t.tick();
+    const read = () => t.frame().replace(/\x1b\[[0-9;]*m/g, ''); // eslint-disable-line no-control-regex
+    const s = read(); await t.press('\x1b[C', '\x1b[6~'); const end = read();
+    expect(s.match(/Spec mcp-manager/g)!.length).toBeGreaterThan(1);
+    expect(s).toMatch(/Need[\s\S]*Mockup : Page 81 \(https:\/\/figma\.com\/x\)[\s\S]*│ To do[\s\S]*· Read \.mcp\.json[\s\S]*1\.  The list stays short/);
+    expect(end).toMatch(/Notes ─+ │[\s\S]*│ Later[\s\S]*· From Jira[\s\S]*Feedback ─+ │[\s\S]*·  Say why[\s\S]*asked by Ana[\s\S]*PR #7/); expect(end).not.toContain('size ?');
+    expect(s + end).not.toMatch(/\*\*|`|## /);
   });
 
   it('an epic shows its tickets, opens them, and is run after y', async () => {
