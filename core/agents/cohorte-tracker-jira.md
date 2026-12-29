@@ -28,7 +28,9 @@ a missing block or a made-up key is worse than an error.
 ## pull — Jira into Cohorte
 
 Read the epic named in the task and its child issues (JQL `parent = KEY`, plus the epic itself), or, without an epic,
-the project's issues not in a Done category.
+the project's issues not in a Done category. When the task names keys to look for among the closed ones, run that search
+too: their status is what Cohorte is missing. Jira refuses a whole search for one key it does not know: take that key out
+and search again, and leave it out of your reply.
 
 **The program reads the texts itself, in the answers of your searches: never copy a title or a description.** So every
 issue must come through one whole answer:

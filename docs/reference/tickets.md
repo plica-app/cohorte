@@ -116,9 +116,13 @@ so they are exact and whole. An issue whose text did not come through is left as
 | To Do · In Progress · In Review · Done · Won't Do (or Rejected, Abandonné, Annulé, Cancelled) | `backlog` · `building` · `pr` · `done` · `rejected` |
 | Done with the label `cohorte-rejected` (a project with no Won't Do) | `rejected` |
 
+A pull without `--epic` reads the open issues, and the closed ones that are still open here: a ticket finished in Jira is
+finished here too. A key found neither way is named, and its ticket left as it is.
+
 A pulled issue updates the local ticket with the same `key`, or creates one whose id comes from its title. While the
 flow works on a ticket (framing → pr), or while it waits for a person (discussion, validate — a To Do in Jira never
-validates a ticket), its local status is kept unless Jira says done or rejected. Comments are not pulled: the open
+validates a ticket), its local status is kept unless Jira says done or rejected. A ticket the flow never took, or that was
+abandoned, follows Jira. Comments are not pulled: the open
 issues that have some are named, with their number — put what matters in the description.
 
 Tickets belong to one Claude profile (`CLAUDE_CONFIG_DIR`). When this project has none in the current profile but has

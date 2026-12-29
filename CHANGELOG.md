@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.15.4 — 2026-12-29
+
+- **A ticket closed in Jira is closed in Cohorte.** A pull of the whole project read the open issues only: a ticket
+  finished in Jira by hand kept its last status here, for good, and was shown as being built by whoever reads it
+  (Francois). A pull now also looks for the tickets still open here among the closed ones, and names a key it finds nowhere.
+- A ticket Cohorte never took follows Jira both ways: put back to To Do there, it is no longer "building" here.
+
 ## 1.15.3 — 2026-12-29
 
 - **A ticket's Markdown is drawn, not shown as its source.** The `Ticket` and `Plan` tabs, a question and its choices, and

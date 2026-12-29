@@ -35,6 +35,17 @@ describe('a pull into the local store', () => {
     upsert(tr, [remote({ key: 'COH-1', title: 'Export CSV', status: 'rejected' })]);
     expect(tr.get(t.id)?.status).toBe('rejected');
   });
+  it('a ticket the flow never took follows Jira; one it works on, or that waits for a person, keeps its status', () => {
+    const tr = store();
+    const at = (title: string, status: (typeof STATUSES)[number], key: string) => tr.create({ title }, { status, key }).id;
+    const [never, taken, waits] = [at('Never taken', 'building', 'COH-1'), at('Taken', 'building', 'COH-2'), at('Waits', 'validate', 'COH-3')];
+    const inJira = (status: string) => [['COH-1', 'Never taken'], ['COH-2', 'Taken'], ['COH-3', 'Waits']].map(([key, title]) => remote({ key, title, status }));
+    const now = () => [never, taken, waits].map((id) => tr.get(id)?.status);
+    upsert(tr, inJira('backlog'), (id) => id === taken);
+    expect(now()).toEqual(['backlog', 'building', 'validate']);
+    upsert(tr, inJira('done'), (id) => id === taken);
+    expect(now()).toEqual(['done', 'done', 'done']);
+  });
   // audit pull-duplicates-keyless-ticket
   it('an issue labelled cohorte-<id> is the keyless local ticket of that id — no second note', () => {
     const tr = store();
@@ -93,6 +104,37 @@ function provider(cfg: JiraConfig, run?: TrackerRunner, timeoutMs?: number): { p
   const tr = store();
   return { pv: new JiraProvider(tr, cfg, { globalDir, cwd: globalDir, run, timeoutMs }), tr };
 }
+
+describe('a pull of the whole project', () => {
+  const block = (tickets: unknown[]) => '```cohorte-tickets\n' + JSON.stringify({ tickets }) + '\n```';
+  // seven tickets closed in Jira by hand stayed "building" here for good: "not Done" never lists them
+  it('asks for the tickets still open here among the closed ones, and closes them', async () => {
+    let asked = '';
+    const { pv, tr } = provider({ project: 'COH' }, async (task) => { asked = task; return { text: block([{ key: 'COH-9', title: 'Nine', need: '', status: 'done' }, { key: 'COH-10', title: 'Ten', need: '' }]) }; });
+    const nine = tr.create({ title: 'Nine' }, { status: 'building', key: 'COH-9' });
+    tr.create({ title: 'Ten' }, { status: 'backlog', key: 'COH-10' });
+    tr.create({ title: 'Merged' }, { status: 'done', key: 'COH-1' });
+    tr.create({ title: 'Refused' }, { status: 'rejected', key: 'COH-2' });
+    tr.create({ title: 'No key yet' });
+    tr.create({ title: 'Of another project' }, { key: 'ORB-4' });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try { await pv.pull({}); expect(said).not.toHaveBeenCalled(); } finally { said.mockRestore(); }
+    expect(asked).toMatch(/statusCategory = Done AND key in \(COH-9, COH-10\)\./);
+    expect(tr.get(nine.id)?.status).toBe('done');
+    await pv.pull({ epic: 'COH-3' });
+    expect(asked).not.toMatch(/key in/); // an epic's pull reads its closed tickets already
+  });
+  it('a key found neither open nor closed is named, its ticket left as it is; nothing open here, nothing more is asked', async () => {
+    let asked = '';
+    const { pv, tr } = provider({ project: 'COH' }, async (task) => { asked = task; return { text: block([]) }; });
+    await pv.pull({});
+    expect(asked).not.toMatch(/key in/);
+    const t = tr.create({ title: 'Deleted there' }, { status: 'building', key: 'COH-9' });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try { await pv.pull({}); expect(said.mock.calls.join('')).toMatch(/neither open nor closed in Jira — left as they are: COH-9\n/); } finally { said.mockRestore(); }
+    expect(tr.get(t.id)?.status).toBe('building');
+  });
+});
 
 describe('a push to Jira', () => {
   // audit JIRA-PUSH-STATUS-ENUM
