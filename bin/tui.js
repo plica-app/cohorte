@@ -12,10 +12,10 @@ const flowCli = require('./flow.js');
 const registry = require('../lib/registry.js');
 const trackerMirror = require('./tracker-mirror.js');
 const { runsOf, pausedRun, reviveFor } = require('./flow-run.js');
+const { createView, logOf } = require('./ticket-view.js');
 
 const BUNDLE = path.join(__dirname, '..', 'engine', 'dist', 'tui.mjs');
 const CLI = path.join(__dirname, 'cli.js');
-const LOG_LINES = 80;
 
 /**
  * How the developer is told outside the screen, or null (COHORTE_NOTIFY=off): herdr's own notifications inside herdr,
@@ -94,46 +94,12 @@ function verb(args, root) {
   });
 }
 
-/** What Claude Code tells the agent when its run is cut, said for the person reading: it is no error of theirs. */
-const CUT = [
-  [/^The user doesn't want to proceed with this tool use|^The user declined to answer/, 'stopped here: nobody had answered'],
-  [/^Tool permission request failed/, 'stopped here: it needed a permission nobody could give'],
-  [/^Refused: this runs in the background/, 'refused: outside what this project allows — it goes on without it'],
-];
-function logOf(run, worktree) {
-  const out = [];
-  const home = require('os').homedir();
-  // the paths every line repeats: the worktree's is dropped, cohorte's own scripts keep their name, home is ~
-  // (Windows: an agent writes them with either separator, and a drive in front)
-  const both = (dir) => [`${dir}/`, `${dir}\\`, `${dir.replace(/\\/g, '/')}/`];
-  const cut = (t, dir, by) => both(dir).reduce((x, d) => x.split(d).join(by), t);
-  const short = (s) => cut((worktree ? cut(s, worktree, '') : s).replace(/(?:~|[A-Za-z]:|\/)[^\s"']*[\\/]cohorte[\\/]pipeline[\\/]scripts[\\/]/g, ''), home, '~/');
-  for (const e of (run ? run.events : []).slice(-LOG_LINES * 3)) {
-    if (e.kind === 'text') out.push({ kind: 'text', text: String(e.text).trim() });
-    else if (e.kind === 'tool') out.push({ kind: 'tool', text: short(`${e.name}${e.summary ? ` ${e.summary}` : ''}`).replace(/\s+/g, ' ').slice(0, 300) });
-    else if (e.kind === 'tool_result' && e.error) {
-      const said = String(e.text).trim(); const cut = CUT.find(([re]) => re.test(said));
-      out.push(cut ? { kind: 'info', text: `  (${cut[1]})` } : { kind: 'error', text: said.slice(0, 400) });
-    }
-    else if (e.kind === 'reply') out.push({ kind: 'you', text: String(e.text).trim() });
-    else if (e.kind === 'stderr') out.push({ kind: 'error', text: String(e.text).trim() });
-    else if (e.kind === 'system') out.push({ kind: 'info', text: String(e.text).trim() });
-  }
-  return out.filter((l) => l.text).slice(-LOG_LINES);
-}
-
 function createHost({ globalDir, version, scope }) {
   const { engine, tracker, history, runsLib } = flowCli.loadEngine();
   const dist = path.join(__dirname, '..', 'engine', 'dist');
   const lib = (n) => require(path.join(dist, 'src', `${n}.js`));
-  const { parseReviewReport } = lib('findings');
-  const { decideFor, decideStamp, toSignOff } = lib('decide');
-  const { redNext, redOfReport } = lib('prred');
-  const { headSha } = lib('basesync');
-  const { changesOf, fileDiff } = lib('changes');
-  const { readProfile } = lib('ops');
-  const { policyOf } = lib('settings');
   const eyes = engine.createEngine({ globalDir, by: 'cli', readOnly: true });
+  const view = createView({ eyes, lib, runsLib, whatOf: flowCli.whatOf });
   const known = new Set(registry.load(globalDir).map((p) => p.id));
   for (const p of scope.projects) if (!known.has(p.id)) eyes.flow.remember(p);
   // the engine that writes: built at the first decision (like any verb, it then recovers what a dead driver left)
@@ -149,59 +115,6 @@ function createHost({ globalDir, version, scope }) {
   const find = (pid) => projectsOf(true).find((p) => p.id === pid);
   const nameOf = (p) => { try { return JSON.parse(fs.readFileSync(path.join(p.root, '.claude', 'profile.json'), 'utf8')).name || path.basename(p.root); } catch { return path.basename(p.root); } };
 
-  // ---- what a ticket that waits shows: what there is to decide, what failed on its PR, what it changed ----
-  // the open PRs, looked at as often as an epic's run does; each failing log is read once (prwatch.ts)
-  const watch = new (lib('prwatch').PrWatch)(lib('gitinfo'), Number(process.env.COHORTE_MERGE_POLL_MS) || 60000);
-  const profileOf = (p) => { try { return readProfile(p.root) || {}; } catch { return {}; } };
-  /** `make()` again only when `stamp` moved: the screen asks every second. */
-  const kept = (cache, key, stamp, make) => { const was = cache.get(key); if (was && was.stamp === stamp) return was.value; const value = make(); cache.set(key, { stamp, value }); return value; };
-  const decided = new Map(); const reports = new Map(); const changed = new Map(); const heads = new Map();
-  /** The worktree's commit, asked again every three seconds. */
-  const headOf = (wt) => kept(heads, wt, Math.floor(Date.now() / 3000), () => headSha(wt));
-  const decideOf = (p, f) => (f.checkpoint && f.checkpoint.kind !== 'cp1'
-    ? kept(decided, `${p.id}/${f.id}`, `${f.updatedAt}|${f.checkpoint.openedAt}|${decideStamp(f)}`, () => decideFor(f, profileOf(p), eyes.flow.constructor.dodOf)) : null);
-  /** The PR as it is now (the record is only as recent as the last verb that looked), and what is red in it. */
-  const pullOf = (p, f) => {
-    const watched = () => { const seen = f.branch && f.pr ? watch.look(p.root, f.branch) : null; return seen && seen.pull.number === f.pr.number ? seen : null; };
-    if (f.phase === 'cp2' && f.checkpoint && f.checkpoint.cause === 'pr-checks' && f.pr) {
-      const at = watched();
-      // green again (a job run again on the forge, a push by hand): the question no longer stands — the flow closes it at
-      // its next look (flow.ts pollPRHeld), the screen already shows the PR it goes back to
-      if (at && at.pull.checks === 'success') return { pr: { ...f.pr, checks: 'success' }, red: null, green: true };
-      const again = !!at && (at.pull.checks === 'pending' || !!(at.pull.survey && at.pull.survey.pending));
-      const file = path.join(f.worktree || '', 'specs', 'reports', `${f.id}.pr-checks.md`);
-      let stamp = null;
-      try { const s = fs.statSync(file); stamp = s.size < 2e6 ? `${s.mtimeMs}:${s.size}` : null; } catch { /* no report: the reason says it */ }
-      const failed = stamp ? kept(reports, `${p.id}/${f.id}`, stamp, () => redOfReport(fs.readFileSync(file, 'utf8'))) : [];
-      return { pr: f.pr, red: { pr: f.pr.number, failed, other: [], passed: null, reading: false, next: 'start', cap: 0, rounds: f.prFix ? f.prFix.rounds : 0, note: again ? 'Its checks are running again: if they turn green, this question closes by itself.' : '' } };
-    }
-    if (f.phase !== 'pr' || !f.pr || f.pr.state !== 'OPEN' || !f.branch) return { pr: f.pr || null, red: null };
-    const seen = watched(); const pull = seen ? seen.pull : null;
-    // a job failed and another still runs: the checks have not ended, and nothing starts before they have
-    const checks = pull ? (pull.checks === 'failure' && pull.survey && pull.survey.pending ? 'pending' : pull.checks) : f.pr.checks;
-    // no check at all, some minutes after the last stage: this repository runs none
-    const last = f.stages[f.stages.length - 1];
-    const noChecks = !!pull && !checks && Date.now() - Date.parse((last && last.endedAt) || f.updatedAt) > 300000;
-    const pr = { ...f.pr, checks, ...(noChecks ? { noChecks } : {}) };
-    if (checks !== 'failure') return { pr, red: null };
-    const cap = policyOf(profileOf(p)).prFixRounds; const rounds = f.prFix ? f.prFix.rounds : 0; const set = eyes.flow.settings.get(p.id);
-    const worktree = !!f.worktree && fs.existsSync(f.worktree);
-    const next = redNext({ survey: pull ? pull.survey : null, cap, rounds, autonomy: set.autonomy, autopilot: set.autopilot, worktree, unpushed: eyes.flow.constructor.unpushed(f),
-      head: worktree ? headOf(f.worktree) : null, pullHead: (pull && pull.head) || null, fixHead: (f.prFix && f.prFix.head) || null });
-    return { pr, red: { pr: pr.number, failed: pull ? seen.failed : [], other: pull && pull.survey ? pull.survey.other : [], passed: pull && pull.passed !== undefined ? pull.passed : null, reading: !pull || seen.reading,
-      next, cap, rounds, note: next === 'elsewhere' ? `These checks are of a commit this worktree does not have (${pull.head.slice(0, 8)}, pushed from elsewhere), and cohorte repairs only what it pushed. Pull it into ${f.worktree}, or fix it where it was pushed.` : '' } };
-  };
-  /** What the ticket changed: git is asked in the background, again when it is older than ten seconds. Null: not known yet. */
-  const changesFor = (p, f) => {
-    const key = `${p.id}/${f.id}`;
-    const x = changed.get(key) || { at: 0, view: null, busy: null }; changed.set(key, x);
-    if (!x.busy && Date.now() - x.at > 10000) {
-      x.busy = changesOf(f.worktree, profileOf(p)).catch((e) => ({ base: '', groups: [], files: 0, more: 0, error: String((e && e.message) || e) }))
-        .then((view) => { x.view = view; x.at = Date.now(); x.busy = null; return view; });
-    }
-    return x;
-  };
-
   const featureOf = (p, f, runs) => {
     const { flow } = eyes;
     const lost = flow.lostDriver(f);
@@ -210,23 +123,13 @@ function createHost({ globalDir, version, scope }) {
     const handing = !!f.yielded && f.phase === 'autopilot' && Date.now() - new Date(f.yielded.at).getTime() < 120000;
     const driven = (!!f.driver && !lost) || handing;
     const stage = [...f.stages].reverse().find((x) => x.status === 'running');
-    const asks = []; let permission = null;
-    for (const r of runs) {
-      if (r.meta.featureId !== f.id || r.status !== 'running') continue;
-      for (const x of r.pending.values()) {
-        if (x.deciding) continue;
-        if (x.kind === 'permission') { permission = permission || flowCli.whatOf(x); continue; }
-        asks.push({ runId: r.id, requestId: x.requestId, stage: r.meta.stage || r.meta.role, questions: x.questions || [], kept: false, here: runsLib.remoteAnswerable(r, x),
-          ...(x.advice ? { advice: `The decider would pick: ${x.advice.choice || '(nothing)'} — handed to you: ${x.advice.escalated}` } : {}) });
-      }
-    }
-    if (!driven) for (const k of f.questions || []) if (!k.answers) asks.push({ runId: k.runId, requestId: k.requestId, stage: k.stage, questions: k.questions, kept: true, here: true });
+    const { asks, permission } = view.asksOf(f, runs, driven);
     const control = flow.controlRequest(p.id, f.id);
-    const { pr, red, green } = pullOf(p, f);
+    const { pr, red, green } = view.pullOf(p, f);
     return { id: f.id, title: f.title, phase: green ? 'pr' : f.phase, checkpoint: green ? null : f.checkpoint || null, costUsd: f.costUsd || 0, error: f.error || null, warning: f.warning || null,
       lastStage: f.stages.length ? f.stages[f.stages.length - 1].stage : null, reviews: f.stages.filter((x) => x.stage === 'review' && x.status !== 'stopped').length,
       stage: stage ? stage.stage : null, model: stage ? stage.model : null, since: stage ? stage.startedAt : null, driven, lost: !!lost, pausing: control ? control.action : null,
-      asks, permission, pr, red, decide: green ? null : decideOf(p, f), pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
+      asks, permission, pr, red, decide: green ? null : view.decideOf(p, f), pendingStage: f.pending ? f.pending.stage : null, sessionLead: !!f.sessionLead, leadBusy: f.phase === 'framing' && driven };
   };
 
   /** The detached drive of a verb, as an outcome. */
@@ -309,27 +212,14 @@ function createHost({ globalDir, version, scope }) {
       }
       const p = find(pid); const f = eyes.flow.features.get(pid, id);
       if (!f) return null;
-      const lastStage = f.stages[f.stages.length - 1];
-      const run = eyes.runs.get(f.currentRunId || '') || (lastStage && eyes.runs.get(lastStage.runId)) || (f.leadRunId && eyes.runs.get(f.leadRunId)) || null;
-      let rr = null;
-      try { rr = f.worktree ? parseReviewReport(fs.readFileSync(path.join(f.worktree, 'specs', 'reports', `${id}.md`), 'utf8')) : null; } catch { rr = null; }
-      const list = (xs) => (xs || []).slice(0, 40).map((x) => ({ severity: x.severity, where: x.file ? `${x.file}${x.line ? `:${x.line}` : ''}` : '', problem: x.problem }));
-      const said = run && run.status !== 'running' || (run && run.pending.size) ? [...run.events].reverse().find((e) => e.kind === 'text' && !e.sub) : null;
-      return {
-        says: said ? String(said.text).trim() : '',
-        log: logOf(run, f.worktree), plan: f.plan || null, worktree: f.worktree || null,
-        stages: f.stages.map((s) => ({ stage: s.stage, status: s.status, costUsd: s.costUsd == null ? null : s.costUsd, verdict: s.verdict || null, note: s.note || '', startedAt: s.startedAt, endedAt: s.endedAt || null })),
-        findings: list(rr && rr.findings), deferred: list(rr && rr.deferred),
-        decided: toSignOff(f.decisions).map((d) => ({ question: d.question, chosen: d.chosen })),
-        ...(f.worktree && ((f.checkpoint && f.checkpoint.kind !== 'cp1') || (p && pullOf(p, f).red)) ? { changes: changesFor(p || { id: pid, root: f.worktree }, f).view } : {}),
-      };
+      const { run, ...seen } = view.detailOf(f);
+      return { ...seen, says: view.saysOf(run), log: logOf(run, f.worktree), plan: f.plan || null, worktree: f.worktree || null,
+        ...(f.worktree && ((f.checkpoint && f.checkpoint.kind !== 'cp1') || (p && view.pullOf(p, f).red)) ? { changes: view.changesFor(p || { id: pid, root: f.worktree }, f).view } : {}) };
     },
 
     async fileDiff(pid, id, file) {
       const p = find(pid); const f = p && eyes.flow.features.get(pid, id);
-      if (!f || !f.worktree) return { path: file, state: '', lines: [], note: 'Its worktree is gone.' };
-      const x = changesFor(p, f);
-      return fileDiff(f.worktree, x.view || await x.busy, file);
+      return f ? view.diffOf(p, f, file) : { path: file, state: '', lines: [], note: 'Its worktree is gone.' };
     },
 
     async act(pid, id, req) {

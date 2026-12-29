@@ -7,7 +7,7 @@
 //
 //   node scripts/test-jira-provider.mjs        (needs engine/dist: npm run build:engine)
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +121,20 @@ try {
     check("only one issue was created", creates().length === before + 1, JSON.stringify(creates()));
     const pushes = tasks().filter((t) => /archive-old-invoices/.test(t.task));
     check("both attempts sent the same task", pushes.length === 2 && pushes[0].task === pushes[1].task, JSON.stringify(pushes.map((x) => x.task)));
+  }
+
+  console.log("a ticket pushed again while it is being created makes one issue");
+  {
+    const create = spawn(process.execPath, [join(root, "bin", "cli.js"), "ticket", "create", "--title", "Two at once", "--need", "Validated at once", "--criteria", "one issue", "--status", "validate", "--json", "--project", proj], { env: { ...env, JIRA_SLOW_MS: "3000" }, stdio: ["ignore", "pipe", "inherit"] });
+    let text = ""; create.stdout.on("data", (d) => { text += d; });
+    const ended = new Promise((done) => create.on("close", done));
+    const mine = () => tasks().filter((t) => /two-at-once/.test(t.task));
+    for (let i = 0; i < 100 && !mine().length; i++) await new Promise((r) => setTimeout(r, 100));
+    check("the first is being written, with no key here yet", mine().length === 1 && cli(["ticket", "show", "two-at-once", "--json"]).json?.ticket.key == null);
+    const p = cli(["ticket", "push", "two-at-once", "--json"]);
+    await ended;
+    const key = JSON.parse(text).ticket.key;
+    check("the second waits, then UPDATES that issue", p.code === 0 && !!key && p.json?.ticket.key === key && mine().length === 2 && new RegExp(`UPDATE the issue ${key}`).test(mine()[1].task), `${p.err} ${text} ${mine().at(-1)?.task}`);
   }
 
   console.log("create --key");

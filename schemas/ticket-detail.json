@@ -1,0 +1,1061 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/plica-app/cohorte/blob/main/schemas/ticket-detail.json",
+  "title": "cohorte ticket show <id> --detail --json — what there is to decide, to answer, to repair and to read of a ticket",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "cohorte.ticket-detail/1"
+    },
+    "ticket": {
+      "$ref": "#/$defs/ticket"
+    },
+    "feature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/feature"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/detail"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "ticket",
+    "feature",
+    "detail"
+  ],
+  "$defs": {
+    "detail": {
+      "type": "object",
+      "properties": {
+        "says": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "severity": {
+                "type": "string"
+              },
+              "where": {
+                "type": "string"
+              },
+              "problem": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "severity",
+              "where",
+              "problem"
+            ]
+          }
+        },
+        "deferred": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "severity": {
+                "type": "string"
+              },
+              "where": {
+                "type": "string"
+              },
+              "problem": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "severity",
+              "where",
+              "problem"
+            ]
+          }
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed",
+                  "stopped"
+                ]
+              },
+              "costUsd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "verdict": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "note": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string"
+              },
+              "endedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "stage",
+              "status",
+              "costUsd",
+              "verdict",
+              "note",
+              "startedAt",
+              "endedAt"
+            ]
+          }
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "kept": {
+                "type": "boolean"
+              },
+              "answer": {
+                "enum": [
+                  "here",
+                  "terminal",
+                  "lead",
+                  "run"
+                ]
+              },
+              "advice": {
+                "type": "string"
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "question": {
+                      "type": "string"
+                    },
+                    "header": {
+                      "type": "string"
+                    },
+                    "multiSelect": {
+                      "type": "boolean"
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "label"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "question"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "runId",
+              "requestId",
+              "stage",
+              "kept",
+              "answer",
+              "questions"
+            ]
+          }
+        },
+        "decide": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "reservations",
+                "out-of-reach",
+                "stopped",
+                "ready",
+                "held"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "where": {
+                    "type": "string"
+                  },
+                  "what": {
+                    "type": "string"
+                  },
+                  "needs": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "where",
+                  "what",
+                  "needs"
+                ]
+              }
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  },
+                  "needs": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item",
+                  "why",
+                  "needs"
+                ]
+              }
+            },
+            "criteria": {
+              "type": "object",
+              "properties": {
+                "total": {
+                  "type": "integer"
+                },
+                "open": {
+                  "type": "integer"
+                },
+                "more": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "total",
+                "open",
+                "more"
+              ]
+            },
+            "unproven": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  },
+                  "deferred": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "text",
+                  "why",
+                  "deferred"
+                ]
+              }
+            },
+            "proven": {
+              "type": "object",
+              "properties": {
+                "n": {
+                  "type": "integer"
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "n",
+                "ids",
+                "by"
+              ]
+            },
+            "findings": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "counts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "severity": {
+                        "type": "string"
+                      },
+                      "n": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "severity",
+                      "n"
+                    ]
+                  }
+                },
+                "first": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "counts",
+                "first"
+              ]
+            },
+            "decided": {
+              "type": "object",
+              "properties": {
+                "choices": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "question": {
+                        "type": "string"
+                      },
+                      "chosen": {
+                        "type": "string"
+                      },
+                      "why": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "question",
+                      "chosen",
+                      "why"
+                    ]
+                  }
+                },
+                "steps": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "choices",
+                "steps"
+              ]
+            },
+            "time": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "workMs": {
+                  "type": "number"
+                },
+                "waitedMs": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "workMs",
+                "waitedMs"
+              ]
+            },
+            "unread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "points",
+            "items",
+            "criteria",
+            "unproven",
+            "proven",
+            "findings",
+            "decided",
+            "time"
+          ]
+        },
+        "pr": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "number": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "checks": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "noChecks": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "number",
+            "url",
+            "state"
+          ]
+        },
+        "red": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "pr": {
+              "type": "integer"
+            },
+            "failed": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "tookMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "errors": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "tookMs",
+                  "errors",
+                  "why"
+                ]
+              }
+            },
+            "other": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "conclusion": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "conclusion"
+                ]
+              }
+            },
+            "passed": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "next": {
+              "enum": [
+                "start",
+                "ask",
+                "off",
+                "other",
+                "gone",
+                "unpushed",
+                "late",
+                "elsewhere"
+              ]
+            },
+            "cap": {
+              "type": "integer"
+            },
+            "rounds": {
+              "type": "integer"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pr",
+            "failed",
+            "other",
+            "passed",
+            "next",
+            "cap",
+            "rounds",
+            "note"
+          ]
+        },
+        "changes": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "base": {
+              "type": "string"
+            },
+            "files": {
+              "type": "integer"
+            },
+            "more": {
+              "type": "integer"
+            },
+            "error": {
+              "type": "string"
+            },
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "plus": {
+                    "type": "integer"
+                  },
+                  "minus": {
+                    "type": "integer"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "A",
+                            "M",
+                            "D"
+                          ]
+                        },
+                        "plus": {
+                          "type": "integer"
+                        },
+                        "minus": {
+                          "type": "integer"
+                        },
+                        "binary": {
+                          "type": "boolean"
+                        },
+                        "untracked": {
+                          "type": "boolean"
+                        },
+                        "uncounted": {
+                          "type": "boolean"
+                        },
+                        "loose": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "status",
+                        "plus",
+                        "minus",
+                        "binary",
+                        "untracked"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "plus",
+                  "minus",
+                  "files"
+                ]
+              }
+            }
+          },
+          "required": [
+            "base",
+            "files",
+            "more",
+            "error",
+            "groups"
+          ]
+        }
+      },
+      "required": [
+        "says",
+        "findings",
+        "deferred",
+        "stages",
+        "questions",
+        "decide",
+        "pr",
+        "red",
+        "changes"
+      ]
+    },
+    "ticket": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "epic",
+            "feature",
+            "bug",
+            "tech"
+          ]
+        },
+        "status": {
+          "enum": [
+            "discussion",
+            "validate",
+            "backlog",
+            "framing",
+            "building",
+            "checkpoint",
+            "pr",
+            "done",
+            "rejected"
+          ]
+        },
+        "requester": {
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "size": {
+          "enum": [
+            "S",
+            "M",
+            "L",
+            "?"
+          ]
+        },
+        "created": {
+          "type": "string"
+        },
+        "updated": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "need": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outOfScope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "type",
+        "status",
+        "created",
+        "updated"
+      ]
+    },
+    "feature": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "ticketId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "provisioning",
+            "framing",
+            "cp1",
+            "freezing",
+            "autopilot",
+            "cp2",
+            "cp3",
+            "shipping",
+            "pr",
+            "merging",
+            "closing",
+            "done",
+            "abandoned",
+            "failed"
+          ]
+        },
+        "checkpoint": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "cp1",
+                "cp2",
+                "cp3"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "openedAt": {
+              "type": "string"
+            },
+            "answerAt": {
+              "enum": [
+                "terminal"
+              ]
+            },
+            "cause": {
+              "enum": [
+                "paused",
+                "cancelled",
+                "interrupted",
+                "security",
+                "not-converging",
+                "environment",
+                "not-ready",
+                "conflict",
+                "out-of-reach",
+                "pr-checks"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "openedAt"
+          ]
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed",
+                  "stopped"
+                ]
+              },
+              "costUsd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "startedAt": {
+                "type": "string"
+              },
+              "endedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "stage",
+              "runId",
+              "model",
+              "status",
+              "startedAt"
+            ]
+          }
+        },
+        "rounds": {
+          "type": "integer"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "corrections": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "pr": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "number": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "number",
+            "url"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "costUsd": {
+          "type": "number"
+        },
+        "driver": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "pid": {
+              "type": "integer"
+            },
+            "by": {
+              "enum": [
+                "ui",
+                "cli"
+              ]
+            },
+            "at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pid",
+            "by"
+          ]
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "answers": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "requestId",
+              "stage",
+              "questions"
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "ticketId",
+        "title",
+        "phase",
+        "checkpoint",
+        "stages",
+        "decisions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/plica-app/cohorte/blob/main/schemas/ticket-log.json",
+  "title": "cohorte ticket log <id> --json — what its stage says, now or last (--follow: one document a line, at each change)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "cohorte.ticket-log/1"
+    },
+    "ticket": {
+      "type": "string"
+    },
+    "run": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "stage",
+        "running"
+      ]
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "text",
+              "tool",
+              "info",
+              "error",
+              "you"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "ticket",
+    "run",
+    "lines"
+  ]
+}

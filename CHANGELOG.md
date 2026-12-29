@@ -7,6 +7,19 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.16.0 — 2026-12-29
+
+What cohorte's own screen shows of a ticket can be read by another tool, so an app can show the same without a terminal.
+
+- **`cohorte ticket show <id> --detail`**: what there is to decide (what is proven, what is not and why, what was decided on your
+  behalf), the questions a stage asks, the errors of a red pull request, the review's findings, the files changed.
+- **`cohorte ticket log <id> [--follow]`**: what a stage is doing, live. **`cohorte ticket diff <id> <file>`**: what it changed in a file.
+- **`cohorte ticket answer <id>`**: a stage's question answered by a tool. It counts as relayed, and shipping asks to confirm it; a
+  question of security, of cost or of what cannot be undone is still typed at a terminal.
+- All four have a `--json` output with its schema (docs/reference/json.md).
+- **Fixed: a ticket validated while it was still being filed made two issues in Jira.** The second write now waits for the first.
+- Fixed: a verb whose output is cut (`cohorte ticket list | head`) no longer ends on a crash.
+
 ## 1.15.4 — 2026-12-29
 
 - **A ticket closed in Jira is closed in Cohorte.** A pull of the whole project read the open issues only: a ticket

@@ -452,7 +452,7 @@ export class Flow {
         if (kept.some((k) => k.runId === s.runId && k.requestId === x.requestId)) continue;
         const a = given.find((g) => g.requestId === x.requestId && g.behavior === 'allow');
         const answers = a ? Object.fromEntries(Object.entries(a.answers).map(([q, v]) => [q, Array.isArray(v) ? v.join(', ') : String(v)])) : null;
-        kept.push({ runId: s.runId, requestId: x.requestId, stage: s.stage, at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], answers, answeredAt: answers ? now() : null });
+        kept.push({ runId: s.runId, requestId: x.requestId, stage: s.stage, at: x.at ? new Date(x.at).toISOString() : now(), questions: x.questions || [], ...(r && r.pending.get(x.requestId) && remoteAnswerable(r, r.pending.get(x.requestId)!) ? { remote: true as const } : {}), answers, answeredAt: answers ? now() : null });
       }
     }
     // COH-58: the lead's, when its turn is stopped on them (a background drive has nobody to ask): answered as a reply
@@ -494,8 +494,11 @@ export class Flow {
     return this.runs.respond(r, requestId, behavior, answers);
   }
 
-  /** COH-47: a person answers a question kept on the feature (its run is gone): applied when the next stage starts. */
-  answerKept(projectId: string, id: string, requestId: string, answers: Record<string, string>, how = 'typed at a terminal'): Feature {
+  /**
+   * COH-47: a person answers a question kept on the feature (its run is gone): applied when the next stage starts.
+   * `relayed`: given by a tool, not typed at a terminal — kept as `remote`, so shipping asks to confirm it, and nothing is learned.
+   */
+  answerKept(projectId: string, id: string, requestId: string, answers: Record<string, string>, how = 'typed at a terminal', relayed = false): Feature {
     const p = this.project(projectId);
     const f = this.mustFeature(p.id, id);
     const k = (f.questions || []).find((x) => x.requestId === requestId && !x.answers);
@@ -505,10 +508,12 @@ export class Flow {
       const a = answers[q.question];
       if (!a) continue;
       const did = FeatureStore.newId();
-      this.noteHuman(p, f, 'answer', did);
-      this.prefs.add(p.id, { feature: f.id, question: q.question, header: q.header, answer: a, kind: 'answer' });
+      if (!relayed) {
+        this.noteHuman(p, f, 'answer', did);
+        this.prefs.add(p.id, { feature: f.id, question: q.question, header: q.header, answer: a, kind: 'answer' });
+      }
       this.features.addDecision(f, { id: did, runId: k.runId, stage: k.stage, question: q.question, header: q.header, options: q.options.map((o) => o.label),
-        chosen: a, by: 'human', agreement: null, category: null, source: null, rationale: `${how} — its run had stopped; applied when the stage resumes` });
+        chosen: a, by: relayed ? 'remote' : 'human', agreement: null, category: null, source: null, rationale: `${how} — its run had stopped; applied when the stage resumes` });
     }
     this.features.save(f);
     this.changed(p.id);

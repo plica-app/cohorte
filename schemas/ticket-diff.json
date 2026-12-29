@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/plica-app/cohorte/blob/main/schemas/ticket-diff.json",
+  "title": "cohorte ticket diff <id> <file> --json — what the ticket changed in one file",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "cohorte.ticket-diff/1"
+    },
+    "path": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "hunk": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "s": {
+            "enum": [
+              "+",
+              "-",
+              " "
+            ]
+          },
+          "o": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "n": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "t": {
+            "type": "string"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "path",
+    "state",
+    "note",
+    "lines"
+  ]
+}

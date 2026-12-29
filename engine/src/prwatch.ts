@@ -31,6 +31,14 @@ export class PrWatch {
     return this.seen.get(key) || null;
   }
 
+  /** The same look, waited for: a verb that answers once and exits has no later one. */
+  async once(root: string, branch: string): Promise<PullSeen | null> {
+    const key = `${root}\n${branch}`;
+    this.at.set(key, this.now());
+    await this.read(key, root, branch).catch(() => { /* gh could not say: nothing is known */ });
+    return this.seen.get(key) || null;
+  }
+
   private async read(key: string, root: string, branch: string): Promise<void> {
     const r = await this.gh.pullRead(root, branch);
     if (!r.ok) return;

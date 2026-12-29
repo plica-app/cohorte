@@ -127,6 +127,7 @@ if (!argv.includes("--input-format") && argv.includes("--append-system-prompt") 
     const fence = (kind, v) => "\`\`\`" + kind + "\\n" + JSON.stringify(v) + "\\n\`\`\`";
     fs.appendFileSync(${JSON.stringify(join(home, "jira-tasks.jsonl"))}, JSON.stringify({ task: buf, allowed: opt("--allowedTools"), settings: opt("--settings"), tools: opt("--tools"), strict: argv.includes("--strict-mcp-config") }) + "\\n");
     let t;
+    if (process.env.JIRA_SLOW_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.JIRA_SLOW_MS));
     if (process.env.JIRA_FAKE === "disconnected") t = "I have no Atlassian tools.\\n" + fence("cohorte-tracker-error", { error: "not-connected", message: "no mcp__atlassian tools in this session" });
     else if (/: pull/.test(buf)) t = "Read 3 issues.\\n" + fence("cohorte-tickets", [
       { key: "COH-3", title: "Billing", type: "epic", need: "Invoices go out by hand.", status: "backlog" },
