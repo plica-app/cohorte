@@ -31,6 +31,9 @@ const PULL_MS = 15 * 60_000;
 /** Local statuses a pull keeps: the flow is working on the ticket, or it still waits for a person's CP0 — Jira has no such
  * status, its To Do never means "validated". */
 const KEPT = ['discussion', 'validate', 'framing', 'building', 'checkpoint', 'pr'];
+/** Of these, the ones only the flow gives. With no feature behind it, such a status came from Jira: a pull follows Jira. */
+const FLOWS = ['framing', 'building', 'checkpoint', 'pr'];
+const CLOSED = ['done', 'rejected'];
 
 export interface JiraConfig { project?: string; site?: string; mcp?: string[] | string; model?: string }
 /** The session's final text, and the issues its tools answered with. */
@@ -96,11 +99,16 @@ export function agentSheet(globalDir: string): string {
   return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
 }
 
-export function pullTask(cfg: JiraConfig, epic?: string): string {
+/**
+ * `open`: the keys Cohorte still shows open. "Not Done" never lists an issue closed in Jira, so a ticket finished there by
+ * hand stayed `building` here for good: these are asked for by key.
+ */
+export function pullTask(cfg: JiraConfig, epic?: string, open: string[] = []): string {
   return [
     `${JIRA_AGENT}: pull`,
     `Jira site: ${cfg.site || '(the one the Atlassian MCP server is connected to)'} · project: ${cfg.project}`,
     epic ? `Read the epic ${epic} and every issue under it (its child issues).` : `Read every open issue of project ${cfg.project} (not Done).`,
+    ...(!epic && open.length ? [`Then the ones closed since the last pull, with a second search: statusCategory = Done AND key in (${open.join(', ')}). Put them in the same block, with their status.`] : []),
     'Reply with ONE ```cohorte-tickets``` block, as your sheet says.',
   ].join('\n');
 }
@@ -133,7 +141,7 @@ export function pushTask(cfg: JiraConfig, t: Ticket, keys: { parent: string | nu
 export class JiraProvider implements TicketProvider {
   readonly kind = 'jira';
   readonly capabilities: ProviderCapabilities = { epics: true, dependencies: true, sprints: true, remote: true };
-  constructor(private tr: Tracker, private cfg: JiraConfig, private o: { globalDir: string; cwd: string; run?: TrackerRunner; timeoutMs?: number }) {
+  constructor(private tr: Tracker, private cfg: JiraConfig, private o: { globalDir: string; cwd: string; run?: TrackerRunner; timeoutMs?: number; /** Does the flow work on this ticket? */ flowOn?: (id: string) => boolean }) {
     if (!cfg.project || !/^[A-Z][A-Z0-9_]{0,19}$/.test(cfg.project)) throw new FlowError('tickets.provider is jira but tickets.jira.project (the Jira project key, e.g. COH) is missing or not a key — run /cohorte-setup');
   }
 
@@ -156,15 +164,20 @@ export class JiraProvider implements TicketProvider {
   }
 
   async pull(scope: { epic?: string }): Promise<{ pulled: Ticket[] }> {
-    const { text, issues } = await this.ask(pullTask(this.cfg, scope.epic), PULL_MS);
+    // Only this project's: a key typed by hand (`create --key`) may be another's, which this search has no reason to read.
+    const open = scope.epic ? [] : this.tr.list().filter((t) => !CLOSED.includes(t.status) && t.key?.startsWith(`${this.cfg.project}-`)).map((t) => t.key!).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    const { text, issues } = await this.ask(pullTask(this.cfg, scope.epic, open), PULL_MS);
     const reply = trackerReplyOf(text);
     if (!reply) throw new FlowError('the Jira session gave no ```cohorte-tickets``` block — nothing was pulled');
     const { tickets: remote, unread, unlisted } = ticketsOf(reply, issues);
     if (unread.length && !remote.length) throw new FlowError(`the Jira session read none of the ${unread.length} issue(s) it lists — nothing was pulled`);
     if (unread.length) process.stderr.write(`cohorte: not pulled, their text did not come through — pull again: ${unread.join(', ')}\n`);
     if (unlisted.length) process.stderr.write(`cohorte: read in Jira but left out by the session, not pulled — pull again if they belong here: ${unlisted.join(', ')}\n`);
-    const pulled = upsert(this.tr, remote);
-    const commented = remote.filter((r) => r.comments > 0 && !['done', 'rejected'].includes(r.status) && pulled.some((t) => t.key === r.key));
+    const seen = new Set([...remote.map((x) => x.key), ...unread, ...unlisted]);
+    const missing = open.filter((k) => !seen.has(k));
+    if (missing.length) process.stderr.write(`cohorte: open here, but the session found them neither open nor closed in Jira — left as they are: ${missing.join(', ')}\n`);
+    const pulled = upsert(this.tr, remote, this.o.flowOn);
+    const commented = remote.filter((r) => r.comments > 0 && !CLOSED.includes(r.status) && pulled.some((t) => t.key === r.key));
     if (commented.length) process.stderr.write(`cohorte: comments are not pulled — read them in Jira, and put what matters in the description: ${commented.map((r) => `${r.key} (${r.comments})`).join(', ')}\n`);
     return { pulled };
   }
@@ -192,7 +205,7 @@ const remoteProblems = (t: TicketDraft): string[] => ticketProblems(t.type === '
  * arrive as keys and are written as local ids; a key the store does not hold is dropped, a local link to a ticket with no key yet is kept. A ticket the canonical
  * format refuses is skipped (said on stderr), never half-written.
  */
-export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
+export function upsert(tr: Tracker, remote: RemoteTicket[], flowOn: (id: string) => boolean = () => true): Ticket[] {
   const byKey = new Map<string, Ticket>();
   // A ticket whose create-push made the issue but brought no key back (a timeout, a reply with no block) has no key
   // yet: its issue is the one labelled cohorte-<id>. Matched by key only, a pull before the retry made a second note
@@ -208,13 +221,14 @@ export function upsert(tr: Tracker, remote: RemoteTicket[]): Ticket[] {
     if (cur) byMarker.delete(markerOf(cur.id)); // one issue per ticket
     const problems = remoteProblems({ ...fields, parent: null, dependsOn: [] });
     if (problems.length) { process.stderr.write(`cohorte: ${r.key} skipped — ${problems.join('; ')}\n`); continue; }
-    const open = !['done', 'rejected'].includes(r.status);
+    const open = !CLOSED.includes(r.status);
     // A ticket the flow merged (done, with its PR) and that Jira still shows open: the push of `done` failed, and Jira
     // is the stale side. Taking its status moved the card back to "PR open" and reopened the epic (audit
     // pull-reverts-local-done). It stays done, and the person is told how to send it.
     const merged = !!cur && cur.status === 'done' && !!cur.pr && cur.type !== 'epic';
     if (merged && open) process.stderr.write(`cohorte: ${r.key} is merged here (${cur.pr}) and Jira still shows it open — ${cur.id} stays done; send it with \`cohorte ticket push ${cur.id}\`\n`);
-    const status = cur && open && (KEPT.includes(cur.status) || merged) ? cur.status : r.status;
+    const kept = !!cur && KEPT.includes(cur.status) && (!FLOWS.includes(cur.status) || flowOn(cur.id));
+    const status = cur && open && (kept || merged) ? cur.status : r.status;
     const t = cur ? tr.update(cur.id, { ...fields, status, key: r.key }) : tr.create(fields, { status, key: r.key, ...(r.notes ? { notes: r.notes } : {}) });
     if (!t) continue;
     byKey.set(r.key, t); touched.push(t);
