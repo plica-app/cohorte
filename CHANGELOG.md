@@ -13,6 +13,9 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
   what is to decide printed `**bold**`, `## headings` and `[links](…)` as they were written. Bold, headings, lists, code,
   tables and links now have their own look, in the activity too; a link keeps its address beside its text. Titles lose
   their marks as well. A glob (`**/*.ts`) and a name with underscores are left alone.
+- **The `Ticket` tab shows the whole ticket.** Its notes were nowhere on the screen: that is where a pull puts the parts of
+  a Jira description that are none of Cohorte's sections. It also shows the changes you asked for, who asked for it, its PR
+  and its date.
 - A very long word no longer holds the screen for seconds.
 
 ## 1.15.2 — 2026-12-28

@@ -153,15 +153,19 @@ function ticketRows(r: TuiRow, d: Detail | null, s: Snapshot, w: number): Row[] 
   if (r.talk) return [{ l: [seg('Your need', 'strong', true)] }, ...para(r.talk.need, w), BLANK, ...para('The product owner writes the ticket from it. Once written, it waits here for your validation.', w, 'muted')];
   if (!t) return para('This feature has no ticket.', w, 'muted');
   const out: Row[] = [];
-  const title = (x: string) => { if (out.length) out.push(BLANK); out.push({ l: [seg(x, 'strong', true)] }); };
+  // ruled (the first is under the tabs' own line): the text of a section has headings of its own
+  const title = (x: string) => { if (!out.length) out.push({ l: [seg(x, 'strong', true)] }); else out.push(BLANK, { l: [seg(`${x} `, 'strong', true), seg('─'.repeat(Math.max(0, w - widthOf(x) - 1)), 'line')] }); };
   const waits = blockedBy(r, s);
   if (waits.length) out.push(...para(`Waits for ${waits.join(', ')}`, w, 'warn'));
   if (t.need) { title('Need'); out.push(...prose(t.need, w)); }
   if (t.value) { title('Value'); out.push(...prose(t.value, w)); }
   if (t.criteria.length) { title('Acceptance criteria'); t.criteria.forEach((c, i) => out.push(...said(c, w, 'text', { indent: seg(`${i + 1}. `.padEnd(4), 'muted') }))); }
   if (t.outOfScope.length) { title('Out of scope'); for (const x of t.outOfScope) out.push(...said(x, w, 'text', { indent: seg('·  ', 'muted') })); }
+  if (t.notes) { title('Notes'); out.push(...prose(t.notes, w)); }
+  if (t.feedback.length) { title('Feedback'); for (const x of t.feedback) out.push(...said(x, w, 'text', { indent: seg('·  ', 'muted') })); }
   title('Record');
-  out.push(...para([`priority ${t.priority}`, `size ${t.size}`, t.status].join(' · '), w, 'muted'));
+  const day = (x: string) => /^\d{4}-\d\d-\d\d/.exec(x)?.[0];
+  out.push(...para([`priority ${t.priority}`, t.size !== '?' && `size ${t.size}`, t.status, t.requester && `asked by ${clean(t.requester, true)}`, t.pr && `PR ${clean(t.pr, true)}`, day(t.created) && `written ${day(t.created)}`].filter(Boolean).join(' · '), w, 'muted'));
   if (d?.worktree) out.push(...para(d.worktree, w, 'muted'));
   return out;
 }
