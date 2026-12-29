@@ -30,6 +30,9 @@ not in the registry is read as it is, not added:
 | `cohorte metrics [project] --json [--runs] [--days=N]` | `cohorte.metrics/1` |
 | `cohorte ticket list [--status S] --json` (or `cohorte ticket --json`) | `cohorte.ticket-list/1` |
 | `cohorte ticket show <id> --json` | `cohorte.ticket-show/1` |
+| `cohorte ticket show <id> --detail --json` | `cohorte.ticket-detail/1` (since 1.16) |
+| `cohorte ticket log <id> [--follow] [--interval MS] --json` | `cohorte.ticket-log/1` — with `--follow`, one per line (since 1.16) |
+| `cohorte ticket diff <id> <file> --json` | `cohorte.ticket-diff/1` (since 1.16) |
 | `cohorte autopilot <id> --status --json` | `cohorte.autopilot-status/1` |
 | `node <core>/pipeline/scripts/ship-check.cjs <id> --json` (exit 0 all hold · 1 a condition fails · 3 only the person's confirmations are missing · 2 usage) | `cohorte.ship-check/1` |
 | `cohorte watch [--all] [--interval MS] [--once] --json` | `cohorte.watch-event/1`, one per line (NDJSON) |
@@ -47,6 +50,31 @@ as optional: a field may be missing, and in a ticket built before 1.10 it always
 |---|---|
 | `specs/reports/<id>.readiness.json` | `needs[]` (`gap`: that line of `gaps`, `needs`: what would settle it) |
 | `specs/reports/<id>.unproven.json` | `unproven[]` (`item`: the criterion still open, `why`: the reason it is not proven) |
+
+## What the screen shows of a ticket
+
+Since 1.16 a tool reads what `cohorte`'s own screen draws in its tabs, and need not work it out again.
+
+`cohorte ticket show <id> --detail --json` has it in `detail` — null for a ticket nobody took:
+
+| Field | What it is |
+|---|---|
+| `decide` | what waits at CP2 or CP3, else null: `kind` (`reservations`, `out-of-reach`, `stopped`, `ready`, `held`), `points[]` and `items[]` to settle, `criteria` and `unproven[]` (each with its `why`), `proven` (how many, `by` what), `findings` still open, `decided.choices[]` made on the developer's behalf (shipping confirms them), `time`. With `unread`, nothing is known of the criteria: say so, never show them as proven |
+| `questions[]` | what a stage asks: `requestId`, `stage`, `questions[]` with their options, `advice`, and `answer`: `here` (`ticket answer`, below) · `terminal` (the same, typed at one) · `lead` (`cohorte lead <id> --note`) · `run` (only the process that runs the stage) |
+| `red` | the failed jobs of the open PR with their first `errors[]` (or `why` there are none), and `next`: what `cohorte autopilot <id>` would do of it (`start` a fix round, `ask` first, or why nothing) |
+| `pr` | the PR as GitHub shows it now, not as last recorded |
+| `stages[]`, `findings[]`, `deferred[]`, `says` | each stage with its verdict, time and cost · the review's findings, and those it left aside · the last words of the run that waits |
+| `changes` | every file changed since the default branch, by surface: `groups[]` (`name`, `plus`, `minus`, `files[]`), `more` left out, `error` when git could not say; null with no worktree |
+
+It asks git, and GitHub when a PR is open: read it when the ticket is opened and when `watch` says it moved, not every second.
+What a stage does now is `ticket log`: the last 80 lines, `lines[]` (`kind`: `text`, `tool`, `info`, `error`, `you`) and the
+`run` they come from. With `--follow` it prints the whole of it again at each change, until it is stopped.
+`ticket diff` gives one file of `changes`: `lines[]` is a hunk's heading (`hunk`), a `note`, or a line (`s`: `+`, `-` or a space, `o` and `n` its numbers, `t`).
+
+`cohorte ticket answer <id> --to <requestId> --answers '{"<question>": "<answer>"}' --json` answers a stage's question: every
+question of the request, with an option's label or the person's own words. `state` is `sent` (the stage goes on) or `kept` (it had
+stopped: applied when it resumes). From a tool it is taken as relayed, so shipping asks to confirm it. A question of security,
+of cost, of what cannot be undone — or that nobody classed — is taken at a terminal only (exit 5).
 
 ## Conversations with the product owner
 
@@ -70,6 +98,7 @@ Reply with `cohorte ticket ask --to <runId> --note "…" --detach --json`, in an
 |---|---|
 | `cohorte ticket create … --json`, `cohorte ticket move <id> <status> --json`, `cohorte ticket push <id> --json` | `cohorte.ticket/1` |
 | `cohorte ticket pull [--epic KEY] --json` (it writes the local store) | `cohorte.ticket-list/1` |
+| `cohorte ticket answer <id> --to … --answers … --json` | `cohorte.ticket-answer/1` (since 1.16) |
 | `cohorte ticket ask … --json` | `cohorte.talk/1` (with `--detach`: `cohorte.detached/1`, whose `talk` is the conversation's `runId`) |
 | `cohorte take`, `lead`, `checkpoint`, `autopilot`, `merge`, `adopt` `--json` — and `autopilot <id> --follow --json` | `cohorte.flow-step/1` |
 | any of the driving verbs with `--detach --json` | `cohorte.detached/1` |
@@ -165,6 +194,8 @@ The schema files are the reference; in short:
   (`kind`, `reason`, `openedAt`) or null, `stages[]` (`stage`, `model`, `status`, `costUsd`, `startedAt`, `endedAt`),
   `decisions[]`, `corrections[]`, `pr`, `worktree`, `branch`, `driver` (the process driving it, or absent), `costUsd`.
 - **`cohorte.ticket-show/1`** — `ticket`, `feature`.
+- **`cohorte.ticket-detail/1`** — `ticket`, `feature`, `detail` (above) or null. **`cohorte.ticket-log/1`** — `ticket`, `run` (`id`, `stage`,
+  `running`) or null, `lines[]`. **`cohorte.ticket-diff/1`** — `path`, `state`, `lines[]`, `note`. **`cohorte.ticket-answer/1`** — `answered`, `state`, `feature`.
 - **`cohorte.talk/1`** — `talk` (`runId`, `need`, `questions[]` it asked, `dropped`), `tickets[]` it filed.
 - **`cohorte.autopilot-status/1`** — `ticket`, `feature`, `waiting[]` (`run`, `stage`, `requestId`, `kind`: `question`
   | `permission`, `what`, `questions`), `denied[]` (`at`, `command`, `stage`: what was refused in a detached drive), `drive` (a detached

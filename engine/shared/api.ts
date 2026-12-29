@@ -208,6 +208,8 @@ export interface FeatureView {
 export interface WaitingQuestion { runId: string; requestId: string; stage: string; what: string; at: string }
 export interface KeptQuestion {
   runId: string; requestId: string; stage: string; at: string; questions: PendingQuestion[];
+  /** The decider had classed it as one that may be answered from another process (runs.ts remoteAnswerable). */
+  remote?: true;
   /** Question text → the answer, once a person gave it. */
   answers?: Record<string, string> | null; answeredAt?: string | null;
   /** A note the developer gave at CP2 since (continue/correct/defer --note): handed over with the question, which it may answer. */

@@ -98,6 +98,8 @@ if (wantsTui || process.argv.length === 2) {
 }
 // COH-66: a large --json into a pipe is written asynchronously — exit once stdout and stderr have taken all of it
 const flushed = (stream) => new Promise((resolve) => { if (!stream.writable || stream.destroyed) return resolve(); stream.write('', () => resolve()); });
+// the reader left early (`| head`): what the verb does goes on, only its words are lost
+for (const s of [process.stdout, process.stderr]) s.on('error', (e) => { if (!['EPIPE', 'EOF'].includes(e.code)) throw e; });
 const exitFlushed = (code) => Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => process.exit(code), () => process.exit(code));
 if (flowCli.VERBS.includes(process.argv[2])) {
   flowCli.main(process.argv.slice(2), globalDir).then(exitFlushed);

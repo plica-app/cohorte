@@ -40,7 +40,30 @@ function lock(f, history) {
   return null;
 }
 
-/** The ticket was pushed by a verb of its own (`ticket create|move|push`): on record, so no drive pushes it again. */
+/**
+ * A verb's own push (`ticket create|move|push`), one at a time per ticket: two at once both saw a ticket with no key and
+ * each made an issue (a ticket validated while the one that filed it was still writing it: FRAN-194 and FRAN-195). It waits
+ * for the other, reads the ticket again — its key may be there now — and pushes that. A failure is the verb's to say.
+ */
+async function pushNow(eng, p, id, provider, history, waitMs = 300000) {
+  const tr = eng.flow.tracker(eng.flow.project(p.id));
+  const f = fileOf(eng, p, id);
+  let unlock = lock(f, history);
+  for (const end = Date.now() + waitMs; !unlock; unlock = lock(f, history)) {
+    if (Date.now() > end) throw new Error(`another cohorte is still writing ${id} to the tracker — cohorte ticket push ${id}, once it has ended`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  try {
+    const t = tr.get(id);
+    if (!t) throw new Error(`no such ticket: ${id}`);
+    const { key } = await provider.push(t);
+    const next = (key && key !== t.key && tr.update(id, { key })) || t;
+    pushed(eng, p, t);
+    return { key, ticket: next };
+  } finally { unlock(); }
+}
+
+/** The ticket is in the tracker as it is here (pushed, or pulled): on record, so no drive pushes it again. */
 function pushed(eng, p, t) { try { write(fileOf(eng, p, t.id), { status: shown(t.status), at: new Date().toISOString() }); } catch { /* a mirror */ } }
 
 /** Pushes the ticket's status when the tracker does not show it yet. `{remote, pushed?, error?}` — never throws. */
@@ -111,4 +134,4 @@ function follow(eng, p, id, history, say) {
   return { stop: async () => { clearInterval(timer); if (busy) await busy; await step(); } };
 }
 
-module.exports = { sync, follow, pushed, shown, epicDue, syncEpicsOf };
+module.exports = { sync, pushNow, follow, pushed, shown, epicDue, syncEpicsOf };

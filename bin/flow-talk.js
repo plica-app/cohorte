@@ -45,9 +45,7 @@ async function mirror({ eng, p, run, out, trackerMirror, history }) {
     if (!t) continue;
     if (pv.capabilities.remote) {
       try {
-        const { key } = await pv.push(t);
-        if (key && key !== t.key) t = tr.update(t.id, { key });
-        trackerMirror.pushed(eng, p, t);
+        t = (await trackerMirror.pushNow(eng, p, t.id, pv, history)).ticket;
       } catch (e) { out.line(`  ${t.id} is filed here but not in ${pv.kind}: ${String((e && e.message) || e)} — retry with: cohorte ticket push ${t.id}`); }
     }
     filed.push(t);

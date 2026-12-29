@@ -47,7 +47,26 @@ const ticketProps = {
   created: str, updated: str, parent: strOrNull, pr: strOrNull,
   need: str, value: str, criteria: arr(str), outOfScope: arr(str), dependsOn: arr(str), key: strOrNull,
 };
+/** engine/shared/decide.ts: what the screen draws of a ticket that waits, as it is. */
+const FINDING = obj({ severity: str, where: str, problem: str });
 const DEFS = {
+  detail: obj({
+    says: str, findings: arr(FINDING), deferred: arr(FINDING),
+    stages: arr(obj({ stage: str, status: { enum: RUN_STATUS }, costUsd: numOrNull, verdict: strOrNull, note: str, startedAt: str, endedAt: strOrNull })),
+    questions: arr(obj({ runId: str, requestId: str, stage: str, kept: bool, answer: { enum: ["here", "terminal", "lead", "run"] }, advice: str,
+      questions: arr(obj({ question: str, header: str, multiSelect: bool, options: arr(obj({ label: str, description: str }, ["label"])) }, ["question"])) }, ["runId", "requestId", "stage", "kept", "answer", "questions"])),
+    decide: nullable(obj({ kind: { enum: ["reservations", "out-of-reach", "stopped", "ready", "held"] },
+      points: arr(obj({ kind: str, where: str, what: str, needs: str })), items: arr(obj({ item: str, why: str, needs: str })),
+      criteria: obj({ total: int, open: int, more: int }), unproven: arr(obj({ text: str, why: str, deferred: bool })), proven: obj({ n: int, ids: arr(str), by: arr(str) }),
+      findings: nullable(obj({ counts: arr(obj({ severity: str, n: int })), first: str })),
+      decided: obj({ choices: arr(obj({ question: str, chosen: str, why: str })), steps: int }), time: nullable(obj({ workMs: num, waitedMs: num })), unread: str },
+    ["kind", "points", "items", "criteria", "unproven", "proven", "findings", "decided", "time"])),
+    pr: nullable(obj({ number: int, url: str, state: str, checks: strOrNull, noChecks: bool }, ["number", "url", "state"])),
+    red: nullable(obj({ pr: int, failed: arr(obj({ name: str, tookMs: numOrNull, errors: arr(str), why: str })), other: arr(obj({ name: str, conclusion: str })), passed: { type: ["integer", "null"] },
+      next: { enum: ["start", "ask", "off", "other", "gone", "unpushed", "late", "elsewhere"] }, cap: int, rounds: int, note: str })),
+    changes: nullable(obj({ base: str, files: int, more: int, error: str,
+      groups: arr(obj({ name: str, plus: int, minus: int, files: arr(obj({ path: str, status: { enum: ["A", "M", "D"] }, plus: int, minus: int, binary: bool, untracked: bool, uncounted: bool, loose: bool }, ["path", "status", "plus", "minus", "binary", "untracked"])) })) })),
+  }),
   talk: obj({ runId: str, need: str, at: str, state: { enum: ["writing", "asks", "waits", "filed", "failed", "lost"] }, since: str,
     questions: arr(obj({ requestId: str, at: str, questions: arr(obj({ question: str, header: str, multiSelect: bool, options: arr(obj({ label: str, description: str }, ["label"])) }, ["question"])) })),
     message: strOrNull, error: strOrNull, tickets: arr(str), costUsd: num }),
@@ -108,6 +127,24 @@ const SCHEMAS = {
   "ticket-show": {
     title: "cohorte ticket show <id> --json — a ticket and its feature",
     ...obj({ schema: tag("ticket-show"), ticket: ref("ticket"), feature: nullable(ref("feature")) }),
+  },
+  "ticket-detail": {
+    title: "cohorte ticket show <id> --detail --json — what there is to decide, to answer, to repair and to read of a ticket",
+    ...obj({ schema: tag("ticket-detail"), ticket: ref("ticket"), feature: nullable(ref("feature")), detail: nullable(ref("detail")) }),
+  },
+  "ticket-log": {
+    title: "cohorte ticket log <id> --json — what its stage says, now or last (--follow: one document a line, at each change)",
+    ...obj({ schema: tag("ticket-log"), ticket: str, run: nullable(obj({ id: str, stage: strOrNull, running: bool })),
+      lines: arr(obj({ kind: { enum: ["text", "tool", "info", "error", "you"] }, text: str })) }),
+  },
+  "ticket-diff": {
+    title: "cohorte ticket diff <id> <file> --json — what the ticket changed in one file",
+    ...obj({ schema: tag("ticket-diff"), path: str, state: str, note: str,
+      lines: arr(obj({ hunk: str, note: str, s: { enum: ["+", "-", " "] }, o: { type: ["integer", "null"] }, n: { type: ["integer", "null"] }, t: str }, [])) }),
+  },
+  "ticket-answer": {
+    title: "cohorte ticket answer <id> --json — a stage's question answered",
+    ...obj({ schema: tag("ticket-answer"), answered: str, state: { enum: ["sent", "kept"] }, feature: nullable(ref("feature")) }),
   },
   ticket: {
     title: "cohorte ticket create|move --json — the ticket as it is now",

@@ -50,7 +50,7 @@ const VERBS = ['ticket', 'take', 'lead', 'checkpoint', 'autopilot', 'merge', 'ad
 const DRIVING = ['take', 'lead', 'checkpoint', 'autopilot', 'merge', 'adopt'];
 const trackerMirror = require('./tracker-mirror.js');
 
-const BOOL = new Set(['help', 'json', 'no-lead', 'no-interactive', 'detach', 'driven', 'follow', 'resume', 'pause', 'cancel', 'once', 'all']);
+const BOOL = new Set(['help', 'json', 'no-lead', 'no-interactive', 'detach', 'driven', 'follow', 'resume', 'pause', 'cancel', 'once', 'all', 'detail']);
 /** A value when one follows (`ticket list --status backlog`), else a switch (`autopilot <id> --status`). */
 const OPTIONAL = new Set(['status']);
 const MULTI = new Set(['criteria', 'out-of-scope', 'depends-on']);
@@ -78,7 +78,13 @@ function usage() {
   return `The company flow from a terminal.
 
   cohorte ticket list [--status S]            the project's tickets
-  cohorte ticket show <id>                    a ticket and its feature (phase, checkpoint, stages)
+  cohorte ticket show <id> [--detail]         a ticket and its feature (phase, checkpoint, stages); --detail: what there is to
+                                              decide, what is proven, the questions, what failed on its PR, what it changed
+  cohorte ticket log <id> [--follow]          what its stage does now, or did last
+  cohorte ticket diff <id> <file>             what it changed in one file (the files: show --detail)
+  cohorte ticket answer <id> --to REQUEST --answers JSON
+                                              answers a stage's question ({"the question": "the answer"}); one of security,
+                                              cost or what cannot be undone is typed at a terminal
   cohorte ticket ask "<need>" [--detach]      the product owner writes the ticket with you: it asks what it must know,
                                               then files it for CP0 (validate) — and in your tracker
   cohorte ticket ask --to RUN --note TEXT     your answer, or a change to the tickets it wrote: its next turn
@@ -554,6 +560,83 @@ function ticketLine(t, f) {
   return `${t.id.padEnd(32)} ${t.status.padEnd(10)} ${t.type.padEnd(7)} ${t.title}${f ? `  [${f.phase}${f.checkpoint ? ` · ${f.checkpoint.kind}` : ''}]` : ''}`;
 }
 
+/** Text an agent or a CI job wrote, safe on a terminal line. */
+// eslint-disable-next-line no-control-regex
+const plain = (s) => String(s == null ? '' : s).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+
+/** What there is to see of a ticket (ticket-view.js), over the engine of this verb. */
+function viewOf(eng, runsLib) {
+  const { createView, logOf } = require('./ticket-view.js');
+  return { logOf, view: createView({ eyes: eng, runsLib, whatOf, lib: (n) => require(path.join(__dirname, '..', 'engine', 'dist', 'src', `${n}.js`)) }) };
+}
+
+/** `--answers`: one answer to each question asked, and to nothing else. */
+function answersOf(text, questions) {
+  let v = null;
+  try { v = JSON.parse(text); } catch { /* said below */ }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new UsageError('--answers is a JSON object: {"the question": "the answer"}');
+  const out = {};
+  for (const q of questions) {
+    const a = Object.hasOwn(v, q.question) ? v[q.question] : null;
+    const said = (Array.isArray(a) ? a : [a]).filter((x) => typeof x === 'string' && x.trim()).join(', ').trim();
+    if (!said) throw new UsageError(`--answers says nothing to: ${q.question}`);
+    out[q.question] = said;
+  }
+  const extra = Object.keys(v).find((k) => !Object.hasOwn(out, k));
+  if (extra !== undefined) throw new UsageError(`--answers has a question that is not asked: ${extra}`);
+  return out;
+}
+
+function detailText(d) {
+  const lines = []; const add = (title, xs) => { if (xs.length) lines.push('', `${title}:`, ...xs.map((x) => `  ${plain(x)}`)); };
+  add('To answer', d.questions.flatMap((a) => a.questions.map((q) => `? (${a.stage}) ${q.question}`)));
+  const v = d.decide;
+  if (v) {
+    add('To decide', [...v.points.map((x) => `${x.what}${x.needs ? ` — needs: ${x.needs}` : ''}`), ...v.items.map((x) => `${x.item} — ${x.why}${x.needs ? ` — needs: ${x.needs}` : ''}`)]);
+    if (v.unread) add('Criteria', [`unknown: ${v.unread}`]);
+    else { add('Not proven', v.unproven.map((x) => `${x.text} — ${x.why}`)); if (v.proven.n) add('Proven', [`${v.proven.n} of ${v.criteria.total} criteria${v.proven.by.length ? `, by ${v.proven.by.join(', ')}` : ''}`]); }
+    add('Decided on your behalf', v.decided.choices.map((x) => `${x.question} → ${x.chosen}`));
+  }
+  if (d.red) add(`What failed on PR #${d.red.pr}`, [...d.red.failed.flatMap((x) => [x.name, ...(x.errors.length ? x.errors : [x.why]).map((e) => `  ${e}`)]), ...(d.red.note ? [d.red.note] : [])]);
+  add('Findings of the review', d.findings.map((x) => `${x.severity} ${x.where} ${x.problem}`));
+  add('Left aside by the review', d.deferred.map((x) => `${x.severity} ${x.where} ${x.problem}`));
+  if (d.changes) add('Changes', d.changes.error ? [d.changes.error] : d.changes.groups.flatMap((g) => [`${g.name} +${g.plus} -${g.minus}`, ...g.files.map((x) => `  ${x.path} ${x.binary ? 'binary' : `+${x.plus} -${x.minus}`}`)]));
+  return lines.join('\n');
+}
+
+/** What the stage says, now or last; `--follow`: again at each change, one JSON document a line, until stopped. */
+async function ticketLog({ id, p, eng, runsLib, o, out, json }) {
+  const { view, logOf } = viewOf(eng, runsLib);
+  const read = () => {
+    const f = eng.flow.features.get(p.id, id); const run = f ? view.runOf(f) : null;
+    return { ticket: id, run: run ? { id: run.id, stage: run.meta.stage || run.meta.role || null, running: run.status === 'running' } : null, lines: run ? logOf(run, f.worktree) : [] };
+  };
+  const text = (l) => `${l.kind === 'text' ? '' : `${l.kind}: `}${plain(l.text)}`;
+  let now = read();
+  if (!o.follow) return out.result('ticket-log', now, now.lines.length ? now.lines.map(text).join('\n') : 'nothing ran yet');
+  process.stdout.on('error', () => process.exit(0)); // the reader went away
+  let stop = false; const bye = () => { stop = true; };
+  process.on('SIGINT', bye); process.on('SIGTERM', bye);
+  const interval = Math.max(200, Number(o.interval) || 1000);
+  let was = ''; let shown = [];
+  while (!stop) {
+    const doc = JSON.stringify(schemas.tag('ticket-log', now));
+    if (doc !== was) {
+      was = doc;
+      if (json) process.stdout.write(`${doc}\n`);
+      else {
+        // the log is a window that slides: what is new follows the longest end of the last one it still starts with
+        const cur = now.lines.map(text); let k = Math.min(shown.length, cur.length);
+        while (k > 0 && !shown.slice(-k).every((l, i) => l === cur[i])) k -= 1;
+        for (const l of cur.slice(k)) console.log(l);
+        shown = cur;
+      }
+    }
+    await sleep(interval);
+    if (!stop) now = read();
+  }
+}
+
 function ticketText(t, f) {
   const L = [`${t.id} — ${t.title}`, `  ${t.status} · ${t.type} · priority ${t.priority} · size ${t.size}${t.requester ? ` · ${t.requester}` : ''}${t.pr ? ` · PR ${t.pr}` : ''}`];
   if (t.need) L.push('', '  Need:', ...t.need.split('\n').map((x) => `    ${x}`));
@@ -594,7 +677,7 @@ async function run(argv, globalDir) {
   // a person at a terminal: stdin is a TTY (a pipe, an agent's Bash call, a detached drive are not)
   const tty = !driven && !!process.stdin.isTTY;
   const interactive = tty && !o['no-interactive'];
-  const readOnly = (verb === 'ticket' && ['list', 'show', undefined].includes(pos[0])) || (verb === 'autopilot' && o.status === true) || verb === 'watch' || (verb === 'run' && o.status === true);
+  const readOnly = (verb === 'ticket' && ['list', 'show', 'log', 'diff', undefined].includes(pos[0])) || (verb === 'autopilot' && o.status === true) || verb === 'watch' || (verb === 'run' && o.status === true);
   if ('COHORTE_RUN_ID' in process.env && !readOnly) {
     throw new PersonError(`cohorte ${verb} is not available to an agent of a cohorte run (run ${process.env.COHORTE_RUN_ID || '?'}) — moving the flow is the developer's: say what you need in your answer instead`);
   }
@@ -761,7 +844,45 @@ async function run(argv, globalDir) {
     if (sub === 'show') {
       const t = mustTicket(pos[0]);
       const f = flow.features.get(p.id, t.id);
-      out.result('ticket-show', { ticket: t, feature: f }, ticketText(t, f));
+      if (!o.detail) { out.result('ticket-show', { ticket: t, feature: f }, ticketText(t, f)); return finish(EXIT.ok); }
+      const seen = f ? await viewOf(eng, runsLib).view.wholeOf(p, f, eng.runs.forProject(p.id)) : null;
+      out.result('ticket-detail', { ticket: t, feature: f, detail: seen }, `${ticketText(t, f)}${seen ? `\n${detailText(seen)}` : ''}`);
+      return finish(EXIT.ok);
+    }
+    if (sub === 'log') {
+      const t = mustTicket(pos[0]);
+      await ticketLog({ id: t.id, p, eng, runsLib, o, out, json });
+      return finish(EXIT.ok);
+    }
+    if (sub === 'diff') {
+      const t = mustTicket(pos[0]);
+      const f = flow.features.get(p.id, t.id);
+      if (!pos[1]) throw new UsageError(`cohorte ticket diff ${t.id} <file> — its files: cohorte ticket show ${t.id} --detail`);
+      if (!f) throw new Error(`${t.id} has not been taken: it changed nothing`);
+      const d = await viewOf(eng, runsLib).view.diffOf(p, f, pos[1]);
+      out.result('ticket-diff', d, [`${d.path}${d.state ? ` · ${d.state}` : ''}`, ...d.lines.map((l) => ('hunk' in l ? `@@ ${plain(l.hunk)}` : 'note' in l ? `\\ ${l.note}` : `${l.s}${plain(l.t)}`)), ...(d.note ? [d.note] : [])].join('\n'));
+      return finish(EXIT.ok);
+    }
+    if (sub === 'answer') {
+      const t = mustTicket(pos[0]);
+      const f = flow.mustFeature(p.id, t.id);
+      if (typeof o.to !== 'string' || typeof o.answers !== 'string') throw new UsageError(`cohorte ticket answer ${t.id} --to REQUEST --answers '{"the question":"the answer"}' — both: cohorte ticket show ${t.id} --detail --json`);
+      const ask = viewOf(eng, runsLib).view.asksOf(f, eng.runs.forProject(p.id), false).asks.find((a) => a.requestId === o.to);
+      if (!ask) throw new Error(`${t.id} asks no such question any more: it was answered, or its stage ended`);
+      if (ask.stage === 'lead') throw new Error(`this is the lead's question: answer it with cohorte lead ${t.id} --note "…"`);
+      const answers = answersOf(o.answers, ask.questions);
+      let state = 'kept';
+      if (ask.kept) {
+        const known = (f.questions || []).find((k) => k.requestId === ask.requestId);
+        if (!(known && known.remote)) await confirm(`answer ${t.id}: ${ask.questions.map((q) => `${plain(q.question)} → ${plain(answers[q.question])}`).join(' · ')}`);
+        flow.answerKept(p.id, t.id, ask.requestId, answers, tty ? 'typed at a terminal' : 'relayed by a tool', !tty);
+      } else {
+        const r = eng.runs.get(ask.runId);
+        const sent = r && ask.here && (tty ? flow.answerRun(r, ask.requestId, 'allow', answers) : eng.runs.respond(r, ask.requestId, 'allow', answers));
+        if (!sent) throw new PersonError(`only the terminal that runs this stage may answer it:\n  cohorte autopilot ${t.id}`);
+        state = 'sent';
+      }
+      out.result('ticket-answer', { answered: ask.requestId, state, feature: flow.features.get(p.id, t.id) }, state === 'sent' ? 'answer sent: the stage goes on' : `recorded: applied when the stage resumes — cohorte autopilot ${t.id}`);
       return finish(EXIT.ok);
     }
     if (sub === 'create') {
@@ -780,10 +901,7 @@ async function run(argv, globalDir) {
       if (o.key !== undefined) t = tr.update(t.id, { key: o.key });
       else if (pv.capabilities.remote) {
         // the ticket is stored: a failed mirror is retried with `ticket push`, which finds an issue the attempt made (COH-32)
-        let key;
-        try { ({ key } = await pv.push(t)); } catch (e) { throw new Error(`${t.id} is filed locally but not in ${pv.kind}: ${String((e && e.message) || e)} — retry with \`cohorte ticket push ${t.id}\` (never create it again: that would make a second ticket)`); }
-        if (key) t = tr.update(t.id, { key });
-        trackerMirror.pushed(eng, p, t);
+        try { t = (await trackerMirror.pushNow(eng, p, t.id, pv, history)).ticket; } catch (e) { throw new Error(`${t.id} is filed locally but not in ${pv.kind}: ${String((e && e.message) || e)} — retry with \`cohorte ticket push ${t.id}\` (never create it again: that would make a second ticket)`); }
         await trackerMirror.syncEpicsOf(eng, p, [t.id], history); // COH-66: an epic it reopened
       }
       out.result('ticket', { ticket: t }, `${t.id}${t.key && t.key !== t.id ? ` (${t.key})` : ''} — ${t.title} (${t.status})\n  next: ${t.status === 'validate' ? `the requester validates it (cohorte ticket move ${t.id} backlog)` : `cohorte take ${t.id}`}`);
@@ -806,7 +924,7 @@ async function run(argv, globalDir) {
         flow.syncEpics(flow.project(p.id)); // COH-66: its epic follows (closed by its last ticket, reopened by one moved back)
       }
       const pv = flow.provider(p.id);
-      if (pv.capabilities.remote) { await pv.push(next); trackerMirror.pushed(eng, p, next); await trackerMirror.syncEpicsOf(eng, p, [next.id], history); }
+      if (pv.capabilities.remote) { next = (await trackerMirror.pushNow(eng, p, next.id, pv, history)).ticket; await trackerMirror.syncEpicsOf(eng, p, [next.id], history); }
       out.result('ticket', { ticket: next }, `${next.id}: ${t.status} → ${next.status}`);
       return finish(EXIT.ok);
     }
@@ -831,9 +949,7 @@ async function run(argv, globalDir) {
     if (sub === 'push') {
       const t = mustTicket(pos[0]);
       const pv = flow.provider(p.id);
-      const { key } = await pv.push(t);
-      const next = key && key !== t.key ? tr.update(t.id, { key }) : t;
-      trackerMirror.pushed(eng, p, next);
+      const { key, ticket: next } = await trackerMirror.pushNow(eng, p, t.id, pv, history);
       out.result('ticket', { ticket: next }, `${next.id} → ${pv.kind}${key ? ` (${key})` : ''}`);
       return finish(EXIT.ok);
     }
