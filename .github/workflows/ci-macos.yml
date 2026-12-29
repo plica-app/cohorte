@@ -2,12 +2,29 @@ name: CI macOS
 
 # The same suite as ci.yml's Test job, on macOS — in its own workflow so that it is informational: not a required
 # check, and not part of the CI run that publish.yml waits for. Hosted macOS runners are often not to be had; a job
-# no runner picks up is cancelled after 15 minutes. Read it before a release that touches paths, the gate or the
-# installer; re-run it when it was cancelled.
+# no runner picks up is cancelled after 15 minutes, and rerun-without-runner.yml then asks for it again.
+#
+# It runs on every push to main, and on a pull request only when it touches what macOS runs its own way: the gate
+# (the system Python 3.9), the installers, the shell scripts, and the code that reads paths and starts programs
+# (lib/, scripts/lib/). Every other pull request is tested there once merged; `gh workflow run ci-macos.yml --ref
+# <branch>` runs it on any branch. Read it before a release that touches paths, the gate or the installer.
 on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - core/hooks/**
+      - lib/**
+      - scripts/lib/**
+      - scripts/*.sh
+      - install.sh
+      - scripts/build-gate.mjs
+      - scripts/test-all.mjs
+      - scripts/test-gate*.mjs
+      - scripts/test-install.mjs
+      - .github/actions/test/**
+      - .github/workflows/ci-macos.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
