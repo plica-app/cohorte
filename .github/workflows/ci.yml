@@ -14,14 +14,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  suites:
     # The whole suite, on every OS a user installs from. Installer behaviour is asserted by
     # scripts/test-install.mjs against the real CLI in a scratch CLAUDE_CONFIG_DIR — the same
     # postconditions everywhere, instead of one shell dry-run per platform that drifts.
+    # Two jobs per runner, side by side: one job took half an hour on Windows, most of it one script after the
+    # other on a single processor. Part 1 is the gate suite beside the scripts that need no engine, part 2 the
+    # engine and what runs through it (scripts/test-all.mjs --part).
     # macOS runs the same steps in ci-macos.yml: hosted macOS runners are often not to be had, and a job no
     # runner picks up is cancelled after 15 minutes, which held merges and releases for hours.
+    name: Suites, part ${{ matrix.part }} (${{ matrix.cfg.os }}, Node ${{ matrix.cfg.node }}, Python ${{ matrix.cfg.python }})
+    runs-on: ${{ matrix.cfg.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg:
+          - { os: ubuntu-latest, node: 20, python: '3.10' }
+          - { os: ubuntu-latest, node: 22, python: '3.12' }
+          - { os: ubuntu-latest, node: 24, python: '3.13' }
+          - { os: windows-latest, node: 24, python: '3.13' }
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: ./.github/actions/test
+        with:
+          node: ${{ matrix.cfg.node }}
+          python: ${{ matrix.cfg.python }}
+          part: ${{ matrix.part }}
+
+  test:
+    # The required checks, under the names the ruleset of main knows: one per runner, green when both parts of
+    # the suite were green there. It runs whatever happened to them (a job that is skipped counts as passed for a
+    # required check), and says which part failed.
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }}, Python ${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    needs: suites
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # the jobs of this run
     strategy:
       fail-fast: false
       matrix:
@@ -31,12 +62,23 @@ jobs:
           - { os: ubuntu-latest, node: 24, python: '3.13' }
           - { os: windows-latest, node: 24, python: '3.13' }
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: ./.github/actions/test
-        with:
-          node: ${{ matrix.node }}
-          python: ${{ matrix.python }}
+      - name: Both parts of the suite passed on this runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITES: ${{ needs.suites.result }}
+          RUNNER_NAME_IN_JOB: (${{ matrix.os }}, Node ${{ matrix.node }}, Python ${{ matrix.python }})
+        run: |
+          set -euo pipefail
+          if [ "$SUITES" = success ]; then echo "every part passed on every runner"; exit 0; fi
+          # Something failed somewhere: was it here? Anything but two green parts is a failure.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("Suites, part ")) | "\(.conclusion // .status)\t\(.name)\t\(.html_url)"' \
+            | grep -F "$RUNNER_NAME_IN_JOB" > parts.tsv || true
+          cat parts.tsv
+          green=$(grep -c "^success$(printf '\t')" parts.tsv || true)
+          if [ "$(wc -l < parts.tsv)" -eq 2 ] && [ "$green" -eq 2 ]; then echo "both parts passed here; another runner failed"; exit 0; fi
+          echo "::error::the suite did not pass on $RUNNER_NAME_IN_JOB — see the part(s) above that are not 'success'"
+          exit 1
 
   package:
     # The tarball is the release artifact: assert what it does and does NOT carry. `.npmignore`

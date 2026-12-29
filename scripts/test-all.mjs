@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The test suite, hermetic. `npm test` runs this (after `pretest` builds the engine).
 //
-//   node scripts/test-all.mjs [--only a,b | --except a,b] [--list]
+//   node scripts/test-all.mjs [--only a,b | --except a,b] [--part 1|2] [--list]
 //
 // Every script runs in its own process, with:
 //   - HOME / USERPROFILE pointed at a throwaway folder, CLAUDE_CONFIG_DIR pointed at a protected "bait" folder
@@ -66,6 +66,12 @@ const SUITE = [
 ];
 // Later lots add their scripts here; a script listed above that does not exist is a failure, not a skip.
 
+// CI runs the suite as two jobs per runner, side by side (.github/workflows/ci.yml): `--part 2` is the engine and
+// what runs through it, `--part 1` is all the rest — so a script added above and not named here is in part 1, and
+// none is left out. Named so that the two jobs take about as long on the slowest runner (Windows), where part 1
+// runs beside the gate suite.
+const PART2 = new Set(["verify-run", "engine-unit", "cli-flow", "jira-provider", "cli-run", "tui", "tui-host", "talks", "json", "decider-cases"]);
+
 const argv = process.argv.slice(2);
 if (argv.includes("--list")) { for (const [n] of SUITE) console.log(n); process.exit(0); }
 const listOf = (flag) => {
@@ -73,6 +79,9 @@ const listOf = (flag) => {
   return v === null ? null : new Set(v.split(",").filter(Boolean));
 };
 const only = listOf("--only"); const except = listOf("--except");
+const part = listOf("--part") && [...listOf("--part")][0];
+if (listOf("--part") && part !== "1" && part !== "2") { console.error("test-all: --part takes 1 or 2"); process.exit(2); }
+for (const n of PART2) if (!SUITE.some(([s]) => s === n)) { console.error(`test-all: part 2 names ${n}, which is not a script (--list)`); process.exit(2); }
 for (const n of [...(only || []), ...(except || [])]) if (!SUITE.some(([s]) => s === n)) { console.error(`test-all: unknown script ${n} (--list)`); process.exit(2); }
 
 // ── the real folders nothing may touch ────────────────────────────────────────────────────────────────────
@@ -162,7 +171,7 @@ const results = [];
 // A script that never ends is a failure with a name, not a CI job cut after an hour. (On a Windows runner the gate suite is the longest.)
 const MINUTES = (name) => (name === "gate" ? 30 : 20);
 for (const [name, args, cwd, skip] of SUITE) {
-  if ((only && !only.has(name)) || except?.has(name)) continue;
+  if ((only && !only.has(name)) || except?.has(name) || (part && part !== (PART2.has(name) ? "2" : "1"))) continue;
   if (skip) { console.log(`\n━━ ${name} — skipped on this platform (${skip})`); results.push({ name, ok: true, ms: 0, why: "skipped" }); continue; }
   const script = args[0].startsWith("/") || /^[A-Za-z]:/.test(args[0]) ? args[0] : join(root, args[0]);
   console.log(`\n━━ ${name} ${"━".repeat(Math.max(2, 60 - name.length))}`);
