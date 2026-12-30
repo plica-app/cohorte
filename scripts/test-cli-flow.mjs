@@ -619,6 +619,19 @@ try {
     const back = await until("the lead posts its new plan (CP1)", async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp1" ? f : null; }, 30000);
     check("…asked with those words, on the person's decision", back && !back.pending && !back.integrity && back.corrections.some((c) => c.checkpoint === "cp2" && c.text === "split it in two")
       && /"kind":"cp2-reframe","by":"cli"/.test(readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8")), JSON.stringify(back && [back.pending, back.integrity, back.corrections]));
+
+    console.log("CP1 decided at a terminal that detaches, with no --note");
+    const humans = (kind) => readFileSync(join(globalDir, "cohorte-ui", "human", `${id}.jsonl`), "utf8").split("\n").filter((l) => l.includes(`"feature":"${K}"`) && l.includes(`"kind":"${kind}"`)).length;
+    const rp = term(["checkpoint", K, "reply", "--detach", "--json"], "one screen only\n");
+    check("CP1 reply --detach: the words typed at the question go to the background drive", rp.code === 0 && !/is required/.test(rp.out), `${rp.code} ${rp.out.slice(-500)}`);
+    await until("the lead answers with its plan (CP1)", async () => { const f = (await call(`${P}/features/${K}`)).json; return f.phase === "cp1" && !f.driver ? f : null; }, 30000);
+    const was = humans("cp1-approve");
+    const ap = term(["checkpoint", K, "approve", "--detach", "--json"]);
+    check("CP1 approve --detach with no words: nothing is asked, recorded here, the background drive takes it", ap.code === 0 && ap.json?.detached?.pid > 0 && /CP1 · approve — recorded/.test(ap.out) && !/type yes|is required/.test(ap.out), `${ap.code} ${ap.out.slice(-500)}`);
+    check("…as the person's own decision, not one a session relayed", humans("cp1-approve") === was + 1, String(humans("cp1-approve")));
+    const go = await until("the lead freezes the spec and the autopilot runs", async () => { const f = (await call(`${P}/features/${K}`)).json; return ["autopilot", "cp2", "cp3"].includes(f.phase) ? f : null; }, 30000);
+    check("…on that approval alone", go && !go.pending && !go.integrity && !go.decisions.some((x) => x.by === "remote" && x.chosen === "approve" && /""/.test(x.rationale)), JSON.stringify(go && [go.phase, go.pending, go.integrity]));
+    try { process.kill(ap.json?.detached?.pid, "SIGKILL"); } catch { /* ended */ }
   }
 
   console.log("a terminal that closes, or quits at once, leaves no agent at work (audit orphaned-claude-never-reaped)");

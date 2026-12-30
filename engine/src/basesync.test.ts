@@ -1236,6 +1236,43 @@ describe('reframe decided at a terminal that detaches', () => {
   });
 });
 
+describe('a plan approved at a terminal that detaches (CP1, no words)', () => {
+  const lead = (flow: Flow, said: string[], refuse: () => string | null): void => {
+    (flow.runs as unknown as { get: unknown }).get = (id: string) => (id === 'lead' ? { id: 'lead', status: 'done' } : undefined);
+    (flow.runs as unknown as { reply: unknown }).reply = (_r: unknown, text: string) => { const no = refuse(); if (!no) said.push(text); return no; };
+  };
+
+  it('the lead freezes the spec in the drive that resumes it; a lead that cannot be asked opens CP1 again', () => {
+    const r = repos(); const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const f = flow.features.create(project.id, 'q', 'Q'); f.worktree = r.worktree('q'); f.leadRunId = 'lead';
+      const said: string[] = []; let no: string | null = null; lead(flow, said, () => no);
+      const approve = (): void => {
+        flow.features.phase(f, 'cp1', { kind: 'cp1', reason: 'the plan is ready', openedAt: iso() });
+        flow.checkpoint(project.id, 'q', { action: 'approve', defer: true });
+        expect(f).toMatchObject({ phase: 'freezing', checkpoint: null, pending: { stage: 'freeze', decision: 'cp1-approve' } });
+      };
+      approve(); expect(said).toEqual([]);
+      flow.resume(project.id, 'q');
+      expect(said).toHaveLength(1); expect(said[0]).toMatch(/^CP1 APPROVED/); expect(said[0]).not.toMatch(/They add/);
+      expect(f).toMatchObject({ phase: 'freezing', pending: null });
+      no = 'the session is gone'; approve();
+      flow.resume(project.id, 'q');
+      expect(f).toMatchObject({ phase: 'cp1', pending: null }); expect(f.checkpoint!.reason).toMatch(/could not be asked to freeze the spec \(the session is gone\)/);
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+
+  it('a plan framed in a plain session: the autopilot waits for the drive too', () => {
+    const r = repos(); const { project, flow } = flowFor(r.proj, r.base);
+    try {
+      const f = flow.features.create(project.id, 's', 'S'); f.worktree = r.worktree('s'); f.sessionLead = true;
+      write(path.join(f.worktree, 'specs', 's.md'), '---\nfeature_id: s\nstatus: frozen\n---\n# s\n'); flow.features.phase(f, 'framing');
+      flow.checkpoint(project.id, 's', { action: 'approve', defer: true });
+      expect(f).toMatchObject({ phase: 'autopilot', pending: { stage: 'advance', decision: 'cp1-approve' }, stages: [] });
+    } finally { flow.stop(); fs.rmSync(r.base, { recursive: true, force: true }); }
+  });
+});
+
 describe('two tickets that each add their line to a journal of the pipeline', () => {
   const J = 'specs/_decisions.md'; const B = 'specs/refactor-backlog.md';
   const at = '# Decisions\n\n## Live\n\n- 1 · a · one\n';

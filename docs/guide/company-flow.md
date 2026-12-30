@@ -264,7 +264,7 @@ process of its own and returns at once: it holds the feature until its next chec
 `~/.claude/cohorte-ui/drives/`, and waits for answers from `cohorte autopilot <id> --follow`; a permission a background stage would ask is refused
 with its reason and the run goes on without it (listed as denied in the background by `autopilot <id> --status`). That is how `/cohorte-plan` starts the autopilot
 from a Claude Code session.
-A decision you type with `--detach` (CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
+A decision you type with `--detach` (CP1 approve, CP3 approve or correct, CP2 continue, correct or defer, merge) is recorded
 in your terminal and what it starts runs in the background drive; a question a stopped drive left unanswered
 is kept and asked, before the CP2 prompt, by `cohorte autopilot <id>` in a terminal (or `--follow`), then applied when the stage resumes. There, `later` leaves it open, and an action of the checkpoint typed alone (`abandon`, `reframe`, `defer`…) is taken as that, never as your answer.
 

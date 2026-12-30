@@ -90,8 +90,15 @@ function repo(dir) {
   return d;
 }
 
+// Never a port of the system's own range (`listen(0)`: 32768 and up on Linux, 49152 and up on macOS and Windows): the
+// system hands those to any connection, and one could take it between this look and the test that listens on it.
+let nextPort = 20000 + Math.floor(Math.random() * 10000);
 async function freePort() {
-  return new Promise((res) => { const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); });
+  for (;;) {
+    const p = nextPort; nextPort = p >= 31999 ? 20000 : p + 1;
+    const free = await new Promise((res) => { const s = createServer(); s.on("error", () => res(false)); s.listen(p, "127.0.0.1", () => s.close(() => res(true))); });
+    if (free) return p;
+  }
 }
 const portOpen = (port) => new Promise((res) => {
   const c = connect(port, "127.0.0.1"); c.on("connect", () => { c.destroy(); res(true); }); c.on("error", () => res(false));

@@ -173,10 +173,10 @@ export interface FeatureView {
   error: string | null; warning: string | null; createdAt: string; updatedAt: string; costUsd: number;
   /** The process with a run of this feature in flight — a `cohorte` verb in a terminal, or a detached drive. Absent when idle. */
   driver?: FeatureDriver | null;
-  /** A person decided a step (CP3 ship or correct, CP2 continue/correct/defer, merge) in a terminal that then detached:
+  /** A person decided a step (CP1 approve, CP3 ship or correct, CP2 continue/correct/defer, merge) in a terminal that then detached:
    *  the background drive starts it (COH-47). `decision`: the person's decision on file it rests on (default: cp3-approve
    *  for ship, merge for merge); `input`/`why`: the stage's input and note. */
-  pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance' | 'reframe'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
+  pending?: { stage: 'ship' | 'merge' | 'fix' | 'review' | 'advance' | 'reframe' | 'freeze'; at: string; by: 'ui' | 'cli'; decision?: string; input?: string; why?: string } | null;
   /** Its detached drive left the next stage to a fresh process (cohorte was updated under it): for two minutes the idle
    *  autopilot is that hand-over, not a driver that died. Cleared by the advance() that starts the stage. */
   yielded?: { at: string } | null;

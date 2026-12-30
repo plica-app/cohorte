@@ -7,6 +7,13 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.17.1 — 2026-12-30
+
+- **Approve a plan in one gesture.** `cohorte checkpoint <ticket> approve --detach`, typed in a terminal without a note, was
+  refused ("--note is required") though nothing had to be said. It is recorded as your decision, and the rest runs in the
+  background.
+- A reply to the lead typed at the question, with `--detach`, was lost the same way. It reaches the lead now.
+
 ## 1.17.0 — 2026-12-30
 
 Fewer points left for you at the end of a ticket, when an agent or the CI could have settled them.
