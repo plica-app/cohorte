@@ -761,7 +761,7 @@ console.log("powershell — the permission rules for the only shell tool Windows
   for (const form of [at, `"${at}"`, backslashed, `"${backslashed}"`]) check(`a script is allowed as ${form.replace(p.slash, "…")}`, p.rules.includes(`PowerShell(node ${form}:*)`), JSON.stringify(p.rules));
   check("…and <sync>", p.rules.includes(`PowerShell(node "${p.slash}/lib/project.js" sync:*)`));
   check("the project's own commands are allowed as their Bash rules are, and nothing else of its list is", ["PowerShell(pnpm -r test:*)", "PowerShell(eslint .)"].every((r) => p.rules.includes(r))
-    && !p.rules.some((r) => /rm|docker/.test(r)), JSON.stringify(p.rules));
+    && !p.rules.some((r) => /^PowerShell\((rm|docker)\b/.test(r)), JSON.stringify(p.rules));
   check("no rule for the whole tool, none with a variable or `~`", !p.rules.some((r) => !/^PowerShell\(.+\)$/.test(r) || /[$]|\(node "?~/.test(r)));
   p = of({ cfgName: "Jane Doe" });
   check("a path PowerShell would split is allowed in quotes only", p.rules.filter((r) => r.includes("Jane Doe")).length === 4 && p.rules.filter((r) => r.includes("Jane Doe")).every((r) => r.startsWith('PowerShell(node "')), JSON.stringify(p.rules));

@@ -419,6 +419,12 @@ export class Flow {
         if (err) this.features.phase(f, 'cp2', { kind: 'cp2', reason: `the lead could not be asked to re-frame (${err}) — reframe again, or abandon`, openedAt: now() });
         else { this.own(f); this.features.save(f); }
       }
+      else if (stage === 'freeze') { // the lead's freeze, on the plan approved at CP1
+        const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
+        const err = run ? this.runs.reply(Flow.leadReads(p, f, run), input || '') : 'the lead conversation is gone';
+        if (err) this.features.phase(f, 'cp1', { kind: 'cp1', reason: `the lead could not be asked to freeze the spec (${err}) — approve again, or answer the lead`, openedAt: now() });
+        else { this.own(f); this.features.save(f); }
+      }
       // COH-47: what a typed CP2/CP3 decision started, run by the detached drive (never the terminal that typed it)
       else if (stage === 'fix' || stage === 'review') { this.features.phase(f, 'autopilot'); this.startStage(p, f, stage, models[stage], input || f.id, why || ''); }
       else { this.features.phase(f, 'autopilot'); this.features.save(f); void this.track(this.advance(p, f), f); }
@@ -429,7 +435,7 @@ export class Flow {
 
   /** The phase a `pending` step waits in: where the decision that left it put the feature. */
   static pendingPhase(stage: NonNullable<Feature['pending']>['stage']): Feature['phase'] {
-    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : stage === 'reframe' ? 'framing' : 'autopilot';
+    return stage === 'ship' ? 'shipping' : stage === 'merge' ? 'merging' : stage === 'reframe' ? 'framing' : stage === 'freeze' ? 'freezing' : 'autopilot';
   }
 
   /** The person's decision a `pending` step rests on (checked on file before the background drive starts it). */
@@ -1148,7 +1154,7 @@ export class Flow {
   // -------------------------------------------------------------------------------------------------------------
   // Checkpoints
 
-  /** `defer`: a typed decision (CP3 approve/correct, CP2 continue/correct/defer) from a terminal that detaches — recorded,
+  /** `defer`: a typed decision (CP1 approve, CP3 approve/correct, CP2 continue/correct/defer) from a terminal that detaches — recorded,
    *  and the stage it starts left `pending` for the background drive (resume). COH-47. */
   checkpoint(projectId: string, id: string, body: { action?: unknown; text?: unknown; relayed?: unknown; defer?: unknown }): Feature {
     const p = this.project(projectId);
@@ -1209,7 +1215,7 @@ export class Flow {
       Flow.newPlan(f);
       this.features.phase(f, 'autopilot');
       this.setTicket(p, f.id, { status: 'building' });
-      void this.track(this.advance(p, f), f);
+      if (later) pend('advance', 'cp1-approve'); else void this.track(this.advance(p, f), f);
       this.changed(p.id);
       return f;
     }
@@ -1218,14 +1224,15 @@ export class Flow {
       if (action === 'approve') {
         const run = f.leadRunId ? this.runs.get(f.leadRunId) : null;
         if (!run) throw new FlowError('the lead conversation is gone', 410);
-        const err = this.runs.reply(Flow.leadReads(p, f, run), [
+        const brief = [
           'CP1 APPROVED — the developer validated your plan.', text ? `They add: ${text}` : '',
           'Freeze the spec now (status: frozen, decisions journal, design brief if any), exactly as your instructions say for the freeze, then end your turn with one line.',
-        ].filter(Boolean).join('\n'));
+        ].filter(Boolean).join('\n');
+        const err = later ? null : this.runs.reply(Flow.leadReads(p, f, run), brief);
         if (err) throw new FlowError(err, 409);
         Flow.newPlan(f); // COH-53: a new plan — the autopilot's memory of the old one (a build stopped at readiness) is not this one's
         f.freezeOpen = false;
-        this.own(f);
+        if (later) pend('freeze', 'cp1-approve', brief); else this.own(f);
         this.features.phase(f, 'freezing');
       } else if (action === 'reply') {
         this.replyLead(p.id, id, text);

@@ -247,6 +247,7 @@ function restOf(f, flow) {
   if (f.pending && f.phase === 'shipping' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `ship was approved at CP3 and did not finish — cohorte autopilot ${f.id} resumes it (no new CP3)` };
   // a merge decided in a terminal that detached, never started: said, as the approved ship above (not a silent `merging`)
   if (f.pending && f.phase === 'merging' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the merge was decided and did not start — cohorte autopilot ${f.id} starts it` };
+  if (f.pending && f.phase === 'freezing' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the plan was approved and the lead was not asked to freeze it yet — cohorte autopilot ${f.id} asks it` };
   if (f.pending && f.phase === 'framing' && !(flow && flow.drivenElsewhere(f))) return { code: EXIT.waiting, waiting: 'lost', reason: `the lead was not asked to re-frame yet — cohorte autopilot ${f.id} asks it` };
   if (!f.checkpoint && f.waiting) return { code: EXIT.waiting, waiting: 'question', reason: `${f.waiting.stage} asks: ${f.waiting.what} — answer it with: cohorte autopilot ${f.id} --follow`, question: f.waiting };
   if (f.checkpoint) return { code: EXIT.waiting, waiting: f.checkpoint.kind, reason: f.checkpoint.reason, ...(f.checkpoint.answerAt ? { answerAt: f.checkpoint.answerAt } : {}) };
@@ -1019,12 +1020,13 @@ async function run(argv, globalDir) {
   // audit detach-eq-true-spawn-chain: the background half (`--driven`) never detaches again, however --detach reached it
   if (o.detach && !driven && DRIVING.includes(verb)) {
     mustTicketOrSpec(id);
-    // COH-47: a decision typed here (CP3 approve/correct, CP2 continue/correct/defer/reframe) is applied here — recorded as the
+    // COH-47: a decision typed here (CP1 approve, CP3 approve/correct, CP2 continue/correct/defer/reframe) is applied here — recorded as the
     // person's, the stage it starts left `pending` — and that stage runs in the background drive, never in this
     // terminal (which may close: the stage would die with it, and a question it asks would be lost)
     const background = async (args) => { const c = await detach({ args, id, p, eng, out, drives, history }); await revived(id); return c; };
-    const cpNow = verb === 'checkpoint' ? flow.features.get(p.id, id)?.checkpoint?.kind : null;
-    const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
+    const fNow = verb === 'checkpoint' ? flow.features.get(p.id, id) : null;
+    const cpNow = fNow && (fNow.checkpoint?.kind || (fNow.sessionLead && ['framing', 'cp1'].includes(fNow.phase) ? 'cp1' : null));
+    const deferrable = verb === 'checkpoint' && !relayed && ((cpNow === 'cp1' && pos[0] === 'approve') || (cpNow === 'cp3' && ['approve', 'correct'].includes(pos[0]))
       || (cpNow === 'cp2' && ['continue', 'correct', 'defer', 'reframe'].includes(pos[0])));
     if (deferrable) {
       flow.checkpoint(p.id, id, { action: pos[0], text: o.note, defer: true });
@@ -1037,7 +1039,9 @@ async function run(argv, globalDir) {
     }
     // (`--detach=true`, `--json=false`: the forms parse() accepts are dropped as the bare ones — left in, the child
     // detached a child of its own, which did the same, without end, and the feature was never driven)
-    if (!confirmed) return finish(await background(argv.filter((a) => !/^--(detach|json)(=|$)/.test(a))));
+    // words typed here, at the question (a CP1 reply), go with it: the background half has no terminal to ask them again
+    const typedWords = verb === 'checkpoint' && o.note && !argv.some((a) => /^--note(=|$)/.test(a)) ? [`--note=${o.note}`] : [];
+    if (!confirmed) return finish(await background([...argv.filter((a) => !/^--(detach|json)(=|$)/.test(a)), ...typedWords]));
     out.line('(this decision runs here, in the foreground)'); // abandon and the rest: short, and the person's
   }
   if (verb === 'autopilot' && (o.follow || o.status)) {
