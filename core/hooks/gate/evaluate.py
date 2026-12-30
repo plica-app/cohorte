@@ -90,8 +90,8 @@ def edit_ownership(ctx, tool, targets):
 
 DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
                    "with the Read tool or the read-only shell commands the gate allows (cat, grep, rg, find, ls, "
-                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
-                   "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
+                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, delete a file of the ticket "
+                   "with `git rm <file>` (the lead, not a surface agent), and run the commands the project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
                    "— do not retry this command.")
 # (Claude Code knows the run's grants as `Bash(…)` rules, which say nothing of its PowerShell tool)
 PS_GRANTED = ("allow", "Cohorte gate: allowed without asking (granted to this run)")

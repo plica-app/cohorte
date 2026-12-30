@@ -730,6 +730,14 @@ console.log("sync — keeps a repo's own settings, adds the pipeline's");
     const realRule = `Read(/${realpathSync(realProjects)}/**/tool-results/**)`;
     check("sync allows Reads of the spill files at the real path of a symlinked <config>/projects (COH-43)", allow3.includes(realRule), JSON.stringify(allow3.filter((x) => x.includes("tool-results"))));
     rmSync(join(sb.g, "projects"), { force: true });
+    // 1.17.0: the same for a linked `cohorte`, `commands` or `agents` folder (a second Claude config, one copy of cohorte)
+    const linkCfg = realpathSync(mkdtempSync(join(tmpdir(), "cfg-link-")));
+    for (const n of ["cohorte", "commands", "agents"]) symlinkSync(join(sb.g, n), join(linkCfg, n));
+    const { machineAllow } = createRequire(import.meta.url)(join(root, "lib", "project.js"));
+    const rules = machineAllow(join(linkCfg, "cohorte"), false); const real = realpathSync(sb.g);
+    check("a linked core, commands and agents are read by their real path too (1.17.0)",
+      [`Read(/${real}/cohorte/**)`, `Read(/${real}/commands/cohorte-*)`, `Read(/${real}/agents/cohorte-*)`, `Read(/${linkCfg}/cohorte/**)`].every((r) => rules.includes(r)), JSON.stringify(rules.filter((r) => r.startsWith("Read"))));
+    rmSync(linkCfg, { recursive: true, force: true });
   }
   // format commands (COH-35): each surface's format_cmd and commands.format, unless a gate pattern covers it
   write(join(d, "PIPELINE.md"), "# Profile\n\n```yaml pipeline-profile\nname: demo\nvcs:\n  default_branch: main\n"

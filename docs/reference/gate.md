@@ -702,6 +702,10 @@ must be one of:
    folder are not. (Its deprecated `.sh` wrapper too, optionally behind `bash`.)
 4. **A write under the temporary directory**: every redirection, `tee`, `cat > … <<'EOF'`,
    `mkdir`/`touch`/`rm` target resolves under `/tmp`, `$TMPDIR` or is `/dev/null`.
+   **A deletion, in a background run** (1.17.0): `git rm [-f] [-q] [--] <file> …`, at most 20 files, each path written out,
+   each a regular file the last commit holds, in the ticket's own linked worktree on a branch that is not the default one.
+   The lead's only. Not `-r`, a glob, a folder, a symlink, `specs/`, `.github/`, `.claude/` or a file the gate protects;
+   not in the main checkout. With somebody at the terminal nothing changes: Claude Code asks.
 5. **A tool-results spill kept as evidence** (1.5.1): `cp [-p] <spill> <dst>` where `<spill>` is a
    Claude Code tool-results file under `<config dir>/projects/**/tool-results/` (by its path or its
    real path, when `projects` is a symlink) and `<dst>` lies under the project's `specs/reports/`.
@@ -716,7 +720,7 @@ must be one of:
    - `rustup` when it only prints: `target list`, `component list` (`--installed`), `toolchain list`,
      `show`, `which <tool>`, `--version` — not with a toolchain named (`+nightly`, `--toolchain`),
      which an older rustup installs when it is missing;
-   - read-only `cohorte`: `ticket show|list`, `autopilot <id> --status`, `run … --status`,
+   - read-only `cohorte`: `ticket show|list|log|diff` (never `--follow`), `autopilot <id> --status`, `run … --status`,
      `doctor`, `version`, `--help`, with or without `--json` (never with `--pause`/`--cancel`/
      `--resume`/`--follow`);
    - `git` behind display-only global options: `-C <dir>`, `--git-dir`/`--work-tree` inside the

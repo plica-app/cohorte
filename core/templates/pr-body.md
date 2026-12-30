@@ -20,7 +20,7 @@
 
 ### Still to prove
 
-> The spec's open DoD items tagged `· pr-checks` or `· post-merge`, and any other item shipped open. Omit the section when there is none.
+> The spec's open DoD items tagged `· pr-checks` or `· post-merge`, and any other item shipped open, each in the spec's own words. Omit the section when there is none.
 
 - [ ] <item> — <proven by this PR's `<job>` check | to try after the merge: what to do, what to see>
 

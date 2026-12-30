@@ -1739,6 +1739,43 @@ if (section("gate.py — local dev server, e2e, curl, sqlite3, vitest --root, fi
   check("safe (COH-58): a settings ask rule on curl keeps its prompt", verdict("curl -sf http://localhost:5173/")[0] !== "allow!");
 }
 
+// ── 1.17.0: a background run deletes a file of its ticket ───────────────────────────────────────────────────────
+if (section("gate.py — `git rm` of the ticket's own files in a background run (1.17.0)")) {
+  const main = scratch({ config: AUDIT_CFG }); gitRepo(main, "main");
+  const put = (root, rel, text = "x\n") => { mkdirSync(join(root, rel, ".."), { recursive: true }); writeFileSync(join(root, rel), text); };
+  const surfaces = [{ key: "web", path: "apps/web", agent: "web" }];
+  writeProfile(main, { name: "p", commands: { test: "npm test" }, surfaces });
+  for (const f of ["apps/web/dead.ts", "apps/web/dead.test.ts", "apps/web/it's here.ts", "specs/x.md", ".github/workflows/ci.yml"]) put(main, f);
+  git(main, "add", "-A", "-f"); git(main, "commit", "-qm", "files");
+  const wt = join(main, "..", `${basename(main)}-rm`); tmps.push(wt);
+  git(main, "worktree", "add", "-q", "-b", "feature/rm", wt);
+  writeProfile(wt, { name: "p", commands: { test: "npm test" }, surfaces });
+  put(wt, "apps/web/new.ts"); put(wt, "apps/web/staged.ts"); git(wt, "add", "apps/web/staged.ts");
+  const env = { COHORTE_DETACHED: "1", COHORTE_RUN_ID: "r1", COHORTE_DENY_LOG: join(wt, "..", `${basename(wt)}-denied.jsonl`) };
+  tmps.push(env.COHORTE_DENY_LOG);
+  const got = (cmd, dir, e = env, extra = {}) => { const r = run({ ...bash(cmd, dir), ...extra }, { projectDir: dir, env: e }); return [r.raw === "" ? "pass" : r.decision === "allow" ? "allow!" : r.decision, r.reason || r.stderr || ""]; };
+  for (const cmd of ["git rm apps/web/dead.ts", "git rm -f apps/web/dead.ts apps/web/dead.test.ts", "git rm -q -- apps/web/dead.ts",
+    "cd apps/web && git rm dead.ts", 'git rm "apps/web/it\'s here.ts"', "git rm apps/web/dead.ts && git status --short"]) {
+    const [g, why] = got(cmd, wt);
+    check(`git rm, in the ticket's worktree: ${JSON.stringify(cmd)} ⇒ allow!`, g === "allow!", `${g}: ${why}`);
+  }
+  for (const cmd of ["git rm -r apps/web", "git rm apps/web", "git rm 'apps/web/*.ts'", "git rm apps/web/*.ts", "git rm ':(glob)apps/**'", 'git rm "$F"',
+    "git rm --cached apps/web/dead.ts", "git rm --pathspec-from-file=x", "git rm", "git rm apps/web/none.ts", "git rm -f apps/web/new.ts", "git rm -f apps/web/staged.ts",
+    "git rm specs/x.md", "git rm .github/workflows/ci.yml", "git rm .claude/gate-config.json", "git rm .claude/profile.json", "git rm .git",
+    `git rm ${sh(main)}/apps/web/dead.ts`, "git rm ../x.ts", "cd /tmp && git rm apps/web/dead.ts", "rm apps/web/dead.ts", "git rm apps/web/dead.ts && node x.js"]) {
+    const [g, why] = got(cmd, wt);
+    check(`git rm, refused: ${JSON.stringify(cmd)}`, g === "deny" || g === "ask", `${g}: ${why}`);
+  }
+  check("git rm in the main checkout ⇒ refused", got("git rm apps/web/dead.ts", main)[0] === "deny");
+  check("git rm by a surface agent ⇒ refused (COH-34)", got("git rm apps/web/dead.ts", wt, env, { agent_id: "a-1", agent_type: "web" })[0] === "deny");
+  check("git rm with somebody there ⇒ left to the prompt, unchanged", got("git rm apps/web/dead.ts", wt, {})[0] === "pass");
+  git(wt, "switch", "-q", "--detach");
+  check("git rm on no branch ⇒ refused", got("git rm apps/web/dead.ts", wt)[0] === "deny");
+  git(wt, "switch", "-q", "feature/rm");
+  for (const cmd of ["cohorte ticket log x --json", "cohorte ticket diff x src/a.ts"]) check(`detached: ${cmd} ⇒ allow!`, got(cmd, wt)[0] === "allow!", got(cmd, wt)[1]);
+  check("detached: cohorte ticket log --follow ⇒ refused", got("cohorte ticket log x --follow", wt)[0] === "deny");
+}
+
 // ── COH-51: a background ship + closing asks nothing — whatever the Claude config folder is ─────────────────────
 if (section("gate.py — what background stages run is allowed with CLAUDE_CONFIG_DIR elsewhere than ~/.claude (COH-51)"))
 if (process.platform === "win32") console.log("  (skipped on Windows: POSIX paths, ~ and symlinked config folders)");

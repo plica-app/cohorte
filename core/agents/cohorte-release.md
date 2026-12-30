@@ -65,7 +65,8 @@ the ones the project allows; anything else waits on a permission, and under the 
 5. Open the PR against `vcs.default_branch`:
    - `vcs.host: github` and `gh` available → write the body, filled from `<core>/templates/pr-body.md`, to
      `specs/reports/<feature_id>.pr.md` with the Write tool (its **Still to prove** section lists every `- [ ]` left in the
-     spec's Acceptance criteria / DoD — the ones tagged `· pr-checks` and `· post-merge` with what to look at), then
+     spec's Acceptance criteria / DoD — the ones tagged `· pr-checks` and `· post-merge` with what to look at. Copy the item's words exactly
+     as the spec writes them: cohorte ticks the `· pr-checks` ones itself once every check has passed), then
      `gh pr create --base <default_branch> --head <branch> --title "<one-line title>" --body-file specs/reports/<feature_id>.pr.md`
      — never `--body "<multi-line>"`. Then check it exists: `gh pr view <branch> --json url`. No PR (the
      create was refused or failed) ⇒ say so plainly in your report — never report a PR you did not see;

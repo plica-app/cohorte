@@ -6,6 +6,7 @@
 import type { GitInfo, PullInfo } from '../shared/api';
 import { surveyChecks } from './prchecks';
 import { checkTimes } from './prred';
+import { tickProved } from './prproof';
 import { endProgram, spawn, spawnSync } from './system';
 
 interface Out { code: number | null; out: string; err: string }
@@ -23,6 +24,13 @@ function run(file: string, args: string[], cwd: string, timeout = 8000, max = 40
     child.on('close', (c: number | null) => finish(c));
   });
 }
+/** Every check ended, passed, and at least one ran: a job left out by its own conditions says nothing, for or against. */
+export const allGreen = (roll: any[]): boolean => {
+  const said = roll.map((c) => String(c?.conclusion || c?.state || '').toUpperCase());
+  return said.includes('SUCCESS') && said.every((x) => ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(x));
+};
+/** The PR's description, its proven criteria ticked (prproof.ts). */
+export const tickPull = (root: string, n: number, dod: { done: boolean; text: string }[]): Promise<boolean> => tickProved((a) => run('gh', a, root, PULL_MS), n, dod, allGreen);
 const git = (cwd: string, ...a: string[]): Promise<Out> => run('git', a, cwd);
 
 export async function baseRef(cwd: string, defaultBranch: string): Promise<string | null> {

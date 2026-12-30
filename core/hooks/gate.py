@@ -5847,10 +5847,10 @@ class SelfProtection(object):
             return
         pos = [v for v in rest if not v.startswith("-")]
         verb = pos[0] if pos else (rest[0] if rest else "help")
-        ok = verb in READ_VERBS or (verb == "ticket" and (len(pos) < 2 or pos[1] in ("list", "show"))) \
+        ok = verb in READ_VERBS or (verb == "ticket" and (len(pos) < 2 or pos[1] in ("list", "show", "log", "diff")) and "--follow" not in rest) \
             or (verb == "autopilot" and "--status" in rest and "--follow" not in rest and "--detach" not in rest)
         if not ok:
-            self.deny("an agent of a cohorte run may read the company flow (`cohorte ticket list|show`, "
+            self.deny("an agent of a cohorte run may read the company flow (`cohorte ticket list|show|log|diff`, "
                       "`cohorte autopilot <id> --status`), never move it (`cohorte %s`) — say what you need in your "
                       "answer: the developer decides" % verb)
 
@@ -18120,6 +18120,8 @@ class SafeCommands(object):
                     raise NotSafe()
                 if w.value == "--" and not w.dynamic:
                     after_dd = True
+        if name == "git" and self.git_delete(args):
+            return
         if name in TMP_WRITERS:
             return self.tmp_writer(name, args)
         if name == "cp":
@@ -18607,6 +18609,49 @@ class SafeCommands(object):
         if not os.path.isfile(src) or os.path.islink(src) or os.path.lexists(dst):
             raise NotSafe()
 
+    def git_delete(self, args):
+        """`git rm [-f] [-q] [--] <file>…` in a background run: files of the ticket, deleted in its own
+        worktree. Refused, it left dead files in the product and a step for a person at each one. True only
+        when each word is written out and names a regular file that the last commit holds (so `git checkout
+        HEAD -- <file>` brings it back), inside a linked worktree that is on a branch of its own. Never the
+        main checkout, a folder, a spec, a CI workflow, nor a file the gate depends on. A surface agent
+        reports it: the lead, who sees the whole diff, deletes (COH-34: its Bash writes are refused before
+        this is asked)."""
+        if not args or args[0].value != "rm" or args[0].dynamic:
+            return False
+        ctx = self.ctx
+        if os.environ.get("COHORTE_DETACHED") != "1" or ctx.owner is not None or not self.cwd_known \
+                or ctx.mode == "plan" or not ctx.top0 or not os.path.isfile(os.path.join(ctx.top0, ".git")):
+            return False
+        words = args[1:]
+        while words and words[0].value in ("-f", "--force", "-q", "--quiet", "-fq", "-qf", "--"):
+            last = words.pop(0).value == "--"
+            if last:
+                break
+        if not 0 < len(words) <= 20 or any(
+                w.dynamic or w.glob or not w.value or w.value[0] in "-:" or re.search(r"[*?\[\\]", w.value)
+                or ".." in w.value.split("/") for w in words):
+            return False
+        top = os.path.realpath(ctx.top0)
+        said = run_git(["symbolic-ref", "-q", "--short", "HEAD"], top)
+        branch = said[1].strip() if said and said[0] == 0 else ""
+        if not branch or ctx.is_default(branch):
+            return False
+        for w in words:
+            p = self._abs(w.value)
+            if not p or not os.path.isfile(p) or os.path.islink(p) or not self._under(p, ctx.top0) \
+                    or not ctx.under(os.path.realpath(os.path.dirname(p)), top):
+                return False
+            rel = os.path.relpath(os.path.realpath(p), top).replace("\\", "/")
+            if rel.split("/")[0].casefold() in (".git", ".claude", ".github", ".gitlab-ci.yml", ".circleci", "specs") \
+                    or any(part.casefold() in (".git", ".claude") for part in rel.split("/")) \
+                    or ctx.is_protected(p, delete=True) or ctx.is_protected(p) or ctx.in_core(p):
+                return False
+            held = run_git(["cat-file", "-t", "HEAD:" + rel], top)
+            if not held or held[0] != 0 or held[1].strip() != "blob":
+                return False
+        return True
+
     def spill_copy(self, args):
         """`cp [-p] <spill file> <project>/specs/reports/…` — else NotSafe."""
         paths = []
@@ -18861,7 +18906,8 @@ class SafeCommands(object):
             if len(vals) > 1 and any(v not in ("--json", "--help", "-h") for v in vals[1:]):
                 raise NotSafe()
             return
-        if vals[0] == "ticket" and len(vals) > 1 and vals[1] in ("show", "list", "--help"):
+        if vals[0] == "ticket" and len(vals) > 1 and vals[1] in ("show", "list", "log", "diff", "--help") \
+                and "--follow" not in vals:
             return
         if vals[0] in ("autopilot", "run") and "--status" in vals:
             return
@@ -19261,8 +19307,8 @@ def edit_ownership(ctx, tool, targets):
 
 DETACHED_REASON = ("Cohorte gate: denied in a background run (nobody can answer a permission here): read files "
                    "with the Read tool or the read-only shell commands the gate allows (cat, grep, rg, find, ls, "
-                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, and run the commands the "
-                   "project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
+                   "`sed -n`, `git diff`, `git log`, `git show`), write with Write/Edit, delete a file of the ticket "
+                   "with `git rm <file>` (the lead, not a surface agent), and run the commands the project's profile declares (test, lint, typecheck, build, format, generate). Adapt and go on "
                    "— do not retry this command.")
 # (Claude Code knows the run's grants as `Bash(…)` rules, which say nothing of its PowerShell tool)
 PS_GRANTED = ("allow", "Cohorte gate: allowed without asking (granted to this run)")
