@@ -50,10 +50,17 @@ jobs:
 
       # The same suites CI just ran, re-run on the exact tree about to be packed: cheap, and
       # the same runner as CI (scripts/test-all.mjs; validate-core checks both run it and that it lists every suite).
+      # The gate suite beside the others, as CI runs them (.github/actions/test): one after the other, a release
+      # waited for the gate suite's ten minutes or more on top of the others'.
       - name: Test suites (same gate as CI)
         run: |
           npm run build:engine
-          node scripts/test-all.mjs
+          node scripts/test-all.mjs --only gate > "$RUNNER_TEMP/gate-suite.log" 2>&1 & gate=$!
+          rest=0; node scripts/test-all.mjs --except gate || rest=$?
+          code=0; wait "$gate" || code=$?
+          cat "$RUNNER_TEMP/gate-suite.log"
+          echo "gate suite: exit $code · the others: exit $rest"
+          if [ "$code" != 0 ] || [ "$rest" != 0 ]; then exit 1; fi
           python3 -B -m py_compile core/hooks/gate.py
 
       # The same assertions as CI's "Package contents" job, not a shorter copy of them.
