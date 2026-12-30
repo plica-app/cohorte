@@ -1,0 +1,53 @@
+name: Rerun without a runner
+
+# Hosted macOS runners are often not to be had. A job no runner picks up is cancelled after 15 minutes, with the
+# annotation "The job was not acquired by Runner of type hosted even after multiple attempts". When that is what
+# ended a CI macOS run, its unserved jobs are asked for again: three times at most, and never for a run that a newer
+# one has replaced (it would cancel the newer one).
+#
+# This runs with the code of the default branch and reads only what GitHub says of the run: nothing of a pull
+# request is checked out or executed here.
+on:
+  workflow_run:
+    workflows: [CI macOS]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Ask again for the jobs no runner took
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # ask for the jobs again
+      checks: read # read why a job ended
+    steps:
+      - name: Jobs no runner took, asked for again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          unserved=0
+          for job in $(gh api "$api/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .id'); do
+            if gh api "$api/check-runs/$job/annotations" --jq '.[].message' | grep -q 'was not acquired by Runner'; then
+              unserved=$((unserved + 1))
+            fi
+          done
+          if [ "$unserved" = 0 ]; then echo "every job of run $RUN had a runner: nothing to ask again"; exit 0; fi
+
+          latest=$(gh api --method GET "$api/actions/workflows/$WORKFLOW/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$latest" != "$RUN" ]; then echo "run $latest has replaced run $RUN: nothing to ask again"; exit 0; fi
+
+          echo "::notice::$unserved job(s) of run $RUN had no runner (attempt $ATTEMPT): asked for again"
+          gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
