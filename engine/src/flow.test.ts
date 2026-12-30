@@ -1218,6 +1218,26 @@ describe('audit T06-pending-resume-branches — what a detached decision left pe
   });
 });
 
+describe('1.17.0 — at the merge, what the PR\'s checks proved is ticked in its description', () => {
+  it('the spec says which; a forge that refuses does not hold the closing back', async () => {
+    const s = setup(); const PATH = process.env.PATH;
+    const sent = path.join(s.base, 'sent.md');
+    standIn(path.join(s.base, 'gh-bin'), 'gh', `const fs = require('fs'); const a = process.argv.slice(2);
+      if (a[1] === 'view') { process.stdout.write(JSON.stringify({ body: '- [ ] It passes on Windows\\n- [ ] It fits in 720 px\\n', statusCheckRollup: [{ conclusion: 'SUCCESS' }] })); }
+      else if (a[1] === 'edit') { fs.copyFileSync(a[a.indexOf('--body-file') + 1], ${JSON.stringify(sent)}); process.exit(1); }`);
+    process.env.PATH = `${path.join(s.base, 'gh-bin')}${path.delimiter}${PATH}`;
+    try {
+      const f = s.feature('m'); f.pr = { number: 31, url: 'u', state: 'OPEN', checks: 'success' };
+      s.flow.features.phase(f, 'pr');
+      fs.mkdirSync(path.join(f.worktree!, 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(f.worktree!, 'specs', 'm.md'), '# M\n\n## 9. Acceptance criteria\n\n- [ ] It passes on Windows · pr-checks\n- [ ] It fits in 720 px\n');
+      await (s.flow as unknown as { onMerged(p: unknown, f: unknown): Promise<void> }).onMerged(s.project, f);
+      expect(fs.readFileSync(sent, 'utf8')).toBe('- [x] It passes on Windows — proven: every check of this PR passed\n- [ ] It fits in 720 px\n');
+      expect(f).toMatchObject({ phase: 'closing', pr: { state: 'MERGED' } });
+    } finally { process.env.PATH = PATH; s.done(); }
+  });
+});
+
 describe('audit T11-recover-branches — what a restart leaves alone, and what it does not', () => {
   const dead = () => ({ pid: 999999, start: 1, by: 'cli' as const, at: iso() }); // a driver that is gone
 

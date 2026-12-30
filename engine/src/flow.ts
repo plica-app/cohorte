@@ -21,7 +21,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { registry, doctor, machineAllow, powershellRules, type Project } from './legacy';
+import { registry, doctor, machineAllow, powershellRules, repo, type Project } from './legacy';
 import { gateBeforeNodeScripts } from './oldgate';
 import { ended, type Jobs, type Job } from './jobs';
 import { deniedLog, deniedOf, remoteAnswerable, type AddDir, type AnsweredBy, type Pending, type Run, type Runs, WORDS_MAX } from './runs';
@@ -156,7 +156,9 @@ export class Flow {
     this.globalDir = o.globalDir; this.runs = o.runs; this.jobs = o.jobs;
     this.runs.settings = (cwd) => {
       const core = path.join(this.globalDir, 'cohorte'); const ps = powershellRules(cwd, core);
-      const allow = [...machineAllow(core, gateBeforeNodeScripts(cwd)), ...ps.allow];
+      // (the schemas of this package: how its --json answers are written, which a project that reads them builds on)
+      const schemas = fs.realpathSync(path.join(repo, 'schemas')).split(path.sep).join('/');
+      const allow = [...machineAllow(core, gateBeforeNodeScripts(cwd)), `Read(/${schemas.startsWith('/') ? '' : '/'}${schemas}/**)`, ...ps.allow];
       const denied = { ...(ps.deny.length ? { deny: ps.deny } : {}), ...(ps.ask.length ? { ask: ps.ask } : {}) };
       return allow.length ? JSON.stringify({ permissions: { allow, ...denied } }) : null;
     };
@@ -2116,6 +2118,9 @@ export class Flow {
   private async onMerged(p: Project, f: Feature): Promise<void> {
     if (['closing', 'done'].includes(f.phase)) return;
     if (f.pr) f.pr.state = 'MERGED';
+    // the criteria only the PR's checks could prove, ticked in its description (read before the worktree goes). Never waited for long, never a failure
+    if (f.pr && f.worktree) try { await gitinfo.tickPull(p.root, f.pr.number, Flow.dodOf(fs.readFileSync(path.join(f.worktree, 'specs', `${f.id}.md`), 'utf8'))); } catch { /* it stays open there: nothing else reads it */ }
+    if (['closing', 'done'].includes(f.phase)) return;
     this.features.phase(f, 'closing');
     this.learn(p, f, 'merged');
     try { this.syncSiblings(p, f); } catch (e) { process.stderr.write(`cohorte: the post-merge sync failed: ${String((e as Error).message || e)}\n`); }

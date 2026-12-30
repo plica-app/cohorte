@@ -7,6 +7,21 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.17.0 — 2026-12-30
+
+Fewer points left for you at the end of a ticket, when an agent or the CI could have settled them.
+
+- **A run can delete a file.** A file nothing uses any more was left as an empty stub, or stopped the ticket for you to delete
+  it. The lead now does it with `git rm`, in the ticket's own worktree only, and only for files the last commit holds, so each
+  one can be brought back. Never a spec, a CI workflow, a whole folder or anything in the main checkout.
+- **A run reads cohorte's own files.** With two Claude configs that share one copy of cohorte (a linked folder), every stage
+  was refused its own instructions. It can read them now, and the schemas of the `--json` answers.
+- **What the CI proves is ticked by itself.** A criterion the spec tags `· pr-checks` stayed open in the pull request for ever.
+  At the merge, when every check has passed, cohorte ticks it in the description. The spec file itself is not changed.
+- A run may also use `cohorte ticket log` and `cohorte ticket diff` (read only).
+
+After the update, `/cohorte-update` in each project gives its agents the new instructions; the rest needs nothing.
+
 ## 1.16.0 — 2026-12-29
 
 What cohorte's own screen shows of a ticket can be read by another tool, so an app can show the same without a terminal.

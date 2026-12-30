@@ -287,6 +287,10 @@ without its design, why, and the command that fixes it — and that surface's st
 `- [ ] HIGH · <surface> · design · <link> was not opened — rebuild the screen from the frame once the design server answers`,
 so the next round cannot pass over it.
 
+**Files to delete are yours to delete.** A surface agent cannot: it lists them in its handoff's `## Files to delete`.
+For each, check with `grep` that nothing uses it any more, then `git rm <file> …` in this checkout: paths written out, files
+the last commit holds (the gate allows it in a background run). Never leave an emptied file or a stub in its place.
+
 **Questions, assumptions, learnings — route them, do not drop them.** With the Write tool (the Edit tool
 when the file is already there — never a shell heredoc or redirect), append to
 `specs/reports/$ARGUMENTS.notes.md` (create it; one `## <surface> · build` heading per surface) the

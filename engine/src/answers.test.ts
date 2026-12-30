@@ -188,6 +188,7 @@ describe('answers across processes', () => {
     const args = JSON.parse(fs.readFileSync(out, 'utf8')) as string[];
     const allow = JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow as string[];
     expect(allow.some((x) => x.includes(`${globalDir.replaceAll('\\', '/')}/cohorte/pipeline/scripts/ship-check.`))).toBe(true);
+    expect(allow.filter((x) => /^Read\(\/\/.*\/schemas\/\*\*\)$/.test(x)).length).toBe(1); // how its --json answers are written
     expect(allow).not.toContain('Bash(git status:*)'); // a portable rule is the project's, in its committed settings
     r.stop(run);
     // a worktree whose gate is older than the Node scripts: allowed by the names that gate reads, never by the others

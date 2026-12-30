@@ -176,6 +176,10 @@ only acts on mismatches, test failures, remediation ticks, and TODOs; never list
 ## Contract mismatches
 <none, or describe — NEVER edit the contract; report here instead>
 
+## Files to delete
+<none — or the path of each file nothing uses any more, one per line: you cannot delete, the lead does. Remove every use of
+it first, and never leave an emptied file or a stub in its place>
+
 ## Design files (only if your dispatch's design slot lists links)
 <"all opened" — or, per link you could NOT open: the link · the tool you called (or "no design tool in my
 toolset") · the server's own answer · "screen built from the written brief, not matched to the design">

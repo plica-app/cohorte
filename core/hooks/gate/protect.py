@@ -1094,10 +1094,10 @@ class SelfProtection(object):
             return
         pos = [v for v in rest if not v.startswith("-")]
         verb = pos[0] if pos else (rest[0] if rest else "help")
-        ok = verb in READ_VERBS or (verb == "ticket" and (len(pos) < 2 or pos[1] in ("list", "show"))) \
+        ok = verb in READ_VERBS or (verb == "ticket" and (len(pos) < 2 or pos[1] in ("list", "show", "log", "diff")) and "--follow" not in rest) \
             or (verb == "autopilot" and "--status" in rest and "--follow" not in rest and "--detach" not in rest)
         if not ok:
-            self.deny("an agent of a cohorte run may read the company flow (`cohorte ticket list|show`, "
+            self.deny("an agent of a cohorte run may read the company flow (`cohorte ticket list|show|log|diff`, "
                       "`cohorte autopilot <id> --status`), never move it (`cohorte %s`) — say what you need in your "
                       "answer: the developer decides" % verb)
 
