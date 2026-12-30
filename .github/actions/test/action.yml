@@ -7,9 +7,16 @@ inputs:
   part:
     description: >-
       `all` for the whole suite in this job; `1` or `2` for one of its two parts (scripts/test-all.mjs --part),
-      when two jobs run it side by side. The gate suite and the install.ps1 runs are in part 1.
+      when several jobs run it side by side; `gate` for the gate suite alone, on every processor. The install.ps1
+      runs are in part 1.
     required: false
     default: all
+  gate-apart:
+    description: >-
+      `true` when another job of this runner runs the gate suite (part `gate`): part 1 then leaves it out. By
+      default the gate suite runs beside part 1.
+    required: false
+    default: 'false'
   node:
     description: Node version
     required: true
@@ -71,15 +78,18 @@ runs:
       env:
         CLAUDE_CONFIG_DIR: ${{ runner.temp }}/not-the-suites-config
         PART: ${{ inputs.part }}
+        GATE_APART: ${{ inputs.gate-apart }}
       # The gate suite runs beside the others: its sections are processes of their own, on all processors but one.
-      # Part 2 is the job without it.
+      # Where it has a job of its own (part `gate`), it takes them all, and part 1 runs without it.
       run: |
         case "$PART" in
           all) others="" ;;
           1 | 2) others="--part $PART" ;;
-          *) echo "::error::part is all, 1 or 2 — not '$PART'"; exit 2 ;;
+          gate) COHORTE_TEST_GATE_APART=1 node scripts/test-all.mjs --only gate; exit ;;
+          *) echo "::error::part is all, 1, 2 or gate — not '$PART'"; exit 2 ;;
         esac
         if [ "$PART" = 2 ]; then node scripts/test-all.mjs --part 2; exit; fi
+        if [ "$PART" = 1 ] && [ "$GATE_APART" = true ]; then node scripts/test-all.mjs --part 1 --except gate; exit; fi
         node scripts/test-all.mjs --only gate > "$RUNNER_TEMP/gate-suite.log" 2>&1 & gate=$!
         rest=0; node scripts/test-all.mjs --except gate $others || rest=$?
         code=0; wait "$gate" || code=$?
@@ -90,7 +100,7 @@ runs:
     # install.ps1 runs on Windows PowerShell 5.1 AND PowerShell 7; 5.1 mangles native-argument
     # quoting (the 2.x Node probe reported every Node as v0 there), so run both.
     - name: install.ps1 under Windows PowerShell 5.1
-      if: runner.os == 'Windows' && inputs.part != '2'
+      if: runner.os == 'Windows' && (inputs.part == 'all' || inputs.part == '1')
       shell: powershell
       run: |
         $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'coh-ps51'
@@ -101,7 +111,7 @@ runs:
         if ($v -ne (node -p "require('./package.json').version")) { throw "VERSION is '$v'" }
 
     - name: install.ps1 under PowerShell 7
-      if: runner.os == 'Windows' && inputs.part != '2'
+      if: runner.os == 'Windows' && (inputs.part == 'all' || inputs.part == '1')
       shell: pwsh
       run: |
         $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'coh-pwsh'

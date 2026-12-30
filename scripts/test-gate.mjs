@@ -4485,8 +4485,10 @@ async function everySection() {
       done();
     });
   });
-  // One processor is left to the rest of the machine (in CI, to the other suites). The longest texts start first.
-  const width = Math.max(1, Math.min(6, (availableParallelism?.() ?? cpus().length) - 1));
+  // One processor is left to the rest of the machine (in CI, to the other suites) — unless this suite has the machine
+  // to itself (COHORTE_TEST_GATE_APART=1: the CI job that runs nothing else). The longest texts start first.
+  const spare = process.env.COHORTE_TEST_GATE_APART === "1" ? 0 : 1;
+  const width = Math.max(1, Math.min(6, (availableParallelism?.() ?? cpus().length) - spare));
   const queue = jobs.filter((j) => !j.s.alone).sort((a, b) => (b.s.parts - a.s.parts) || (sizeOf(b.s) - sizeOf(a.s)));
   await Promise.all(Array.from({ length: width }, async () => { for (let j; (j = queue.shift());) await one(j); }));
   for (const j of jobs.filter((x) => x.s.alone)) await one(j);

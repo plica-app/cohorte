@@ -66,11 +66,11 @@ const SUITE = [
 ];
 // Later lots add their scripts here; a script listed above that does not exist is a failure, not a skip.
 
-// CI runs the suite as two jobs per runner, side by side (.github/workflows/ci.yml): `--part 2` is the engine and
+// CI runs the suite as several jobs per runner, side by side (.github/workflows/ci.yml): `--part 2` is the engine and
 // what runs through it, `--part 1` is all the rest — so a script added above and not named here is in part 1, and
-// none is left out. Named so that the two jobs take about as long on the slowest runner (Windows), where part 1
-// runs beside the gate suite.
-const PART2 = new Set(["verify-run", "engine-unit", "cli-flow", "jira-provider", "cli-run", "tui", "tui-host", "talks", "json", "decider-cases"]);
+// none is left out. Named so that the two take about as long on the slowest runner (Windows), where the gate suite
+// has a job of its own.
+const PART2 = new Set(["engine-unit", "cli-flow", "jira-provider", "cli-run", "tui", "tui-host", "talks", "json", "decider-cases"]);
 
 const argv = process.argv.slice(2);
 if (argv.includes("--list")) { for (const [n] of SUITE) console.log(n); process.exit(0); }
