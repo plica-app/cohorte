@@ -7,6 +7,11 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.18.2 — 2026-12-31
+
+- **Acceptance criteria from Jira lose their check boxes.** A box typed as text in a Jira list came through as `\[ \]` in front
+  of every criterion. It is left out, as `[ ]` already was: sync the project once to clean the tickets you have.
+
 ## 1.18.1 — 2026-12-31
 
 - **A red pull request shows what failed.** A test that passed was listed as an error when its name says "failure" or
