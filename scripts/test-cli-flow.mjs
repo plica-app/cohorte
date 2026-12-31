@@ -716,6 +716,25 @@ try {
     check("an epic is filed", ep.code === 0 && ep.json?.ticket.type === "epic", ep.out.slice(-300));
     const ch = term(["ticket", "create", "--title", "Invoice PDF", "--type", "tech", "--parent", "billing", "--depends-on", "export-appointments-as-csv", "--json"], "yes\n");
     check("…a ticket under it, with a dependency", ch.code === 0 && ch.json?.ticket.parent === "billing" && ch.json.ticket.dependsOn[0] === "export-appointments-as-csv", ch.out.slice(-300));
+    // what a list needs to draw tickets under their epic, without reading each one
+    const once = cli(["watch", "--once", "--json"]);
+    const row = once.json?.tickets.find((t) => t.id === "invoice-pdf");
+    check("watch: a ticket comes with its epic, its key, its priority and what it depends on", row && row.parent === "billing" && row.key === null && row.priority === "medium" && row.dependsOn.join() === "export-appointments-as-csv" && once.json.tickets.find((t) => t.id === "billing").parent === null, JSON.stringify(row));
+    const onceErrs = once.json ? validate(loadSchema("watch-event"), once.json) : ["no line"];
+    check("…and the line conforms", !onceErrs.length, onceErrs.join("; "));
+    {
+      const seen = []; let buf = "";
+      const w = spawn(process.execPath, [cliPath, "watch", "--json", "--interval", "200", "--project", proj], { env, stdio: ["ignore", "pipe", "ignore"] });
+      w.stdout.on("data", (d) => { buf += d; const ls = buf.split("\n"); buf = ls.pop(); for (const l of ls) if (l) seen.push(JSON.parse(l)); });
+      await until("the watch says hello", async () => seen.some((x) => x.type === "hello"), 10000);
+      const file = join(globalDir, "cohorte-ui", "tickets", id, "invoice-pdf.md");
+      const was = readFileSync(file, "utf8");
+      writeFileSync(file, was.replace(/^priority: .*$/m, "priority: high"));
+      const ev = await until("a new priority is a ticket event", async () => seen.find((x) => x.type === "ticket" && x.ticket.id === "invoice-pdf"), 10000);
+      check("watch: a change of priority alone is told, the status before it given", ev && ev.ticket.priority === "high" && ev.previous === "backlog" && ev.ticket.status === "backlog", JSON.stringify(ev));
+      const gone = new Promise((r) => w.once("exit", r)); w.kill("SIGTERM"); await gone;
+      writeFileSync(file, was);
+    }
     const pe = cli(["ticket", "pull", "--epic", "billing", "--json"]);
     check("ticket pull --epic: the epic and its tickets only", pe.code === 0 && pe.json?.tickets.map((t) => t.id).sort().join() === "billing,invoice-pdf", JSON.stringify(pe.json?.tickets?.map((t) => t.id)));
     const pu = cli(["ticket", "push", "billing", "--json"]);

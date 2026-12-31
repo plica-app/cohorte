@@ -47,6 +47,8 @@ const ticketProps = {
   created: str, updated: str, parent: strOrNull, pr: strOrNull,
   need: str, value: str, criteria: arr(str), outOfScope: arr(str), dependsOn: arr(str), key: strOrNull,
 };
+/** A ticket as `cohorte watch` sends it: what a list draws of it. */
+const watchTicket = obj(Object.fromEntries(["id", "title", "type", "status", "key", "parent", "priority", "dependsOn"].map((k) => [k, ticketProps[k]])), ["id", "status"]);
 /** engine/shared/decide.ts: what the screen draws of a ticket that waits, as it is. */
 const FINDING = obj({ severity: str, where: str, problem: str });
 const DEFS = {
@@ -181,12 +183,12 @@ const SCHEMAS = {
     title: "cohorte watch --json — one NDJSON line per change (the first line, type hello, is the whole state)",
     ...obj({ schema: tag("watch-event"), type: { enum: ["hello", "feature", "checkpoint", "stage", "ticket", "waiting", "run", "talk", "error"] }, at: str,
       project: obj({ id: str, root: str }),
-      projects: arr(obj({ id: str, root: str })), features: arr({ type: "object" }), tickets: arr({ type: "object" }), waiting: arr({ type: "object" }), interval: int,
+      projects: arr(obj({ id: str, root: str })), features: arr({ type: "object" }), tickets: arr(watchTicket), waiting: arr({ type: "object" }), interval: int,
       feature: { type: ["object", "string"] }, previous: { type: ["object", "string", "null"] },
       state: { enum: ["opened", "closed", "added", "resolved"] },
       checkpoint: obj({ kind: { enum: ["cp1", "cp2", "cp3"] }, reason: str, openedAt: str }),
       stage: str, runId: str, model: str, status: str,
-      ticket: obj({ id: str, title: str, status: { enum: TICKET_STATUS } }, ["id", "status"]),
+      ticket: watchTicket,
       item: obj({ kind: str, ref: str, title: str, detail: str, at: str }, ["kind", "ref"]),
       runs: arr({ type: "object" }), talks: arr({ type: "object" }),
       talk: obj({ runId: str, need: str, state: { enum: ["writing", "asks", "waits", "filed", "failed", "lost", "dropped"] }, since: str }),
