@@ -68,7 +68,7 @@ export function itemsOf(body: string): string[] {
   for (const line of body.split(/\r?\n/)) {
     if (!line.trim()) { gap = true; continue; }
     const indent = line.length - line.trimStart().length;
-    const b = line.match(/^(\s*(?:[-*+•]|\d+[.)])\s+)(?:\[[ xX]\]\s+)?(.*\S)\s*$/);
+    const b = line.match(/^(\s*(?:[-*+•]|\d+[.)])\s+)(?:\\?\[[ xX]\\?\]\s+)?(.*\S)\s*$/); // Jira's Markdown escapes a box typed as text: `\[ \]`
     if (b && (depth < 0 || indent <= depth + 1)) { out.push(b[2]); depth = indent; width = b[1].length; }
     else if (out.length && (!gap || (depth >= 0 && indent > depth))) out[out.length - 1] += `\n${depth >= 0 ? line.slice(Math.min(indent, width)).trimEnd() : line.trim()}`;
     else { out.push(line.trim()); depth = -1; }

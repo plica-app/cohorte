@@ -43,6 +43,8 @@ describe('a description cut at its headings', () => {
     const items = itemsOf('1. one\n   more\n   * sub\n2. two\n\n   para\n- [ ] three');
     expect(items).toEqual(['one\nmore\n* sub', 'two\npara', 'three']);
     expect(itemsOf('First.\nstill\n\nSecond.')).toEqual(['First.\nstill', 'Second.']);
+    // a box typed as text comes escaped from Jira
+    expect(itemsOf('* \\[ \\] The page lists the servers.\n* \\[x\\] `config` is filtered.\n* \\[draft\\] kept')).toEqual(['The page lists the servers.', '`config` is filtered.', '\\[draft\\] kept']);
     const t = { ...parse('---\nid: a\ntitle: A\n---\n', 'a')!, criteria: items, outOfScope: items };
     expect(parse(serialize(t), 'a')).toMatchObject({ criteria: items, outOfScope: items });
   });
