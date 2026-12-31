@@ -2,7 +2,7 @@
 // asking cohorte to read them would do. Read only: the fix round and its report are flow.ts redChecks. Pure and total.
 
 import type { RedCheck, RedNext } from '../shared/decide';
-import { firstError, type CheckSurvey } from './prchecks';
+import { firstError, output, type CheckSurvey } from './prchecks';
 
 export const RED_ERRORS = 3;
 
@@ -12,7 +12,7 @@ export function errorLines(log: string, max = RED_ERRORS): string[] {
   const add = (e: string | null): void => { if (e && !/^Process completed with exit code/i.test(e) && !out.includes(e)) out.push(e); };
   add(firstError(log));
   if (!out.length) return out;
-  for (const line of log.split('\n')) {
+  for (const line of output(log)) {
     if (out.length >= max) break;
     add(firstError(line));
   }

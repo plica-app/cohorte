@@ -76,6 +76,19 @@ describe('what is kept of a failing log', () => {
     expect(firstError('all good\n')).toBeNull();
   });
 
+  it('a test that passed is never an error, whatever its name says', () => {
+    const at = (l: string) => `rust\tUNKNOWN STEP\t2026-12-31T13:02:10.0000000Z ${l}`;
+    const ok = Array.from({ length: 200 }, (_, i) => at(`test api::a_lookup_is_unknown_rather_than_a_failure_${i} ... ok`));
+    const cargo = [...ok.slice(0, 100), at('test api::a_failure_of_the_network ... ignored, needs a network'), at('test confirm::a_slow_run ... FAILED'), ...ok.slice(100),
+      at('failures:'), at("thread 'confirm::a_slow_run' panicked at src/confirm.rs:615:5:"), at('assertion `left == right` failed'), at('##[error]Process completed with exit code 1.')].join('\n');
+    expect(firstError(cargo)).toBe('test confirm::a_slow_run ... FAILED');
+    // what broke is in the excerpt, though 100 tests passed between the test's name and its message
+    expect(excerpt(cargo)).toContain('panicked at src/confirm.rs:615:5');
+    expect(excerpt(cargo)).not.toContain('... ok');
+    for (const l of ['--- PASS: TestError (0.00s)', 'PASS [   0.012s] app api::on_error', 'PASS src/error.test.ts', ' ✓ an error is said 3ms', '✔ fatal error', 'ok 12 - an error is said', 'tests/test_api.py::test_error PASSED [ 10%]']) expect([l, firstError(l)]).toEqual([l, null]);
+    for (const l of ['--- FAIL: TestError (0.00s)', 'tests/test_api.py::test_error FAILED [ 10%]', 'not ok 12 - an error is said', 'error: test passed ... ok']) expect(firstError(l)).toBe(l);
+  });
+
   it('reads a real `gh run view --log-failed` (colours in caret notation, the step header with its environment)', () => {
     const real = fs.readFileSync(path.join(__dirname, 'fixtures', 'gh-log-failed.txt'), 'utf8');
     expect(real).toContain('CACHE_ON_FAILURE: false');

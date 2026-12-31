@@ -59,20 +59,22 @@ const ANSI = /(?:\u001b|\^\[)\[[0-9;]*[A-Za-z]/g;
 /** One line of `gh run view --log-failed` without its `job<TAB>step<TAB>` prefix, its timestamp and its colours. */
 const bare = (line: string): string => line.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '').replace(ANSI, '').replace(/\s+$/, '');
 
-const ERR = /(^|[^A-Za-z])(error|errors|failed|failure|fatal|panic|exception|traceback)([^A-Za-z]|$)|^\s*(FAIL|✗|✘|×)\s/i;
+const ERR = /(^|[^A-Za-z])(error|errors|failed|failure|fatal|panic|exception|traceback)([^A-Za-z]|$)|^\s*(FAIL|--- FAIL:|✗|✘|×)\s/i;
 const NOT_ERR = /\b0 (errors?|failed|failures)\b|##\[(group|endgroup|command|debug|warning|notice)\]|Process completed with exit code|continue-on-error|--no-error|error_on|errorformat|^\s*(Run|shell:|env:)\s/i;
+/** A test that passed, as cargo, nextest, go, pytest, vitest, jest, mocha or TAP prints it: its name can say "failure". */
+const PASSED = /^\s*test .+ \.\.\. (ok|ignored)\b|^\s*(PASS|--- PASS:|✓|✔|√)\s|^\s*ok \d+\b|::\S+ PASSED\b/;
 /**
- * The log's lines, without what the runner prints before a step's output: the `##[group]Run …` block echoes the command,
+ * The log's lines, without the tests that passed and what the runner prints before a step's output: the `##[group]Run …` block echoes the command,
  * its shell and its environment (`CACHE_ON_FAILURE: false` was once named as the first error of a red job).
  */
-function output(log: string): string[] {
+export function output(log: string): string[] {
   const out: string[] = []; let header = false;
   for (const l of log.split('\n').map(bare)) {
     if (/^##\[group\]Run /.test(l)) { header = true; continue; }
     if (header) { if (/^##\[endgroup\]/.test(l)) header = false; continue; }
-    out.push(l);
+    if (!PASSED.test(l)) out.push(l);
   }
-  return header ? log.split('\n').map(bare) : out; // a block that never ends: nothing is known to be a header
+  return header ? log.split('\n').map(bare).filter((l) => !PASSED.test(l)) : out; // a block that never ends: nothing is known to be a header
 }
 /** The first line of a log that states an error — never the runner's own "Process completed with exit code N". */
 export function firstError(log: string): string | null {

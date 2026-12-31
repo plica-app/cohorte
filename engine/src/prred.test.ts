@@ -15,6 +15,9 @@ describe('a red PR', () => {
     expect(errorLines(line('##[error]Process completed with exit code 1.'))).toEqual([]);
     expect(errorLines([1, 2, 3, 4, 5].map((n) => line(`error ${n}`)).join('\n'))).toEqual(['error 1', 'error 2', 'error 3']);
     expect(errorLines('')).toEqual([]);
+    // neither the environment the runner prints before a step, nor a test that passed
+    expect(errorLines([line('##[group]Run cargo test'), line('  CACHE_ON_FAILURE: false'), line('##[endgroup]'), line('test a::not_a_failure ... ok'), line('test a::slow ... FAILED'), line('assertion failed: x')].join('\n')))
+      .toEqual(['test a::slow ... FAILED', 'assertion failed: x']);
   });
 
   it('what passed and how long each took, when the forge says it', () => {
