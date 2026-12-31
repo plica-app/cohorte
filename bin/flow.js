@@ -1247,7 +1247,7 @@ function snapshotOf(flow, p, io = null) {
       control: flow.controlRequest(p.id, f.id) });
     for (const st of f.stages) stages.set(`${f.id}/${st.runId}`, { feature: f.id, stage: st.stage, runId: st.runId, model: st.model, status: st.status, costUsd: st.costUsd ?? null });
   }
-  try { for (const t of flow.tracker(p).list()) tickets.set(t.id, { id: t.id, title: t.title, type: t.type, status: t.status }); } catch { /* no tracker yet */ }
+  try { for (const t of flow.tracker(p).list()) tickets.set(t.id, { id: t.id, title: t.title, type: t.type, status: t.status, key: t.key || null, parent: t.parent || null, priority: t.priority, dependsOn: t.dependsOn || [] }); } catch { /* no tracker yet */ }
   for (const w of flow.inbox()) {
     if (w.projectId !== p.id) continue;
     waiting.set(`${w.kind}:${w.ref}`, { kind: w.kind, ref: w.ref, feature: w.feature, title: w.title, detail: w.detail, at: w.at });
@@ -1270,7 +1270,7 @@ function* changes(prev, cur, project) {
   }
   for (const [id, b] of prev.features) if (!cur.features.has(id)) yield { type: 'feature', project, feature: { ...b, phase: 'removed' }, previous: { phase: b.phase, stage: b.stage } };
   for (const [k, st] of cur.stages) { const b = prev.stages.get(k); if (!b || b.status !== st.status) yield { type: 'stage', project, ...st, previous: b ? b.status : null }; }
-  for (const [id, t] of cur.tickets) { const b = prev.tickets.get(id); if (!b || b.status !== t.status || b.title !== t.title) yield { type: 'ticket', project, ticket: t, previous: b ? b.status : null }; }
+  for (const [id, t] of cur.tickets) { const b = prev.tickets.get(id); if (!b || !same(b, t)) yield { type: 'ticket', project, ticket: t, previous: b ? b.status : null }; }
   for (const [k, w] of cur.waiting) if (!prev.waiting.has(k)) yield { type: 'waiting', project, state: 'added', item: w };
   for (const [k, w] of prev.waiting) if (!cur.waiting.has(k)) yield { type: 'waiting', project, state: 'resolved', item: w };
   for (const [k, t] of cur.talks) { const b = prev.talks.get(k); if (!b || !same(b, t)) yield { type: 'talk', project, talk: t, previous: b ? b.state : null }; }
@@ -1293,7 +1293,7 @@ async function watch({ o, eng, out, projects, json }) {
       const what = ev.type === 'feature' ? `${ev.feature.id} → ${ev.feature.phase}${ev.feature.stage ? ` · ${ev.feature.stage}` : ''}`
         : ev.type === 'checkpoint' ? `${ev.feature} ${ev.checkpoint.kind.toUpperCase()} ${ev.state} · ${ev.checkpoint.reason}`
           : ev.type === 'stage' ? `${ev.feature} ${ev.stage} ${ev.status} (${ev.model})`
-            : ev.type === 'ticket' ? `ticket ${ev.ticket.id} ${ev.previous || 'new'} → ${ev.ticket.status}`
+            : ev.type === 'ticket' ? `ticket ${ev.ticket.id} ${ev.previous === ev.ticket.status ? 'changed' : `${ev.previous || 'new'} → ${ev.ticket.status}`}`
               : ev.type === 'run' ? `run ${ev.run.key} ${ev.run.state} · ${ev.run.tickets.map((t) => `${t.id} ${t.state || '-'}`).join(', ')}`
               : ev.type === 'talk' ? `product owner ${ev.talk.runId} ${ev.previous || 'new'} → ${ev.talk.state} · ${ev.talk.need.replace(/\s+/g, ' ').slice(0, 60)}`
               : ev.type === 'waiting' ? `${ev.state === 'added' ? 'waiting on you' : 'no longer waiting'}: ${ev.item.kind} ${ev.item.title} — ${ev.item.detail}`

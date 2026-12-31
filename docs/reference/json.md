@@ -139,7 +139,7 @@ and prints one JSON line per change, flushed as it goes:
 | `feature` | a feature appears, changes phase or stage, gets a PR, loses its driver (`phase: removed` when it disappears) | `feature` (`id`, `ticketId`, `title`, `phase`, `checkpoint`, `stage`, `pr`, `driver`, `lost`, `control`), `previous` |
 | `checkpoint` | a checkpoint opens or closes | `feature` (its id), `state`: `opened` \| `closed`, `checkpoint` (`kind`, `reason`, `openedAt`) |
 | `stage` | a stage starts or ends | `feature`, `stage`, `runId`, `model`, `status`, `costUsd`, `previous` |
-| `ticket` | a ticket appears or changes status | `ticket` (`id`, `title`, `type`, `status`), `previous` |
+| `ticket` | a ticket appears, or one of these fields changes | `ticket` (`id`, `title`, `type`, `status`, and since 1.18 `key`: its key in your tracker or null, `parent`: the id of its epic or null, `priority`, `dependsOn[]`), `previous`: its status before, or null |
 | `waiting` | something starts or stops waiting on a person (CP0–CP3, a question, a permission, a PR, a lost driver) | `state`: `added` \| `resolved`, `item` (`kind`, `ref`, `feature`, `title`, `detail`, `at`) |
 | `run` | a `cohorte run` starts, one of its tickets changes state, or its orchestrator comes or goes | `run` (`key`, `epic`, `state`, `running`, `orchestrator`: `running` \| `done` \| `cancelled` \| `interrupted` \| `rested` \| `gone` — as in `cohorte.run/1` —, `parallel`, `order`, `tickets[]`: `id`, `state`, `phase`) |
 | `talk` | a conversation with the product owner starts or changes; one that is dropped is sent once, `state: dropped` | `talk` (as in `talks[]`, below), `previous`: its state before, or null |

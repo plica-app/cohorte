@@ -7,6 +7,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.18.0 — 2026-12-31
+
+- **`cohorte watch --json` says which epic a ticket belongs to.** Each ticket now comes with its key in your tracker, its epic
+  (`parent`), its priority and what it depends on, and a change of any of them is a `ticket` event. An app that shows your
+  tickets can group them by epic and name them `ORB-412`, as cohorte's own screen does, without reading each one.
+
 ## 1.17.1 — 2026-12-30
 
 - **Approve a plan in one gesture.** `cohorte checkpoint <ticket> approve --detach`, typed in a terminal without a note, was

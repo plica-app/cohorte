@@ -65,7 +65,65 @@
     "tickets": {
       "type": "array",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "epic",
+              "feature",
+              "bug",
+              "tech"
+            ]
+          },
+          "status": {
+            "enum": [
+              "discussion",
+              "validate",
+              "backlog",
+              "framing",
+              "building",
+              "checkpoint",
+              "pr",
+              "done",
+              "rejected"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ]
       }
     },
     "waiting": {
@@ -142,6 +200,14 @@
         "title": {
           "type": "string"
         },
+        "type": {
+          "enum": [
+            "epic",
+            "feature",
+            "bug",
+            "tech"
+          ]
+        },
         "status": {
           "enum": [
             "discussion",
@@ -154,6 +220,31 @@
             "done",
             "rejected"
           ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
