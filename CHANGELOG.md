@@ -7,6 +7,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.18.1 — 2026-12-31
+
+- **A red pull request shows what failed.** A test that passed was listed as an error when its name says "failure" or
+  "error" ("… rather_than_a_failure ... ok"), and the fix round was briefed with a page of passing tests. Those lines are
+  left out: you see the test that failed, and the round reads its message.
+
 ## 1.18.0 — 2026-12-31
 
 - **`cohorte watch --json` says which epic a ticket belongs to.** Each ticket now comes with its key in your tracker, its epic
