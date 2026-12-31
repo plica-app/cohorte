@@ -1516,6 +1516,13 @@ if (section("gate.py — xargs: the appended names are never the value of the fl
     const bq = run(bash(c, d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
     check(`a stray backquote in a search, in a background run ⇒ refused with how to write it, never held: ${c}`, bq.decision === "deny" && /inside double quotes a backquote runs a command — put the pattern in single quotes, or use the Grep tool/.test(bq.reason || ""), bq.reason);
   }
+  // the verify stage of a ticket stopped it for this one: only the agent's way of reading was in doubt
+  for (const c of [`node -e "const p=require('./.claude/profile.json');console.log(JSON.stringify(p.verify))" ; git rev-parse --git-dir; ls specs`,
+    `python3 -c "print(open('.claude/settings.json').read())"`]) {
+    check(`inline code that names a gate file, in a session ⇒ ask: ${c}`, run(bash(c, d), { projectDir: d, ...ISOLATED_USER }).decision === "ask");
+    const bg = run(bash(c, d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
+    check("…in a background run ⇒ refused with how to read it, never held", bg.decision === "deny" && /read it with Read or `cat`, in a call of its own/.test(bg.reason || ""), bg.reason);
+  }
   const rb = run(bash("find . -name '*.orig' | xargs rm -f", d), { projectDir: d, env: { ...ISOLATED_USER.env, COHORTE_DETACHED: "1" } });
   check("…in a detached drive it is refused with that fix", rb.decision === "deny" && /write `xargs rm -f --`/.test(rb.reason || ""), rb.reason);
   const ri = run(bash("ls | xargs -I{} rm -f {}", d), { projectDir: d, ...ISOLATED_USER });
