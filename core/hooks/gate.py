@@ -7312,15 +7312,25 @@ class Indirection(object):
                 self.findings[n:] = [f for f in self.findings[n:] if f[0] == "deny" and keep]
         return joined
 
+    def gate_file_code(self, code, what):
+        """Inline code that names a file of the gate. Code that shows a write is a question for a
+        person. Any other most likely reads it: the agent can do that another way, so a background
+        run is refused with how, and goes on (`node -e` on profile.json stopped a whole ticket)."""
+        if CHANGES_RE.search(code) or INTERP_WRITE_RE.search(code):
+            self.ask(what + " — confirm it only reads it")
+        else:
+            self.unsure(what + ", and the gate can't tell whether it only reads it: read it with Read "
+                        "or `cat`, in a call of its own — confirm")
+
     def code_check(self, lang, code, state, depth):
         if self.unwire_text(code):
             return
         if self.names_protected(code, state):
-            self.ask("inline code references a file the Cohorte gate depends on (gate config, "
-                     "settings or preflight stamp) — confirm it only reads it")
+            self.gate_file_code(code, "inline code references a file the Cohorte gate depends on (gate "
+                                "config, settings or preflight stamp)")
         elif self.ctx.mentions_core(code) or (state.cwd_known and self.ctx.in_core(state.cwd)):
-            self.ask("inline code references (or runs inside) the machine-wide cohorte install, "
-                     "which agents never write — confirm it only reads it")
+            self.gate_file_code(code, "inline code references (or runs inside) the machine-wide cohorte "
+                                "install, which agents never write")
         spawns = bool(SPAWN_RE[lang].search(code))
         joined = self.literal_commands(code, state, depth, spawns)
         if spawns:
@@ -9486,7 +9496,7 @@ def load_powershell():
 
 
 # The PowerShell reader, as text: `load_powershell` compiles it when a call needs it.
-PS_LINE = 9489
+PS_LINE = 9499
 PS_SOURCE = r'''
 
 

@@ -7,6 +7,12 @@ The package was `cohorte` on npm up to 4.3.0; it restarts as `@plica/cohorte` 1.
 `cohorte` 1.0.0 → 4.3.0 is in the
 [CHANGELOG at v4.3.0](https://github.com/plica-app/cohorte/blob/v4.3.0/CHANGELOG.md).
 
+## 1.18.3 — 2026-12-31
+
+- **A background stage no longer stops a ticket to read a config file.** A small script (`node -e …`) that only read
+  `.claude/profile.json` held the ticket until you allowed it in a terminal. It is refused with the way to read the file
+  instead, and the stage goes on. In your own session you are still asked.
+
 ## 1.18.2 — 2026-12-31
 
 - **Acceptance criteria from Jira lose their check boxes.** A box typed as text in a Jira list came through as `\[ \]` in front

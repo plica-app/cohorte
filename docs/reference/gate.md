@@ -536,6 +536,8 @@ The gate follows indirection when the inner text is static:
   starts processes is **unsure** — a call, not a word: `platform.system()`, `/v(\d+)/.exec(s)` and
   `require('./package.json').dependencies.execa` start nothing — and each of its strings that
   reads as a command is judged as one, also given word by word (`['git', 'push', '--force']`).
+  Code that names a file the gate depends on (`.claude/profile.json`, the settings) is asked about when it shows a
+  write, **unsure** otherwise: read such a file with Read or `cat`.
   Code built at run time (`python3 -c "$(curl …)"`, `"…open('$f')…"` with a variable the gate
   cannot read) is **unsure** too; a variable the call itself filled with plain text
   (`F=out; python3 -c "…open('$F/a.json')…"`) is put in its place and the code is read
